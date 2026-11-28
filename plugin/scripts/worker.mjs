@@ -976,6 +976,7 @@ async function main() {
       eventsFile,
       label: `work-${attempt}`,
       signal: planStop.signal,
+      settled: io.exitText,
     });
     await live.finish();
     records.push(rec);
