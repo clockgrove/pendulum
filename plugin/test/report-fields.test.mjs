@@ -268,3 +268,87 @@ test("#617: the finish card's summary counts decision records apart, as the repo
   const none = finish.readSummary(older(card.body, (v) => ({ ...v, passes: null })), 21);
   assert.deepEqual([none.passes, none.decisionRecords], [null, null]);
 });
+
+test("#686: a work stage's time in parts, from its stream to its record, the report and the card, to the second; a stream with no times reads not recorded", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { writeUsage } = await import("../scripts/lib/session.mjs");
+  const { stageSpendLine } = await import("../scripts/lib/logic.mjs");
+  const { stageTime } = await import("../scripts/lib/stage-time.mjs");
+  const finish = await import("../scripts/lib/finish-card.mjs");
+  const START = Date.parse("2026-11-17T01:01:00Z");
+  const iso = (s) => new Date(START + s * 1000).toISOString();
+  const line = (o) => JSON.stringify(o);
+  const said = (s, content, parent = null) => line({ type: "assistant", message: { content }, parent_tool_use_id: parent, timestamp: iso(s) });
+  const back = (s, id, parent = null) => line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id }] }, parent_tool_use_id: parent, timestamp: iso(s) });
+  const bash = (id, command) => ({ type: "tool_use", id, name: "Bash", input: { command } });
+  const agent = (id) => ({ type: "tool_use", id, name: "Agent", input: { subagent_type: "implementer" } });
+  const text = [{ type: "text", text: "." }];
+  const started = (id, task, kind) => line({ type: "system", subtype: "task_started", task_id: task, tool_use_id: id, is_backgrounded: true, task_type: kind });
+  const ended = (id, task, s) => [line({ type: "system", subtype: "task_updated", task_id: task, patch: { status: "completed", end_time: START + s * 1000 } }), line({ type: "system", subtype: "task_notification", task_id: task, tool_use_id: id, status: "completed" })];
+  // One 1250 s pass, in seconds from its start: planning to 90; `npm ci` 90..150; two background sub-agents called at
+  // 210 and 240 (a1's model 210..250 and 400..430 around its own command, a2's 240..300..320); the main session's turn
+  // ends at 270 and wakes at 440 when the last sub-agent ends; `npm test` 445..745 and `npm run lint` 760..880; the exit
+  // record written by 901; then idle to the pass's end at 1250.
+  const claude = [
+    line({ type: "pendulum.run", label: "work-1", harness: "claude", started: iso(0), resume: false }),
+    line({ type: "system", subtype: "init" }),
+    said(90, [bash("c1", "cd /w/repo && npm ci")]),
+    back(150, "c1"),
+    said(210, [agent("a1")]),
+    started("a1", "t1", "local_agent"),
+    back(211, "a1"),
+    said(240, [agent("a2")]),
+    started("a2", "t2", "local_agent"),
+    back(241, "a2"),
+    said(250, [bash("s1", "make")], "a1"),
+    said(270, text),
+    line({ type: "result", subtype: "success" }),
+    said(300, text, "a2"),
+    said(320, text, "a2"),
+    ...ended("a2", "t2", 330),
+    back(400, "s1", "a1"),
+    said(430, text, "a1"),
+    ...ended("a1", "t1", 440),
+    said(445, [bash("c2", "npm test")]),
+    back(745, "c2"),
+    said(760, [bash("c3", "npm run lint")]),
+    back(880, "c3"),
+    said(900, [{ type: "tool_use", id: "w1", name: "Write", input: { file_path: "/tmp/out/exit.json" } }]),
+    back(901, "w1"),
+    said(910, text),
+    line({ type: "result", subtype: "success" }),
+    line({ type: "pendulum.run.end", label: "work-1", ended: iso(1250), ok: true }),
+  ].join("\n");
+  const s = 1000;
+  const expected = { passMs: 1250 * s, modelMs: 248 * s, subagentModelMs: 150 * s, overlapMs: 68 * s, toolMs: 481 * s, slowest: [{ command: "npm test", ms: 300 * s }, { command: "npm run lint", ms: 120 * s }, { command: "npm ci", ms: 60 * s }], subagentWaitMs: 172 * s, idleMs: 349 * s, otherMs: 0 };
+  // Codex's stream gives its events no times: its pass's wall time alone, every part not recorded.
+  const codex = [line({ type: "pendulum.run", label: "work-1", harness: "codex", started: iso(2000) }), readFileSync(join(import.meta.dirname, "fixtures", "codex-0.167-thread.jsonl"), "utf8").trim(), line({ type: "pendulum.run.end", label: "work-1", ended: iso(2600) })].join("\n");
+  const untimed = { passMs: 600 * s, modelMs: null, subagentModelMs: null, overlapMs: null, toolMs: null, slowest: null, subagentWaitMs: null, idleMs: null, otherMs: null };
+
+  // Each stage's record as its end writes it, and its spend line from that record.
+  const recorded = (harness, events, exitAt) => {
+    const usage = writeUsage(mkdtempSync(join(tmpdir(), "usage-time-")), { harness, model: OPUS, records: [], passes: 1, exit: "delivered", reason: "", credentialBasis: "none", time: stageTime(events, { harness, exitAt, checkout: "/w/repo", home: "/home/u" }) });
+    return stageSpendLine(usage).parts.time;
+  };
+  const w = blank();
+  objective(w, 40);
+  stage(w, 40, "work", "local-w40", [pass("work-1", OPUS, [1, 22], 0.5)], { when: at(0), extra: { time: recorded("claude", claude, START + 901 * s) } });
+  stage(w, 40, "work", "local-x40", [pass("work-1", OPUS, [33, 43], 0.2)], { when: at(32), extra: { time: recorded("codex", codex, null) } });
+  w.comments[0].updated_at = at(22);
+  w.comments[1].updated_at = at(44);
+  const times = [{ stage: "work", key: "local-w40", time: expected }, { stage: "work", key: "local-x40", time: untimed }];
+  assert.deepEqual(byIssue((await report(w, ["--issue", "40"])).json, 40).stageTimes, times, "pendulum report --json, from the stages' spend lines");
+
+  // The finish card: its Run details say the same seconds, and its summary carries them to the report.
+  const pr = { number: 1040, head: { ref: "pendulum/40", repo: { id: 1 } }, base: { repo: { id: 1 } }, created_at: at(4), updated_at: at(50), merged_at: at(50), state: "closed" };
+  w.pulls.push(pr);
+  const timeline = [{ event: "labeled", label: { name: "pendulum:objective" }, actor: ME, created_at: at(-1) }];
+  const d = finish.finishData({ repo: REPO.full, issue: w.issues[0], timeline, comments: [...w.comments], pulls: [{ pr, timeline: [], reviews: [], reviewComments: [] }], checks: [], records: [], mine: (c) => c.user?.login === ME.login });
+  const md = finish.renderFinishCard(d);
+  assert.ok(md.includes("  - Build (22 min): its harness ran 20 min 50 s: model 4 min 8 s (sub-agents 2 min 30 s more, 1 min 8 s of it overlapping); tools 8 min 1 s (slowest: `npm test` 5 min, `npm run lint` 2 min, `npm ci` 1 min); waiting on sub-agents 2 min 52 s; idle after the exit record 5 min 49 s\n"), md);
+  assert.ok(md.includes("  - Work (12 min): its harness ran 10 min; model, tools, waiting on sub-agents and idle after the exit record not recorded (its harness's stream has no times)\n"), md);
+  w.comments.push(comment(40, finish.finishCardBody(d), { user: BOT, app: APP, when: at(51) }));
+  const { json: fromCard } = await report(w, ["--issue", "40"]);
+  assert.equal(fromCard.source.read.summaries, 1, "read from the card's summary");
+  assert.deepEqual(byIssue(fromCard, 40).stageTimes, times, "the card's summary gives the report the same seconds");
+});

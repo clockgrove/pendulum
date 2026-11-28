@@ -2488,7 +2488,7 @@ export function gatewayDecisionFields(records) {
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };
 }
 
-export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, env = process.env }) {
+export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, env = process.env }) {
   mkdirSync(usageDir, { recursive: true });
   // Each pass's dollars to the millionth, as its ledger entry has them: every figure below is summed from these (#617).
   records = passMillionths(records);
@@ -2580,6 +2580,10 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // decision call, the exit record and a pass that never ran are none): no round of any (#565), as its spend line says.
     ...((records || []).some((r) => r && !r.noRun && !r.decision && passKind(r.label)) ? {} : { noPass: true }),
     turns: merged.turns ?? null,
+    // The stage's wall time in parts (#686, stage-time.mjs stageTime): the harness passes' wall time, and the model, tool,
+    // sub-agent waiting, idle and other time in it from the harness stream's own times (null parts: its stream has none);
+    // absent for a stage that ran no harness pass. Its spend line carries it to the finish card and the report.
+    ...(time ? { time } : {}),
     cache: cacheSummary(records),
     // Copilot: the premium requests and AI credits the stage used (the dollars are the credits at copilot_credit_usd).
     premiumRequests: merged.premiumRequests ?? null,

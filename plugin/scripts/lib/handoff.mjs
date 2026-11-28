@@ -383,7 +383,7 @@ if (op === "write") {
       const buf = Buffer.alloc(CAP + 1);
       let len = 0, k;
       while (len <= CAP && (k = fs.readSync(fd, buf, len, CAP + 1 - len, null)) > 0) len += k;
-      out[n] = len > CAP ? { error: "over " + CAP + " bytes" } : { text: buf.subarray(0, len).toString("utf8") };
+      out[n] = len > CAP ? { error: "over " + CAP + " bytes" } : { text: buf.subarray(0, len).toString("utf8"), mtime: Math.round(st.mtimeMs) };
     } finally {
       fs.closeSync(fd);
     }
@@ -424,16 +424,22 @@ export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
 /** Recreate $PENDULUM_IN with `files` ({relative path: text}); a name Pendulum did not choose never reaches a path. */
 export const writeIn = (dirs, files, env) => agentIo("write", dirs.in, [], env, JSON.stringify(files));
 
-/** Named files in a directory of the agent's, read as the agent: {files: {name: text}, refused}. */
+/**
+ * Named files in a directory of the agent's, read as the agent: {files: {name: text}, times: {name: ms}, refused}, `times`
+ * each file's last write as its file system records it.
+ */
 export async function readAgentFiles(dir, names, env) {
   const raw = await agentIo("read", dir, names, env);
   const files = {};
+  const times = {};
   const refused = [];
   for (const n of names) {
-    if (raw[n]?.text !== undefined) files[n] = raw[n].text;
-    else if (raw[n]?.error) refused.push(`${n} (${raw[n].error})`);
+    if (raw[n]?.text !== undefined) {
+      files[n] = raw[n].text;
+      if (Number.isFinite(raw[n].mtime)) times[n] = raw[n].mtime;
+    } else if (raw[n]?.error) refused.push(`${n} (${raw[n].error})`);
   }
-  return { files, refused };
+  return { files, times, refused };
 }
 
 /** Every regular file under `subdirs` of `root` ({relative path: text}), read in the git sandbox; no symlink followed. */
@@ -959,6 +965,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
   const syncPlan = planSync(repo, issue, opts, record);
   const parts = await mergedParts(repo, issue, opts);
   let files = {};
+  let times = {};
   let decisions = [];
   let reviewComments = [];
   let prNumber = null;
@@ -979,6 +986,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     const r = await readOut(dirs, env);
     if (r.refused.length) log(`hand-off files refused: ${r.refused.join(", ")}`);
     files = r.files;
+    times = r.times;
     if (typeof files["plan.md"] === "string") planOut = files["plan.md"];
     await syncPlan(files["plan.md"]).catch((e) => log(`plan comment: ${e.message.slice(0, 120)}`));
     return files;
@@ -991,6 +999,16 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     exitText: async () => {
       const out = (await readOut(dirs, env)).files;
       return exitFromOut(out) ? out["exit.json"] : null;
+    },
+    /** When each of those files was last written (ms), as last read. */
+    times: () => times,
+    /**
+     * When exit.json was last written (ms), read afresh (an exit-record pass after the last collect included), else as
+     * last read; null with none. Where a stage's idle time starts (#686).
+     */
+    exitWritten: async () => {
+      const read = await readOut(dirs, env).catch(() => null);
+      return (read ? read.times["exit.json"] : times["exit.json"]) ?? null;
     },
     /** The plan's text as it stands (the drift advisory's plan items), or null. */
     plan: () => planOut ?? plan,

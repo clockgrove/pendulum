@@ -7,6 +7,7 @@ import { parseYaml } from "./yaml.mjs";
 import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRead, billingText, claudeRunningTotals, passBilling, passRead, rerunRead, refusalCause, refusalFields, unknownOf, unknownRuns, unknownText, usageLimited } from "./usage.mjs";
 import { missingSecretsOf } from "./worker-secrets.mjs";
 import { lineClock, logTime, whenText } from "./clock.mjs";
+import { timeRead } from "./stage-time.mjs";
 
 /** usage.mjs refusalCause, which harness.mjs reads too (usage.mjs noResetLimit). */
 export { refusalCause };
@@ -2786,9 +2787,10 @@ export function decisionsSection(decisions, cap = 12_000, { reviewer = false } =
 /**
  * The spend line a run without a usage artifact (local mode) writes into its progress comment: structured, so a
  * dispatcher reads the number, never the prose exit line. `usd` is the known dollars; `parts` may carry `usdUnknown`
- * (runs of unknown cost in it, usage.mjs UNKNOWN_WHY) and `usdUnknownWhy`. Parsed by spendParts() and spendOf().
+ * (runs of unknown cost in it, usage.mjs UNKNOWN_WHY) and `usdUnknownWhy`. Parsed by spendParts() and spendOf(). Its
+ * JSON has `<` and `>` escaped, so a command named in its `time` (#686) can never close the comment.
  */
-export const spendMarker = (usd, parts = null) => `<!-- pendulum:spend ${JSON.stringify({ usd, ...(parts || {}) })} -->`;
+export const spendMarker = (usd, parts = null) => `<!-- pendulum:spend ${JSON.stringify({ usd, ...(parts || {}) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 
 /** The unknown-spend fields of a figure (usage.mjs unknownOf) as a spend or rebase line carries them: {} when all is known. */
 const unknownParts = (rec) => {
@@ -2954,14 +2956,15 @@ const exitCode = (v) => (typeof v === "string" && /^[a-z][a-z-]{0,30}$/.test(v) 
  * the scorecard counts per account (#266) and the finish card shows as time on hold (#614). `outagePaused`: the stage
  * ended paused on an outage (local mode, session.mjs outageExit), which the finish card shows the same way. `exit`: how the stage ended (its record's exit code), which the report's
  * Blocked stages read. `route`: the route it ran on (its record's: `actions`, `local`, `sandbox`), which the report's
- * route breakdown reads. `ledger`: the per-pass ledger line written beside it (ledgerMarker), from the record's `ledger`;
+ * route breakdown reads. `time`: the stage's wall time in parts (#686, stage-time.mjs stageTime), from its record's, which
+ * the finish card's Run details and the report's `stageTimes` read. `ledger`: the per-pass ledger line written beside it (ledgerMarker), from the record's `ledger`;
  * absent for a record with none. A record of a pass through a bring-your-own-key provider (`byok`) writes no model in it.
  */
 export function stageSpendLine(usage) {
   const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
   const byPass = passRead(usage?.usdByPass);
   const rerun = rerunRead(usage?.rerun);
-  return { usd: num(usage?.usd) ?? 0, ...(Array.isArray(usage?.ledger) ? { ledger: ledgerMarker(usage.ledger, { model: usage.model, version: usage.ran?.pendulum, published: usage.byok === true ? null : publishedModels(usage.ran) }) } : {}), parts: { ...(num(usage?.workerKeyUsd) > 0 ? { workerKeyUsd: usage.workerKeyUsd } : {}), ...billingParts(usage), ...unknownParts(usage), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(usage?.judgeOnly === true ? { judgeOnly: true } : {}), ...(usage?.noPass === true ? { noPass: true } : {}), ...((usage?.exit === "paused" || usage?.exit === "waiting") && usage.usageLimit ? { limitPaused: true } : {}), ...(usage?.exit === "paused" && usage.outage && typeof usage.outage === "object" && !Array.isArray(usage.outage) ? { outagePaused: true } : {}), ...(exitCode(usage?.exit) ? { exit: usage.exit } : {}), ...(routeCode(usage?.route) ? { route: usage.route } : {}) } };
+  return { usd: num(usage?.usd) ?? 0, ...(Array.isArray(usage?.ledger) ? { ledger: ledgerMarker(usage.ledger, { model: usage.model, version: usage.ran?.pendulum, published: usage.byok === true ? null : publishedModels(usage.ran) }) } : {}), parts: { ...(num(usage?.workerKeyUsd) > 0 ? { workerKeyUsd: usage.workerKeyUsd } : {}), ...billingParts(usage), ...unknownParts(usage), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(usage?.judgeOnly === true ? { judgeOnly: true } : {}), ...(usage?.noPass === true ? { noPass: true } : {}), ...((usage?.exit === "paused" || usage?.exit === "waiting") && usage.usageLimit ? { limitPaused: true } : {}), ...(usage?.exit === "paused" && usage.outage && typeof usage.outage === "object" && !Array.isArray(usage.outage) ? { outagePaused: true } : {}), ...(exitCode(usage?.exit) ? { exit: usage.exit } : {}), ...(routeCode(usage?.route) ? { route: usage.route } : {}), ...(timeRead(usage?.time) ? { time: timeRead(usage.time) } : {}) } };
 }
 /**
  * The harness a stage runs, written into its progress comment from the stage's start: structured, so the bench scorer
@@ -2997,8 +3000,8 @@ export function spendOf(body) {
  * a kind (usage.mjs PASS_KINDS): no work, review, answer, fix or conflict pass, so it is no round of any. `limitPaused`,
  * `outagePaused`: the stage ended paused on a usage limit, or on an outage (stageSpendLine). `exit`: how
  * the stage ended (`blocked`, ...), a code, and `route`, the route it ran on (`actions`, `local`, `sandbox`; a vendor
- * comment's is `sandbox`), each absent on a line written before Pendulum recorded it. Null when the body has no spend
- * line.
+ * comment's is `sandbox`), each absent on a line written before Pendulum recorded it. `time`: the stage's wall time in
+ * parts (stage-time.mjs timeRead), absent on a line with none. Null when the body has no spend line.
  */
 export function spendParts(body) {
   const m = SPEND.exec(body || "");
@@ -3010,7 +3013,7 @@ export function spendParts(body) {
     const rerun = rerunRead(r?.rerun);
     const unknown = unknownRead(r);
     const open = unknown.usdUnknown && Number.isInteger(r?.usdRunning) && r.usdRunning > 0 ? Math.min(r.usdRunning, unknown.usdUnknown) : 0;
-    return { usd: n(r?.usd) ?? 0, modelUsd: n(r?.modelUsd), vendorUsd: n(r?.vendorUsd), ...unknown, ...billingParts(r), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(r?.judgeOnly === true ? { judgeOnly: true } : {}), ...(r?.running === true ? { running: true, ...(open ? { usdRunning: open } : {}) } : {}), ...(r?.noPass === true ? { noPass: true } : {}), ...(r?.limitPaused === true ? { limitPaused: true } : {}), ...(r?.outagePaused === true ? { outagePaused: true } : {}), ...(exitCode(r?.exit) ? { exit: r.exit } : {}), ...(routeCode(r?.route) ? { route: r.route } : {}) };
+    return { usd: n(r?.usd) ?? 0, modelUsd: n(r?.modelUsd), vendorUsd: n(r?.vendorUsd), ...unknown, ...billingParts(r), ...(Object.keys(byPass).length ? { usdByPass: byPass } : {}), ...(rerun ? { rerun } : {}), ...(r?.judgeOnly === true ? { judgeOnly: true } : {}), ...(r?.running === true ? { running: true, ...(open ? { usdRunning: open } : {}) } : {}), ...(r?.noPass === true ? { noPass: true } : {}), ...(r?.limitPaused === true ? { limitPaused: true } : {}), ...(r?.outagePaused === true ? { outagePaused: true } : {}), ...(exitCode(r?.exit) ? { exit: r.exit } : {}), ...(routeCode(r?.route) ? { route: r.route } : {}), ...(timeRead(r?.time) ? { time: timeRead(r.time) } : {}) };
   } catch {
     return null;
   }
