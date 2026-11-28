@@ -987,6 +987,11 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     dirs,
     env: dirs.env,
     files: () => files,
+    /** exit.json's text when $PENDULUM_OUT holds an exit record now, read afresh, else null (harness.mjs SETTLE); the stage's `files` stay as collected. */
+    exitText: async () => {
+      const out = (await readOut(dirs, env)).files;
+      return exitFromOut(out) ? out["exit.json"] : null;
+    },
     /** The plan's text as it stands (the drift advisory's plan items), or null. */
     plan: () => planOut ?? plan,
     /** What this stage feeds the harness: the maintainers' decisions, the review comments to answer, the PR. */

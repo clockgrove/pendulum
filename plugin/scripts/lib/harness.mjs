@@ -1047,6 +1047,9 @@ export async function runHarness(opts) {
  * command running again is not run a third time.
  */
 export const EXIT_ASK_MIN_MS = 60_000;
+/** How long a session whose turn ended with its exit record written may stay open before Pendulum ends it (#685). */
+export const SETTLE = { graceMs: 15_000 };
+
 export const JOBS = { minRunMs: 5 * 60_000, reserveMs: EXIT_ASK_MIN_MS + 60_000 };
 
 /**
@@ -1461,7 +1464,7 @@ export function openPasses() {
   return out;
 }
 
-async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env: given, timeoutMs, eventsFile, label = "run", effort, onLine = null, onResume = null, idleMs = HARNESS_IDLE_MS, signal: own = null, reviewer = false }) {
+async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env: given, timeoutMs, eventsFile, label = "run", effort, onLine = null, onResume = null, idleMs = HARNESS_IDLE_MS, signal: own = null, reviewer = false, settled = null }) {
   // A stopped stage (stop.mjs: its Objective's label removed, or its issue closed) starts no pass, and its stop ends the
   // one running, as the caller's own `signal` does (the plan-time Question, worker.mjs).
   if (stageStopped()) {
@@ -1579,9 +1582,77 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // without that work, on its own model, and spend on it.
   const subStop = harness === "claude" ? new AbortController() : null;
   let subRefused = null;
+  // Done (#685): the session's turn ended (its `result`) with no background task of its own still running and an exit
+  // record the caller's `settled` reads that differs from the one there when the pass began (an earlier pass's record
+  // ends nothing). A session still open SETTLE.graceMs later holds only a timer of its own (a ScheduleWakeup fallback,
+  // a cron): it is ended there, and the pass ends as its turn did. Any main-session event after the `result` (its
+  // background work woke it, #440) cancels that, and the next `result` checks again. A turn that ends with no new exit
+  // record, or with its background work running, keeps the session open as before (#440).
+  const exitBefore = settled ? await Promise.resolve().then(() => settled()).catch(() => null) : null;
+  const passDeadline = Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity;
+  let settledAt = null;
+  let settleTimer = null;
+  let checkedTurn = -1;
+  let mainTurn = 0;
+  let liveTasks = null;
+  const startedTasks = new Map();
+  // Background work only (a timer of the session's own is no task in Claude Code's set); without a set, the tasks started
+  // in the background or moved there with no notification yet (usage.mjs backgroundJobs).
+  const tasksRunning = () => (liveTasks ? liveTasks.some((t) => t?.task_type === "local_bash" || t?.task_type === "local_agent") : [...startedTasks.values()].some((t) => t.backgrounded && !t.ended));
+  const unsettle = () => {
+    clearTimeout(settleTimer);
+    settleTimer = null;
+    settledAt = null;
+  };
+  const settle = () => {
+    const turn = mainTurn;
+    Promise.resolve()
+      .then(() => settled())
+      .catch(() => null)
+      .then((text) => {
+        if (typeof text !== "string" || text === exitBefore || turn !== mainTurn || tasksRunning() || subStop.signal.aborted) return;
+        settledAt = Date.now();
+        // Inside the pass's wall clock, so a finished turn never reads as a timed-out one.
+        const grace = Math.max(0, Math.min(SETTLE.graceMs, passDeadline - Date.now() - 1_000));
+        settleTimer = setTimeout(() => {
+          if (turn !== mainTurn) return unsettle();
+          log(`${label}: the session's turn ended with its exit record written; ending the session it kept open`);
+          subStop.abort();
+        }, grace);
+        settleTimer.unref?.();
+      });
+  };
+  const watchSettle = (l) => {
+    if (!l.includes('"type":"result"') && !l.includes('"type":"assistant"') && !l.includes('"type":"user"') && !l.includes('"type":"system"')) return;
+    let e = null;
+    try {
+      e = JSON.parse(l);
+    } catch {
+      return;
+    }
+    if (e?.parent_tool_use_id) return;
+    if (e?.type === "system") {
+      if (e.subtype === "background_tasks_changed" && Array.isArray(e.tasks)) liveTasks = e.tasks;
+      else if (e.subtype === "task_started" && typeof e.task_id === "string") startedTasks.set(e.task_id, { backgrounded: e.is_backgrounded === true, ended: false });
+      else if (e.subtype === "task_updated" && e.patch?.is_backgrounded === true && startedTasks.has(e.task_id)) startedTasks.get(e.task_id).backgrounded = true;
+      else if (e.subtype === "task_notification" && typeof e.task_id === "string") {
+        if (startedTasks.has(e.task_id)) startedTasks.get(e.task_id).ended = true;
+        mainTurn += 1;
+        unsettle();
+      }
+    } else if (e?.type === "assistant" || e?.type === "user") {
+      mainTurn += 1;
+      unsettle();
+    } else if (e?.type === "result" && checkedTurn !== mainTurn) {
+      // One check per turn's end.
+      checkedTurn = mainTurn;
+      settle();
+    }
+  };
   const lines = (l) => {
     activity.feed(l);
     onLine?.(l);
+    if (subStop && settled) watchSettle(l);
     if (subStop && !subRefused && l.includes('"is_api_error_message"')) {
       let event = null;
       try {
@@ -1600,6 +1671,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(cmd, childEnv) || cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true });
   // Stopped on a sub-agent's refusal: the refusal is the run's end, not a stop by Pendulum.
   if (subRefused && r.stopped && !signal.aborted) r.stopped = false;
+  // Ended after its finished turn (SETTLE): the pass ended as that turn did, at the turn's end.
+  clearTimeout(settleTimer);
+  const settledEnd = !subRefused && settledAt && (r.stopped || r.timedOut) && !signal.aborted;
+  if (settledEnd) Object.assign(r, { stopped: false, timedOut: false, code: 0, signal: null });
   await backend(env).sandbox.reap();
   const ended = new Date().toISOString();
   // A runner's Claude Code or Codex session, captured before anything else runs as the agent: the next start and the

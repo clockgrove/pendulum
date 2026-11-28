@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runHarness } from "../scripts/lib/harness.mjs";
+import { SETTLE, runHarness } from "../scripts/lib/harness.mjs";
 import { backgroundJobs } from "../scripts/lib/usage.mjs";
 
 const line = (o) => JSON.stringify(o);
@@ -39,6 +39,8 @@ const result = (extra = {}) => put({ type: "result", subtype: "success", is_erro
 if (mode === "refuse400") { process.stdout.write(fs.readFileSync(dir + "/refuse400.jsonl")); process.exit(1); }
 put({ type: "system", subtype: "init", session_id: sid, claude_code_version: "2.1.325" });
 if (mode === "ok") { result(); process.exit(0); }
+// wake (#685): the turn ends, then the session stays open on a timer of its own (a ScheduleWakeup fallback).
+if (mode === "wake") { result(); setInterval(() => {}, 1000); return; }
 if (mode === "held") {
   put({ type: "assistant", session_id: sid, message: { content: [{ type: "text", text: "Going on." }], usage: { input_tokens: 1, output_tokens: 1 } } });
   const until = Date.now() + 5000;
@@ -135,4 +137,24 @@ test("backgroundJobs: Claude Code's last live set of background tasks, its comma
   assert.deepEqual(backgroundJobs("claude", withSets.join("\n")), [{ id: "f1", description: "unit tests", command: "pnpm test" }]);
   assert.deepEqual(backgroundJobs("claude", [calls, ...started, live([])].join("\n")), []);
   assert.deepEqual(backgroundJobs("codex", [calls, ...started].join("\n")), []);
+});
+
+test("#685 runHarness: a session kept open by its own wake-up after a turn that wrote its exit record ends at the turn", async () => {
+  const grace = SETTLE.graceMs;
+  SETTLE.graceMs = 50;
+  try {
+    const t0 = Date.now();
+    // The record is written during the pass: none when it begins, then the worker's.
+    let reads = 0;
+    const { rec } = await pass(["wake"], { settled: async () => (reads++ ? '{"exit":"delivered"}' : null) });
+    assert.ok(Date.now() - t0 < 10_000, "ended at the turn, not at the wake-up");
+    assert.equal(rec.ok, true, rec.error);
+    assert.equal(rec.stopped, false);
+    assert.equal(rec.exitCode, 0);
+    // No new exit record (an earlier pass's is still there): the session stays open as before (#440), here until its wall clock.
+    const held = await pass(["wake"], { settled: async () => '{"exit":"delivered"}', timeoutMs: 1_500 });
+    assert.equal(held.rec.timedOut, true);
+  } finally {
+    SETTLE.graceMs = grace;
+  }
 });
