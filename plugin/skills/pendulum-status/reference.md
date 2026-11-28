@@ -14,7 +14,7 @@ Pendulum keeps each Objective's state in one label and, for an organization repo
 | `pendulum:blocked` | Blocked | Waits for a person: its Blocked notice names the reason, the fix and whether to resume or restart. | yes |
 | `pendulum:question` | Question | Waits for the decision it asks: answer it (Questions). | yes |
 
-Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (unadmitted or stopped under the older label flow), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting workflow change).
+Beside these: `pendulum:draft` (held until removed), no `pendulum:objective` on an open issue (unadmitted or stopped under the older label flow), `pendulum:restart` (request pending until the dispatcher restarts it) and `pendulum:handover` (the pendulum-handover skill applies the waiting change under `.github/`).
 
 ## Resume through Draft
 

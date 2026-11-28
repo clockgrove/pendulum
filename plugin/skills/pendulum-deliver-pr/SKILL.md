@@ -24,9 +24,9 @@ These sections, in this order, each under exactly this `##` heading (Pendulum re
 - `## Undone`: anything the issue asked for that this PR does not deliver, with the reason and, for a split Objective, that a later part delivers it.
 - `## Blocked` (only when blocked beyond recovery): what blocked you, in one paragraph.
 
-## Workflow hand-over
+## Hand-over
 
-Pendulum never pushes a change under `.github/workflows/`, and the commit hook refuses one. When the Objective needs one, keep it out of your commits and hand it over as `$PENDULUM_OUT/workflow.patch`: read [reference.md](reference.md), "Workflow hand-over", first.
+Pendulum never pushes a change under `.github/` (workflows, issue forms, a pull-request template, `dependabot.yml`, `CODEOWNERS`), and the commit hook refuses one. When the Objective needs one, keep it out of your commits and hand it over as `$PENDULUM_OUT/workflow.patch`: read [reference.md](reference.md), "Hand-over", first.
 
 ## Reviewer comments
 

@@ -41,7 +41,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, isSplitPart, openHandoff, reviewsCover, partsRecord, postNote, publishPr, recordPart } from "./lib/handoff.mjs";
-import { plannedWorkflows, workflowPathsNamed } from "./lib/handover.mjs";
+import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
@@ -635,11 +635,11 @@ async function main() {
   const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
   if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, finish })) return;
 
-  // A workflow change the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
+  // A change under .github/ the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
   // harness runs, and how it goes instead (the hand-over). Most needs show only in the plan or the work: the plan's
   // Needs-Workflow line is said as the harness writes it, and the PR's hand-over carries any found later.
-  const namedWorkflows = workflowPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`);
-  if (await handoverUpFront(repo, issue, { named: namedWorkflows }, token).catch((e) => log(`hand-over notice: ${e.message.slice(0, 120)}`))) log(`the issue names ${namedWorkflows.join(", ")}: the workflow hand-over notice is on the issue`);
+  const namedHandover = handoverPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`);
+  if (await handoverUpFront(repo, issue, { named: namedHandover }, token).catch((e) => log(`hand-over notice: ${e.message.slice(0, 120)}`))) log(`the issue names ${namedHandover.join(", ")}: the hand-over notice is on the issue`);
 
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
   // checkout needs (the default branch, the Objective's branch, Pendulum's rebase) reaches it as a bundle, and every git
@@ -937,15 +937,15 @@ async function main() {
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
-  // The plan's Needs-Workflow lines (handover.mjs plannedWorkflows): the hand-over notice goes on the issue as the plan
+  // The plan's Needs-Workflow lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
-  let workflowsNoticed = false;
-  const planWorkflows = (plan) => {
-    const named = plannedWorkflows(plan);
-    if (workflowsNoticed || !named.length) return;
-    workflowsNoticed = true;
+  let handoverNoticed = false;
+  const planHandover = (plan) => {
+    const named = plannedHandovers(plan);
+    if (handoverNoticed || !named.length) return;
+    handoverNoticed = true;
     handoverUpFront(repo, issue, { named, from: "plan" }, token).then(
-      (wrote) => wrote && log(`the plan needs ${named.join(", ")}: the workflow hand-over notice is on the issue`),
+      (wrote) => wrote && log(`the plan needs ${named.join(", ")}: the hand-over notice is on the issue`),
       (e) => log(`hand-over notice: ${e.message.slice(0, 120)}`),
     );
   };
@@ -963,7 +963,7 @@ async function main() {
     const planStop = new AbortController();
     const tick = () =>
       io.tick((plan) => {
-        planWorkflows(plan);
+        planHandover(plan);
         if (planStop.signal.aborted || !needsOf(plan, new Set([...answered, ...replied])).reason) return;
         log("plan-time Question: the plan needs another repository; stopping the harness");
         stoppedPlan = plan;
@@ -1108,7 +1108,7 @@ async function main() {
   const priorParts = await partsRecord(repo, issue, token).catch(() => null);
   const partLeft = (record) => (record?.part ? record.part.remaining.length : (pr || found) && isSplitPart(priorParts, (pr || found).number) ? priorParts.remaining : 0);
   const splitNow = () => partLeft(exitFromOut(io.files())) > 0;
-  // The worker's workflow hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
+  // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
   const handover = handoverChecker(() => io.files(), outbox);
   const handoverNow = handover.now;
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).

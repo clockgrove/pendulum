@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
 import { PENDULUM_PROTECTED, decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverOf, handoverText, patchFiles, patchTextProblem, plannedWorkflows, rawEntries, shellQuote, withoutHandoverLine, workflowName, workflowPathsNamed } from "../scripts/lib/handover.mjs";
+import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverPathsNamed, handoverText, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, handoverChecker, handoverUpFront, inFiles, publishPr } from "../scripts/lib/handoff.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
@@ -52,13 +52,13 @@ const openBox = (r) => openOutbox({ branch: "pendulum/7", defaultBranch: "main",
 const ci = (from, to) => `diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1,2 +1,2 @@\n name: ci\n-${from}\n+${to}\n`;
 
 test("hand-over: the paths an issue names and a plan's Needs-Workflow lines, only workflow names", () => {
-  assert.deepEqual(workflowPathsNamed("Add a macOS leg to .github/workflows/ci.yml and a new `.github/workflows/release.yml`."), [".github/workflows/ci.yml", ".github/workflows/release.yml"]);
-  assert.deepEqual(workflowPathsNamed("Anything under .github/workflows/ needs a person."), [".github/workflows/"]);
-  assert.deepEqual(workflowPathsNamed("Run the tests in CI on macOS. docs/.github/workflows-notes.md, x.github/workflows/a.yml"), []);
+  assert.deepEqual(handoverPathsNamed("Add a macOS leg to .github/workflows/ci.yml and a new `.github/workflows/release.yml`."), [".github/workflows/ci.yml", ".github/workflows/release.yml"]);
+  assert.deepEqual(handoverPathsNamed("Anything under .github/workflows/ needs a person."), [".github/workflows/"]);
+  assert.deepEqual(handoverPathsNamed("Run the tests in CI on macOS. docs/.github/workflows-notes.md, x.github/workflows/a.yml"), []);
   const plan = "## Checklist\n1. Needs-Workflow: `.github/workflows/release.yml` builds and attests\n- **Needs-Workflow:** .github/workflows/ci.yml, the macOS leg\nNeeds-Workflow: none\nNeeds-Workflow: src/ci.yml\nNeeds-Workflow: .github/workflows/[x](https://e.example).yml\nNeeds-Workflow: .github/workflows/../../evil.yml\n```\nNeeds-Workflow: .github/workflows/fenced.yml\n```\n";
-  assert.deepEqual(plannedWorkflows(plan), [".github/workflows/release.yml", ".github/workflows/ci.yml"]);
-  for (const bad of [".github/workflows/a b.yml", ".github/workflows/a`b.yml", ".github/workflows/../x.yml", ".github/workflows//x.yml", ".github/workflows/a\u202e.yml", ".github/workflows/", "src/x.yml"]) assert.equal(workflowName(bad), false, bad);
-  assert.equal(workflowName(".github/workflows/sub/ci-2.yml"), true);
+  assert.deepEqual(plannedHandovers(plan), [".github/workflows/release.yml", ".github/workflows/ci.yml"]);
+  for (const bad of [".github/workflows/a b.yml", ".github/workflows/a`b.yml", ".github/workflows/../x.yml", ".github/workflows//x.yml", ".github/workflows/a\u202e.yml", ".github/workflows/", "src/x.yml"]) assert.equal(handoverName(bad), false, bad);
+  assert.equal(handoverName(".github/workflows/sub/ci-2.yml"), true);
 });
 
 test("hand-over: what a patch's text and git's read-back of its changes may carry", () => {
@@ -74,7 +74,7 @@ test("hand-over: what a patch's text and git's read-back of its changes may carr
   assert.match(entriesProblem(rawEntries(raw("000000", "120000", "A", ".github/workflows/link.yml"))), /other than a regular file's \(mode 000000 to 120000/);
   assert.match(entriesProblem(rawEntries(raw("000000", "160000", "A", ".github/workflows/sub"))), /no symlink, submodule or type change/);
   assert.match(entriesProblem(rawEntries(raw("100644", "120000", "T", ".github/workflows/ci.yml"))), /type change/);
-  assert.match(entriesProblem(rawEntries(raw("100644", "000000", "D", "app.txt") + raw("000000", "100644", "A", ".github/workflows/x.yml"))), /changes 1 file\(s\) outside \.github\/workflows\/ \(commit those\)/);
+  assert.match(entriesProblem(rawEntries(raw("100644", "000000", "D", "app.txt") + raw("000000", "100644", "A", ".github/workflows/x.yml"))), /changes 1 file\(s\) outside \.github\/ \(commit those\)/);
   assert.match(entriesProblem(rawEntries(raw("000000", "100644", "A", ".github/workflows/[x](https://e.example).yml"))), /characters other than letters/);
   assert.match(entriesProblem([]), /changes no file/);
   assert.match(entriesProblem(null), /could not be read back/);
@@ -121,7 +121,20 @@ test("hand-over: every crafted bypass is refused in Pendulum's mirror (rename or
   const named = "diff --git a/.github/workflows/[x](https:/e.example).yml b/.github/workflows/[x](https:/e.example).yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/[x](https:/e.example).yml\n@@ -0,0 +1 @@\n+name: x\n";
   await refused(named, /characters other than letters/);
   await refused(r.patch.replace("name: release", "name: re\u202elease"), /control or format character/);
-  await refused(`${r.patch}diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-v1\n+v3\n`, /outside \.github\/workflows\//);
+  await refused(`${r.patch}diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-v1\n+v3\n`, /outside \.github\/ \(commit those\)/);
+});
+
+test("hand-over: any file under .github/ goes through it, an issue form beside a workflow, while a symlink there and a file outside .github/ are still refused (#691)", async () => {
+  const r = repos();
+  const box = await openBox(r);
+  const form = "diff --git a/.github/ISSUE_TEMPLATE/bug.yml b/.github/ISSUE_TEMPLATE/bug.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/ISSUE_TEMPLATE/bug.yml\n@@ -0,0 +1 @@\n+name: Bug\n";
+  const got = await box.handover(`${r.patch}${form}`);
+  assert.equal(got.ok, true, got.problem);
+  assert.deepEqual(got.files, [".github/ISSUE_TEMPLATE/bug.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"]);
+  assert.deepEqual(patchFiles(got.patch), got.files);
+  const link = "diff --git a/.github/CODEOWNERS b/.github/CODEOWNERS\nnew file mode 120000\n--- /dev/null\n+++ b/.github/CODEOWNERS\n@@ -0,0 +1 @@\n+../app.txt\n\\ No newline at end of file\n";
+  assert.equal((await box.handover(link)).ok, false);
+  assert.match((await box.handover(`${form}diff --git a/app.txt b/app.txt\n--- a/app.txt\n+++ b/app.txt\n@@ -1 +1 @@\n-v1\n+v3\n`)).problem, /outside \.github\/ \(commit those\)/);
 });
 
 /** A fetch fake over acme/app: the PR (`pr`, null for none), comments kept as written, every write recorded as {method, path, body}. */
@@ -184,7 +197,7 @@ test("hand-over: published in Pendulum's comment on the issue, with the label; t
     const comment = api.store.find((c) => c.body.startsWith(`${handoverMarker(7)}\n`));
     assert.ok(comment, "Pendulum's hand-over comment");
     assert.equal(handoverOf(comment.body), r.patch);
-    assert.match(comment.body, /^<!-- pendulum:7:handover -->\nPendulum: the workflow hand-over for #7: `\.github\/workflows\/ci\.yml`, `\.github\/workflows\/release\.yml`\./);
+    assert.match(comment.body, /^<!-- pendulum:7:handover -->\nPendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`, `\.github\/workflows\/release\.yml`\./);
     assert.match(comment.body, /after PR #70 merges\*\*, in a clone of this repository, with Pendulum's command `pendulum handover 7`/, "the new PR's number, once known");
     assert.deepEqual(api.writes.find((w) => w.path === "/issues/7/labels").body, { labels: [HANDOVER_LABEL] });
     const lines = out.body.split("\n");
@@ -217,7 +230,7 @@ test("hand-over: a publish that keeps it keeps a person's text below Pendulum's 
     const out = await publishPr(repo, { branch: "pendulum/7", base: "main", issue: 7, prText: "#7: t\n\nnew", pr: carried, handover: "" }, { token: "t" });
     assert.equal(out.body, "new\n\nCloses #7\n");
     assert.deepEqual(said(api), ["PATCH /pulls/70", `DELETE /issues/7/labels/${HANDOVER_LABEL}`, "PATCH /issues/comments/5"]);
-    assert.equal(api.store[0].body, `${handoverMarker(7)}\nPendulum: PR #70 carries no workflow hand-over.`);
+    assert.equal(api.store[0].body, `${handoverMarker(7)}\nPendulum: PR #70 carries no hand-over.`);
   } finally {
     api.restore();
   }
@@ -225,7 +238,7 @@ test("hand-over: a publish that keeps it keeps a person's text below Pendulum's 
   api = fakeApi({ pr: carried, comments: [{ ...comment, body: `${handoverMarker(7)}\n${handoverText({ issue: 7, named: [".github/workflows/ci.yml"] })}` }] });
   try {
     await publishPr(repo, { branch: "pendulum/7", base: "main", issue: 7, prText: "#7: t\n\nnew", pr: carried }, { token: "t" });
-    assert.equal(api.store[0].body, `${handoverMarker(7)}\nPendulum: PR #70 carries no workflow hand-over.`);
+    assert.equal(api.store[0].body, `${handoverMarker(7)}\nPendulum: PR #70 carries no hand-over.`);
   } finally {
     api.restore();
   }
@@ -242,7 +255,7 @@ test("hand-over: once someone who can write (or local mode's operator) has appli
   try {
     const out = await publishPr(repo, { branch: "pendulum/7", base: "main", issue: 7, prText: null, pr: carried }, { token: "t" });
     assert.deepEqual(said(api), ["PATCH /pulls/70"], "no label: the person's step is done");
-    assert.match(out.body.split("\n")[1], /^\*\*Workflow hand-over:\*\* this PR left a change to `\.github\/workflows\/ci\.yml`, `\.github\/workflows\/release\.yml` for a person, who has applied it \(the `pendulum:handover` label is off\)/);
+    assert.match(out.body.split("\n")[1], /^\*\*Hand-over:\*\* this PR left a change to `\.github\/workflows\/ci\.yml`, `\.github\/workflows\/release\.yml` for a person, who has applied it \(the `pendulum:handover` label is off\)/);
     assert.ok(carriesHandover(out.body, 7), "the scorecard still sees the person's step");
   } finally {
     api.restore();
@@ -289,7 +302,7 @@ test("hand-over: a line or paragraph separator never makes a name: the patch is 
   assert.match(patchTextProblem(phantom), /line or paragraph separator/);
   assert.match(patchTextProblem(ci("a", "b\u2029")), /line or paragraph separator/);
   assert.deepEqual(patchFiles(phantom), [".github/workflows/ci.yml"]);
-  assert.equal(workflowName(".github/workflows/a\u2028b.yml"), false);
+  assert.equal(handoverName(".github/workflows/a\u2028b.yml"), false);
   const r = repos();
   const refused = await (await openBox(r)).handover(r.patch.replace("name: release", "name: re\u2028lease"));
   assert.equal(refused.ok, false);
@@ -297,7 +310,7 @@ test("hand-over: a line or paragraph separator never makes a name: the patch is 
   // The text and the PR's line take the checked files, not a parse of the patch.
   const text = handoverText({ issue: 7, pr: 70, patch: phantom, files: [".github/workflows/ci.yml"] });
   assert.doesNotMatch(text.split("\n")[0], /e\.example|@someone/);
-  assert.match(text.split("\n")[0], /^Pendulum: the workflow hand-over for #7: `\.github\/workflows\/ci\.yml`\./);
+  assert.match(text.split("\n")[0], /^Pendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`\./);
   const src = readFileSync(join(PLUGIN_ROOT, "scripts", "lib", "handoff.mjs"), "utf8");
   assert.match(src, /handoverText\(\{ issue, pr: existing\?\.number \?\? true, patch, files: current\.files, defaultBranch: base \}\)/);
   assert.match(src, /handoverLine\(\{ issue, url: [^\n]*, files: current\.files, applied \}\)/);
@@ -332,11 +345,11 @@ test("hand-over: before any harness, the notice once, sanitised; a notice Pendul
     assert.equal(await handoverUpFront(repo, 7, { named: [] }, { token: "t" }), false);
     assert.equal(await handoverUpFront(repo, 7, { named: [".github/workflows/ci.yml"] }, { token: "t" }), true);
     assert.equal(said(api).join(), "POST /issues/7/comments");
-    assert.match(api.store[0].body, /^<!-- pendulum:7:handover -->\nPendulum: this Objective's text names `\.github\/workflows\/ci\.yml`\. Pendulum never pushes a change under `\.github\/workflows\/`.*Pendulum posts the exact change here for a person to apply after the PR merges/);
+    assert.match(api.store[0].body, /^<!-- pendulum:7:handover -->\nPendulum: this Objective's text names `\.github\/workflows\/ci\.yml`\. Pendulum never pushes a change under `\.github\/`.*Pendulum posts the exact change here for a person to apply after the PR merges/);
   } finally {
     api.restore();
   }
-  api = fakeApi({ comments: [{ id: 1, user: { login: BOT, type: "Bot" }, body: `${handoverMarker(7)}\nPendulum: PR #70 carries no workflow hand-over.` }] });
+  api = fakeApi({ comments: [{ id: 1, user: { login: BOT, type: "Bot" }, body: `${handoverMarker(7)}\nPendulum: PR #70 carries no hand-over.` }] });
   try {
     assert.equal(await handoverUpFront(repo, 7, { named: [".github/workflows/ci.yml"], from: "plan" }, { token: "t" }), false);
     assert.deepEqual(api.writes, []);
@@ -347,7 +360,7 @@ test("hand-over: before any harness, the notice once, sanitised; a notice Pendul
 
 test("hand-over: the checker gives git's patch, none, or keeps the published one, and names a refused one for the Block", async () => {
   let files = {};
-  const box = { handover: async (t) => (t.includes("app.txt") ? { ok: false, problem: "changes 1 file(s) outside .github/workflows/ (commit those)" } : { ok: true, patch: "git's own\n", files: [] }) };
+  const box = { handover: async (t) => (t.includes("app.txt") ? { ok: false, problem: "changes 1 file(s) outside .github/ (commit those)" } : { ok: true, patch: "git's own\n", files: [] }) };
   const c = handoverChecker(() => files, box);
   assert.equal(await c.now(), undefined, "no file: the published one stands");
   files = { "workflow.patch": "  \n" };
@@ -357,28 +370,28 @@ test("hand-over: the checker gives git's patch, none, or keeps the published one
   assert.equal(c.refused(), "");
   files = { "workflow.patch": "app.txt" };
   assert.equal(await c.now(), undefined);
-  assert.equal(c.refused(), "the workflow hand-over ($PENDULUM_OUT/workflow.patch) changes 1 file(s) outside .github/workflows/ (commit those); Pendulum did not publish it");
+  assert.equal(c.refused(), "the hand-over ($PENDULUM_OUT/workflow.patch) changes 1 file(s) outside .github/ (commit those); Pendulum did not publish it");
 });
 
 test("hand-over: the exit Blocks on a refused hand-over; only a delivered run that left nothing but a hand-over Blocks as one, and a worker's Question, Block or failed harness keep their exits", () => {
   const ok = { ok: true };
   const pr = { exists: true, draft: false, body: "" };
   const delivered = { exit: "delivered", questions: [], reason: "" };
-  assert.deepEqual(decideExit({ harness: ok, pr, commits: 2, validation: { passes: 1, green: true }, handoverRefused: "the workflow hand-over ($PENDULUM_OUT/workflow.patch) carries a binary change; Pendulum did not publish it" }), { exit: "blocked", reason: "the workflow hand-over ($PENDULUM_OUT/workflow.patch) carries a binary change; Pendulum did not publish it", cause: "work" });
+  assert.deepEqual(decideExit({ harness: ok, pr, commits: 2, validation: { passes: 1, green: true }, handoverRefused: "the hand-over ($PENDULUM_OUT/workflow.patch) carries a binary change; Pendulum did not publish it" }), { exit: "blocked", reason: "the hand-over ($PENDULUM_OUT/workflow.patch) carries a binary change; Pendulum did not publish it", cause: "work" });
   assert.deepEqual(decideExit({ harness: ok, pr, commits: 2, validation: { passes: 1, green: true } }), { exit: "delivered", reason: "" }, "a PR with a hand-over is delivered like any other");
   const only = decideExit({ harness: ok, pr: null, commits: 0, record: delivered, handoverOnly: true });
-  assert.deepEqual(only, { exit: "blocked", reason: "the whole change is a workflow hand-over, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true });
+  assert.deepEqual(only, { exit: "blocked", reason: "the whole change is a hand-over of files under .github/, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true });
   const question = decideExit({ harness: ok, pr: null, commits: 0, record: { exit: "question", questions: [{ question: "Which runner?", test: "decision", existing: "x" }], reason: "" }, handoverOnly: true });
   assert.equal(question.exit, "question", "a Question with a leftover patch stays a Question");
   assert.equal(question.handoverOnly, undefined);
   assert.equal(decideExit({ harness: ok, pr: null, commits: 0, record: { exit: "blocked", reason: "no runner", questions: [] }, handoverOnly: true }).reason, "worker blocked: no runner");
   assert.equal(decideExit({ harness: { ok: false, error: "exit 1" }, pr: null, commits: 0, record: delivered, handoverOnly: true }).handoverOnly, undefined);
   assert.equal(decideExit({ harness: { ok: true, timedOut: true }, pr: null, commits: 0, record: delivered, handoverOnly: true }).reason, "time cap reached");
-  assert.match(decideExit({ harness: ok, pr, commits: 1, protectedHits: [".github/workflows/ci.yml"] }).reason, /^touched protected path \.github\/workflows\/ci\.yml; Pendulum never pushes a workflow file: the worker hands the change over in \$PENDULUM_OUT\/workflow\.patch/);
-  assert.equal(decideExit({ harness: ok, pr, commits: 1, protectedHits: [".github/workflows/ci.yml", ".github/dependabot.yml"] }).reason, "touched protected path .github/workflows/ci.yml, .github/dependabot.yml");
+  assert.match(decideExit({ harness: ok, pr, commits: 1, protectedHits: [".github/workflows/ci.yml", ".github/dependabot.yml"] }).reason, /^touched protected path \.github\/workflows\/ci\.yml, \.github\/dependabot\.yml; Pendulum never pushes a file under \.github\/: the worker hands the change over in \$PENDULUM_OUT\/workflow\.patch/);
+  assert.equal(decideExit({ harness: ok, pr, commits: 1, protectedHits: [".github/workflows/ci.yml", ".claude/settings.json"] }).reason, "touched protected path .github/workflows/ci.yml, .claude/settings.json");
 });
 
-test("hand-over: the commit hook names the hand-over when it refuses a workflow file, and only then", async () => {
+test("hand-over: the commit hook names the hand-over when it refuses a file under .github/, and only then", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-handover-hook-"));
   execFileSync("git", ["init", "-q", dir], { env });
   await configureGit(dir, { login: "t", id: 1, protectedList: PENDULUM_PROTECTED, credentialHelper: null, env });
@@ -395,8 +408,8 @@ test("hand-over: the commit hook names the hand-over when it refuses a workflow 
       return String(e.stderr).trim();
     }
   };
-  assert.equal(commit(".github/workflows/ci.yml"), "pendulum: refusing commit on protected path(s): .github/workflows/ci.yml\npendulum: Pendulum never pushes a workflow file; keep the change out of your commits and hand it over in $PENDULUM_OUT/workflow.patch (pendulum-deliver-pr)");
-  assert.equal(commit(".github/dependabot.yml"), "pendulum: refusing commit on protected path(s): .github/dependabot.yml");
+  assert.equal(commit(".github/workflows/ci.yml"), "pendulum: refusing commit on protected path(s): .github/workflows/ci.yml\npendulum: Pendulum never pushes a file under .github/; keep the change out of your commits and hand it over in $PENDULUM_OUT/workflow.patch (pendulum-deliver-pr)");
+  assert.equal(commit(".claude/settings.json"), "pendulum: refusing commit on protected path(s): .claude/settings.json");
 });
 
 test("hand-over: every route's work stage says it before any harness, and every publish carries the checked hand-over (worker, review's answer pass, a session's deliver)", () => {
@@ -404,10 +417,10 @@ test("hand-over: every route's work stage says it before any harness, and every 
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
   const run = worker.indexOf("async function run()");
-  const notice = worker.indexOf("await handoverUpFront(repo, issue, { named: namedWorkflows }", run);
+  const notice = worker.indexOf("await handoverUpFront(repo, issue, { named: namedHandover }", run);
   assert.ok(notice > worker.indexOf("await authorGate(", run), "on the text the trust check read");
   for (const later of ["openOutbox(", "installPlugin(", "runHarness(", "openHandoff("]) assert.ok(worker.indexOf(later, run) > notice, `before ${later}`);
-  assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planWorkflows\(plan\);/, "the plan's Needs-Workflow lines as the harness writes them");
+  assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Workflow lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(\(\) => io\.files\(\), outbox\);/);
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\) \}, token\)/);
   assert.match(worker, /handoverRefused: handover\.refused\(\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
@@ -491,7 +504,7 @@ test("hand-over: `pendulum handover` takes the Pendulum App's comment, says whos
     assert.ok(whose >= 0 && whose < first.out.indexOf("+on: [push, pull_request]"), "whose it is, before the diff");
     assert.doesNotMatch(first.out, /pull_request_target/, "the stranger's change is never read");
     assert.match(first.out, /nothing is committed or pushed/);
-    assert.match(first.out, /Read the diff above before you push it: a workflow runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed\. When you have, run `pendulum handover 7 --push`/);
+    assert.match(first.out, /Read the diff above before you push it: a workflow, and any action or script under `\.github\/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed;[^\n]*`CODEOWNERS` and `dependabot\.yml` change who reviews and what gets updated\. When you have, run `pendulum handover 7 --push`/);
     assert.equal(git(person, "symbolic-ref", "--short", "HEAD"), "pendulum-workflow/7");
     assert.equal(git(person, "diff", "--cached", "--name-only"), ".github/workflows/ci.yml\n.github/workflows/release.yml");
     assert.equal(execFileSync("git", ["-C", r.origin, "branch", "--list", "pendulum-workflow/7"], { encoding: "utf8" }), "", "nothing pushed before the read");
@@ -511,17 +524,17 @@ test("hand-over: `pendulum handover` takes the Pendulum App's comment, says whos
     assert.equal(push.code, 0, push.err);
     assert.equal(git(r.origin, "show", "pendulum-workflow/7:.github/workflows/ci.yml"), "name: ci\non: [push, pull_request]");
     assert.equal(git(r.origin, "show", "pendulum-workflow/7:.github/workflows/release.yml"), "name: release\non: workflow_dispatch");
-    assert.equal(git(r.origin, "log", "-1", "--format=%s", "pendulum-workflow/7"), "#7: the workflow change Pendulum handed over");
+    assert.equal(git(r.origin, "log", "-1", "--format=%s", "pendulum-workflow/7"), "#7: the change Pendulum handed over");
     // Each value one argument (no shell); the body names the Objective without closing it and links the hand-over.
     const ghArgs = readFileSync(join(r.root, "gh-args"), "utf8").split("\0").slice(0, -1);
-    assert.deepEqual(ghArgs.slice(0, -1), ["pr", "create", "--repo", "acme/app", "--base", "main", "--head", "pendulum-workflow/7", "--title", "#7: the workflow change Pendulum handed over", "--body"]);
+    assert.deepEqual(ghArgs.slice(0, -1), ["pr", "create", "--repo", "acme/app", "--base", "main", "--head", "pendulum-workflow/7", "--title", "#7: the change Pendulum handed over", "--body"]);
     const body = ghArgs.at(-1);
     const { handoverPrBody } = await import("../scripts/local.mjs");
     assert.equal(body, handoverPrBody({ issue: 7, url: "https://github.test/acme/app/issues/7#issuecomment-2" }));
     assert.match(body, /^Refs #7\n/);
     assert.doesNotMatch(body, /\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #7/i, "the Objective's own PR closes it");
     assert.match(body, /hand-over comment: https:\/\/github\.test\/acme\/app\/issues\/7#issuecomment-2/);
-    assert.match(body, /reviewed the workflow change before pushing it/);
+    assert.match(body, /reviewed the change before pushing it/);
     assert.match(push.out, /https:\/\/github\.test\/acme\/app\/pull\/71/);
     assert.throws(() => readFileSync(join(person, "hook-ran")), "the commit ran no hook");
   } finally {
@@ -559,7 +572,7 @@ test("hand-over: `pendulum handover` trusts only the named Pendulum App or someo
     [{ timeline: [labeled("stranger")], comments: [posted(6, "stranger", evil)] }, /stranger, who wrote the hand-over comment, cannot write to acme\/app \(no access\)/],
     // A comment by someone who never applied the label is not a candidate.
     [{ timeline: [labeled("triager")], comments: [posted(5, "maintainer", ok.patch)], permissions: { maintainer: "write", triager: "read" } }, /has no hand-over comment from anyone who applied pendulum:handover/],
-    [{ timeline: [], comments: [pendulumComment] }, /carries no workflow hand-over \(nobody applied pendulum:handover\)/],
+    [{ timeline: [], comments: [pendulumComment] }, /carries no hand-over \(nobody applied pendulum:handover\)/],
     [{ timeline: [labeled(`${APP.slug}[bot]`)], comments: [posted(7, `${APP.slug}[bot]`, r.patch.replace("name: release", "name: re‮lease"), APP)] }, /control or format character .*; nothing was changed here/],
   ];
   for (const [c, why, extra] of refusals) {

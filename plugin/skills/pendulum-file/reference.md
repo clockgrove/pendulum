@@ -2,9 +2,9 @@
 
 Detail for the pendulum-file skill. SKILL.md says when to load each section; every rule here is as binding as one there.
 
-## Workflow files
+## Files under .github/
 
-Pendulum never pushes a change under `.github/workflows/`. When the work needs one, tell the user now, before anything is filed: the run hands that change over in Pendulum's comment on the issue, labelled `pendulum:handover`, for a person to read and apply after the pull request merges with `pendulum handover <issue>`, and the rest lands as usual. Or they land the workflow change themselves first, and the Objective builds on it.
+Pendulum never pushes a change under `.github/` (workflows, issue forms, a pull-request template, `dependabot.yml`, `CODEOWNERS`). When the work needs one, tell the user now, before anything is filed: the run hands that change over in Pendulum's comment on the issue, labelled `pendulum:handover`, for a person to read and apply after the pull request merges with `pendulum handover <issue>`, and the rest lands as usual. Or they land that change themselves first, and the Objective builds on it.
 
 ## Label limits
 

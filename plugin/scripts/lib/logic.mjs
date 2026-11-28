@@ -96,6 +96,8 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
 
 /** Where GitHub reads workflows from: a token without the Workflows permission may not create or update a file here. */
 export const WORKFLOWS_DIR = ".github/workflows/";
+/** What the hand-over carries (handover.mjs): every file under it, workflows included, which the worker never commits. */
+export const HANDOVER_DIR = ".github/";
 
 /** The protected list: Pendulum's fixed entries plus the repository's additions, deduped. */
 export const PENDULUM_PROTECTED = [
@@ -145,12 +147,12 @@ export function protectedCovers(rule, path) {
 }
 
 /**
- * The Blocked reason for commits on protected paths. When every one is a workflow file, the fix is the hand-over
+ * The Blocked reason for commits on protected paths. When every one is under .github/, the fix is the hand-over
  * (handover.mjs): the change goes in $PENDULUM_OUT/workflow.patch, never in a commit.
  */
 export function protectedReason(hits) {
   const why = `touched protected path ${hits.join(", ")}`;
-  return hits.every((h) => h.startsWith(WORKFLOWS_DIR)) ? `${why}; Pendulum never pushes a workflow file: the worker hands the change over in $PENDULUM_OUT/workflow.patch (pendulum-deliver-pr), so resume through Draft to rerun` : why;
+  return hits.every((h) => h.startsWith(HANDOVER_DIR)) ? `${why}; Pendulum never pushes a file under ${HANDOVER_DIR}: the worker hands the change over in $PENDULUM_OUT/workflow.patch (pendulum-deliver-pr), so resume through Draft to rerun` : why;
 }
 
 /**
@@ -1076,8 +1078,8 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds): a
  *              Question, asked whether or not the run committed, before any other check but the hard stops
  *  sessionCap: string, sessionCapNote: the sandbox vendor's session cut this stage's wall clock; a time cap names it
- *  handoverRefused: string, why the worker's workflow hand-over could not go out (handover.mjs handoverRefusedReason)
- *  handoverOnly: boolean, the run left a workflow hand-over Pendulum accepted and nothing to push; it Blocks as the
+ *  handoverRefused: string, why the worker's hand-over could not go out (handover.mjs handoverRefusedReason)
+ *  handoverOnly: boolean, the run left a hand-over Pendulum accepted and nothing to push; it Blocks as the
  *              hand-over (`handoverOnly: true` on the result) only when the harness ended ok and the record is delivered
  * Nothing here reads prose: the record is JSON the harness wrote (or answered with), the
  * rest are GitHub fields, exit codes and counts.
@@ -1101,7 +1103,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (harness?.budgetExceeded) return { exit: "blocked", reason: "dollar cap reached", cause: "max-usd" };
   if (unresolved) return { exit: "blocked", reason: unresolved, cause: "work" };
   if (protectedHits.length) return { exit: "blocked", reason: protectedReason(protectedHits), cause: "work" };
-  // The worker's workflow hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).
+  // The worker's hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).
   if (handoverRefused) return { exit: "blocked", reason: handoverRefused, cause: "work" };
   // The plan needs another repository: the owner decides, so no commit (the plan-time stop) is no Block.
   if (planNeeds) return { exit: "question", reason: planNeeds };
@@ -1109,10 +1111,10 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // A worker that stopped because the sandbox denied a host it needs, or its shell lacked a secret: its own reason and
     // the names, not the missing commits.
     if (record?.exit === "blocked" && (record.deniedHosts?.length || record.missingSecrets?.length)) return workerBlocked(record);
-    // Nothing to push but a workflow hand-over, from a harness that ended well and a worker that says it delivered: no
+    // Nothing to push but a hand-over, from a harness that ended well and a worker that says it delivered: no
     // PR can hold it, so it waits on the issue for a person (the owner's trust stance: Pendulum's token has no Workflows
     // permission), a setting and not the work. A worker's own Block or Question, and a failed harness, keep their exits.
-    if (commits === 0 && handoverOnly && harness?.ok && record?.exit === "delivered") return { exit: "blocked", reason: "the whole change is a workflow hand-over, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true };
+    if (commits === 0 && handoverOnly && harness?.ok && record?.exit === "delivered") return { exit: "blocked", reason: "the whole change is a hand-over of files under .github/, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true };
     if (commits === 0) {
       // A worker that stopped on purpose before any commit: its own Block or Question, with the reason it gave. A record
       // Pendulum filled in because the ask could not run or got no record (recordBasis "none") is not the worker's.

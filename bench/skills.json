@@ -2,9 +2,9 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "a4195879e10f0ec3f8268b22f56f825643b47d7ca35de072516f4041ee33db56",
+      "sha256": "14b0474f2125e0b42dedf604fcd0da65b3c05d3bf63d6bca6846a432e72f6b54",
       "lines": 42,
-      "words": 687,
+      "words": 693,
       "files": {
         "agents/openai.yaml": {
           "sha256": "cbe5d74901f6e33d497b36e6530a4e209f04e0ff41e3fab2b31a4f39310fbbe9",
@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "ef4fc3233e56433286b76c8371c2392efaad4169e411bb70360e1af1d3c5efbd",
+          "sha256": "2faec0cf73512ba02a2187a7cb632f0ae9fb3c98b6195844bdf7c384d530b429",
           "lines": 24,
-          "words": 909
+          "words": 923
         }
       }
     },
@@ -36,16 +36,16 @@
       "words": 617,
       "files": {
         "reference.md": {
-          "sha256": "5888e13c3416e62ada9a2392e4214c6609447f5433d7961483e0bc7db678d31a",
+          "sha256": "ae241de8cb2bf50ffc43106d074fefd3c7482d02bb174582a30ece19d0853e0b",
           "lines": 67,
-          "words": 1297
+          "words": 1305
         }
       }
     },
     "pendulum-handover": {
-      "sha256": "7ace855eb17cd75644d44ba4ad148795a87f0ad4c9e44d4f3b99f19f7b236912",
+      "sha256": "8ab430b8ff569fe76167c60e2d3967ba40fa328aad91e83de395aed768804d6d",
       "lines": 21,
-      "words": 455
+      "words": 570
     },
     "pendulum-implement-split": {
       "sha256": "1eafd5a93bbb62478a337d22367db05a17326e4dcfa17f80147cd4525f896c5b",
@@ -72,9 +72,9 @@
       }
     },
     "pendulum-objective-plan": {
-      "sha256": "eb3490b1bfba9e465911d29c30bd5a021f6d264f7562b2334f0b2e28436894f6",
+      "sha256": "96f183894aed99947ff89b77b992ef901a2675d67d887b46b2b50264f31216ca",
       "lines": 43,
-      "words": 689,
+      "words": 698,
       "files": {
         "agents/openai.yaml": {
           "sha256": "bf47446976d64f9b856f82a1c3c3084eaad0e221b331aac987398a6fbd7e9aa0",
@@ -130,9 +130,9 @@
       }
     },
     "pendulum-review-pr": {
-      "sha256": "103efde7e2441f934987edffa49e26e1bba1edc72eeb8762cd1b953f02481957",
+      "sha256": "ed64787a527823000e0a53402db5e42db1c9f2c58d161992eac01efae2d52f09",
       "lines": 50,
-      "words": 691,
+      "words": 690,
       "files": {
         "agents/openai.yaml": {
           "sha256": "f063214cb1f6d39628390a15f88c1ebe5130b8aaf8c96e86743775e00caebb4e",
@@ -140,9 +140,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "d1ab37f4933b2eb45539e4c357d25bc37516a087f1438cdc2e1ed1f728072f6a",
+          "sha256": "01689560199ef8c643259a0c9acd848e80715af2e4ae0d30a4424e269160f761",
           "lines": 62,
-          "words": 1193
+          "words": 1263
         }
       }
     },
@@ -164,9 +164,9 @@
       "words": 663,
       "files": {
         "reference.md": {
-          "sha256": "2fa59444e4c3dc0e771925be4f231f7ee247791c23c3ead8a85611f206b665e0",
+          "sha256": "8c8b0e0b913828962efd20f126269d4d83be0312abfecea730afd42125ce193e",
           "lines": 82,
-          "words": 2299
+          "words": 2300
         }
       }
     },
@@ -205,9 +205,9 @@
       "words": 698,
       "files": {
         "reference.md": {
-          "sha256": "c5f5478fda34f1fdda3e85598d91428e5eb204ae32127b33a6bcb066eca1f814",
+          "sha256": "71401eae0d17ab46a785c930225ccfb4d6c20a4fced0632d7f3dc80b8cef1caf",
           "lines": 70,
-          "words": 1310
+          "words": 1311
         }
       }
     },
