@@ -13,7 +13,8 @@
 // and usage/result.json for the artifact. The harness writes nothing to GitHub.
 import { agentServicePorts, noteSetupStart, pinRunnerGit } from "./lib/claude-runner.mjs";
 import { pathToFileURL } from "node:url";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, runSetup } from "./lib/checkout.mjs";
@@ -46,6 +47,7 @@ import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/wo
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
 import { GOALS, openDrift } from "./lib/drift.mjs";
+import { stageTime } from "./lib/stage-time.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
@@ -271,6 +273,9 @@ async function main() {
   // While the work pass runs on the local route (not a send-back's): the pause's record a usage limit leaves for the next
   // work stage to continue (lib/continue.mjs), read as the stage ends on it.
   let pauseNow = null;
+  // The stage's hand-off ($PENDULUM_IN and $PENDULUM_OUT), once opened: its exit record's last write starts the stage's
+  // idle time (#686).
+  let handoff = null;
   // The watch on the issue for a person's stop (stop.mjs), from the moment the stage has checked the issue.
   let watch = null;
   // A send-back's rebase stage ({conflict}): its end writes the rebase line and this Objective's rebases so far (#277).
@@ -301,7 +306,22 @@ async function main() {
     await flushDecisionSpend(repo, token, { role: "worker" });
     let usage;
     try {
-      usage = writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      // The stage's wall time in parts (#686), from its harness stream, read once the stream is masked.
+      let events = "";
+      try {
+        events = readFileSync(eventsFile, "utf8");
+      } catch {
+        // No harness pass wrote a stream: no time record.
+      }
+      const exitAt = handoff ? await handoff.exitWritten().catch(() => null) : null;
+      let time = null;
+      try {
+        time = stageTime(events, { harness: inputs.harness, exitAt, checkout, home: homedir() });
+      } catch (e) {
+        // A stream it cannot split leaves the stage with no time record, never without its usage record.
+        log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
+      }
+      usage = writeUsage(usageDir, { time, progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -825,6 +845,7 @@ async function main() {
   progress.billing(credentialBilling);
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage, so no record from an earlier attempt speaks for this one.
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
+  handoff = io;
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): carried to the harness alone.
   // An opted-in AI Gateway key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });

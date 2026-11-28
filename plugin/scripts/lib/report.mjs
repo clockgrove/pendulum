@@ -33,6 +33,7 @@ import { BILLING, BILLING_WORDS, CLAUDE_MODELS, UNKNOWN_WHY, codexRow, longShare
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
 import { labelsVouched } from "./objective-trust.mjs";
 import { spread } from "./spread.mjs";
+import { timeRead } from "./stage-time.mjs";
 import { COST_KINDS, addCost, addTokens, isAnswer, isFix, ledgerPass, stagePassFigures, zeroCost as passCost, zeroTokens } from "./pass-figures.mjs";
 
 export { COST_KINDS, passLabel } from "./pass-figures.mjs";
@@ -1508,10 +1509,11 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     /**
      * One part of the Objective's cost (#570), the same on both paths: its UTC day and route; the dollars no pass names
      * (all of it with no passes known, else its own less its passes'); for a stage or a sandbox booking with none, its
-     * place in the finish card's breakdown; and for a stage, its route and how its spend line says it ended. `outside`: a
-     * part of no stage's (decision calls, a run the call budget stopped before), in no card row.
+     * place in the finish card's breakdown; and for a stage, its route, how its spend line says it ended and its wall time
+     * in parts (`time`, #686: stage-time.mjs timeRead, null for none). `outside`: a part of no stage's (decision calls, a
+     * run the call budget stopped before), in no card row.
      */
-    const note = ({ kind, key = null, c, tokens, count, stage, info, sandbox = null, passesCost = null, inPasses = false, unattributed = false, foreign = false, outside = false, day = true }) => {
+    const note = ({ kind, key = null, c, tokens, count, stage, info, sandbox = null, passesCost = null, inPasses = false, unattributed = false, foreign = false, outside = false, day = true, time = null }) => {
       if (day) views.day.add(dayOf(info.start), c, tokens, stage ? 1 : 0);
       views.route.add(info.route, c, tokens, count);
       addCost(passRest, passesCost ? lessCost(c, passesCost) : c);
@@ -1523,6 +1525,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       if (foreign) return;
       cardStages.push(cardStage(kind, c, sandbox, unattributed ? null : info.progress));
       if (!stage) return;
+      if (!unattributed) row.stageTimes.push({ stage: kind, key, time: time ?? null });
       routes.push(info.route);
       if (!info.route && !unattributed) missing.routeUnrecorded.add(n);
       const exit = unattributed || !info.progress ? null : (spendParts(info.progress.body)?.exit ?? null);
@@ -1618,7 +1621,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
     const localRecs = local?.get(n) ?? new Map();
     // Each review stage's dollars and model, by its run key, for the findings it raised (#546).
     const reviewStages = new Map();
-    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0 };
+    const row = { issue: n, title: typeof issue?.title === "string" ? issue.title : null, url: `https://github.com/${repo.full}/issues/${n}`, outcome: issue ? outcomeOf(issue, pulls, { pullsRead: source.pullsRead !== false && !source.pullsUnread?.has(n) }) : null, stages: { work: 0, rebase: 0, review: 0 }, reviewRounds: 0, passes: null, decisionRecords: null, cost: zeroCost(), tokens: zeroTokens(), modelMinutes: null, usdPerModelMinute: null, legacyStages: legacy.get(n) ?? 0, stageTimes: [] };
     const minutes = { priced: 0, passes: 0, usd: zeroCost(), unpriced: 0, all: 0, untimed: 0 };
     let ledgered = 0;
     let unledgered = 0;
@@ -1717,7 +1720,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
           else (missing.ledgerOverruns ??= []).push({ issue: n, stage: kind, key: s.key ?? null });
         }
         const sk = s.kind === "review" ? "review" : "work";
-        note({ kind, key: s.key ?? null, c, tokens, count: stage ? 1 : 0, stage, info: info ?? stageOwn(sk, s.key, !!s.unattributed), sandbox: s.sandbox ?? null, passesCost, inPasses: stage && !s.unattributed, unattributed: !!s.unattributed, foreign: !stage });
+        note({ kind, key: s.key ?? null, c, tokens, count: stage ? 1 : 0, stage, info: info ?? stageOwn(sk, s.key, !!s.unattributed), sandbox: s.sandbox ?? null, passesCost, inPasses: stage && !s.unattributed, unattributed: !!s.unattributed, foreign: !stage, time: s.time ?? null });
       };
       const ordered = [...summary.stages.filter((s) => !s.unattributed && s.ms !== null), ...summary.stages.filter((s) => !s.unattributed && s.ms === null), ...summary.stages.filter((s) => s.unattributed)];
       for (const s of ordered) {
@@ -1865,7 +1868,9 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       const sk = stageOf(rec) === "review" ? "review" : "work";
       const ofStage = rec.source === "decisions" || rec.unattributed || rec.stopped || !key ? null : stageOwn(sk, key);
       const info = ofStage?.start ? ofStage : { progress: null, start: rec.unattributed ? (rec.commentAt ?? null) : rec.source === "decisions" || rec.stopped ? null : (rec.started ?? rec.ended ?? null), route: rec.source === "decisions" ? "decisions" : null };
-      note({ kind: stageKind, key, c, tokens, count, stage: count === 1 && rec.source !== "decisions", info, sandbox: sandboxOf(rec, claimOf(rec) === null || lastByClaim.get(claimOf(rec)) === i), passesCost, inPasses, unattributed: !!rec.unattributed, foreign: !!(rec.unattributed && rec.notStage), outside: rec.source === "decisions" || !!rec.stopped, day: !(rec.source === "decisions" && !rec.unattributed) });
+      // Its wall time in parts (#686): its spend line's, else its usage record's.
+      const time = spend?.time ?? timeRead(recordOf?.time) ?? timeRead(rec.time) ?? null;
+      note({ kind: stageKind, key, c, tokens, count, stage: count === 1 && rec.source !== "decisions", info, time, sandbox: sandboxOf(rec, claimOf(rec) === null || lastByClaim.get(claimOf(rec)) === i), passesCost, inPasses, unattributed: !!rec.unattributed, foreign: !!(rec.unattributed && rec.notStage), outside: rec.source === "decisions" || !!rec.stopped, day: !(rec.source === "decisions" && !rec.unattributed) });
     });
     // Decision calls outside a stage, Pendulum's own, under the UTC day each decision-spend line records (#570 V7): each
     // comment's lines of a day summed and rounded once, as cost-join.mjs decisionSpendRecords rounds a comment's.

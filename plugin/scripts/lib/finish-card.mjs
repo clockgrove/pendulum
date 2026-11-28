@@ -25,6 +25,7 @@ import { RUNNING_LABEL, STATE_LABELS, blockCauseOf, bodyFindings, decisionSpendE
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
+import { timeRead } from "./stage-time.mjs";
 import { BASIS, BASIS_NOTE, COLORS, basisText, billingBasis, billingWords, causeSentences, cellCost, centsOf, costChart, costText, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
@@ -196,7 +197,9 @@ function pauseOf(line, rec) {
  * sandbox (its own vendor comment's cost {usd, unknown}, or null), ledger (its per-pass ledger: the ledger line beside
  * its spend line, else its usage record's; null for none), version (the Pendulum release that ran it, or null), tokens
  * (its ledger line's passes' or its usage record's), unattributed (true for a stage Pendulum cannot attribute), key (its
- * progress comment's run key, as its usage record and its findings name it), pause (pauseOf, when it ended paused)}, in time order; and the cloud sandbox's own cost
+ * progress comment's run key, as its usage record and its findings name it), time (its wall time in parts, #686:
+ * stage-time.mjs timeRead, from its spend line, else its usage record; absent with none), pause (pauseOf, when it ended
+ * paused)}, in time order; and the cloud sandbox's own cost
  * {usd, unknown}, every vendor comment's, or null: beyond its stages' own, the runs of unknown cost of vendor comments
  * Pendulum cannot attribute (sandboxWhy), whose stage kinds are `foreignVendors`, one per comment (a vendor comment of a
  * stage that has a progress comment, Pendulum's or not, is that stage's).
@@ -251,7 +254,9 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const version = [rec?.ran?.pendulum, onComment?.version, record?.ran?.pendulum].find((v) => typeof v === "string" && VERSION.test(v)) ?? null;
     const tokens = onComment ? onComment.ledger.reduce((t, p) => addTokens(t, p.tokens), zeroTokens()) : tokensOf(record?.tokens);
     const pause = pauseOf(line, rec);
-    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(c.created_at), at: c.created_at, start: c.created_at, end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
+    // Its wall time in parts (#686): its spend line's, else its usage record's; null for none.
+    const time = timeRead(from.time);
+    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(c.created_at), at: c.created_at, start: c.created_at, end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
     stages.push(s);
     byKey.set(`${stage}:${key}`, s);
   }
@@ -1062,6 +1067,37 @@ function notesLine(t, b, drawn, shared = false) {
 /** How the wall clock's two parts are counted (#614), for Run details. */
 const WAIT_NOTE = "Waiting is the time on hold in the table, each from a recorded start and end: an issue that blocked this one, from the blocked-by relation (or the label, when later) to that issue's close or the relation's removal; a stage that recorded a pause for a usage limit or an outage, and a Blocked or Question notice, each until the next stage started. A wait with no recorded start and end is not counted. Working is the rest of the time from the label to the end.";
 
+/** How a stage's time is split (#686), for Run details. */
+const TIME_NOTE = "From each stage's own record of its harness stream: the harness's time is its passes' wall clock; model, tools, waiting on sub-agents, idle after the exit record and other add up to it, each second counted once, from the times the harness gave its main session's events (other: between turns with nothing running). Sub-agents' model time runs beside it, with how much of it overlapped other model time. The slowest commands are the main session's, each its first 80 characters.";
+
+/** A command as an inline code span, whatever backticks it holds. */
+const codeSpan = (text) => {
+  const fence = "`".repeat(Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length)) + 1);
+  return `${fence}${/^`|`$/.test(text) ? ` ${text} ` : text}${fence}`;
+};
+
+/**
+ * Where each stage's time went (#686), for Run details: a line per stage with a time record, in time order, named as the
+ * table names it (`rows`, timelineRows). A stage whose harness's stream has no times says its parts are not recorded.
+ */
+function timeLines(rows) {
+  return rows
+    .filter((r) => r.kind === "stage" && r.stage.time)
+    .map((r) => {
+      const t = r.stage.time;
+      const head = `  - ${r.name} (${durationText(ms(r.stage.end) - ms(r.stage.start))}): its harness ran ${durationText(t.passMs)}`;
+      if (t.modelMs === null) return `${head}; model, tools, waiting on sub-agents and idle after the exit record not recorded (its harness's stream has no times)`;
+      const parts = [
+        `model ${durationText(t.modelMs)}${t.subagentModelMs ? ` (sub-agents ${durationText(t.subagentModelMs)} more, ${durationText(t.overlapMs)} of it overlapping)` : ""}`,
+        `tools ${durationText(t.toolMs)}${t.slowest.length ? ` (slowest: ${t.slowest.map((c) => `${codeSpan(c.command)} ${durationText(c.ms)}`).join(", ")})` : ""}`,
+        `waiting on sub-agents ${durationText(t.subagentWaitMs)}`,
+        `idle after the exit record ${durationText(t.idleMs)}`,
+        ...(t.otherMs ? [`other ${durationText(t.otherMs)}`] : []),
+      ];
+      return `${head}: ${parts.join("; ")}`;
+    });
+}
+
 /** How overhead is counted, for Run details. */
 const OVERHEAD_NOTE = "Each item comes from a stage's own record, never a guess. A stage is in the part after the PRs merged before it started; its runs are split by the kinds its spend record names. Overhead is a rebase after other PRs merged (its rebase line), a catch-up run after the default branch changed a workflow, the runs a stage records it ran again after a Block, and a review that records it was started only to judge answers already made (all of it but answering the review and fixing CI). Anything else stays in its stage, as that stage.";
 
@@ -1151,6 +1187,8 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   if (unknown) details.push(`- **Unknown cost:** ${unknown}`);
   details.push("- **Where figures come from:** times from the issue, the PR and each stage's own record; dollars from each stage's own record. Nothing is estimated.");
   if (t.waited > 0) details.push(`- **Working and waiting:** ${WAIT_NOTE}`);
+  const times = timeLines(rows);
+  if (times.length) details.push(`- **Where each stage's time went:** ${TIME_NOTE}`, ...times);
   details.push("- — in Took means no time was recorded for that row; in Cost, that no AI dollars were (a stage that ran no AI, the merge queue, time on hold).");
   if (where.churn.length) details.push(`- **How overhead is counted:** ${OVERHEAD_NOTE}`);
   const version = d.stages.find((s) => s.version)?.version;
@@ -1228,7 +1266,7 @@ export function finishSummary(d) {
     ...objectivePasses(d),
     cost: { usd: t.usd, cents: Math.round(t.usd * 100), unknown: t.unknown, why: t.why, byBilling: t.byBilling },
     sandbox: d.sandbox ? { usd: d.sandbox.usd, cents: rows.at(-1).cents, unknown: d.sandbox.unknown, why: sandboxWhy(d), foreign: [...(d.foreignVendors ?? [])] } : null,
-    stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...(s.noPass ? { noPass: true } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
+    stages: d.stages.map((s, i) => ({ kind: s.kind, key: s.key ?? null, part: s.part, model: s.model, harness: s.harness, version: s.version ?? null, ms: s.start ? ms(s.end) - ms(s.start) : null, ...money({ ...s, cents: rows[i].cents }), why: s.why, sandbox: s.sandbox, churn: s.churn.map((c) => c.row), tokens: s.tokens ?? zeroTokens(), passes: Array.isArray(s.ledger) ? stagePassFigures(s.ledger) : null, ...(s.time ? { time: s.time } : {}), ...(s.noPass ? { noPass: true } : {}), ...(s.unattributed ? { unattributed: true } : {}) })),
     asked: b.asked.map((r) => ({ part: r.part ?? null, what: r.what ?? "sandbox", ...money(r) })),
     churn: b.churn.map((r) => ({ row: r.row, stages: r.stages, ...money(r) })),
     // An end other than a merge (#589): its kind and time; `merged` is then null, so no reader takes it for a merge.
@@ -1388,7 +1426,7 @@ export function readSummary(body, n) {
     const tokens = tokensRead(s?.tokens);
     const passes = s?.passes === null ? null : passesRead(s?.passes);
     if (!money || !stageWhy || own === undefined || !tokens || passes === undefined || !STAGE_KINDS.has(s.kind) || (s.key !== null && !/^[A-Za-z0-9:-]{1,100}$/.test(String(s.key))) || !countOf(s.part) || (s.model !== null && modelId(s.model) === null) || (s.harness !== null && !HARNESSES.has(s.harness)) || (s.version !== null && !VERSION.test(String(s.version))) || (s.ms !== null && countOf(s.ms) === undefined)) return null;
-    return { kind: s.kind, key: s.key, part: s.part, model: s.model, harness: s.harness, version: s.version, ms: s.ms, ...money, why: stageWhy, sandbox: own ? { usd: own.usd, unknown: own.unknown } : null, churn: Array.isArray(s.churn) ? s.churn.filter((c) => Object.hasOwn(CHURN, c)) : [], tokens, passes, ...(s.noPass === true ? { noPass: true } : {}), ...(s.unattributed === true ? { unattributed: true } : {}) };
+    return { kind: s.kind, key: s.key, part: s.part, model: s.model, harness: s.harness, version: s.version, ms: s.ms, ...money, why: stageWhy, sandbox: own ? { usd: own.usd, unknown: own.unknown } : null, churn: Array.isArray(s.churn) ? s.churn.filter((c) => Object.hasOwn(CHURN, c)) : [], tokens, passes, ...(timeRead(s.time) ? { time: timeRead(s.time) } : {}), ...(s.noPass === true ? { noPass: true } : {}), ...(s.unattributed === true ? { unattributed: true } : {}) };
   });
   const asked = (Array.isArray(v.asked) ? v.asked : []).map((r) => {
     const money = moneyRead(r, { nullable: true });
