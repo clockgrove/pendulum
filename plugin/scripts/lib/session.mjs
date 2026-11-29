@@ -1567,12 +1567,18 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // no app and no other app's check suite is going on the head (a check bound to another app never ends early, nor
     // one older commits got as a commit status: classify reads it as not started); no workflow on the head runs
     // `on: workflow_run` (its run starts after the others); and no triage rerun is awaited (`ignoreIds`). Otherwise the
-    // not-started bound (idleMs) ends the wait. Read only when every workflow run completed; past one page of runs (100)
-    // it is not read. Classified again only when the runs or the suites read differently.
+    // not-started bound (idleMs) ends the wait. A workflow run the stage asked for (checks.unmade, cross-os.mjs) that
+    // completed, not cancelled, decides alone, as said in `ended`. Read only when every workflow run completed; past one
+    // page of runs (100) it is not read. Classified again only when the runs or the suites read differently.
     let endedLast = null;
     // Its reads are conditional (rest's ETag cache): an unchanged page answers 304, outside the rate limit.
     const etags = new Map();
     const ended = async (runs, ignoreIds) => {
+      // A workflow run the stage asked for (checks.request): only its check suites count (checks.select), so no other
+      // workflow or app reports a check it did not make. It alone decides: once it has completed, a check it did not make
+      // is missing for good (checks.unmade), whatever other apps' suites on the head still show; no triage rerun awaited.
+      // A cancelled one is read below, as any run on the head.
+      if (checks.unmade && !ignoreIds?.size && checks.unmade(sha, runs)) return true;
       const page = await rest(`repos/${checks.repo.full}/actions/runs?head_sha=${sha}&per_page=100`, { token: checks.actionsToken || checks.token, cache: etags });
       const all = page?.workflow_runs || [];
       if (!all.length || (page?.total_count ?? 0) > all.length || !all.every((w) => w.status === "completed")) return false;
@@ -1678,6 +1684,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     const bounded = (s) => ({ ...s, waits: false, reason: `${s.reason}; ${checks.boundText || "the wait reached its bound"}` });
     const settle = async (x, ignoreIds = null) => {
       if (!unfinished(x)) return x;
+      // The requested run completed without some of its checks (checks.unmade): the Block names them, no wait.
+      const unmade = checks.unmade?.(sha, x.runs || []);
+      if (unmade) return stuckOf(unmade);
       let stuck = noProgress(x, await classify(x));
       if (x.atBound) return stuckOf(bounded(stuck));
       if (!stuck.waits) return stuckOf(stuck);

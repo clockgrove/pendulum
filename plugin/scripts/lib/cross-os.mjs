@@ -113,6 +113,8 @@ const NOT_RUN = ["skipped", "neutral"];
  * - `verdict(sha, runs)`: on a head whose legs all finished passing as a required check would, a leg that was skipped or
  *   neutral did not run: {reason, cause} for a Block (the work's when another job of the run failed, as a `needs:`
  *   failure skips a leg; else setup), or null.
+ * - `unmade(sha, runs)`: once that run has completed, not cancelled, the legs it did not make are missing for good (no other workflow or
+ *   app reports a leg: `select`): {reason, cause: setup} for a Block naming the run, the head and those legs, or null.
  * - `resultLine(sha, runs)` (legsLine), `boundMs` (the wait on one head) and `boundText`.
  */
 export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, actionsToken = token, stall, route = crossOsRoute(), relay = route === "sandbox" ? launcherRelay() : null, now = githubNow }) {
@@ -233,6 +235,14 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
       return failed.length
         ? { reason: `cross-OS CI: ${what} on ${sha.slice(0, 7)}, so ${skipped.length > 1 ? "they" : "it"} did not run: the run's job ${failed.map((r) => `${r.name} ended ${r.conclusion}`).join(", ")} first; read that job on GitHub, fix the branch, then resume through Draft`, cause: "work" }
         : { reason: `cross-OS CI: ${what} on ${sha.slice(0, 7)}, so ${skipped.length > 1 ? "they" : "it"} did not run; run the leg on workflow_dispatch in ${workflow}, then resume through Draft`, cause: "setup" };
+    },
+    unmade: (sha, runs) => {
+      const run = heads.get(sha)?.run;
+      // A cancelled run is left to the wait's own reading: its concurrency group's newer run may replace it (locate).
+      if (run?.status !== "completed" || run.conclusion === "cancelled") return null;
+      const missing = setting.checks.filter((n) => !runs.some((r) => r.name === n));
+      if (!missing.length) return null;
+      return { reason: `cross-OS CI: workflow run ${run.id} of ${workflow} on ${sha.slice(0, 7)} completed ${run.conclusion} without ${missing.length > 1 ? "the legs" : "the leg"} ${missing.join("; ")}; fix cross_os_checks or the workflow, then resume through Draft; a change to cross-OS CI since this stage started applies to stages started after it is read (in local mode, once serve starts again)`, cause: "setup" };
     },
     resultLine: (sha, runs) => legsLine({ workflow, names: setting.checks, sha, runs }),
   };
