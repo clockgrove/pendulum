@@ -371,6 +371,15 @@ test("a required check queued with no runner keeps the not-started bound, never 
   assert.match(result.stuck.reason, /^GitHub has not started the required check\(s\) quality on a{7}: quality queued with no runner in workflow run CI \(run 77\)/);
 });
 
+test("#694 a check wait that ends on a leg GitHub never started Blocks as an outage", async () => {
+  const queued = [{ id: 2, name: "quality", status: "queued", conclusion: null, check_suite: { id: 9 }, started_at: null, app: ACTIONS }];
+  const routes = (p) => (p === `/repos/${REPO.full}/actions/jobs/2` ? { id: 2, status: "queued", runner_id: 0, runner_name: "" } : undefined);
+  const { result } = await virtual({ at: () => queued, routes });
+  assert.equal(result.stuck.cause, "outage");
+  const d = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: { passes: 1, green: false, stuck: result.stuck.reason, stuckCause: result.stuck.cause } });
+  assert.equal(d.cause, "outage");
+});
+
 // A head on which CI ran and finished green: its job is `lint`, so the required `quality` is a name nothing produces.
 const lint = [{ id: 8, name: "lint", status: "completed", conclusion: "success", check_suite: { id: 9 }, started_at: ago(2), app: ACTIONS }];
 const lintOnly = { ".github/workflows/ci.yml": "jobs:\n  lint:\n    runs-on: x\n" };
