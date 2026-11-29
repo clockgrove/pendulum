@@ -2,8 +2,9 @@
 // reviewer's, code scanning's) is checked before any answer round is spent on it. An answer that says fixed and names a
 // test has that test run by the repository's validation command without the fix and with it (#516): failing without and
 // passing with is the exact check. Any other answer, and one whose test is no evidence, is judged by the decision model:
-// does it resolve the finding, fixed in the code (or, for a reply that says so, in the PR body, whose change since the
-// finding was raised the model then sees beside the code's, #584), rebutted with an acceptance entry or repository rule that
+// does it resolve the finding, fixed in the code (or in the hand-over patch, the change under .github/ the PR leaves for
+// a person, which the model sees beside the code's when there is one, #705; or, for a reply that says so, in the PR body,
+// whose change since the finding was raised the model then sees beside the code's, #584), rebutted with an acceptance entry or repository rule that
 // holds, or settled by a maintainer's recorded decision (#474)? Only that test or a yes at the confidence floor resolves the
 // finding's thread, with that evidence posted in it, which is what marks it answered (session.mjs
 // unaddressedReviewComments, github.mjs reviewThreads); a test failing on the head or a no leaves it open for the next
@@ -11,7 +12,7 @@
 // next stage, with no worker pass (session.mjs openFindingsExit). A person's answer is never judged here.
 // The decision model sits behind the decider adapter (adapters/decider.mjs, docs/ADAPTERS.md), with red-check triage's
 // key and model setting (triage.mjs). This runs in Pendulum's own process, never in a harness. Only the typed choice
-// reaches code; the finding, the reply, the diffs, the rules and the decisions are data between random-tag markers,
+// reaches code; the finding, the reply, the diffs, the hand-over patch, the rules and the decisions are data between random-tag markers,
 // never instructions. The decisions are the caller's trusted ones only (session.mjs objectiveDecisions: authors with
 // write access), so a comment by anyone else never settles a finding, whatever it says.
 import { randomBytes } from "node:crypto";
@@ -201,8 +202,9 @@ export function changeOf(diff, path, { reply = "", body = "" } = {}) {
 /**
  * What one answered finding is asked about: the finding (who raised it: Pendulum's reviewer, a reviewer outside it
  * (`from`) or a maintainer (`writer`); its file and line, and its body, which names the
- * acceptance entry or rule), the reply, the change since the finding was raised (`diff`, changeOf), the issue's
- * acceptance entries (logic.mjs acceptanceEntries), for a reply that says its fix is in the PR body only, what the body
+ * acceptance entry or rule), the reply, the change since the finding was raised (`diff`, changeOf), the hand-over
+ * patch as the answer pass left it (`handover`, #705: the change under .github/ Pendulum hands to a person, part of the
+ * PR's change, cut at INPUT_CAPS.diff; no part at all without one), the issue's acceptance entries (logic.mjs acceptanceEntries), for a reply that says its fix is in the PR body only, what the body
  * changed since the finding was raised (`bodyDiff`, #584: its diff, "" for none, null when that could not be read; no
  * part at all when undefined, so every other question is as it was), the repository's rules (`rules`: AGENTS.md, protected paths,
  * validation commands) and the maintainers' recorded decisions (`decisions`: session.mjs objectiveDecisions' only, by
@@ -210,7 +212,7 @@ export function changeOf(diff, path, { reply = "", body = "" } = {}) {
  * markers with a random tag, so no text inside can close it. No held secret (inputs.mjs redactSecrets) goes to the
  * gateway in it.
  */
-export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, issue = "", rules = "", decisions = [] }, tag = randomBytes(8).toString("hex")) {
+export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, handover = null, issue = "", rules = "", decisions = [] }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text) => [title, `<<<BEGIN ${tag}>>>`, String(text).trimEnd(), `<<<END ${tag}>>>`, ""];
   // A writer's own line comment (third-party-review.mjs writerComment: `writer`, its author) is a maintainer's, not Pendulum's reviewer's.
   const by = finding.writer ? `${finding.writer}, a maintainer (someone with write access to the repository)` : finding.from ? `${finding.from}, a reviewer outside Pendulum` : "Pendulum's reviewer";
@@ -225,6 +227,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, i
       ...data("The author's reply:", cut(reply, INPUT_CAPS.reply)),
       ...data(`What the pull request changed in ${finding.path || "its files"} since the finding was raised (the default branch's own changes left out):`, own === null ? "(the change could not be read)" : own.trim() ? cut(own, INPUT_CAPS.diff) : "(no change)"),
       ...data("What it changed in its other files since then:", own === null ? "(the change could not be read)" : other.trim() ? other : "(no change)"),
+      ...(String(handover ?? "").trim() ? data("The hand-over: Pendulum never pushes a change under .github/, so it goes to a person as this patch, to apply after the merge. It is part of the pull request's change, shown as it stands now against the default branch:", cut(handover, INPUT_CAPS.diff)) : []),
       ...(bodyDiff === undefined ? [] : data("What it changed in its body (the pull request's description) since then:", bodyDiff === null ? "(whether the body changed could not be read)" : bodyDiff.trim() ? cut(bodyDiff, INPUT_CAPS.body) : "(no change)")),
       ...data("The issue's acceptance entries:", entries.length ? cut(entries.map((e) => `${e.id}. ${e.text}`).join("\n"), INPUT_CAPS.entries) : String(issue || "").trim() ? cut(issue, INPUT_CAPS.entries) : "(none stated)"),
       ...data("The repository's rules:", String(rules || "").trim() ? cut(rules, INPUT_CAPS.rules) : "(none given)"),
@@ -238,7 +241,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, i
  * AI Gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off` is why (the key's
  * code, or `route-off`) and there is no `judge`: a reply then answers its finding (checkAnswers). `judge(items, ctx)`
  * asks one question per item ({id, path, line, body, from?, raisedAt?, reply, diff, bodyDiff?}, findingInput's), CONCURRENCY at a time, and
- * returns `[{id, verdict, confidence, error}]` in their order (`ctx`: {repo, prNumber, issue, rules, decisions}); a call
+ * returns `[{id, verdict, confidence, error}]` in their order (`ctx`: {repo, prNumber, issue, rules, decisions, handover}); a call
  * that fails is no verdict with its code, and once the decider refuses (`auth`, `billing`, or the stage harness's `rate_limited`), no further question is asked in this process.
  */
 export function openFindingCheck({ inputs = {}, env = process.env, home = homedir(), stage = null, decider = null } = {}) {
@@ -255,13 +258,13 @@ export function openFindingCheck({ inputs = {}, env = process.env, home = homedi
     const verdict = FINDING_QUESTION.choices.some((c) => c.value === a?.verdict) ? a.verdict : null;
     return { id: it.id, verdict, confidence: verdict && typeof a?.confidence === "number" ? a.confidence : null, error: verdict ? null : a?.error || "no_answer" };
   };
-  const judge = async (items, { repo, prNumber, issue = "", rules = "", decisions = [] } = {}) => {
+  const judge = async (items, { repo, prNumber, issue = "", rules = "", decisions = [], handover = null } = {}) => {
     const out = new Array(items.length);
     let next = 0;
     const worker = async () => {
       while (next < items.length) {
         const i = next++;
-        out[i] = await one(items[i], { repo, prNumber, issue, rules, decisions });
+        out[i] = await one(items[i], { repo, prNumber, issue, rules, decisions, handover });
       }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
@@ -417,7 +420,8 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * finding was raised on (`raisedOn`, else `since`). `bodyDiffOf(at)` gives what the PR body changed from the time a
  * finding was raised (`raisedAt`) to now (session.mjs bodyChanges, #584): a reply that says its fix is in the body
  * (parseReplies' `prBody`) is asked BODY_FINDING_QUESTION with it beside the code's change; every other reply's question
- * is as it was. `decisions`: the maintainers' recorded decisions the check may read a
+ * is as it was. `handover`: the hand-over patch as the answer pass left it (#705), which every question shows beside
+ * the code's change; null for none. `decisions`: the maintainers' recorded decisions the check may read a
  * finding as settled by, only as session.mjs objectiveDecisions returns them (authors with write access).
  * Returns {resolved, open, unjudged, found, outcomes}: ids; `unjudged`, the ones the decider gave no verdict on, each {id,
  * error}; `found`, what the check found on each finding it left open, each {id, kind (FOUND), note}, and
@@ -428,7 +432,7 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
  * (`progress.findings`), gets them in it, written at once.
  */
-export async function checkAnswers({ repo, issue, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, since = null, issueBody = "", rules = "", decisions = [], opts, progress = null }) {
+export async function checkAnswers({ repo, issue, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, since = null, handover = null, issueBody = "", rules = "", decisions = [], opts, progress = null }) {
   const replies = new Map(parseReplies(repliesText, findings.map((f) => f.id)).map((r) => [String(r.id), r]));
   const answered = findings.filter((f) => replies.has(String(f.id)));
   if (!answered.length) return { resolved: [], open: [], unjudged: [], found: [], outcomes: [] };
@@ -482,7 +486,7 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
     const bodies = new Map();
     for (const at of new Set(judged.filter(inBody).map((f) => f.raisedAt ?? null))) bodies.set(at, at ? await Promise.resolve(bodyDiffOf(at)).catch(() => null) : null);
     const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
-    const verdicts = await check.judge(items, { repo: repo.full, prNumber, issue: issueBody, rules, decisions });
+    const verdicts = await check.judge(items, { repo: repo.full, prNumber, issue: issueBody, rules, decisions, handover });
     // The question may have shown a decision a later one, left out for length, overruled: then `decided` settles nothing.
     const overruled = newerLeftOut(decisionsPart(decisions));
     const floor = check.floor?.() ?? confidenceFloor();
