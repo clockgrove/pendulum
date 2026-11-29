@@ -1269,7 +1269,10 @@ export function checksNotStarted({ sha, names = [], checkRuns = [], workflowRuns
     const checksText = `the required check(s) ${list(started.map((x) => x.n))} on ${short}`;
     const head = who.length > 1 ? `${checksText[0].toUpperCase()}${checksText.slice(1)} have not started` : who[0] === "GitHub" ? `GitHub has not started ${checksText}` : who[0] === "concurrency" ? `The repository's concurrency group holds ${checksText}` : `${who[0]} has not started ${checksText}`;
     const infra = who.every((x) => x === "concurrency") ? "not this change" : "infrastructure, not this change";
-    return { waits: true, kind: "not-started", runs: started.map((x) => x.w).filter(Boolean), reason: `${head}: ${started.map((x) => x.text).join("; ")} (${infra})` };
+    // GitHub's or a service's (no runner, a queue that never started): an outage, as the merge queue reads one (#694). The
+    // repository's own concurrency group holding a check is no outage: its cause stays unplaced.
+    const outage = who.every((x) => x !== "concurrency");
+    return { waits: true, kind: "not-started", ...(outage ? { cause: "outage" } : {}), runs: started.map((x) => x.w).filter(Boolean), reason: `${head}: ${started.map((x) => x.text).join("; ")} (${infra})` };
   }
   return { waits: false, kind: "running", runs: running.map((x) => x.w).filter(Boolean), reason: `required check(s) ${list(open)} not finished on ${short} after ${waitedMin} min: ${list([...new Set(running.map((x) => (x.w ? label(x.w) : x.n)))])} still in progress; no failing run to fix` };
 }
