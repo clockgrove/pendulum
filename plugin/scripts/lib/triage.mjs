@@ -1394,13 +1394,22 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   };
   // The failed jobs of each workflow run rerun once. Returns null when rerun, else the refusal (recorded) or the run not
   // completed (its line for the caller to record). `outcome(why)` words the line. `until` (ms): how long the caller's
-  // checks wait and its stage's wall clock allow.
-  const rerunRuns = async (runIds, outcome, until) => {
+  // checks wait and its stage's wall clock allow. `signal` (the caller's wait's): once aborted, nothing more is asked or
+  // recorded, and `{aborted: true, made}` is returned (the head may have been replaced), `made` the runs already rerun
+  // (for the caller to record: a rerun made is never asked again).
+  const rerunRuns = async (runIds, outcome, until, signal = null) => {
+    const made = [];
     // Rerun-failed-jobs needs each workflow run completed: one still going is waited for while it runs, up to `until`.
-    for (const id of runIds) if (!(await waitRunCompleted(repo, id, { ...actions, until }))) return { incomplete: id, line: outcome(`workflow run ${id} did not complete`) };
     for (const id of runIds) {
+      const done = await waitRunCompleted(repo, id, { ...actions, until, signal });
+      if (signal?.aborted) return { aborted: true };
+      if (!done) return { incomplete: id, line: outcome(`workflow run ${id} did not complete`) };
+    }
+    for (const id of runIds) {
+      if (signal?.aborted) return { aborted: true, made };
       try {
         await rest(`repos/${repo.full}/actions/runs/${id}/rerun-failed-jobs`, { ...actions, method: "POST", body: {} });
+        made.push(id);
       } catch (e) {
         // A refusal is remembered for the Objective, so a later red goes straight to the fix pass instead of waiting and
         // asking again. A 403 is a missing permission (locally the token's Actions read and write, on Actions the
@@ -1514,9 +1523,13 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
     return { rerun: false };
   };
 
-  const red = async ({ sha, failedRuns = [], required = [], until = 0 }) => {
+  // `signal` (the caller's wait's): a wait that ended asks nothing more and records nothing but reruns already made
+  // (`aborted`).
+  const red = async ({ sha, failedRuns = [], required = [], until = 0, signal = null }) => {
     const no = { rerun: false };
+    const ended = { rerun: false, aborted: true };
     if (!failedRuns.length) return no;
+    if (signal?.aborted) return ended;
     const seen = await known();
     if (seen.refused) {
       await record(`triage: a rerun was refused earlier on this Objective (the token cannot rerun jobs: it needs Actions read and write); fix pass`, {}, "refused");
@@ -1527,6 +1540,7 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
       return no;
     }
     const { notActions, jobs, runIds } = await askJobs({ sha, failedRuns, required, seen });
+    if (signal?.aborted) return ended;
     if (notActions) {
       await record(`triage: ${notActions} is not an Actions job, so it cannot be rerun; fix pass`, {}, "not-rerunnable");
       return no;
@@ -1540,7 +1554,12 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
       await record(triageLine({ sha, model, jobs, outcome: "fix pass", floor }), {}, "fix");
       return no;
     }
-    const failed = await rerunRuns(runIds, (why) => triageLine({ sha, model, jobs, outcome: `fix pass (${why})`, floor }), until);
+    const failed = await rerunRuns(runIds, (why) => triageLine({ sha, model, jobs, outcome: `fix pass (${why})`, floor }), until, signal);
+    // The wait ended between the reruns: those already made are recorded, so this head is never rerun again.
+    if (failed?.aborted) {
+      if (failed.made?.length) await record(triageLine({ sha, model, jobs, outcome: `failed jobs rerun in ${failed.made.length} of ${runIds.size} workflow run(s), then the wait ended`, floor }), { reruns: [sha], sigs: counted.map((j) => j.sig.id).filter(Boolean), ran: counted.map((j) => ({ id: j.id, name: j.name, step: j.step, sig: j.sig.id })) }, "flake-rerun");
+      return ended;
+    }
     if (failed?.line) await record(failed.line, {}, "fix");
     // What the Block says when this red is the last (session.mjs validationLoop, refusedRerunText): every job's
     // verdict and failure line, and the refusal.
@@ -1743,13 +1762,23 @@ const RUN_POLL_MS = 20_000;
 
 /**
  * Whether workflow run `id` completed: its status read until it is `completed`, while it is not and `until` (ms) is
- * ahead. A run whose read fails is read again, within the same bound.
+ * ahead. A run whose read fails is read again, within the same bound. `signal` aborted ends the reading (false).
  */
-async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RUN_POLL_MS }) {
+async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RUN_POLL_MS, signal = null }) {
   for (;;) {
+    if (signal?.aborted) return false;
     const run = await rest(`repos/${repo.full}/actions/runs/${id}`, { token }).catch(() => null);
     if (run?.status === "completed") return true;
-    if (!(Date.now() < until)) return false;
-    await new Promise((r) => setTimeout(r, Math.min(pollMs, until - Date.now())));
+    if (!(Date.now() < until) || signal?.aborted) return false;
+    await new Promise((r) => {
+      let t = null;
+      const done = () => {
+        clearTimeout(t);
+        signal?.removeEventListener("abort", done);
+        r();
+      };
+      t = setTimeout(done, Math.min(pollMs, until - Date.now()));
+      signal?.addEventListener("abort", done, { once: true });
+    });
   }
 }

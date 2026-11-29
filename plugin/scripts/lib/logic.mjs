@@ -1396,6 +1396,18 @@ export function evaluateChecks(names, checkRuns) {
 }
 
 /**
+ * The checks wait's line in the job log every ten minutes (session.mjs validationLoop): the required checks still
+ * running (`pending`) and those with no run yet. While any check run or commit status on the head is still going (its
+ * workflow run, such as an aggregate's upstream jobs, may still report them), those read `not reported yet`; with
+ * nothing going on the head, `missing`. `state`: evaluateChecks's; `runs`: the head's check runs as awaitChecks read them.
+ */
+export function checksWaitLine(sha, state, runs, min) {
+  const going = (runs || []).some((r) => r.status !== "completed");
+  const missing = state.missing.join(", ") || "none";
+  return `checks on ${String(sha).slice(0, 7)} after ${min} min: pending ${state.pending.join(", ") || "none"}, ${going && state.missing.length ? `not reported yet ${missing} (runs on the head still going)` : `missing ${missing}`}`;
+}
+
+/**
  * The harness's exit record: the first JSON object in `text` (a file the task card names, or
  * the harness's answer to EXIT_PROMPT) with `exit` in EXITS. `questions` and `reason` are
  * normalized to strings; a blocked record's `deniedHosts` keeps host names only (deniedHostsOf), its `missingSecrets`

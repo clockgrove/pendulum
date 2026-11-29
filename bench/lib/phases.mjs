@@ -5,8 +5,8 @@
 // the visible time was in the repository's zone). The minutes between consecutive lines belong to the earlier line's
 // phase. Categories: firstSetup (a local Objective's first stage on a machine: the clone, whose seconds its line
 // carries, and the cold install), setup (setup, install), model (harness, fix runs, reviewer, answer passes,
-// rebase), ciWait (waiting for required checks), overlap (the reviewer running while the required checks it runs beside
-// are still going: review.mjs reviewOverlap's lines), other. The exit line ends a run. Each minute counts once, in the
+// rebase), ciWait (waiting for required checks), overlap (the reviewer or the answer pass running while the required
+// checks it runs beside are still going: review.mjs reviewOverlap's lines), other. The exit line ends a run. Each minute counts once, in the
 // phase of the line before it, so the overlap's minutes are in neither model nor ciWait.
 import { sandboxRecord } from "../../plugin/scripts/lib/logic.mjs";
 import { LINE_CLOCK } from "../../plugin/scripts/lib/clock.mjs";
@@ -18,7 +18,7 @@ export function phaseOf(text) {
   if (/^first-time setup\b|^install \(first time/.test(text)) return "firstSetup";
   if (/^(setup|install)\b/.test(text)) return "setup";
   if (/^waiting for required checks/.test(text)) return "ciWait";
-  if (/^during the reviewer: /.test(text) || /^reviewer .* beside the required checks on [0-9a-f]+$/.test(text)) return "overlap";
+  if (/^during the (reviewer|answer pass): /.test(text) || /^(reviewer|answer pass)\b.* beside the required checks on [0-9a-f]+$/.test(text)) return "overlap";
   if (/^exit:/.test(text)) return "exit";
   if (/harness|fix run|answer pass|reviewer|rebase/.test(text)) return "model";
   return "other";

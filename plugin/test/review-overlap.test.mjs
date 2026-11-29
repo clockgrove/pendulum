@@ -20,7 +20,8 @@ const ran = { id: 41, name: "quality", status: "completed", conclusion: "failure
 const run = (status, conclusion = null) => ({ id: 41, name: "quality", status, conclusion, check_suite: { id: 9 }, started_at: "2026-11-15T09:00:00Z", completed_at: conclusion ? "2026-11-15T09:05:00Z" : null });
 
 /**
- * GitHub on fetch for one head: each read of its check runs takes the next of `readings` (the last one stays), the
+ * GitHub on fetch for one head: each read of its check runs takes the next of `readings` (the last one stays; a function
+ * gives each reading as it is read), the
  * failing job, its log and nothing on the default branch. `reads` lists every request.
  */
 async function withChecks(readings, fn, { mergeable = () => "clean" } = {}) {
@@ -35,7 +36,7 @@ async function withChecks(readings, fn, { mergeable = () => "clean" } = {}) {
     reads.push(`${method} ${p}`);
     const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     if (/\/commits\/[0-9a-f]+\/check-runs$/.test(p)) {
-      const now = readings[Math.min(n, readings.length - 1)];
+      const now = typeof readings === "function" ? readings() : readings[Math.min(n, readings.length - 1)];
       n += 1;
       return json({ total_count: now.length, check_runs: now });
     }
@@ -117,6 +118,39 @@ test("reviewOverlap: the reviewer starts at the first reading; a red found while
       assert.equal((await o.reviewerDone()).held.sha, SHA);
     });
     assert.deepEqual(lines.slice(2), ["waiting for required checks on aaaaaaa after the reviewer", "pre-review-validation pass 1 red: required checks quality on aaaaaaa; handed to the answer pass with the review"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("#700: the answer pass starts when the reviewer ends, beside the checks still going; a red they show then is left to the validation after it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "nokey-"));
+  try {
+    const lines = [];
+    const progress = async (l) => lines.push(l);
+    let red = false;
+    await withChecks(() => [red ? run("completed", "failure") : run("in_progress")], async () => {
+      const o = reviewOverlap({ run: prePass(home), progress, head: () => SHA });
+      assert.equal(await o.beside(), true);
+      await progress(`reviewer m${o.besideText()}`);
+      // The reviewer ends with the checks still going: nothing waits for them before the answer pass starts.
+      o.now(null);
+      assert.equal(o.settled(), false);
+      assert.equal(o.now("answer pass"), true);
+      await progress(`answer pass: 3 comment(s)${o.besideText()}`);
+      red = true;
+      const r = await o.done;
+      assert.equal(r.held.sha, SHA, "no fix pass beside the answer pass: the validation after it takes the red");
+      assert.deepEqual(r.usage, []);
+    });
+    assert.deepEqual(lines, [
+      "pre-review-validation pass 1 (required checks)",
+      "waiting for required checks (quality) on aaaaaaa",
+      "reviewer m beside the required checks on aaaaaaa",
+      "answer pass: 3 comment(s) beside the required checks on aaaaaaa",
+      "during the answer pass: pre-review-validation pass 1 red: required checks quality on aaaaaaa; left to the validation after the answer pass",
+      "required checks on aaaaaaa red while the answer pass runs",
+    ]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
