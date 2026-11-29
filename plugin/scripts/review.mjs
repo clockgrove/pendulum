@@ -136,7 +136,7 @@ export const sinceBrief = (since, { judge = true } = {}) =>
 /**
  * What the finding check reads each answer against (finding-check.mjs checkAnswers), in Pendulum's mirror (`git`, the
  * outbox's): `diffOf(from)`, what the PR changed from the commit a finding was raised on to `head` without the default
- * branch's changes (session.mjs answerDiff), and `bodyDiffOf(at)`, what the PR body changed since a finding was raised,
+ * branch's changes (session.mjs answerDiff; review.mjs gives the hand-over patch beside it, #705), and `bodyDiffOf(at)`, what the PR body changed since a finding was raised,
  * from GitHub's record of the body's edits, read once per check and only for a reply that says its fix is in the body
  * (session.mjs bodyChanges, github.mjs prBodyHistory, #584).
  */
@@ -1994,6 +1994,14 @@ async function main() {
     const agents = head ? await outbox.git(["show", `${head}:AGENTS.md`], { maxBytes: 64 * 1024 }).catch(() => null) : null;
     return [agents?.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (no pass may change them): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
   };
+  // The hand-over patch as the answer pass left it (#705): the one it wrote (handoverChecker), else the one Pendulum's
+  // comment on the issue carries (handoverPosted); null for none. A fix to a file under .github/ is only there.
+  const handoverNow = async () => {
+    const now = await handover.now();
+    if (now === "") return null;
+    if (now?.patch) return now.patch;
+    return (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
+  };
   // A reply that says fixed and names a test has it run without the fix and with it by the validation command it names,
   // through the stage's own validation path (runValidation, its sandbox and env), before any answer round is spent (#516).
   const judgeAnswers = async (findings, repliesText) => {
@@ -2002,7 +2010,7 @@ async function main() {
     // marker is on it and it is no red the stage held (heldRed), which the answer pass may have fixed beside the finding.
     const beforeGreen = async (sha) => sha !== heldRed?.sha && (await isValidated(repo, pr.number, issue, sha, token));
     const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, beforeGreen, timeoutMs: () => remainingMs(deadlineAt) });
-    const r = await checkAnswers({ repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, issueBody: issueData.body || "", rules: await findingRules(head), decisions, opts: token, progress }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
+    const r = await checkAnswers({ repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: await handoverNow(), issueBody: issueData.body || "", rules: await findingRules(head), decisions, opts: token, progress }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
     unjudged.push(...r.unjudged);
     checkFound.push(...(r.found || []));
   };

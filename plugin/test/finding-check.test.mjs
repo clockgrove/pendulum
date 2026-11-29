@@ -945,3 +945,18 @@ test("#584: a body-only fix for a body finding resolves it: a reply that says so
   assert.doesNotMatch(part, /\r|^[-+]\| 1 |^ ## Acceptance/m, "line ends are not a change; one line of context");
   assert.deepEqual(gh.state.bodyAfters, [null], "the body's history is read once per check");
 });
+
+test("#705: an answer that fixed the finding in the hand-over patch is judged on it: the judge's prompt carries the patch beside the diff", async () => {
+  const gh = github({ lineComments: [root(100, "AGENTS.md", 33, "FINDING-WF: .github/workflows/ci.yml line 12, the comment says lint runs on main only; it runs on every push")] });
+  await withGitHub(gh, async () => {
+    const findings = await list();
+    const replies = JSON.stringify([{ id: 100, body: "Fixed in the hand-over patch: the comment in .github/workflows/ci.yml now says lint runs on every push." }]);
+    const handover = "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -12 +12 @@\n-# lint runs on main only\n+# lint runs on every push\n";
+    // The decider says fixed only when the fix it is told of is in what it reads.
+    const asked = [];
+    const fake = { name: "fake", model: "fake/decider", async decide(input) { asked.push(input); return { verdict: input.includes("+# lint runs on every push") ? "fixed" : "rebutted", confidence: input.includes("+# lint runs on every push") ? 0.9 : 0.44 }; } };
+    const out = await checkAnswers({ repo: REPO, issue: 7, prNumber: 12, findings, repliesText: replies, check: openFindingCheck({ decider: fake }), diffOf, since: RAISED, handover, opts: { token: "t" } });
+    assert.match(asked[0], /The hand-over: Pendulum never pushes a change under \.github\/, so it goes to a person as this patch[^\n]*part of the pull request's change[^\n]*\n<<<BEGIN \w+>>>\ndiff --git a\/\.github\/workflows\/ci\.yml[\s\S]*\+# lint runs on every push\n<<<END/);
+    assert.deepEqual(out.resolved, [100]);
+  });
+});
