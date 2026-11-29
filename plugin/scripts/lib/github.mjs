@@ -1207,8 +1207,9 @@ export async function jobLogTail(repo, jobId, opts, chars = 4000) {
  * (supersededRun, its reads through `cache`, the caller's: triage's) is read as not finished. `select(checkRuns)` (async,
  * optional) keeps only the check runs that count, as GitHub returns them (the cross-OS legs' own workflow run's:
  * cross-os.mjs), with no commit status read; the cancel rule above reads what it kept. `onRead(state, runs)` (optional) gets
- * each reading's evaluateChecks state as it is made, with every check run read on the head; `signal` (an AbortSignal,
- * optional) ends the wait, unfinished, at its next pause.
+ * each reading's evaluateChecks state as it is made, with every check run read on the head; `onPoll(state, minutes, runs)`
+ * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
+ * unfinished, at its next pause.
  */
 /** `ms` of sleep, cut short when `signal` aborts. */
 const pause = (ms, signal = null) =>
@@ -1307,7 +1308,7 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
     }
     if (progress && Date.now() - ranAt > idleMs) break;
     if (elapsed > timeoutMs) break;
-    if (onPoll) await onPoll(state, Math.round(elapsed / 60000));
+    if (onPoll) await onPoll(state, Math.round(elapsed / 60000), view(runs).map(runShape));
     await sleep(Math.max(1, Math.min(pause, timeoutMs - elapsed + 1)));
     if (elapsed >= backoffAfterMs) pause = Math.min(pause * 2, Math.max(pollMs, maxPollMs));
   }

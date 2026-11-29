@@ -67,7 +67,7 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { EXIT_PROMPT, activityLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -1629,7 +1629,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     const boundLeft = () => (checks.boundMs !== undefined ? Math.max(0, boundFrom.get(sha) + checks.boundMs - Date.now()) : Infinity);
     // Nothing required running for CHECKS_WAIT_MS ends a wait (queued, waiting, not reported): GitHub's not-started bound.
     // The reads back off from the first hour on.
-    const waitOnce = (ignoreIds = null, capMs = Infinity, more = {}) => awaitChecks(checks.repo, sha, checks.names, { token: checks.token, actionsToken: checks.actionsToken || checks.token, cache: cancelReads, conflicted, ended: (runs) => ended(runs, ignoreIds), progress, idleMs: checks.stuckWaitMs ?? CHECKS_WAIT_MS, maxPollMs: checks.maxPollMs ?? 5 * 60_000, backoffAfterMs: checks.backoffAfterMs ?? CHECKS_WAIT_MS, ignoreIds, onRead, signal, ...(checks.select ? { select: (rs) => checks.select(sha, rs) } : {}), ...(checks.appearMs !== undefined ? { appearMs: checks.appearMs } : {}), ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}), ...more, timeoutMs: Math.min(remainingMs(deadlineAt), checks.timeoutMs ?? Infinity, capMs, boundLeft()), onPoll: (state, min) => { if (min && min % 10 === 0) log(`checks on ${sha.slice(0, 7)} after ${min} min: pending ${state.pending.join(", ") || "none"}, missing ${state.missing.join(", ") || "none"}`); } });
+    const waitOnce = (ignoreIds = null, capMs = Infinity, more = {}) => awaitChecks(checks.repo, sha, checks.names, { token: checks.token, actionsToken: checks.actionsToken || checks.token, cache: cancelReads, conflicted, ended: (runs) => ended(runs, ignoreIds), progress, idleMs: checks.stuckWaitMs ?? CHECKS_WAIT_MS, maxPollMs: checks.maxPollMs ?? 5 * 60_000, backoffAfterMs: checks.backoffAfterMs ?? CHECKS_WAIT_MS, ignoreIds, onRead, signal, ...(checks.select ? { select: (rs) => checks.select(sha, rs) } : {}), ...(checks.appearMs !== undefined ? { appearMs: checks.appearMs } : {}), ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}), ...more, timeoutMs: Math.min(remainingMs(deadlineAt), checks.timeoutMs ?? Infinity, capMs, boundLeft()), onPoll: (state, min, runs) => { if (min && min % 10 === 0) log(checksWaitLine(sha, state, runs, min)); } });
     // Each wait, its last reading kept (lastRead), and marked `atBound` when it ended unfinished at the checks' own bound
     // (checks.boundMs, cross-os.mjs), not at the stage's wall clock.
     const wait = async (ignoreIds = null, capMs = Infinity, more = {}) => {
@@ -1770,11 +1770,13 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // A red every failing job of which reads as a flake gets its failed jobs rerun once on this head (triage.mjs), and
     // the wait starts again; no fix pass is spent and no pass is counted. Any other red goes on to the fix pass.
     let triaged = null;
-    if (triage && !r.green && !r.timedOut && r.failedRuns?.length) {
-      const t = await triage.red({ sha, failedRuns: r.failedRuns, required: checks.names, until: runUntil() }).catch((e) => {
+    if (triage && !signal?.aborted && !r.green && !r.timedOut && r.failedRuns?.length) {
+      const t = await triage.red({ sha, failedRuns: r.failedRuns, required: checks.names, until: runUntil(), signal }).catch((e) => {
         log(`triage failed: ${String(e?.message || e).slice(0, 160)}; fix pass`);
         return { rerun: false };
       });
+      // The wait ended while triage ran: it asked and recorded nothing more, and nothing more is read or said.
+      if (t.aborted || signal?.aborted) return { aborted: true };
       // A flaky verdict whose rerun GitHub refused: said in the Block when this red is the last one (decideExit).
       if (t.refused) triaged = t.refused;
       if (t.rerun) {
