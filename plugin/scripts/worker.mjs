@@ -1148,7 +1148,7 @@ async function main() {
       checks: inputs.ciChecks.length && pr ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null,
       outbox,
       checkout,
-      commands: inputs.validation,
+      commands: inputs.validationRun,
       harness: inputs.harness,
       effort: inputs.effort,
       model: inputs.model,

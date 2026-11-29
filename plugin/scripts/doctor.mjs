@@ -19,7 +19,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, appIdVariable, PENDULUM_VERSION, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -809,7 +809,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   // The CI workflow is the one whose jobs make the required checks; with none required, the one on pull_request.
   const ci = await ciWorkflowTriggers(repo, { token: inputs.githubToken || token }, { checks });
   out.push(ciWorkflowCheck(ci, { queue }));
-  const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...inputs.validation], checks: [...checks, ...inputs.ciChecks] }) : null;
+  const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: [...checks, ...inputs.ciChecks] }) : null;
   if (runner) out.push(runner);
   // Cross-OS CI (lib/cross-os.mjs): its workflow's dispatch trigger, the route's token, and the runner minutes' cost.
   out.push(...(await crossOsRows({ inputs, repo, branch, token, local })));
@@ -1622,6 +1622,8 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   else if (noTool.length) out.push(WARN("lockfile", `${lockfiles}; ${noTool.map((i) => `${i.tool} is not found here`).join(", ")}, so every stage's install fails unless setup installs it`, `install ${noTool.map((i) => i.tool).join(" and ")} in the setup command, or set install: to the command this repository needs (install: none skips)`));
   else out.push(PASS("lockfile", auto.length ? lockfiles : install));
   for (const cmd of inputs.validation.map(commandText)) out.push(await commandCheck("validation", cmd, { checkout, env, missing: "setup may install it" }));
+  const budget = String(inputs.budgetCommand || "").trim();
+  if (budget) out.push(await commandCheck("budget command", budget, { checkout, env, missing: "setup may install it" }));
   if (!inputs.validation.length) out.push(WARN("validation", "no validation commands", "set validation: so Pendulum has a feedback loop"));
   if (inputs.setup) {
     if (runSetup) {

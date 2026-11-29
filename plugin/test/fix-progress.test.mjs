@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { decideExit } from "../scripts/lib/logic.mjs";
 import { PROGRESS_QUESTION, openProgressCheck, progressInput, redProgress } from "../scripts/lib/fix-progress.mjs";
+import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
 
 const sig = (id, line = `not ok 1 - ${id}`) => ({ id, line, lines: [line] });
@@ -140,6 +141,16 @@ test("validation loop: a fix pass that committed, with the same command failing 
   const cmd = "test -f fixed || { echo \"not ok 1 - fixed is missing its fix: $(cat fixed 2>/dev/null || echo none)\"; exit 1; }";
   assert.equal(r.result.stalled, `the fix pass before it made no progress: the same jobs fail with the same failure lines; failing: ${cmd} (${cmd}: not ok 1 - fixed is missing its fix: none)`);
   assert.deepEqual(exitOf(r.result), { exit: "blocked", reason: `validation red on Pendulum's pass 2 (${cmd}): ${r.result.stalled}`, cause: "work" });
+});
+
+test("#701 validation loop: the configured budget command runs after the validation commands on the committed head, and its red goes to the fix pass", async () => {
+  const budget = 'test -f trimmed || { echo "not ok 1 - 696 net test lines over the budget of 372"; exit 1; }';
+  const inputs = resolveInputs({ env: { PENDULUM_VALIDATION: "true", PENDULUM_BUDGET_COMMAND: budget } });
+  const r = await commandsLoop({ commands: inputs.validationRun, steps: [{ write: { trimmed: "ok\n" }, commit: true }] });
+  assert.equal(r.calls, 1, "one fix pass, handed the budget command's red");
+  assert.match(JSON.stringify(r.result.given), /696 net test lines over the budget of 372/);
+  assert.equal(r.result.green, true);
+  assert.equal(r.result.passes, 2);
 });
 
 test("redProgress: a red equal to one seen earlier in the stage is no progress, naming both; unsigned jobs match by name (#399)", () => {

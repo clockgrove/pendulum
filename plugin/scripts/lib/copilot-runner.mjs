@@ -380,7 +380,8 @@ export function localTools({ harness, clone, commands = {}, path = "", off = [],
 
 /**
  * The commands a local stage runs for the repository, from its settings (`env`, as the stage gets them): the validation
- * commands (PENDULUM_LOCAL_VALIDATION where set, else PENDULUM_VALIDATION), local mode's setup (PENDULUM_LOCAL_SETUP; the
+ * commands (PENDULUM_LOCAL_VALIDATION where set, else PENDULUM_VALIDATION), the budget command (PENDULUM_BUDGET_COMMAND,
+ * which Pendulum's validation runs after them), local mode's setup (PENDULUM_LOCAL_SETUP; the
  * workflow's assumes a runner) and the install setting (PENDULUM_INSTALL; the caller resolves `auto` by the lockfile with
  * checkout.mjs installCommand before handing it to localTools).
  */
@@ -389,6 +390,7 @@ export const stageCommands = (env = {}) => ({
     .split(/\r?\n|,/)
     .map((c) => commandText(c).trim())
     .filter(Boolean),
+  budget: String(env.PENDULUM_BUDGET_COMMAND || "").trim(),
   setup: env.PENDULUM_LOCAL_SETUP || "",
   install: env.PENDULUM_INSTALL || "auto",
 });
@@ -413,7 +415,7 @@ function scriptRun(word, args) {
 
 /**
  * The command words the repository's own commands run, each with where it came from (`from`): the words of the
- * validation, setup and install commands (stageCommands; `install` as checkout.mjs installCommand resolves it), and of the package.json
+ * validation, budget, setup and install commands (stageCommands; `install` as checkout.mjs installCommand resolves it), and of the package.json
  * scripts those run through a package manager (`npm test`, `pnpm lint`; one level, its pre and post scripts too, at most
  * MAX_SCRIPTS). An absolute word only from the configured commands, never from package.json, which the agent writes.
  */
@@ -424,7 +426,7 @@ export function repositoryWords({ clone, commands = {} }) {
   } catch {
     // no package.json: no scripts
   }
-  const configured = [...(commands.validation || []).map((c) => [c, "validation"]), [commands.setup || "", "setup"], [commands.install || "", "install"]];
+  const configured = [...(commands.validation || []).map((c) => [c, "validation"]), [commands.budget || "", "budget command"], [commands.setup || "", "setup"], [commands.install || "", "install"]];
   const out = new Map();
   const add = (word, from) => out.has(word) || out.size >= MAX_WORDS || out.set(word, from);
   const followed = new Set();
