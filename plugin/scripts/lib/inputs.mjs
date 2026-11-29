@@ -660,6 +660,16 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
   return defaults[name] ?? "";
 }
 
+/**
+ * The commands Pendulum's own validation runs: the validation commands, then the budget command when one is set and not
+ * already among them (compared with inner whitespace collapsed), as one more command whose red is like any other's (#701).
+ */
+export function validationRun(validation = [], budgetCommand = "") {
+  const same = (c) => String(c || "").replace(/^\s*parallel:\s*/, "").replace(/\s+/g, " ").trim();
+  const budget = String(budgetCommand || "").trim();
+  return budget && !validation.some((c) => same(c) === same(budget)) ? [...validation, budget] : validation;
+}
+
 /** Every input at once, typed where it matters. */
 export function resolveInputs({ args = {}, env = process.env } = {}) {
   const get = (n) => input(n, { args, env });
@@ -723,6 +733,10 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     install: get("install"),
     validation: list(get("validation")),
     budgetCommand: get("budget_command"),
+    // What Pendulum's own validation runs in the work and review stages (session.mjs validationLoop) wherever it runs the
+    // validation commands: those, then the budget command (validationRun). Not on the Action route with ci_checks, where
+    // the required checks are the validation and the repository's CI has to run it. The task card names the two apart.
+    validationRun: validationRun(list(get("validation")), get("budget_command")),
     // The regeneration command (docs/INSTALL.md, Generated files): the reviewed workflow file's alone, never the branch's.
     regenerate: String(get("regenerate") || "").trim(),
     protectedAdditions: list(get("protected_paths")),

@@ -30,7 +30,7 @@ A test that fails identically on the untouched base commit is not yours. Before 
 
 ## Iterate locally
 
-Run every validation command on the task card and the budget command; one past 10 minutes runs in the background, and you are woken when it ends. Read every failure, fix, and run again until green before you hand off. Pendulum pushes your commits and re-runs validation, sending each red back while your fixes make progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your own iterations are cheap; Pendulum's are not. Run the formatter before the final run.
+Run every validation command on the task card and the budget command; one past 10 minutes runs in the background, and you are woken when it ends. Read every failure, fix, and run again until green before you hand off. Pendulum pushes your commits and re-runs validation, the budget command included, sending each red back while your fixes make progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your own iterations are cheap; Pendulum's are not. Run the formatter before the final run.
 
 ## Comments
 

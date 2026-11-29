@@ -78,6 +78,7 @@ export function setupFilesNote(guard, max = 25, width = 80) {
 export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, ciChecks = [], setupGuard = null, maxParts = 6 }) {
   const hours = Math.round((Number(timeoutMinutes) / 60) * 10) / 10;
   const checks = (ciChecks || []).filter(Boolean);
+  const budget = budgetCommand && budgetCommand.trim() ? budgetCommand.trim() : "";
   return {
     issue: String(issue),
     usd: String(maxUsd),
@@ -86,8 +87,8 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     validation: (validation || []).length ? validation.map(commandText).join("; ") : "none",
     validation_note: checks.length
       ? `Pendulum's validation pass is the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}) on the head Pendulum pushes, run by CI in parallel; before you stop, run the tests your change touches, not the whole suite.`
-      : "Run the validation commands before you stop; Pendulum runs them again.",
-    budget_command: budgetCommand && budgetCommand.trim() ? budgetCommand.trim() : "none",
+      : `Run the validation commands${budget ? " and the budget command" : ""} before you stop; Pendulum runs them again.`,
+    budget_command: budget || "none",
     protected_paths: protectedPaths.join(", "),
     setup_files: setupFilesNote(setupGuard) ? ` ${setupFilesNote(setupGuard)}` : "",
     branch: `pendulum/${issue}`,

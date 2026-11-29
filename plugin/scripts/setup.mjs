@@ -53,7 +53,7 @@ import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
 import { cloneRepo } from "./lib/local.mjs";
 import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProject, getRepo, graphql, listRulesets, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
-import { DEFAULTS, PENDULUM_VERSION, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs } from "./lib/inputs.mjs";
+import { DEFAULTS, PENDULUM_VERSION, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
 import { ciRunner, ciWorkflowTriggers, neededSecrets, pinRow, secretReferences, runnerLabels, setupRuns, unreadableRunners } from "./doctor.mjs";
@@ -797,8 +797,8 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
   const readCi = !args.ci_workflow || (!sandbox && !args.runs_on);
   const ci = readCi ? await ciWorkflowTriggers(repo, opts, { name: args.ci_workflow || "" }).catch(() => ({})) : {};
   const ciWorkflow = args.ci_workflow || ci.name || "CI";
-  // The same hints doctor's runner check uses: the setup and validation commands, and the required checks.
-  const hints = { commands: [inputs.setup, ...inputs.validation], checks: sandbox || inputs.ciChecks.length || !ci.found ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []) };
+  // The same hints doctor's runner check uses: the setup, validation and budget commands, and the required checks.
+  const hints = { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: sandbox || inputs.ciChecks.length || !ci.found ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []) };
   const runner = sandbox ? null : pickRunner(args.runs_on, ci, hints, explicit.runs_on === undefined && args.runs_on ? "kept from the existing file" : "--runs-on");
   // Doctor compares against another workflow than --ci-workflow may name: say so when they disagree.
   if (runner && args.ci_workflow && ci.found) runner.note += await doctorRunnerNote({ repo, opts, ci, runsOn: runner.runsOn, hints, ciChecks: inputs.ciChecks });

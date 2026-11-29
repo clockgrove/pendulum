@@ -13,7 +13,7 @@ Read `<plugin root>/templates/task-card.md` and fill the placeholders:
 | `{{issue}}` | the issue number |
 | `{{usd}}`, `{{hours}}` | the budget: `PENDULUM_MAX_USD` and `PENDULUM_TIMEOUT_MINUTES / 60`, else what the user said |
 | `{{validation}}` | the repository's validation commands, separated by `; ` |
-| `{{validation_note}}` | the `validation_note` sentence in `<plugin root>/scripts/lib/logic.mjs`, chosen by `PENDULUM_CI_CHECKS` |
+| `{{validation_note}}` | the `validation_note` sentence in `<plugin root>/scripts/lib/logic.mjs`, chosen by `PENDULUM_CI_CHECKS` and `PENDULUM_BUDGET_COMMAND` |
 | `{{budget_command}}` | the test-budget command, or `none` |
 | `{{protected_paths}}` | `.github/`, CODEOWNERS, `.agents/skills/`, `.claude/`, `.codex/`, plus `PENDULUM_PROTECTED_PATHS` |
 | `{{branch}}` | `pendulum/<issue>` |

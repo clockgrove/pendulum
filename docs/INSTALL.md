@@ -77,6 +77,8 @@ With the plugin, ask a session in your repository's clone to set up Pendulum (th
 
 `validation` (`PENDULUM_VALIDATION`, setup's `--validation`; in local mode `PENDULUM_LOCAL_VALIDATION` where set) lists the repository's validation commands, comma- or newline-separated. The worker's task card names them, and without `ci_checks` (and in local mode) Pendulum runs them as its own validation.
 
+`budget_command` (`PENDULUM_BUDGET_COMMAND`, setup's `--budget-command`) is the repository's test-budget command, if it has one. The task card names it, and wherever Pendulum runs the validation commands it runs the budget command after them on the committed head, as one more validation command: at the work stage's hand-off and after each fix or answer pass, in the work and review stages. A red budget command goes to the fix pass like any other red, and that pass may trim the change, split it or ask a Question.
+
 List your test runner among them as a command that takes a test file or filter, not only a lint or typecheck command. Answer rounds settle a reviewer finding by test only through such a command: the worker's reply names one of the validation commands exactly as listed and the arguments that run one test, and Pendulum runs that line on the PR's head and on the code the finding was raised on; failing there and passing on the head resolves the finding ([PLAN.md](PLAN.md), Review and merge). With only lint and typecheck commands, a reply has no test to name. A reproduction written in a reply's prose is never run.
 
 For example, `PENDULUM_VALIDATION: "npm run lint, npx vitest run"` lets a reply name `npx vitest run` with `src/parse.test.ts`.
