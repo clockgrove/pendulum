@@ -84,7 +84,7 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "dfb7b4c154defbcbfe30307db275197141525e2e1cb21715223f722fc31234ee",
+      "sha256": "77208df0d0e99f17b4a4dae085ac1e98981a0f2b35ac98cf72399bdb44f31345",
       "lines": 42,
       "words": 700,
       "files": {
@@ -152,9 +152,9 @@
       "words": 668,
       "files": {
         "reference.md": {
-          "sha256": "9ac608b8543691e5fef32a94d95b9b1438de704ddfb4f6633e91b54c21085f3e",
+          "sha256": "e907c1488e7b3239ad6f4aeef90fb8c582acf222ec7ee60db3b46bc6469577a4",
           "lines": 23,
-          "words": 379
+          "words": 381
         }
       }
     },
