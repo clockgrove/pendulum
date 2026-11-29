@@ -95,7 +95,7 @@ pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here), below
 pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum:pendulum-run --here: push, PR, plan, replies, exit
 pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-review-here pass made in a session
-pendulum handover <issue> [--push] [--app ID]     # apply Pendulum's workflow hand-over on pendulum-workflow/<issue> and show it (/pendulum:pendulum-handover), below
+pendulum handover <issue> [--push] [--app ID]     # apply Pendulum's hand-over of .github/ files on pendulum-workflow/<issue> and show it (/pendulum:pendulum-handover), below
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per event on the queue, for an agent that supervises it (below)
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds, or lift one account's (A harness's usage limit, below)
 pendulum status [--json] [--max-calls N] [--app ID]   # the open issues, read-only: who owns each, the Objectives' states, each parent's sub-issues and blocked ones (/pendulum:pendulum-status)
@@ -104,7 +104,7 @@ pendulum report [--since DATE] [--issue N] [--json]    # cost and token use, eve
 
 - **`pendulum issue`** writes the issue only when its author, last editor and latest title renamer can push.
   Without `--out`, it writes its plan.md too when the plan was made from this text or from an edit the gateway's edit check reads as wording only.
-- **`pendulum handover`:** `--push`, once you read the hand-over, commits, pushes and opens its PR (PLAN.md, Workflow hand-over).
+- **`pendulum handover`:** `--push`, once you read the hand-over, commits, pushes and opens its PR (PLAN.md, Hand-over of .github/ files).
   Locally Pendulum posts as you, so taking `pendulum:handover` off yourself marks the hand-over applied.
 - **`pendulum hold`** with `--repo OWNER/NAME` lists or releases those of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 

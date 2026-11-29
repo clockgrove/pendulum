@@ -188,8 +188,8 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     "```diff",
     promptDiff(diff),
     "```",
-    // The workflow change the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
-    ...(handover ? ["", "## Workflow hand-over", "Pendulum's comment on the issue hands this change to a person to apply after the merge; review it as part of the change (the pendulum-review-pr reference, \"Workflow hand-over\").", "```diff", handover.trimEnd(), "```"] : []),
+    // The change under .github/ the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
+    ...(handover ? ["", "## Hand-over", "Pendulum's comment on the issue hands this change to a person to apply after the merge; review it as part of the change (the pendulum-review-pr reference, \"Hand-over\").", "```diff", handover.trimEnd(), "```"] : []),
   ].join("\n");
 }
 
@@ -1508,7 +1508,7 @@ async function main() {
   const part = splitPartOf(parts, pr.number);
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
-  // The answer pass may change the workflow hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
+  // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
   const handover = handoverChecker(() => io.files(), outbox);
   const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
@@ -1698,7 +1698,7 @@ async function main() {
   });
   // Comments are fitted to the whole diff either way: they go on the PR's lines.
   const { diff, reviewDiff, since: sinceReviewed } = read;
-  // The workflow hand-over Pendulum published for this Objective (handoff.mjs handoverPosted), reviewed with the diff.
+  // The hand-over Pendulum published for this Objective (handoff.mjs handoverPosted), reviewed with the diff.
   const handoverPatch = (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
   if (!alreadyReviewed) {
     // The reviewer's effort is passed on its call: no harness applies its reviewer agent file's effort to this run.

@@ -72,7 +72,7 @@ The walk-away rule's stall, as the scorecard script applies it:
 
 ## Workflow hand-over
 
-Each merged PR whose body carries Pendulum's workflow hand-over line (`<!-- pendulum:N:handover-line -->`; every part of a split Objective) leaves a person's step: applying the change Pendulum handed over. Pendulum never pushes a workflow file and its App has no workflows permission, so this step is part of the design, like a publish, and it is scored as normal work by default, for every repository (the scorecard script's `--handover owner-step`):
+Each merged PR whose body carries Pendulum's workflow hand-over line (`<!-- pendulum:N:handover-line -->`; every part of a split Objective) leaves a person's step: applying the change Pendulum handed over. Pendulum never pushes a file under `.github/` and its App has no workflows permission, so this step is part of the design, like a publish, and it is scored as normal work by default, for every repository (the scorecard script's `--handover owner-step`):
 
 - When Pendulum's own hand-over comment with the patch (`<!-- pendulum:N:handover -->`) is on the issue, the hand-over is an **owner step**, not input: the Objective can still walk away, and the row shows the step apart (`ownerStep`) with its own minutes, from a stopwatch (`--owner-minutes`), never estimated. The person's removal of `pendulum:handover` after the merge marks it applied and is part of the step. Operator minutes stay zero on such a merge. Report it as "walk-away, owner step: workflow hand-over, N minutes" (or "not applied yet").
 - A hand-over with no such comment (or only a person's) is no owner step: each such merge is one human action, asked for, a miss.

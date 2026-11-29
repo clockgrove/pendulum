@@ -4,7 +4,7 @@
 //   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review does on Actions)
 //   node scripts/local.mjs serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS (30)]
 //   node scripts/local.mjs issue <issue> | deliver <issue> | post-review <pr> <findings.json>   (a session's route)
-//   node scripts/local.mjs handover <issue> [--push] [--app ID]   (a person applies Pendulum's workflow hand-over: read it, then --push)
+//   node scripts/local.mjs handover <issue> [--push] [--app ID]   (a person applies Pendulum's hand-over of .github/ files: read it, then --push)
 //   node scripts/local.mjs wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval S] [--timeout S]   (an orchestrator waits on the queue)
 //   node scripts/local.mjs doctor [--json] [--probe] [--verbose] | token set | --version   (readiness check, saving the local token, the release)
 // Without --repo, the repository is the clone's origin remote (lib/local.mjs cloneRepo).
@@ -52,7 +52,7 @@ import { JOB_TOKEN_LOGIN, REVIEW_LABEL, SETUP_QUEUE_TIMEOUT_MIN, spendText, queu
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, isSplitPart, nextPart, partsRecord, planSync, postNote, postReplies, publishPr, readOut, recordPart, reviewMissed, reviewPost } from "./lib/handoff.mjs";
 import { applyExit, servedSilent, commitAuthor, gitIdentity, mergeBlockCause, mergeBlockReason, mergeReadyOne, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, rebaseNotice, rebaseBlock, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
-import { HANDOVER_LABEL, WORKFLOWS_DIR, handoverBranch, handoverMarker, handoverOf, shellQuote, workflowName } from "./lib/handover.mjs";
+import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
@@ -270,7 +270,7 @@ export const COMMANDS = {
   issue: { args: ["issue"], flags: { ...WHERE, out: { value: "PATH" } }, about: "the issue as a session reads it" },
   deliver: { args: ["issue"], flags: { ...WHERE, out: { value: "PATH" } }, about: "Pendulum's half of an Objective worked in a session" },
   "post-review": { args: ["pr", "findings.json"], flags: WHERE, about: "post a session's reviewer pass" },
-  handover: { args: ["issue"], flags: { ...WHERE, push: "bool", app: { value: "ID", number: true } }, about: "put Pendulum's workflow hand-over on a new branch and show it, then stop for you to read it (--push: commit, push and open its pull request)" },
+  handover: { args: ["issue"], flags: { ...WHERE, push: "bool", app: { value: "ID", number: true } }, about: "put Pendulum's hand-over of .github/ files on a new branch and show it, then stop for you to read it (--push: commit, push and open its pull request)" },
   wait: {
     args: [],
     more: "issue",
@@ -4477,7 +4477,7 @@ async function deliver(issue, flags) {
   if (record.unfounded?.length) throw new Error(`nothing was delivered: ${questionCheckPrompt(record, { file: true })} Then run deliver again.`);
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
   const tmp = privateTmp({ ...process.env });
-  // The session's workflow hand-over (handoff.mjs handoverChecker), checked in Pendulum's mirror once the branch is up.
+  // The session's hand-over (handoff.mjs handoverChecker), checked in Pendulum's mirror once the branch is up.
   let handover;
   let ahead = 0;
   try {
@@ -4557,8 +4557,8 @@ export async function deliverReplies(repo, prNumber, issue, text, opts) {
   return postReplies(repo, prNumber, issue, text, allowed, opts);
 }
 
-/** Why pushing a handed-over workflow waits for a person's read. */
-export const HANDOVER_RISK = "a workflow runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed";
+/** Why pushing a hand-over waits for a person's read. */
+export const HANDOVER_RISK = "a workflow, and any action or script under `.github/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed; `.github/hooks/` and `.github/copilot/` run code on the machine of anyone whose agent works in a clone; `copilot-instructions.md`, `.github/agents/` and `.github/skills/` instruct every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated";
 
 /**
  * The body of the pull request `pendulum handover <issue> --push` opens: it names the Objective (Refs, not Closes: the
@@ -4568,9 +4568,9 @@ export function handoverPrBody({ issue, url = "" }) {
   return [
     `Refs #${issue}`,
     "",
-    `The workflow change Pendulum handed over for #${issue}: Pendulum never pushes a workflow file, so a person applies it. ${url ? `Pendulum's hand-over comment: ${url}` : `Pendulum's hand-over comment is on #${issue}.`}`,
+    `The change under \`.github/\` Pendulum handed over for #${issue}: Pendulum never pushes a file there, so a person applies it. ${url ? `Pendulum's hand-over comment: ${url}` : `Pendulum's hand-over comment is on #${issue}.`}`,
     "",
-    `The person who pushed this branch reviewed the workflow change before pushing it: \`pendulum handover ${issue}\` staged and showed it, and \`pendulum handover ${issue} --push\` committed and pushed it only once the staged change was exactly that hand-over.`,
+    `The person who pushed this branch reviewed the change before pushing it: \`pendulum handover ${issue}\` staged and showed it, and \`pendulum handover ${issue} --push\` committed and pushed it only once the staged change was exactly that hand-over.`,
   ].join("\n");
 }
 
@@ -4598,14 +4598,14 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
     throw refuse(`#${issue}'s timeline could not be read (${String(e?.message || e).slice(0, 120)}), so who applied ${HANDOVER_LABEL} is unknown`);
   }
   const labelers = new Set(events.filter((e) => e.event === "labeled" && e.label?.name === HANDOVER_LABEL).map((e) => e.actor?.login).filter(Boolean));
-  if (!labelers.size) throw refuse(`#${issue} carries no workflow hand-over (nobody applied ${HANDOVER_LABEL})`);
+  if (!labelers.size) throw refuse(`#${issue} carries no hand-over (nobody applied ${HANDOVER_LABEL})`);
   const mark = `${handoverMarker(issue)}\n`;
   const candidates = (await listComments(repo, issue, opts)).filter((c) => (c.body || "").startsWith(mark) && labelers.has(c.user?.login)).reverse();
   if (!candidates.length) throw refuse(`#${issue} has no hand-over comment from anyone who applied ${HANDOVER_LABEL}`);
   const verdict = async (c) => {
     const login = c.user?.login ?? "";
     const app = c.performed_via_github_app;
-    if (login === JOB_TOKEN_LOGIN || app?.slug === "github-actions") return { why: `the hand-over comment is ${JOB_TOKEN_LOGIN}'s, which any workflow can post as; it never hands a workflow over` };
+    if (login === JOB_TOKEN_LOGIN || app?.slug === "github-actions") return { why: `the hand-over comment is ${JOB_TOKEN_LOGIN}'s, which any workflow can post as; it never hands a change over` };
     if (app) {
       if (!id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not verified: name your Pendulum App's id with --app ID (or PENDULUM_LOCAL_APP_ID); it is the repository's PENDULUM_APP_ID, shown on the App's settings page` };
       if (String(app.id) !== id) return { why: `the hand-over comment is from the GitHub App ${app.slug}, not your Pendulum App (id ${id})` };
@@ -4619,7 +4619,7 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
     } catch (e) {
       throw refuse(`${login}'s permission on ${repo.full} could not be read (${String(e?.message || e).slice(0, 120)}), so the hand-over comment is not trusted`);
     }
-    if (!HANDOVER_WRITERS.has(permission)) return { why: `${login}, who wrote the hand-over comment, cannot write to ${repo.full} (${permission || "no access"}); only Pendulum's App or someone who can write hands a workflow over` };
+    if (!HANDOVER_WRITERS.has(permission)) return { why: `${login}, who wrote the hand-over comment, cannot write to ${repo.full} (${permission || "no access"}); only Pendulum's App or someone who can write hands a change over` };
     return { who: `${login} (${permission} permission)` };
   };
   let first = null;
@@ -4637,7 +4637,7 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
 }
 
 /**
- * `pendulum handover <issue> [--push] [--app ID]`: a person applies Pendulum's workflow hand-over (handover.mjs) in their
+ * `pendulum handover <issue> [--push] [--app ID]`: a person applies Pendulum's hand-over (handover.mjs) in their
  * clone, in two steps. The first takes the hand-over trustedHandover accepts, says whose it is, checks it again here as
  * Pendulum did (outbox.mjs checkHandover, against the default branch as fetched now), puts git's own result on a new
  * branch `pendulum-workflow/<issue>` from the default branch (or, when that fails, leaves the clone as it was), shows
@@ -4684,7 +4684,7 @@ async function handoverForPerson(issue, flags) {
     const staged = await git(["diff-index", "--cached", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "HEAD"]);
     if (staged.code !== 0 || staged.stdout !== checked.patch) return fail(`what is staged on ${branch} is not the hand-over as shown; nothing was pushed. Start again: switch back, delete ${branch} and run \`pendulum handover ${issue}\``);
     if ((await git(["diff", "--name-only"])).stdout.trim()) return fail(`${branch} has unstaged changes; nothing was pushed`);
-    const title = `#${issue}: the workflow change Pendulum handed over`;
+    const title = `#${issue}: the change Pendulum handed over`;
     const steps = [
       ["git", ["-C", dir, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", title]],
       ["git", ["-C", dir, "push", "-u", "origin", `HEAD:refs/heads/${branch}`]],
@@ -4695,7 +4695,7 @@ async function handoverForPerson(issue, flags) {
       if (r.code !== 0) return fail(`${cmd} ${cmd === "gh" ? "pr create" : args.find((a) => a === "commit" || a === "push")} failed: ${String(r.stderr || r.stdout).trim().split("\n").at(-1)?.slice(0, 200)}`);
       if (cmd === "gh") process.stdout.write(`${String(r.stdout).trim()}\n`);
     }
-    log(`#${issue}: the workflow hand-over is on ${branch} and in a pull request; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
+    log(`#${issue}: the hand-over is on ${branch} and in a pull request; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
     return 0;
   }
   if ((await git(["status", "--porcelain", "--untracked-files=no"])).stdout.trim()) return fail("this clone has uncommitted changes; commit or stash them first");
@@ -4717,7 +4717,7 @@ async function handoverForPerson(issue, flags) {
   }
   const shown = await git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color"]);
   process.stdout.write(shown.stdout);
-  log(`#${issue}: the workflow hand-over (${trusted.who}'s) is staged on ${branch}, from ${defaultBranch}; nothing is committed or pushed.`);
+  log(`#${issue}: the hand-over (${trusted.who}'s) is staged on ${branch}, from ${defaultBranch}; nothing is committed or pushed.`);
   log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it, push ${branch} and open its pull request.`);
   return 0;
 }

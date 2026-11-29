@@ -1,6 +1,6 @@
 // The hand-off between the harness and Pendulum. The harness never writes to GitHub: it reads what Pendulum rendered
 // into $PENDULUM_IN and leaves its intent as files in $PENDULUM_OUT (plan.md, pr.md, replies.json, note.md, exit.json,
-// and workflow.patch for a workflow change it hands over: handover.mjs).
+// and workflow.patch for a change under .github/ it hands over: handover.mjs).
 // Pendulum reads them, sanitises the text, adds its own markers and makes every write. Every byte crossing between the
 // two goes through the agent's own sandbox (backend().sandbox.command), so a symlink, a FIFO or a swapped directory
 // reaches only what the harness itself could reach.
@@ -473,7 +473,7 @@ export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[
 
 /**
  * The files of $PENDULUM_IN: the issue, the maintainers' decisions (all of them, uncut), the plan comment and the PR as
- * they stand (Pendulum's hand-over line left out), the workflow hand-over Pendulum published (workflow.patch), the review comments to answer, the failed checks' whole
+ * they stand (Pendulum's hand-over line left out), the hand-over Pendulum published (workflow.patch), the review comments to answer, the failed checks' whole
  * logs, the diff since the last green head, the merged parts of a split Objective, and the default branch's commit
  * Pendulum fetched.
  */
@@ -650,7 +650,7 @@ export async function postNote(repo, issue, text, opts) {
  * Open or update the branch's one PR from pr.md. A new PR opens as a draft (Pendulum marks it ready once its own
  * validation is green); its body ends with Pendulum's closing line. Without pr.md an existing PR is left as it is, and
  * a new one gets the issue's title and `fallbackBody`, sanitised. Returns the PR, or null when there is nothing to open.
- * `handover`: the workflow hand-over as Pendulum publishes it ({patch, files}: git's own patch and the files it checked,
+ * `handover`: the hand-over as Pendulum publishes it ({patch, files}: git's own patch and the files it checked,
  * outbox.mjs checkHandover); "" for none; undefined keeps the one Pendulum's comment on the issue carries (handoverPosted),
  * unlabelled once a person has applied it (handoverApplied). With one, that comment holds it
  * (handoverText), the issue carries the pendulum:handover label, and the PR body's first line is Pendulum's, pointing to
@@ -736,7 +736,7 @@ async function syncHandover(repo, { issue, posted, text, label }, opts) {
 }
 
 /**
- * The stage's workflow hand-over (handover.mjs), from `files()` (the hand-off files as last collected), checked in
+ * The stage's hand-over (handover.mjs), from `files()` (the hand-off files as last collected), checked in
  * Pendulum's mirror against the branch as GitHub has it (outbox.mjs handover), once per text. `now()`: undefined when no
  * pass left workflow.patch (the one Pendulum published stands), "" for an empty one (none), else {patch, files}: git's
  * own regenerated patch (never the worker's text) and the files git read back; undefined too
@@ -764,8 +764,8 @@ export function handoverChecker(files, outbox) {
 
 
 /**
- * Before any work, the issue's hand-over notice when its text or plan names workflow files (handover.mjs
- * workflowPathsNamed, plannedWorkflows). Written only when the Objective has no hand-over notice yet: a PR's notice
+ * Before any work, the issue's hand-over notice when its text or plan names files under .github/ (handover.mjs
+ * handoverPathsNamed, plannedHandovers). Written only when the Objective has no hand-over notice yet: a PR's notice
  * stands. Returns whether it was written.
  */
 export async function handoverUpFront(repo, issue, { named, from = "issue" }, opts) {
@@ -783,7 +783,7 @@ export async function handoverOnIssue(repo, { issue, handover, defaultBranch }, 
   await syncHandover(repo, { issue, posted: await handoverPosted(repo, issue, opts), text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch }), label: true }, opts);
 }
 
-/** Repository permissions whose holders may hand a workflow over, or mark one applied: they could push it themselves. */
+/** Repository permissions whose holders may hand a change under .github/ over, or mark one applied: they could push it themselves. */
 export const HANDOVER_WRITERS = new Set(["admin", "maintain", "write"]);
 
 /**

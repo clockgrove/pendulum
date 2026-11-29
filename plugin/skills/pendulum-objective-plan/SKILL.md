@@ -29,9 +29,9 @@ An assumption that would change or remove an existing public contract (an export
 
 Pendulum works in one repository per Objective. If it needs a change in another repository, do not work around it. Add the plan line `Needs-Repository: OWNER/NAME` and why, write a `question` exit record (test `access`), and stop before any code. Once a recorded decision takes that change out of scope, delete the line from plan.md.
 
-## Workflow files
+## Files under .github/
 
-Pendulum never pushes a change under `.github/workflows/`: for each workflow file the Objective needs changed, add the plan line `Needs-Workflow: <path>` and why, and hand the change over (pendulum-deliver-pr).
+Pendulum never pushes a change under `.github/` (workflows, issue forms, a pull-request template, `dependabot.yml`, `CODEOWNERS`): for each such file the Objective needs changed, add the plan line `Needs-Workflow: <path>` and why, and hand the change over (pendulum-deliver-pr).
 
 ## Mechanism the base lacks
 
