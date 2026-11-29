@@ -47,9 +47,10 @@ const CI = "name: CI\non:\n  pull_request:\n  workflow_dispatch:\npermissions:\n
  * - `workflow`: the workflow file's text at any ref; `noRunner`: every job has no runner yet (GitHub has not started it).
  * - `replaced`: the first dispatch's run is cancelled and a newer dispatched run on its head replaces it (its legs by
  *   `legs(sha, 2)`), as a re-dispatch or the workflow's concurrency group would.
+ * - `suites`: the head's check suites of other apps (the head's own runs' suites are not listed).
  * The head a dispatch runs on is the checkout's HEAD then.
  */
-async function withGitHub({ work, legs, lag = 0, pr = () => [], earlier = () => [], dispatch = "auto", workflow = CI, noRunner = false, replaced = false, appActions = true, record = null, branchAt = null, failHead = () => false, dispatchOn = null, log }, fn) {
+async function withGitHub({ work, legs, lag = 0, pr = () => [], suites = [], earlier = () => [], dispatch = "auto", workflow = CI, noRunner = false, replaced = false, appActions = true, record = null, branchAt = null, failHead = () => false, dispatchOn = null, log }, fn) {
   const realFetch = globalThis.fetch;
   const before = process.env.GITHUB_API_URL;
   process.env.GITHUB_API_URL = "https://github.test";
@@ -125,6 +126,7 @@ async function withGitHub({ work, legs, lag = 0, pr = () => [], earlier = () => 
       const checks = [...pr(m[1]), ...headsOf(m[1]).filter((h) => h.n === 0 || ++h.cr > lag).flatMap((h) => runOf(m[1], h).checks)];
       return json({ total_count: checks.length, check_runs: checks });
     }
+    if (/^\/repos\/acme\/app\/commits\/[0-9a-f]{40}\/check-suites$/.test(p)) return json({ total_count: suites.length, check_suites: suites });
     if (/^\/repos\/acme\/app\/commits\/[0-9a-f]{40}\/status$/.test(p)) return json({ statuses: [{ context: WIN, state: "success" }] });
     if (p === `/repos/${REPO.full}/actions/runs` && u.searchParams.get("head_sha")) {
       const sha = u.searchParams.get("head_sha");
@@ -483,4 +485,13 @@ test("#518 B1: a needs: failure that skips a leg is no green: the stage Blocks a
   assert.equal(r.result.green, false);
   assert.equal(r.prompts.length, 0, "no fix pass");
   assert.equal(r.result.stuck.cause, "work");
+});
+
+test("#697: a dispatched run that completed without its legs, another app's suite left queued, ends the wait at once: a setup Block naming the run, the head and the legs", async () => {
+  const queued = [{ id: 1, status: "queued", conclusion: null, app: { id: 8329, slug: "vercel" } }];
+  const r = await stage({ settings: ON, github: { suites: queued, legs: () => ({ build: green }) }, checks: { stuckWaitMs: 600_000, boundMs: 600_000 } });
+  assert.equal(r.result.green, false);
+  assert.equal(r.prompts.length, 0, "no fix pass");
+  assert.equal(r.result.stuck.cause, "setup");
+  assert.match(r.result.stuck.reason, new RegExp(`^cross-OS CI: workflow run \\d+ of ci\\.yml on ${r.head.slice(0, 7)} completed success without the legs test \\(macos-26, 1/1\\); test \\(windows-2025, 1/1\\); fix cross_os_checks or the workflow, then resume through Draft; a change to cross-OS CI since this stage started applies to stages started after it is read \\(in local mode, once serve starts again\\)$`));
 });
