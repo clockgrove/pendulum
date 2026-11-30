@@ -333,6 +333,43 @@ test("#367: the decision model judges whether the answer and fix passes wrote on
 });
 
 
+test("#709: a file the default branch declares generated is named as regenerated output, never shown, and never holds the answer for size", async () => {
+  const r = repos();
+  setSelf(SELF);
+  const comments = [{ id: 11, path: "app.txt", line: 2, body: "acceptance A: two is wrong", from: "greptile" }];
+  // A one-line golden over ANSWER_INPUT_BYTES, as clockgrove PR #493's was.
+  const golden = (tag) => `[${Array.from({ length: 4000 }, (_, i) => `"${tag} ${i}"`).join(",")}]\n`;
+  const gate = (head, ask, generated) => inMirror(r, (box) => answerCovered(box.git, { base: box.base, from: r.reviewed, head, comments, ask, generated: generated ?? ((paths) => box.generated(paths)) }));
+  try {
+    r.mainMoves(".gitattributes", "worlds/**/goldens/*.json pendulum-generated\n");
+    r.put("app.txt", "one\ntwo reviewed and fixed\nthree\n");
+    r.put("worlds/fixture/reference/goldens/perception.json", golden("seen"));
+    r.run("commit", "-q", "-m", "answer, golden regenerated");
+    const head = r.push();
+    // Declared on the default branch: judged on the source change alone, the golden named with its size, never shown.
+    let { ask, asked } = fakeAsk(yes);
+    let g = await gate(head, ask);
+    assert.deepEqual([g.review, g.verdict, asked.length], [false, "only_asked", 1]);
+    assert.match(asked[0].input, /^\+two reviewed and fixed$/m);
+    assert.match(asked[0].input, /^- "worlds\/fixture\/reference\/goldens\/perception\.json": \+1 -0 lines, \d+ bytes of diff$/m);
+    assert.doesNotMatch(asked[0].input, /seen 0/);
+    // Declared paths that cannot be read, or an undeclared file over the cap: held as today, the model not asked.
+    ({ ask, asked } = fakeAsk(yes));
+    g = await gate(head, ask, async () => {
+      throw new Error("check-attr");
+    });
+    assert.deepEqual([g.review, g.notJudged], [true, ["worlds/fixture/reference/goldens/perception.json hunk 1 of 1 (@@ -0,0 +1 @@)"]]);
+    r.put("data/perception.json", golden("unseen"));
+    r.run("commit", "-q", "-m", "an undeclared file");
+    g = await gate(r.push(), ask);
+    assert.deepEqual([g.review, g.notJudged], [true, ["data/perception.json hunk 1 of 1 (@@ -0,0 +1 @@)"]]);
+    assert.equal(asked.length, 0);
+  } finally {
+    setSelf(null);
+    rmSync(r.root, { recursive: true, force: true });
+  }
+});
+
 /** A git diff of `n` new files of about 20 KiB each (f1.txt …), so each is a part of its own. */
 const manyFiles = (n) =>
   Array.from({ length: n }, (_, k) => {
@@ -436,7 +473,7 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
   assert.match(src, /const said = answerGateLine\(gate, answerAsk\);\n\s+if \(said\) log\(said\);/);
-  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], ask: answerAsk, spent: answerSpent, deadlineAt \}\)/);
+  assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt \}\)/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);
   assert.match(src, /fixTexts\.push\(\.\.\.\(pre\.given \?\? \[\]\), pre\.lastOutput\)/);
