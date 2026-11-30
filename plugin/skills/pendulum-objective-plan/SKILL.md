@@ -6,37 +6,35 @@ user-invocable: false
 
 # Plan the Objective
 
-Read the whole issue (`$PENDULUM_IN/issue.md`) and the owner's recorded decisions (`$PENDULUM_IN/decisions.md`). Read the repository instructions (AGENTS.md or CLAUDE.md), any repository skill that names Objectives, the runbooks they point to, and only the contract documents for the code you touch.
+Read the whole issue (`$PENDULUM_IN/issue.md`), the owner's recorded decisions (`$PENDULUM_IN/decisions.md`), the repository instructions (AGENTS.md or CLAUDE.md), any repository skill that names Objectives, the runbooks they point to, and only the contract documents for the code you touch.
 
 ## The plan
 
-Write the plan to `$PENDULUM_OUT/plan.md` before code; edit it as the work moves. Pendulum posts it as the plan comment. On a rerun, start from `$PENDULUM_IN/plan.md`, the plan as it stands. It holds, in this order:
+Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves; Pendulum posts it as the plan comment. On a rerun, start from `$PENDULUM_IN/plan.md`. It holds, in order:
 
 1. **Goal in your own words.** Two or three sentences; where they disagree, the issue wins.
-2. **Checklist.** Ordered items, each small enough for one implementer sub-agent, each naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has no Files: line. Two items that touch the same file are one item or run in sequence. Map every acceptance entry to an item and name which. Mark each item done as it lands.
+2. **Checklist.** Ordered items, each small enough for one implementer sub-agent and naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has none. Items touching the same file are one item or run in sequence. Map every acceptance entry to a named item. Mark each item done as it lands.
 3. **Assumptions.** Every one, numbered: a default you chose, a behaviour left unsaid, a library, an invented name.
-4. **Design note.** When the repository has a design checklist, answer it here.
+4. **Design note.** Answer the repository's design checklist, if any. Search the repository, not memory, for the consumers of each contract, invariant, error code, schema or shared test fixture the plan changes; list each in a checklist item's `Files:`. For each new stored record, loop, retry or job, answer: who may write it; its bound or deadline, and what happens there (does a retry reschedule itself?); the sibling module that already does that job (`path:line`), and whether the plan follows it. A gap the issue leaves is an Assumption; the Question rule applies.
 
 ## The simplest-reading rule
 
-Where the issue admits more than one reading, take the simplest one that satisfies every acceptance entry and every recorded decision, and record which under Assumptions. Do not build for a reading nobody asked for. Do not ask.
+Where the issue admits several readings, take the simplest that satisfies every acceptance entry and recorded decision, and record which under Assumptions. Do not build for a reading nobody asked for. Do not ask.
 
 ## The Question rule
 
-An assumption that would change or remove an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format), so that a use that works on the base commit breaks or behaves differently, that contradicts a recorded decision in the issue, or that grants new access (a permission, a credential, a service reachable from outside that was not), is not yours to make silently. Start that item with `QUESTION:` in the Assumptions list (the marker is the item's first word; the word elsewhere in prose is not one), take the simplest reading anyway, and finish everything else. The pendulum-deliver-pr skill then puts the question in pr.md's body and writes a `question` exit record naming, for each question, the test it meets; Pendulum keeps the PR a draft, so the queue moves on and a human answers in the PR. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open (a placeholder, a default, a label). Raise one only when a test is met.
+An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` in the Assumptions list (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr puts the question in pr.md's body and writes a `question` exit record naming each question's test; Pendulum keeps the PR a draft and a human answers there. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open (a placeholder, a default, a label). Raise one only when a test is met.
 
-## Another repository
+## Another repository or .github/
 
-Pendulum works in one repository per Objective. If it needs a change in another repository, do not work around it. Add the plan line `Needs-Repository: OWNER/NAME` and why, write a `question` exit record (test `access`), and stop before any code. Once a recorded decision takes that change out of scope, delete the line from plan.md.
+An Objective works in one repository; for a change in another, do not work around it: add the plan line `Needs-Repository: OWNER/NAME` and why, write a `question` exit record (test `access`), and stop before any code. Delete the line once a recorded decision takes that change out of scope.
 
-## Files under .github/
-
-Pendulum never pushes a change under `.github/` (workflows, issue forms, a pull-request template, `dependabot.yml`, `CODEOWNERS`): for each such file the Objective needs changed, add the plan line `Needs-Workflow: <path>` and why, and hand the change over (pendulum-deliver-pr).
+Pendulum never pushes under `.github/`: for each file there the Objective needs changed, add the plan line `Needs-Workflow: <path>` and why, and hand the change over (pendulum-deliver-pr).
 
 ## Mechanism the base lacks
 
-If an acceptance entry needs a mechanism the base commit does not have (a table, a port, a test harness, a command, a permission), the mechanism is part of this Objective: add a checklist item for it, owned by you, before the items that depend on it. Do not fake it in a test or defer it to a later issue unless the issue says so. If building it changes a public contract or grants new access, the Question rule applies.
+A mechanism an acceptance entry needs and the base commit lacks (a table, a port, a test harness, a command, a permission) is part of this Objective: give it a checklist item, owned by you, before the items that need it. Never fake it in a test or defer it unless the issue says so. The Question rule applies to building it.
 
 ## Before leaving
 
-Confirm every acceptance entry maps to an item, every changing item has its `Files:` line, every assumption is listed and plan.md is written. Then load pendulum-implement-split.
+Confirm every acceptance entry maps to an item, every changing item has its `Files:` line, consumers included, every assumption is listed and plan.md is written. Then load pendulum-implement-split.
