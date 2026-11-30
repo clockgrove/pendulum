@@ -573,16 +573,19 @@ const fenced = (text) => {
  * answered (`comments`: its path and body as JSON strings and its line, so no text of its own can start a section) and the
  * failures the fix passes and the answer pass were given (`checks`: their lead lines and output's end, session.mjs
  * leadDetail), the diff and each failure fenced. Each part has every held secret (a worker secret's value, inputs.mjs
- * holdSecrets) taken out before it is fenced, so none goes to the gateway.
+ * holdSecrets) taken out before it is fenced, so none goes to the gateway. `regenerated` (answerGenerated): the files the
+ * default branch declares generated, left out of the diff, each named after it with its size of change, never shown.
  */
-export function answerInput({ comments = [], checks = [], diff, part = false }) {
+export function answerInput({ comments = [], checks = [], diff, part = false, regenerated = [] }) {
   const clean = (t) => String(redactSecrets(String(t ?? "")));
   const findings = comments.map((c) => `- ${JSON.stringify(clean(c.path || "(review body)"))}${Number.isInteger(c.line) ? ` line ${c.line}` : ""}: ${JSON.stringify(clean(c.body))}`);
   const reds = [...new Set(checks.map((t) => clean(t).trim()).filter(Boolean))];
+  const named = regenerated.map((g) => `- ${JSON.stringify(clean(g.path))}: +${g.added} -${g.removed} lines, ${g.bytes} bytes of diff`);
   return [
     part ? "Diff written after the review, one part of it (the other parts are judged on their own):" : "Diff written after the review:",
     fenced(clean(diff)),
     "",
+    ...(named.length ? ["Regenerated output the passes also changed, not shown: the default branch declares each of these files generated, so the regeneration command writes it from the source changes; judge the source changes, not these files (the path as a JSON string, then its size of change):", ...named, ""] : []),
     "Reviewer findings the answer pass answered (the path as a JSON string, the line, then the finding's text as a JSON string):",
     findings.length ? findings.join("\n") : "(none)",
     "",
@@ -665,6 +668,23 @@ export function diffFiles(text) {
 }
 
 /**
+ * The answer gate's `diff` without the files the default branch declares generated (`generated`: a Set of paths, read
+ * as outbox.mjs generated reads them), and each of those files with its size of change (`regenerated`: path, lines
+ * added and removed, bytes of its diff). With none declared, the diff as given.
+ */
+function answerGenerated(diff, generated) {
+  const files = generated?.size ? diffFiles(diff) : [];
+  const gen = files.filter((f) => f.path !== null && generated.has(f.path));
+  if (!gen.length) return { diff, regenerated: [] };
+  const count = (f, c) => f.hunks.reduce((n, h) => n + h.text.split("\n").filter((l) => l.startsWith(c)).length, 0);
+  const kept = files.filter((f) => !gen.includes(f)).map((f) => f.text);
+  return {
+    diff: kept.length ? `${kept.join("\n")}\n` : "",
+    regenerated: gen.map((f) => ({ path: f.path, added: count(f, "+"), removed: count(f, "-"), bytes: Buffer.byteLength(f.text) })),
+  };
+}
+
+/**
  * What the answer gate asks about, in order: the diff whole when `fits` it, else in parts that each fit: whole files
  * packed in order, and a file that does not fit alone split into its hunks, packed in order the same way, each part of
  * hunks with the file's header. Each part is `{diff, name}`; a single hunk (or a file with no hunk) that does not fit alone
@@ -729,14 +749,19 @@ export function answerParts(diff, fits) {
  * timed-out or unreadable call, no decision model, a diff git prints as binary (its content unseen), a single hunk too
  * large to ask about with the findings and failures (not judged, each named, the model not asked) or a diff that cannot
  * be told (`diff` null, `why` says why) gives `review` true: those commits get a review pass.
+ * `generated(paths)`: the Set of those paths the default branch declares generated (outbox.mjs generated); each is named
+ * as regenerated output, never shown, and its hunks count toward no part (answerGenerated, #709). None read, or a failed
+ * read, leaves every file shown.
  * `{review, why, verdict, confidence, error, off?, parts?, notJudged?}`.
  */
-export async function answerGate({ diff, why = "", comments = [], checks = [], ask = null, spent = null, deadlineAt = Infinity, now = Date.now }) {
+export async function answerGate({ diff: written, why = "", comments = [], checks = [], generated = null, ask = null, spent = null, deadlineAt = Infinity, now = Date.now }) {
   const reviewed = (reason, more = {}) => ({ review: true, why: reason, verdict: null, confidence: null, error: null, ...more });
-  if (typeof diff !== "string") return reviewed(`what the answer and fix passes wrote could not be told from the default branch's changes${why ? ` (${why})` : ""}`);
-  if (BINARY_DIFF.test(diff)) return reviewed("the answer and fix passes changed a file git diffs as binary, whose content no model reads");
-  const whole = Buffer.byteLength(answerInput({ comments, checks, diff })) <= ANSWER_INPUT_BYTES;
-  const parts = whole ? [{ diff, name: "" }] : answerParts(diff, (text) => Buffer.byteLength(answerInput({ comments, checks, diff: text, part: true })) <= ANSWER_INPUT_BYTES);
+  if (typeof written !== "string") return reviewed(`what the answer and fix passes wrote could not be told from the default branch's changes${why ? ` (${why})` : ""}`);
+  if (BINARY_DIFF.test(written)) return reviewed("the answer and fix passes changed a file git diffs as binary, whose content no model reads");
+  const declared = generated ? await (async () => generated(diffFiles(written).map((f) => f.path).filter(Boolean)))().catch(() => null) : null;
+  const { diff, regenerated } = answerGenerated(written, declared);
+  const whole = Buffer.byteLength(answerInput({ comments, checks, diff, regenerated })) <= ANSWER_INPUT_BYTES;
+  const parts = whole ? [{ diff, name: "" }] : answerParts(diff, (text) => Buffer.byteLength(answerInput({ comments, checks, diff: text, part: true, regenerated })) <= ANSWER_INPUT_BYTES);
   const over = parts.filter((p) => p.over).map((p) => p.name);
   if (over.length) return reviewed(`not judged: ${listed(over)} of what the answer and fix passes wrote, with the findings and failures, ${over.length === 1 ? "is" : "are each"} over ${ANSWER_INPUT_BYTES} bytes, more than the decision model is given in one question`, { notJudged: over });
   if (!ask?.decider) return reviewed(`no decision model to judge what the answer and fix passes wrote (${ask?.off || "no key"})`, { off: ask?.off || "no-key" });
@@ -746,7 +771,7 @@ export async function answerGate({ diff, why = "", comments = [], checks = [], a
   const judge = async (p, i) => {
     let a;
     try {
-      a = await ask.decider.decide(many ? answerInput({ comments, checks, diff: p.diff, part: true }) : answerInput({ comments, checks, diff }), ANSWER_QUESTION);
+      a = await ask.decider.decide(many ? answerInput({ comments, checks, diff: p.diff, part: true, regenerated }) : answerInput({ comments, checks, diff, regenerated }), ANSWER_QUESTION);
     } catch {
       a = { verdict: null, confidence: null, error: "vendor" };
     }
@@ -813,7 +838,7 @@ export function answerGateLine(gate, ask) {
  * Nothing written but a rebase is no review and no question. A file git counts as binary (session.mjs writtenSince, its
  * numstat `-`), or a count that cannot be had, is a review pass with no question: the model would not see its content.
  */
-export async function answerCovered(mgit, { base, from, head, comments = [], checks = [], ask = null, maxBytes = ANSWER_READ_BYTES, spent = null, deadlineAt = Infinity }) {
+export async function answerCovered(mgit, { base, from, head, comments = [], checks = [], generated = null, ask = null, maxBytes = ANSWER_READ_BYTES, spent = null, deadlineAt = Infinity }) {
   const s = await sinceReview(mgit, { base, covered: from, head, maxBytes });
   if (s.rebase) return { review: false, why: "", verdict: null, confidence: null, error: null };
   if (typeof s.diff === "string") {
@@ -821,7 +846,7 @@ export async function answerCovered(mgit, { base, from, head, comments = [], che
     const binary = (w?.files || []).filter((f) => f.binary).map((f) => f.path);
     if (!w || binary.length) return { review: true, why: w ? `the answer and fix passes changed ${binary.slice(0, 5).join(", ")}${binary.length > 5 ? ` and ${binary.length - 5} more` : ""}, which git diffs as binary, whose content no model reads` : "what the answer and fix passes wrote could not be counted from the default branch's changes", verdict: null, confidence: null, error: null };
   }
-  return answerGate({ diff: s.diff, why: s.why, comments, checks, ask, spent, deadlineAt });
+  return answerGate({ diff: s.diff, why: s.why, comments, checks, generated, ask, spent, deadlineAt });
 }
 
 /**
@@ -830,10 +855,10 @@ export async function answerCovered(mgit, { base, from, head, comments = [], che
  * (answerCovered), and what the stage covers (coverAfter). `answering`: this stage's review read commits an earlier gate
  * held; its own answer is gated too, and held a second time it is a person's (coverAfter `block`). `{gate, cover}`.
  */
-export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, answering = false, comments = [], checks = [], ask = null, spent = null, deadlineAt = Infinity }) {
+export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestion = false, answerFrom, answerTo, answering = false, comments = [], checks = [], generated = null, ask = null, spent = null, deadlineAt = Infinity }) {
   // An answer that applied decisions is reviewed anyway: the gate is on what this stage wrote before it.
   const upTo = answerQuestion && answerTo && answerTo !== answerFrom ? answerFrom : head;
-  const gate = upTo && upTo !== reviewedAt ? await answerCovered(mgit, { base, from: reviewedAt, head: upTo, comments, checks, ask, spent, deadlineAt }) : null;
+  const gate = upTo && upTo !== reviewedAt ? await answerCovered(mgit, { base, from: reviewedAt, head: upTo, comments, checks, generated, ask, spent, deadlineAt }) : null;
   return { gate, cover: coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewedAt, gate, answering }) };
 }
 
@@ -1949,7 +1974,7 @@ async function main() {
   const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered }) => {
     const head = outbox.failed ? null : outbox.expected();
     const answering = !!scope.answer && !alreadyReviewed;
-    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], ask: answerAsk, spent: answerSpent, deadlineAt });
+    const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt });
     const said = answerGateLine(gate, answerAsk);
     if (said) log(said);
     if (c.record) await recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer }).catch((e) => log(`covered record: ${String(e?.message || e).slice(0, 120)}`));
