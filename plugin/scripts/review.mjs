@@ -1925,7 +1925,7 @@ async function main() {
   // coveredHead), and only while GitHub's head is still Pendulum's: a push by anyone else since (a maintainer's) is no
   // head this review read, so nothing is posted and the review runs again on it, as validatedOn does.
   let postedAt = null;
-  if (comments.length) {
+  if (post) {
     // A stop comes first (stop.mjs confirmRunning): a stopped Objective gets no review label back and no exit of this stage.
     const moved = await headMovedFrom({ repo, prNumber: pr.number, own: outbox.expected() || read.head, token, before: () => beforeExit?.() });
     if (moved) {
@@ -1938,7 +1938,7 @@ async function main() {
     postedAt = read.head;
     // The review this stage's reviewer raised its findings in (#546): the report counts them against this stage.
     await progress.findings({ pr: pr.number, reviews: [posted.review?.id] });
-    log(`posted review with ${comments.length} comment(s)${placeholder ? " (placeholder: nothing to answer)" : ""}${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}, answered from there` : ""}`);
+    log(`posted review with ${placeholder ? "no line findings (placeholder in the body: nothing to answer)" : `${comments.length} comment(s)`}${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}, answered from there` : ""}`);
   }
   // What this stage's review covers as it goes (#350, coverAfter), recorded on the PR (recordCovered): its own answer and
   // fix passes, unless they applied maintainers' decisions in new commits or wrote more than the findings and failures
@@ -1955,7 +1955,7 @@ async function main() {
     if (c.record) await recordCovered(repo, pr.number, issue, c.record, token, { answer: c.answer }).catch((e) => log(`covered record: ${String(e?.message || e).slice(0, 120)}`));
     return c;
   };
-  // A pass with nothing to answer (the reviewer's JSON had no comments: Pendulum's placeholder went up) skips the worker pass.
+  // A pass with nothing to answer (the reviewer's JSON had no comments: Pendulum's placeholder went up in the review body) skips the worker pass.
   // The repository's third-party reviewers (third-party-review.mjs): each one's review of the head Pendulum's reviewer
   // read comes before the answer pass, within a bound; without one in time the stage goes on and the progress says so.
   // Not when the cap is spent: no answer pass runs then. A review still to come is not waited for here: the stage
