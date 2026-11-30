@@ -186,7 +186,7 @@ Every figure comes from a record, never an estimate. The card trusts Pendulum's 
 - **People:** the card says who wrote and who started the Objective, using the label event that started the clock.
 - **The change:** commits, lines added and removed and files changed, from the merged PR (every merged part of a split Objective, added up); said as what Pendulum opened when Pendulum's login opened the PRs, else as what the PRs have.
 - **CI checks:** the check runs on the commit that gated the merge (the merge queue's merge commit, or without a queue the PR's head): for each app and name, the latest attempt completed by the merge; when the default branch requires checks, those alone. For a split Objective, the last part's.
-- **Review:** Pendulum's reviews of the PR and their findings: its line comments that open a thread and the findings set out in a review body; its "no findings" placeholder counts none.
+- **Review:** Pendulum's reviews of the PR and their findings: its line comments that open a thread and the findings set out in a review body; its "no findings" placeholder, in the review body or a line comment on an older review, counts none.
 
 The card shows no count of human actions: the scorecard's count needs the whole issue and PR history ([bench/README.md](../bench/README.md)), so the card leaves it out rather than guess. Neither does it count tests added: a test file is not something a PR's fields say. The scorecard reads every edit of the issue and PR bodies, so Pendulum's finish block on the PR body neither counts as a person's edit nor hides one made before it.
 

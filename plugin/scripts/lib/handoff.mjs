@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, closedPrsFor, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, withoutHandoverLine } from "./handover.mjs";
-import { PLACEHOLDER_MARKER, decisionsSection, diffLines, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { commandFailed, log } from "./inputs.mjs";
@@ -157,8 +157,9 @@ export function noReviewReason(recs, reviewOf) {
  * and link, and which stays not met; any other key is a plain not met. And an entry whose finding is already open on
  * the PR (`open`: Pendulum's own open findings there, session.mjs unaddressedReviewComments), which the answer pass
  * takes from that thread. An entry of the issue (acceptanceEntries) the reviewer
- * left unjudged is named in the body and returned in `unjudged`. With no comment at all, Pendulum's placeholder goes on
- * the first line the diff shows, and `placeholder` is true: nothing to answer. The placeholder only ever stands for a
+ * left unjudged is named in the body and returned in `unjudged`. With no comment at all, no line comment goes up (#708):
+ * Pendulum's placeholder text ends the review body, the header says `no line findings`, and `placeholder` is true:
+ * nothing to answer. The placeholder only ever stands for a
  * pass that ran and answered: a failed call (`ok` false) or an answer with no reviewer JSON throws, so no caller can
  * post a review that did not happen (reviewAnswer; the review job Blocks instead). `foundation`: a foundation Objective's
  * second pass (review.mjs foundationReview), parsed: its comments go up with the first pass's, the body counts them and
@@ -184,38 +185,38 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
   // No comment is added for an entry judged deferred on a split part that is not the last (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
   const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
-  let comments = snapComments(
+  const comments = snapComments(
     [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? sanitize(c.body) : c.body })),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];
-  let placeholder = false;
-  if (!comments.length) {
-    // On the first line the diff shows; a diff that only deletes shows none, and postReview puts the placeholder in the
-    // review body as plain text (logic.mjs reviewBody), so a review still goes up.
-    const first = Object.entries(diffLines(diff)).find(([, v]) => v.lines.size);
-    placeholder = true;
+  // Nothing line-tied: no line comment (one pinned to an unrelated line reads as a stray finding, #708); the placeholder
+  // text goes at the end of the review body, as plain text with nothing to answer.
+  const placeholder = !comments.length;
+  let said = null;
+  if (placeholder) {
     // A pass that judged no entry (reviewMissed) is not a clean pass: the placeholder says so.
     // An entry not met with no comment (assigned by a decision, or its finding already open) is in the body.
-    const said =
+    said =
       review && judgedNone(review, entries)
         ? "the reviewer judged none of the acceptance entries; this is not a clean pass."
         : judged.some((a) => !a.met && !(splitPart && a.deferred))
           ? "no new line findings; the review body lists the acceptance entries not met."
           : "no findings; the pass ran and returned nothing line-tied.";
-    comments = [{ path: first?.[0] ?? null, line: first ? (first[1].first ?? Math.min(...first[1].lines)) : null, side: "RIGHT", body: `${PLACEHOLDER_MARKER}\nPendulum reviewer: ${said}` }];
   }
+  const count = placeholder ? "no line findings" : `${comments.length} comment(s)`;
   const checked = "checked the shared contracts the diff changes against their callers";
   const on = since ? ` on the commits since ${since.slice(0, 7)}` : "";
   const lines = !foundation
-    ? [marker(issue, "review"), `Pendulum reviewer: one comment-only pass${on}, ${comments.length} comment(s).`]
+    ? [marker(issue, "review"), `Pendulum reviewer: one comment-only pass${on}, ${count}.`]
     : review
-      ? [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: one comment-only review of two passes${on}, ${comments.length} comment(s); the foundation pass ${checked} and raised ${extra.length}.`]
-      : [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: the foundation pass, after this PR's first review (the Objective was labelled a foundation one since), ${comments.length} comment(s); it ${checked}.`];
+      ? [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: one comment-only review of two passes${on}, ${count}; the foundation pass ${checked} and raised ${extra.length}.`]
+      : [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: the foundation pass, after this PR's first review (the Objective was labelled a foundation one since), ${count}; it ${checked}.`];
   if (review) {
     lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { splitPart, by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
     if (unjudged.length) lines.push("", `Not judged: ${unjudged.map((id) => sanitize(id)).join(", ")}.`);
   }
+  if (said) lines.push("", `Pendulum reviewer: ${said}`);
   return { body: lines.join("\n"), comments, placeholder, unjudged };
 }
 

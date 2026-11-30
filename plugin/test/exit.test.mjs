@@ -174,25 +174,21 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   // Nothing line-tied and every entry met: Pendulum's placeholder, nothing to answer, the judgments still on record.
   const clean = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: true, evidence: "ok" }] }, diff, entries: [{ id: "A", text: "a" }] });
   assert.equal(clean.placeholder, true);
-  assert.equal(clean.comments.length, 1);
-  assert.ok(isPlaceholder(clean.comments[0].body));
-  assert.match(clean.body, /\n- A: met \(ok\)$/);
+  assert.equal(clean.comments.length, 0);
+  assert.match(clean.body, /\n- A: met \(ok\)\n/);
   // A failed call or an answer with no JSON is no review: nothing to post, and no placeholder stands in for it (#2649).
   assert.throws(() => reviewPost({ issue: 7, review: { comments: [], acceptance: null }, diff, entries, ok: false }), /no review to post: the reviewer call failed/);
   assert.throws(() => reviewPost({ issue: 7, review: parseReview('{"comments": [{"path": "src/a.ts", "line": 3, "body": "x"}]}'), diff, entries, ok: false }), /the reviewer call failed/, "a crash after a JSON answer is still no review");
   assert.throws(() => reviewPost({ issue: 7, review: parseReview("I looked and it seems fine."), diff, entries }), /held no findings JSON/);
   // An answer with no judgments on an issue with entries is a missed pass, and its placeholder says so.
   const none = reviewPost({ issue: 7, review: parseReview('{"comments": []}'), diff, entries });
-  assert.match(none.body, /The reviewer judged no acceptance entry\.\n\nNot judged: A, B, C, D\.$/);
-  assert.match(none.comments[0].body, /judged none of the acceptance entries; this is not a clean pass\.$/);
+  assert.match(none.body, /The reviewer judged no acceptance entry\.\n\nNot judged: A, B, C, D\.\n\nPendulum reviewer: the reviewer judged none of the acceptance entries; this is not a clean pass\.$/);
   assert.deepEqual(none.unjudged, ["A", "B", "C", "D"]);
   // With no entries listed (no exact Acceptance section), an answer judging none says so too (#417).
   const unnamed = reviewPost({ issue: 7, review: parseReview('{"acceptance": [], "comments": []}'), diff, entries: [] });
-  assert.equal(unnamed.body, ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, 1 comment(s).", "", "The reviewer judged no acceptance entry."].join("\n"));
-  assert.match(unnamed.comments[0].body, /judged none of the acceptance entries; this is not a clean pass\.$/);
+  assert.equal(unnamed.body, ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, no line findings.", "", "The reviewer judged no acceptance entry.", "", "Pendulum reviewer: the reviewer judged none of the acceptance entries; this is not a clean pass."].join("\n"));
   const namedClean = reviewPost({ issue: 7, review: parseReview('{"acceptance": [{"entry": "W1", "met": true}], "comments": []}'), diff, entries: [] });
-  assert.match(namedClean.comments[0].body, /no findings; the pass ran/);
-  assert.match(namedClean.body, /Acceptance as the reviewer judged it:\n- W1: met$/);
+  assert.match(namedClean.body, /Acceptance as the reviewer judged it:\n- W1: met\n\nPendulum reviewer: no findings; the pass ran/);
   // A comment that names its entry only in its body prefix still covers that entry's not-met judgment.
   const prefixed = reviewPost({ issue: 7, review: { comments: [{ path: "src/a.ts", line: 3, body: "acceptance A: the limit is gone" }], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "gone" }] }, diff, entries: [{ id: "A", text: "a" }] });
   assert.deepEqual(prefixed.comments.map((c) => c.body), ["acceptance A: the limit is gone"]);
@@ -278,6 +274,14 @@ test("review: on a split part an entry judged deferred gets no comment; elsewher
   const allDeferred = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: false, deferred: true, evidence: "later" }] }, diff, entries: [{ id: "A", text: "a" }], splitPart: true });
   assert.equal(allDeferred.placeholder, true);
   assert.deepEqual(allDeferred.unjudged, []);
+});
+
+test("#708: a pass with nothing line-tied posts no line comment; the placeholder is in the body and the header counts no comment", () => {
+  const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
+  const post = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: true, evidence: "ok" }] }, diff, entries: [{ id: "A", text: "a" }] });
+  assert.deepEqual([post.placeholder, post.comments], [true, []], "no placeholder line comment pinned to the first line the diff shows");
+  assert.equal(post.body, ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, no line findings.", "", "Acceptance as the reviewer judged it:", "- A: met (ok)", "", "Pendulum reviewer: no findings; the pass ran and returned nothing line-tied."].join("\n"));
+  assert.ok(!isPlaceholder(post.body), "plain text, no marker: nothing in the body reads as a finding");
 });
 
 test("markers follow the 0.5 idempotent shape lane 1 adopted", () => {
