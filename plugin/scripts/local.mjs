@@ -4191,7 +4191,18 @@ export class Local {
       const marked = [];
       // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
       const adopt = (await this.actionState().catch(() => null)) === "none";
-      const tick = () => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: slots.take, localFull: waitLine || box.why || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => this.limitHold(issue.labels, issue.number, issue.updated_at ?? null), localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), readCache: (this.timelines ??= new ReadCache()) });
+      // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
+      // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
+      let waiting = false;
+      const tick = () => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
+          const got = slots.take(n);
+          if (got < n) waiting = true;
+          return got;
+        }, localFull: waitLine || box.why || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => {
+          const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
+          if (held) waiting = true;
+          return held;
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), readCache: (this.timelines ??= new ReadCache()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
@@ -4209,6 +4220,7 @@ export class Local {
           return tick().catch(failed(false));
         }
         log(`dispatch failed: ${e.message.slice(0, 200)}`);
+        waiting = true;
         return { ready: [] };
       };
       this.dispatching = tick().catch(failed(true)).then(async (r) => {
@@ -4269,12 +4281,13 @@ export class Local {
         await Promise.all(running.values());
         return;
       }
-      // Nothing in flight, in review, paused or due here: the next tick waits IDLE_TICKS intervals (#715). An idle tick
+      // Nothing in flight, in review, paused, due or waiting here (a full machine, a usage-limit hold, a failed dispatch):
+      // the next tick waits IDLE_TICKS intervals (#715). An idle tick
       // still lists the queue, the merge-queue rules and today's spend (on a repository whose CI uploads an artifact every
       // half minute, every page of its artifact list each tick), about half of serve's GitHub quota when nothing runs; a
       // newly queued Objective is picked within two minutes instead of thirty seconds.
       const active = new Set(["Running", "In review", "Question"]);
-      const idle = !running.size && !paused.length && !pending.length && !switching && !waitLine && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
+      const idle = !running.size && !paused.length && !pending.length && !switching && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
       await new Promise((r) => setTimeout(r, idle ? intervalMs * IDLE_TICKS : intervalMs));
     }
   }

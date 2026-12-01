@@ -693,8 +693,9 @@ test("#715: serve's next tick reads an unchanged page with its ETag; GitHub's 30
     assert.equal(repoRead.ifNoneMatch, '"/repos/acme/app"', "the merge-queue read goes with the ETag its first tick got");
     const { by, left } = takeCalls();
     assert.deepEqual(by.get("repo"), { n: 0, free: 1 }, "its 304 is counted apart from the calls the rate limit counts");
-    assert.equal(left.get("core"), 4321);
-    assert.match(callsLine({ by, left, since: Date.now() - 3600_000 }), /^GitHub calls in the last 60 min: \d+ counted, \d+ answered 304 \(not counted\): .*repo 0 \(\+1 304\).*; quota left: core 4321/);
+    // The quota left is the token's, by a tag of its SHA-256 (token "t": e3b98a), never the token.
+    assert.equal(left.get("core@e3b98a"), 4321);
+    assert.match(callsLine({ by, left, since: Date.now() - 3600_000 }), /^GitHub calls in the last 60 min: \d+ counted, \d+ answered 304 \(not counted\): .*repo 0 \(\+1 304\).*; quota left: core@e3b98a 4321/);
   } finally {
     globalThis.fetch = realFetch;
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
