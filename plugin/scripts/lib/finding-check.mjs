@@ -30,6 +30,7 @@ import { exec } from "./proc.mjs";
 import { simpleCommand } from "./shell.mjs";
 import { shellQuote } from "./handover.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
+import { hunksOf } from "./kept.mjs";
 
 /** The one question each answered finding is asked. */
 export const FINDING_QUESTION = {
@@ -186,17 +187,33 @@ function otherPart(others) {
 }
 
 /**
+ * One file's section with its hunks ordered by distance from old line `line` (#718): the hunk whose old lines cover it,
+ * or the nearest, first, then the rest, ties in file order; the file's header first, each hunk whole. Without a line,
+ * or with a section kept.mjs hunksOf cannot give back whole, the section as git gives it.
+ */
+function nearestFirst(text, line) {
+  const hunks = hunksOf(text);
+  const at = text.search(/^@@ /m);
+  if (!Number.isInteger(line) || hunks.length < 2 || `${text.slice(0, at)}${hunks.map((h) => h.text).join("\n")}` !== text.replace(/\n$/, "")) return text;
+  // An insertion (no old line) sits after its `from`.
+  const far = (h) => Math.max(0, h.from - line, line - (h.from + Math.max(h.count, 1) - 1));
+  return `${text.slice(0, at)}${hunks.map((h, i) => ({ h, i, d: far(h) })).sort((a, b) => a.d - b.d || a.i - b.i).map(({ h }) => h.text).join("\n")}\n`;
+}
+
+/**
  * The answer's change as one question shows it, from the whole diff since the finding was raised (`diff`, null when it
- * could not be made): the finding's own file, then the other files it changed, each cut at its cap. Of the other files,
+ * could not be made): the finding's own file, then the other files it changed, each cut at its cap. The own file's hunks
+ * are ordered by distance from the finding's line on the diff's old side (`line`, nearestFirst, #718), so a large
+ * change above the finding never cuts away the change that answers it; without a line, git's order. Of the other files,
  * those the reply names by path come first, then those the finding's body names, then the others, each group in git's
  * order (#631): a fix the reply points at is never the part cut away behind files that sort before it.
  */
-export function changeOf(diff, path, { reply = "", body = "" } = {}) {
+export function changeOf(diff, path, { reply = "", body = "", line = null } = {}) {
   if (diff === null || diff === undefined) return { own: null, other: "" };
   const all = sections(diff);
   const rank = (s) => (names(reply, pathOf(s.header)) ? 0 : names(body, pathOf(s.header)) ? 1 : 2);
   const others = all.filter((s) => !onPath(s.header, path)).map((s) => ({ ...s, rank: rank(s) }));
-  return { own: all.filter((s) => onPath(s.header, path)).map((s) => s.text).join(""), other: otherPart([0, 1, 2].flatMap((r) => others.filter((s) => s.rank === r))) };
+  return { own: all.filter((s) => onPath(s.header, path)).map((s) => nearestFirst(s.text, line)).join(""), other: otherPart([0, 1, 2].flatMap((r) => others.filter((s) => s.rank === r))) };
 }
 
 /**
@@ -216,7 +233,9 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
   const data = (title, text) => [title, `<<<BEGIN ${tag}>>>`, String(text).trimEnd(), `<<<END ${tag}>>>`, ""];
   // A writer's own line comment (third-party-review.mjs writerComment: `writer`, its author) is a maintainer's, not Pendulum's reviewer's.
   const by = finding.writer ? `${finding.writer}, a maintainer (someone with write access to the repository)` : finding.from ? `${finding.from}, a reviewer outside Pendulum` : "Pendulum's reviewer";
-  const { own, other } = changeOf(diff, finding.path, { reply, body: finding.body });
+  // The finding's line on the diff's old side (the commit it was raised on): `raisedLine`, else its line (#718).
+  const line = finding.raisedLine ?? finding.line ?? null;
+  const { own, other } = changeOf(diff, finding.path, { reply, body: finding.body, line });
   const entries = acceptanceEntries(issue);
   return redactSecrets(
     [
@@ -225,7 +244,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
       "",
       ...data(`Finding by ${by}, at ${findingPlace(finding)}${finding.raisedAt ? `, raised ${when(finding.raisedAt)}` : ""}:`, cut(finding.body, INPUT_CAPS.finding)),
       ...data("The author's reply:", cut(reply, INPUT_CAPS.reply)),
-      ...data(`What the pull request changed in ${finding.path || "its files"} since the finding was raised (the default branch's own changes left out):`, own === null ? "(the change could not be read)" : own.trim() ? cut(own, INPUT_CAPS.diff) : "(no change)"),
+      ...data(`What the pull request changed in ${finding.path || "its files"} since the finding was raised (the default branch's own changes left out${Number.isInteger(line) ? `; its hunks ordered by distance from the finding's line, ${line} on the commit it was raised on, nearest first` : ""}):`, own === null ? "(the change could not be read)" : own.trim() ? cut(own, INPUT_CAPS.diff) : "(no change)"),
       ...data("What it changed in its other files since then:", own === null ? "(the change could not be read)" : other.trim() ? other : "(no change)"),
       ...(String(handover ?? "").trim() ? data("The hand-over: Pendulum never pushes a change under .github/, so it goes to a person as this patch, to apply after the merge. It is part of the pull request's change, shown as it stands now against the default branch:", cut(handover, INPUT_CAPS.diff)) : []),
       ...(bodyDiff === undefined ? [] : data("What it changed in its body (the pull request's description) since then:", bodyDiff === null ? "(whether the body changed could not be read)" : bodyDiff.trim() ? cut(bodyDiff, INPUT_CAPS.body) : "(no change)")),
@@ -240,7 +259,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
  * The finding check: `{model, off, judge}`, asked through the one decision interface (decider.mjs openDecider): the
  * AI Gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off` is why (the key's
  * code, or `route-off`) and there is no `judge`: a reply then answers its finding (checkAnswers). `judge(items, ctx)`
- * asks one question per item ({id, path, line, body, from?, raisedAt?, reply, diff, bodyDiff?}, findingInput's), CONCURRENCY at a time, and
+ * asks one question per item ({id, path, line, raisedLine, body, from?, raisedAt?, reply, diff, bodyDiff?}, findingInput's), CONCURRENCY at a time, and
  * returns `[{id, verdict, confidence, error}]` in their order (`ctx`: {repo, prNumber, issue, rules, decisions, handover}); a call
  * that fails is no verdict with its code, and once the decider refuses (`auth`, `billing`, or the stage harness's `rate_limited`), no further question is asked in this process.
  */
@@ -485,7 +504,7 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
     const inBody = (f) => !!bodyDiffOf && !!replies.get(String(f.id)).prBody;
     const bodies = new Map();
     for (const at of new Set(judged.filter(inBody).map((f) => f.raisedAt ?? null))) bodies.set(at, at ? await Promise.resolve(bodyDiffOf(at)).catch(() => null) : null);
-    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
+    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
     const verdicts = await check.judge(items, { repo: repo.full, prNumber, issue: issueBody, rules, decisions, handover });
     // The question may have shown a decision a later one, left out for length, overruled: then `decided` settles nothing.
     const overruled = newerLeftOut(decisionsPart(decisions));

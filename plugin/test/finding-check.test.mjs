@@ -206,6 +206,26 @@ test("#631: a fix in a file the reply names is shown even when it sorts past the
   assert.ok(other.endsWith("[files changed too, and not shown for length: scripts/late.mjs]"), other.slice(-200));
 });
 
+test("#718: the own file's hunk that answers a finding comes first, by its line on the commit it was raised on, even past 12,000 chars of hunks above it", async () => {
+  const path = "docs/review.md";
+  // 110 lines inserted above the finding (over 12,000 chars), then the fix at the finding's line 74 on the commit it was raised on.
+  const above = Array.from({ length: 110 }, (_, i) => `+${`row ${i} `.padEnd(120, "x")}`).join("\n");
+  const diff = `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -10,0 +11,110 @@ intro\n${above}\n@@ -73,3 +183,3 @@ claims\n keep a\n-the old claim\n+the fixed claim\n keep b\n`;
+  assert.ok(diff.indexOf("+the fixed claim") > 12_000, "the fix sits past the own file's cap in git's order");
+  // GitHub's `line` is on the head (184); the check orders by the line on the commit the diff runs from (74).
+  const findings = [{ id: 100, path, line: 184, raisedLine: 74, raisedOn: "abc1234", body: "The claim at line 74 is wrong." }];
+  const asked = [];
+  const check = { model: "fake/decider", judge: async (items, ctx) => (asked.push(...items.map((it) => findingInput({ ...ctx, finding: it, reply: it.reply, diff: it.diff }, "t"))), []) };
+  const out = await checkAnswers({ repo: { full: "acme/app" }, issue: 7, prNumber: 12, findings, repliesText: JSON.stringify([{ id: 100, body: "Fixed: the claim is corrected." }]), check, diffOf: async () => diff, since: "abc1234", opts: { token: "t" } });
+  assert.deepEqual(out.unjudged.map((u) => u.id), [100]);
+  const own = asked[0].split(/the finding was raised \(.*\):\n<<<BEGIN t>>>\n/)[1].split("\n<<<END t>>>")[0];
+  assert.match(asked[0], /its hunks ordered by distance from the finding's line, 74 on the commit it was raised on, nearest first\):/);
+  assert.ok(own.startsWith(`diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -73,3 +183,3 @@ claims\n keep a\n-the old claim\n+the fixed claim\n keep b\n@@ -10,0 +11,110 @@ intro\n`), own.slice(0, 400));
+  // Without a line, git's order: the fix is cut away, as before.
+  const plain = findingInput({ repo: "acme/app", prNumber: 12, finding: { path, body: "b" }, reply: "r", diff }, "t");
+  assert.ok(!plain.includes("+the fixed claim") && !plain.includes("ordered by distance"));
+});
+
 test("#368, #516: every verdict that resolves a finding counts only at the confidence floor, a fix's too", () => {
   assert.equal(resolves({ verdict: "fixed", confidence: MIN_CONFIDENCE }), true);
   assert.equal(resolves({ verdict: "fixed", confidence: MIN_CONFIDENCE - 0.01 }), false);
