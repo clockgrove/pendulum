@@ -820,10 +820,11 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
   const candidates = [...roots, ...theirs].filter((c) => !byPerson.has(c.id));
   // A resolved thread is an answered finding: resolved on the finding check's yes, or by a person.
   const resolved = new Set([...threads.values()].filter((t) => t.resolved).map((t) => t.rootId));
-  // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since.
+  // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since, and
+  // `raisedLine`, the finding's line on it (GitHub's original_line), which the check orders that file's hunks by (#718).
   // `raisedAt`: when it was raised, which the finding check sets beside the decisions' times.
   // `earlierPrBody`: that answer said its fix is in the PR body (its marker's `:pr_body`, handoff.mjs postReplies, #584).
-  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? { earlier: answerText(answer.get(c.id)), ...(PR_BODY_REPLY.test(answer.get(c.id)) ? { earlierPrBody: true } : {}) } : {}) });
+  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? { earlier: answerText(answer.get(c.id)), ...(PR_BODY_REPLY.test(answer.get(c.id)) ? { earlierPrBody: true } : {}) } : {}) });
   // A writer's line comment among the kept decisions (`decided`, their keys: write access checked per author) is a
   // maintainer's decision (`writer`, no `from`); any other, an author association that can be read-only included, is
   // untrusted review input like an App's.
