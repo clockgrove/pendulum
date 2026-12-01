@@ -16,6 +16,10 @@ export const BASE_RUNS = 3;
 export const BASE_MATCHES = 2;
 /** The longest the default branch's probe (a rerun of its job, #727) is waited for, within the stage's own time. */
 export const BASE_PROBE_MS = 30 * 60_000;
+/** How many of the default branch's newest commits are read back through for a job's runs (and by base-wait.mjs's wake). */
+export const BASE_LOOKBACK = 5;
+/** What a probe needs at least, when the base run it reruns has no duration to go by. */
+const PROBE_FLOOR_MS = 5 * 60_000;
 const PASSED = ["success", "neutral", "skipped"];
 
 /** `text` within `cap` characters: the tail kept, with a first line that says what was cut. */
@@ -135,7 +139,7 @@ export function evidenceText({ branch, job, evidence, lines }) {
  * refused or not done in time: the steady rule, as without `probe`, and the log says why. Such a job's `base` carries
  * `fresh` ("newer" or "probe").
  */
-export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = 5, sinceGreen = true, same = null, cache = new Map(), probe = null }) {
+export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = BASE_LOOKBACK, sinceGreen = true, same = null, cache = new Map(), probe = null }) {
   const opts = { token };
   const actions = { token: actionsToken };
   const { jobs: picked, truncated } = jobsToDetail(failedRuns, required);
@@ -172,24 +176,39 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   };
   const no = (r, why) => (logLine(`base probe of ${r.name} on ${branch}: ${why}; the steady rule (${BASE_MATCHES} of ${BASE_RUNS} runs) decides`), null);
   // The probe (#727): the one base run read beside the red, {run, sha, how}, or null for the steady rule. `runs` are the
-  // base's newest completed runs of the job.
+  // base's newest completed runs of the job. A skipped run is no evidence: never read as the fresh run, never rerun.
   const freshBase = async (r, runs) => {
     const redAt = Date.parse(r.started_at);
     if (!Number.isFinite(redAt)) return no(r, "the red run's start is not known");
     // GitHub's own state first: a base run that started at or after the red (another stage's probe) is read, not made again.
-    if (runs[0] && Date.parse(runs[0].run.started_at) >= redAt) return { ...runs[0], how: "newer" };
+    if (runs[0] && Date.parse(runs[0].run.started_at) >= redAt) return runs[0].run.conclusion === "skipped" ? no(r, `${branch}'s newest run of it was skipped`) : { ...runs[0], how: "newer" };
     const head = baseCommits[0];
     const mine = head ? (await onCommit(head)).filter((x) => x.name === r.name) : [];
-    const going = mine.find((x) => x.status !== "completed");
+    let going = mine.find((x) => x.status !== "completed");
     const last = mine.filter((x) => x.status === "completed").sort(newestFirst)[0];
     if (!going && !last) return no(r, `${branch}@${short(head || "")} has no run of it to rerun`);
+    if (!going && last.conclusion === "skipped") return no(r, `${branch}@${short(head)}'s newest run of it was skipped, so a rerun says nothing`);
+    // Not rerun at all when what is left of the stage's time is under what the run took last (or PROBE_FLOOR_MS).
     const until = Math.min(Number.isFinite(probe.until) ? probe.until : 0, Date.now() + BASE_PROBE_MS);
+    const need = Math.max(0, Date.parse(last?.completed_at) - Date.parse(last?.started_at)) || PROBE_FLOOR_MS;
+    if (until - Date.now() < need) return no(r, `${Math.max(0, Math.round((until - Date.now()) / 60_000))} min of the stage is left, under the ${Math.round(need / 60_000)} min its run takes`);
+    const waitFor = { token: actionsToken, until, signal: probe.signal, ...(probe.pollMs !== undefined ? { pollMs: probe.pollMs } : {}) };
     logLine(`base probe of ${r.name}: ${branch}'s newest run of it started before this red; ${going ? "waiting for its run already going" : "rerunning it"} on ${branch}@${short(head)}`);
-    const p = await rerunJob(repo, (going ?? last).id, { token: actionsToken, until, signal: probe.signal, running: !!going, ...(probe.pollMs !== undefined ? { pollMs: probe.pollMs } : {}) });
+    let p = await rerunJob(repo, (going ?? last).id, { ...waitFor, running: !!going });
+    if (p.refused && !going) {
+      // Another stage's probe may have rerun it since this stage read the head: read it afresh, and wait for that run.
+      runsOn.delete(head);
+      going = (await onCommit(head)).find((x) => x.name === r.name && x.status !== "completed");
+      if (going) {
+        logLine(`base probe of ${r.name}: the rerun was refused (${p.status || "error"}), as the job is running again on ${branch}@${short(head)}; waiting for that run`);
+        p = await rerunJob(repo, going.id, { ...waitFor, running: true });
+      } else if (p.status === 403 && !p.rateLimited) return no(r, `the rerun of job ${last.id} was refused (403, no permission to rerun jobs: Actions write)`);
+    }
     if (!p.done) return no(r, p.why);
     runsOn.delete(head);
     const after = (await onCommit(head)).filter((x) => x.name === r.name && x.status === "completed" && x.id !== last?.id).sort(newestFirst)[0];
     if (!after) return no(r, `no new run of it on ${branch}@${short(head)} could be read`);
+    if (after.conclusion === "skipped") return no(r, `its run on ${branch}@${short(head)} was skipped`);
     return { run: after, sha: head, how: "probe" };
   };
   const jobs = [];

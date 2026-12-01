@@ -1799,8 +1799,8 @@ export async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RU
  * Rerun one Actions job (`jobId`, its check run's id) and wait for its workflow run to complete, within `until` (ms) and
  * `signal`, as triage's reruns do (waitRunCompleted). The default branch's probe (reds.mjs redDetail, #727). `running`:
  * the job is already being run again (another stage's probe, a push), so it is waited for and not rerun. Resolves
- * {done} (the run completed), {done: false, why} (not within the bound, or aborted), or {refused, why} when GitHub
- * would not rerun it (a 403 names the missing permission: Actions write); never throws.
+ * {done} (the run completed), {done: false, why} (not within the bound, or aborted), or {refused, status, rateLimited,
+ * why} when GitHub would not rerun it (a 403 is a missing permission only when no run of the job is going); never throws.
  */
 export async function rerunJob(repo, jobId, { token, until = 0, signal = null, pollMs = RUN_POLL_MS, running = false }) {
   const job = await rest(`repos/${repo.full}/actions/jobs/${jobId}`, { token }).catch(() => null);
@@ -1813,8 +1813,8 @@ export async function rerunJob(repo, jobId, { token, until = 0, signal = null, p
       await rest(`repos/${repo.full}/actions/jobs/${jobId}/rerun`, { token, method: "POST", body: {} });
       attempt += 1;
     } catch (e) {
-      const why = e?.status === 403 && !e.rateLimited ? "403, no permission to rerun jobs (Actions: write)" : `${e?.status || "error"}${e?.rateLimited ? ", rate limited" : ""}`;
-      return { refused: true, why: `the rerun of job ${jobId} was refused (${why})` };
+      // A 403 is a missing permission only when the job is not running again already: the caller reads that (reds.mjs).
+      return { refused: true, status: e?.status ?? null, rateLimited: !!e?.rateLimited, why: `the rerun of job ${jobId} was refused (${e?.status || "error"}${e?.rateLimited ? ", rate limited" : ""})` };
     }
   }
   const done = await waitRunCompleted(repo, job.run_id, { token, until, signal, pollMs, attempt });

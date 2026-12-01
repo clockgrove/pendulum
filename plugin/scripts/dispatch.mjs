@@ -1206,7 +1206,11 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         if (baseWaiting?.resume) {
           if (dryRun) continue;
           try {
-            await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token });
+            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token });
+            if (!back.resumed) {
+              log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
+              continue;
+            }
             log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back after the wait for ${baseWait.branch} (${String(e.message).slice(0, 120)}); the next tick tries again`);

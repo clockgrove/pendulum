@@ -11,11 +11,14 @@
 import { addLabels, checkRuns, findProject, listComments, markReady, moveCard, objectiveLabeledAt, rest, updatePrBranch } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { REVIEW_LABEL, isSelf, trustedAuthor } from "./logic.mjs";
+import { BASE_LOOKBACK } from "./reds.mjs";
 import { waitEnd } from "./third-party-review.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${Number(issue)}:base-wait `;
 const JOBS_MAX = 10;
-const PASSED = ["success", "neutral", "skipped"];
+// A run that passed; a skipped one is no evidence either way, and the wake looks further back past it.
+const PASSED = ["success", "neutral"];
+const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
 const SHA = /^[0-9a-f]{40,64}$/;
 
 /** The wait's record: the PR's head, the default branch and the sha its jobs failed on, the jobs, then a line for people. */
@@ -81,10 +84,12 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
  * read). Null when there is none, or the PR is closed. Otherwise:
  *  - {stale}: the review label went on since the record was last written, so a stage has taken the wait up;
  *  - {resume: "head"}: the PR's head moved during the wait (a person's push, GitHub's update): that head needs its checks;
- *  - {resume: "green", tip}: every recorded job's newest completed run on the default branch's head (`tip`) passed;
+ *  - {resume: "green", tip}: each recorded job passed on its newest evidence on the default branch: its newest completed
+ *    run that was not skipped, on the newest of the branch's last BASE_LOOKBACK commits that has one (a head a path filter
+ *    or `[skip ci]` gave no run, or whose run still goes, is passed over), `tip` the branch's newest commit;
  *  - {waiting, why}: not yet (or a read failed, `unread`): the PR is left as it is (no merge pass, no update, no send-back).
- * The default branch's head and its check runs are read through `opts.cache` (rest's ETag cache: an unchanged page
- * answers 304, outside the rate limit), and once a tick per branch (`reads`, the tick's Map).
+ * The default branch's commits and their check runs are read through `opts.cache` (rest's ETag cache: an unchanged page
+ * answers 304, outside the rate limit), and once a tick per branch and commit (`reads`, the tick's Map).
  */
 export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() }) {
   if (!wait || !pr || pr.state === "closed") return null;
@@ -96,31 +101,37 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
   }
   if (labelled && Date.parse(labelled) >= wait.updatedAt) return { stale: true };
   if (pr.head?.sha && pr.head.sha !== wait.head) return { resume: "head" };
-  const key = `base-wait:${wait.branch}`;
-  if (!reads.has(key)) reads.set(key, tipRuns(repo, wait.branch, opts));
-  const read = await reads.get(key);
-  if (!read) return { waiting: true, unread: true, why: `${wait.branch}'s head or its checks could not be read` };
-  const newest = (name) => read.runs.filter((r) => r.name === name && r.status === "completed").sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0))[0];
-  const red = wait.jobs.filter((j) => !PASSED.includes(newest(j)?.conclusion));
-  if (red.length) return { waiting: true, why: `${red.join(", ")} ${red.length > 1 ? "have" : "has"} not passed on ${wait.branch}@${read.tip.slice(0, 7)}` };
-  return { resume: "green", tip: read.tip };
-}
-
-/** The default branch's head and its check runs (every attempt), read conditionally; null when either fails. */
-async function tipRuns(repo, branch, opts) {
-  const tip = await rest(`repos/${repo.full}/git/ref/heads/${encodeURIComponent(branch)}`, opts).then((r) => r?.object?.sha ?? null, () => null);
-  if (!tip) return null;
-  const runs = await checkRuns(repo, tip, opts, { all: true }).catch(() => null);
-  return runs ? { tip, runs } : null;
+  const once = (key, make) => (reads.has(key) || reads.set(key, make()), reads.get(key));
+  const commits = await once(`base-wait:${wait.branch}`, () => rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(wait.branch)}&per_page=${BASE_LOOKBACK}`, opts).then((c) => (Array.isArray(c) && c.length ? c.map((x) => x.sha) : null), () => null));
+  if (!commits) return { waiting: true, unread: true, why: `${wait.branch}'s newest commits could not be read` };
+  const runsOf = (sha) => once(`base-wait-runs:${sha}`, () => checkRuns(repo, sha, opts, { all: true }).catch(() => null));
+  const open = [];
+  for (const job of wait.jobs) {
+    let seen = null;
+    for (const sha of commits) {
+      const runs = await runsOf(sha);
+      if (!runs) return { waiting: true, unread: true, why: `the checks on ${wait.branch}@${sha.slice(0, 7)} could not be read` };
+      const newest = runs.filter((r) => r.name === job && r.status === "completed" && r.conclusion !== "skipped").sort(newestFirst)[0];
+      if (newest) {
+        seen = { sha, passed: PASSED.includes(newest.conclusion) };
+        break;
+      }
+    }
+    if (!seen?.passed) open.push(seen ? `${job} (red on ${wait.branch}@${seen.sha.slice(0, 7)})` : `${job} (no completed run on ${wait.branch}'s last ${commits.length} commits)`);
+  }
+  if (open.length) return { waiting: true, why: `not passed yet: ${open.join(", ")}` };
+  return { resume: "green", tip: commits[0] };
 }
 
 /**
  * The dispatcher's resume of a base wait (baseWaitState `resume`): for `green`, the PR's red refreshed first, as the red
  * check runs on the PR's head are still the old ones: GitHub's update-branch when the default branch moved since the wait
- * (`tip` is not the sha the jobs failed on; a new head, new checks), else, or when GitHub refuses it, the recorded jobs'
- * failed runs on the PR's head rerun (with `actionsToken`, Actions write). A refresh that fails is logged; the review
- * goes on either way. Then the review label goes back on and the record is removed. Throws when the label cannot be put
- * back (the next tick tries again).
+ * (`tip` is not the sha the jobs failed on; a new head, new checks), else, or when GitHub refuses it, the failed jobs of
+ * each workflow run on the PR's head that the recorded jobs failed in rerun, one rerun-failed-jobs call per run (one job
+ * rerun alone would be refused once its run is going again; with `actionsToken`, Actions write). Every rerun refused and
+ * the branch not updated: the stale reds would be read again, so the label stays off, the record stays and the result is
+ * {resumed: false, why} (a person, or a later tick, takes it). Otherwise the review label goes back on, the record is
+ * removed and the result is {resumed: true}. Throws when the label cannot be put back (the next tick tries again).
  */
 export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken = opts.token }) {
   if (state.resume === "green") {
@@ -134,17 +145,32 @@ export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken
     if (!refreshed) {
       const runs = await checkRuns(repo, pr.head.sha, opts).catch(() => []);
       const failed = runs.filter((r) => wait.jobs.includes(r.name) && r.status === "completed" && !PASSED.includes(r.conclusion));
-      const made = [];
+      // Each failed job's workflow run, read once per job: the failed jobs are rerun per run.
+      const byRun = new Map();
       for (const r of failed) {
-        await rest(`repos/${repo.full}/actions/jobs/${r.id}/rerun`, { token: actionsToken, method: "POST", body: {} }).then(
-          () => made.push(r.name),
-          (e) => log(`PR #${pr.number}: ${r.name} could not be rerun (${e?.status || "error"}${e?.status === 403 ? ", no permission: Actions write" : ""})`),
+        const runId = (await rest(`repos/${repo.full}/actions/jobs/${r.id}`, { token: actionsToken }).catch(() => null))?.run_id;
+        if (runId) byRun.set(runId, [...(byRun.get(runId) || []), r.name]);
+        else log(`PR #${pr.number}: ${r.name} is no Actions job that can be read, so it cannot be rerun`);
+      }
+      const made = [];
+      const refused = [];
+      for (const [runId, names] of byRun) {
+        await rest(`repos/${repo.full}/actions/runs/${runId}/rerun-failed-jobs`, { token: actionsToken, method: "POST", body: {} }).then(
+          () => made.push(...names),
+          (e) => refused.push(`${[...new Set(names)].join(", ")} (${e?.status || "error"}${e?.status === 403 && !e.rateLimited ? ", no permission: Actions write" : ""})`),
         );
       }
-      refreshed = made.length ? `${made.join(", ")} rerun on ${pr.head.sha.slice(0, 7)}` : "nothing rerun";
+      if (failed.length && !made.length) {
+        const why = `${wait.jobs.join(", ")} pass on ${wait.branch} again, but the PR's stale reds could not be rerun (${refused.join("; ") || "no Actions job could be read"}); the wait stays for a person or a later tick`;
+        log(`PR #${pr.number}: ${why}`);
+        return { resumed: false, why };
+      }
+      if (refused.length) log(`PR #${pr.number}: rerun refused for ${refused.join("; ")}`);
+      refreshed = made.length ? `${[...new Set(made)].join(", ")} rerun on ${pr.head.sha.slice(0, 7)}` : "no stale red to rerun";
     }
-    log(`PR #${pr.number}: ${wait.jobs.join(", ")} pass on ${wait.branch}@${state.tip.slice(0, 7)}; ${refreshed}`);
+    log(`PR #${pr.number}: ${wait.jobs.join(", ")} pass on ${wait.branch} again (its head ${state.tip.slice(0, 7)}); ${refreshed}`);
   }
   await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
   await rest(`repos/${repo.full}/issues/comments/${wait.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`base-wait record: ${String(e?.message || e).slice(0, 120)}`));
+  return { resumed: true };
 }

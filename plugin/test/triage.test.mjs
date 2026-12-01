@@ -1047,7 +1047,7 @@ test("#413: validation loop: a red that may be the default branch's, whose same-
 
 test("#727: a red whose base runs all predate it probes the base once; red the same way there, the stage ends waiting for the base with no fix pass and no Block", async () => {
   const { decideExit } = await import("../scripts/lib/logic.mjs");
-  const run = await freshRun({ mainOlder: true });
+  const run = await freshRun({ mainOlder: true, windowMs: 20 * 60_000 });
   assert.equal(run.result.probes, 1, "the base head's job rerun once");
   assert.equal(run.calls.length, 0, "no fix pass");
   assert.equal(run.result.reruns, 0, "nothing rerun on the PR");

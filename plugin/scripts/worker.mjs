@@ -1235,7 +1235,9 @@ async function main() {
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
   if (decision.handoverOnly) await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
-  if (decision.exit === "delivered" && pr) {
+  // A base failure's wait (#727) is a delivery held for the default branch: its part goes on the record now too, so the
+  // review it resumes reads it as the split part it is.
+  if ((decision.exit === "delivered" || decision.exit === "waiting") && pr) {
     // A split Objective: this part's PR joins the record, with the items left for the next part (none for the last).
     const remaining = partLeft(asked.record);
     // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst).
