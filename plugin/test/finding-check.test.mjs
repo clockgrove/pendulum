@@ -226,6 +226,54 @@ test("#718: the own file's hunk that answers a finding comes first, by its line 
   assert.ok(!plain.includes("+the fixed claim") && !plain.includes("ordered by distance"));
 });
 
+test("#721: a finding's question shows its place as numbered windows, then on the commit it was raised on and now around the line it moved to, before 12,000 chars of diff above it; a deleted file says so", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fc-721-"));
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const run = (...a) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8", env }).trim();
+  const path = "docs/review.md";
+  const rows = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1));
+  const said = (n) => `row ${n} `.padEnd(100, "y");
+  run("init", "-q", "-b", "main");
+  mkdirSync(join(dir, "docs"));
+  writeFileSync(join(dir, path), `${rows(200, (n) => (n === 74 ? "the old claim" : said(n))).join("\n")}\n`);
+  writeFileSync(join(dir, "docs/gone.md"), "a\nb\nc\n");
+  run("add", "-A");
+  run("commit", "-q", "-m", "raised");
+  const raised = run("rev-parse", "HEAD");
+  // 110 long lines inserted above the finding (over 12,000 chars of diff), and its line 74 fixed: line 184 at the head.
+  const head = rows(200, (n) => (n === 74 ? "the fixed claim" : said(n)));
+  head.splice(10, 0, ...rows(110, (n) => `added ${n} `.padEnd(120, "x")));
+  writeFileSync(join(dir, path), `${head.join("\n")}\n`);
+  run("rm", "-q", "docs/gone.md");
+  run("add", "-A");
+  run("commit", "-q", "-m", "fix");
+  const git = (args, opts = {}) => exec("git", ["-C", dir, ...args], { env, ...opts });
+  const findings = [
+    { id: 100, path, line: 184, raisedLine: 74, raisedOn: raised, body: "The claim at line 74 is wrong." },
+    { id: 200, path: "docs/gone.md", line: 2, raisedLine: 2, raisedOn: raised, body: "b is wrong." },
+  ];
+  const asked = [];
+  const check = { model: "fake/decider", judge: async (items, ctx) => (asked.push(...items.map((it) => findingInput({ ...ctx, finding: it, reply: it.reply, diff: it.diff }, "t"))), []) };
+  await checkAnswers({ repo: REPO, issue: 7, prNumber: 12, findings, repliesText: JSON.stringify([{ id: 100, body: "Fixed: the claim is corrected." }, { id: 200, body: "Fixed: the file is gone." }]), check, ...findingReads({ git, base: "main", head: run("rev-parse", "HEAD"), repo: REPO, prNumber: 12, token: { token: "t" } }), since: raised, opts: { token: "t" } });
+  const part = (input, title) => input.split(title)[1]?.split("\n<<<END t>>>")[0];
+  const then = part(asked[0], `The finding's place then: ${path} at ${raised.slice(0, 7)}, the commit the finding was raised on, around line 74, lines `);
+  const now = part(asked[0], `The same place now: ${path} at `);
+  assert.match(then, /^\d+ to \d+ of 200:\n<<<BEGIN t>>>\n/);
+  assert.match(then, /^>  74\| the old claim$/m);
+  assert.match(then, /^   73\| row 73 y+$/m);
+  assert.match(now, /^\w{7}, the pull request's head, around line 184, where line 74 is now \(a change replaced or removed that line; this is where that change is\), lines \d+ to \d+ of 310:\n<<<BEGIN t>>>\n/);
+  assert.match(now, /^> 184\| the fixed claim$/m);
+  assert.match(now, /^  183\| row 73 y+$/m);
+  // Each window within its cap, the anchor kept: lines go from both far ends.
+  for (const w of [then, now]) assert.ok(w.split("<<<BEGIN t>>>\n")[1].length <= 4000);
+  // The windows come before the diff, which still puts the fix first though 12,000 chars of hunks sit above it in git's order.
+  const diffAt = asked[0].indexOf(`What the pull request changed in ${path} since the finding was raised`);
+  assert.ok(asked[0].indexOf("The finding's place then:") < asked[0].indexOf("The same place now:") && asked[0].indexOf("The same place now:") < diffAt);
+  assert.ok(asked[0].indexOf("+the fixed claim", diffAt) > diffAt && asked[0].indexOf("+the fixed claim", diffAt) < asked[0].indexOf("+added 1 ", diffAt));
+  assert.match(asked[1], /The finding's place then: docs\/gone\.md at \w{7}[^\n]*around line 2, lines 1 to 3 of 3:\n<<<BEGIN t>>>\n  1\| a\n> 2\| b\n  3\| c\n<<<END t>>>/);
+  assert.match(asked[1], /The same place now: docs\/gone\.md at \w{7}, the pull request's head:\n<<<BEGIN t>>>\n\(the file is deleted at the head\)\n<<<END t>>>/);
+});
+
 test("#368, #516: every verdict that resolves a finding counts only at the confidence floor, a fix's too", () => {
   assert.equal(resolves({ verdict: "fixed", confidence: MIN_CONFIDENCE }), true);
   assert.equal(resolves({ verdict: "fixed", confidence: MIN_CONFIDENCE - 0.01 }), false);
