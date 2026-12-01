@@ -120,6 +120,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, goTrust, labelTrust, objectiveReader, parked, requeuedIn, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, unlistedRule, waitEnd } from "./lib/third-party-review.mjs";
+import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { asksQuestion, stageSpendLine, stateOf, usdText } from "./lib/logic.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -1650,7 +1651,9 @@ async function main() {
       return true;
     }
     if (!pre.green) {
-      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, triageRefused: pre.triageRefused, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause }, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+      const d = decideExit({ harness: pre.harness ?? { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: pre.died || pre.harness ? undefined : { passes: pre.passes, green: false, baseFailure: pre.baseFailure, baseWait: pre.baseWait, notStarted: pre.notStarted, stuck: pre.stuck?.reason, stuckCause: pre.stuck?.cause, triageRefused: pre.triageRefused, scope: pre.scope, unchanged: pre.unchanged, freshPass: pre.freshPass, stalled: pre.stalled, stalledCause: pre.stalledCause }, sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP) });
+      // A red that is the default branch's (#727): the stage ends waiting for it to pass there, before any review.
+      if (d.exit === "waiting" && (await baseWaited(d))) return false;
       await dropLabel();
       const why = relayReason(d.reason || "validation red before review");
       await applyExit(repo, { issue, pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
@@ -1667,6 +1670,21 @@ async function main() {
     return true;
   };
 
+  // A base failure's end (decideExit `waiting`, #727): the wait recorded on the PR, the label off, the Objective In review,
+  // and the stage ends `waiting`; the dispatcher puts the label back once the jobs pass on the default branch's head. True
+  // when the stage has ended; false when the wait could not be recorded, and `d` is then the Block it was before.
+  const baseWaited = async (d) => {
+    const end = await baseWaitEnd({ repo, issue, pr, head: outbox.expected() || pr.head.sha, wait: d.baseWait, labels: issueData.labels, token: token.token });
+    if (!end.ok) {
+      log(`${end.why}; Blocking instead`);
+      Object.assign(d, { exit: "blocked", reason: `${d.reason}; ${end.why}` });
+      return false;
+    }
+    const reason = `${d.reason}; waiting for ${d.baseWait.jobs.join(", ")} to pass on ${d.baseWait.branch}'s head`;
+    log(`${reason}; this stage ends, and the review goes on when the dispatcher puts the review label back`);
+    await finish("waiting", reason);
+    return true;
+  };
   // The reviewer runs on a head whose validation is green or under way (PLAN.md): a head the worker job validated
   // carries the marker; a head the worker handed off with its required checks running, a human pushed or marked ready
   // does not, so Pendulum's own pass runs here. With required checks and a reviewer to run, the reviewer starts at the
@@ -2329,7 +2347,7 @@ async function main() {
     harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
     pr: { exists: true, draft: pr.draft, body: pr.body },
     commits: after.delta.count,
-    validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause },
+    validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause },
     protectedHits: protectedTouched(after.delta.files, protectedList),
     record: answerRecord,
     question: answerRecord ? answerRecord.exit === "question" : false,
@@ -2481,6 +2499,8 @@ async function main() {
     await stoppedEnd({ cause: stoppedAtMerge, label: inputs.objectiveLabel, repo, issue, pr, finish, opts: token });
     return;
   }
+  // A red that is the default branch's (#727): the stage ends waiting for it to pass there (baseWaited).
+  if (decision.exit === "waiting" && (await baseWaited(decision))) return;
   // Hosts the answer pass's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS).
   const fix = decision.exit === "blocked" && decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null;
   // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs

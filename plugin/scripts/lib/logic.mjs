@@ -1054,7 +1054,8 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *  harness:    {ok: boolean, error?: string, budgetExceeded?: boolean, timedOut?: boolean, died?: number, refusal?: object}
  *  pr:         {exists, draft, body} | null
  *  commits:    number of commits on the branch beyond the base
- *  validation: {passes: number, green: boolean, lastOutput?: string, baseFailure?: string, notStarted?: string, stuck?: string (a wait with
+ *  validation: {passes: number, green: boolean, lastOutput?: string, baseFailure?: string, baseWait?: {branch, sha, jobs} (what
+ *              it waits for: reds.mjs baseWaitOf), notStarted?: string, stuck?: string (a wait with
  *              nothing failed: checksNotStarted's reason), triageRefused?: string (refusedRerunText), scope?: string (fixScopeReason), scopeCause?: its cause when not the work's,
  *              stuckCause?: string (the wait's cause, checksNotStarted), unchanged?: {reason, cause} (a fix pass that
  *              committed nothing on a red head: session.mjs unchangedBlock), freshPass?: string (the head a fresh worker
@@ -1084,7 +1085,8 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *              hand-over (`handoverOnly: true` on the result) only when the harness ended ok and the record is delivered
  * Nothing here reads prose: the record is JSON the harness wrote (or answered with), the
  * rest are GitHub fields, exit codes and counts.
- * Returns {exit: 'delivered'|'question'|'blocked', reason}, a blocked one with its `cause` (BLOCK_CAUSES), plus `deniedHosts` when the worker Blocked on hosts its
+ * Returns {exit: 'delivered'|'question'|'blocked'|'waiting', reason}, a blocked one with its `cause` (BLOCK_CAUSES), a
+ * waiting one (a base failure, #727) with `baseWait` and the `cause` its Block has when the wait cannot be recorded, plus `deniedHosts` when the worker Blocked on hosts its
  * sandbox denied (its exit record's): the stage's backend turns them into the notice's fix (backend.mjs deniedFix);
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
@@ -1128,8 +1130,10 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     return { exit: "blocked", reason: "no PR could be opened for the branch", cause: "pendulum" };
   }
   if (validation && !validation.green) {
-    // Every failing job fails the same way on the default branch (reds.mjs): handed back as the base's, not this change's.
-    if (validation.baseFailure) return { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+    // Every failing job fails the same way on the default branch (reds.mjs): the base's, not this change's. The stage ends
+    // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
+    // caller records the wait (base-wait.mjs) and Blocks as before only when it cannot.
+    if (validation.baseFailure) return validation.baseWait ? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };
     // A wait that ended with no required check failed (triage.mjs checksNotStarted): no red at all, so never "validation red".

@@ -2,15 +2,20 @@
 // CI job's whole log (a file, not a tail), the diff since the PR's last green head, and, per job, whether the default
 // branch fails the same job with the same failure, steadily (a base failure, not this change's). "The same failure" is
 // equal failure signatures, else, where the signatures cannot tell, a decision call (triage.mjs openTriage `same`).
+// A time-varying check (a vulnerability scan, an outside service) fails the world, not a commit: where the default
+// branch's newest run of a job predates the red, that job is rerun there once and its fresh run read (the probe, #727).
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
+import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { MAX_JOBS, cachedJob, checkCancel, failedStep, failureSignature, failureWindow, isAggregate, sameFailure, workflowJobs } from "./triage.mjs";
+import { MAX_JOBS, cachedJob, checkCancel, failedStep, failureSignature, failureWindow, isAggregate, rerunJob, sameFailure, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
 /** How many of the default branch's newest runs of a job are read, and how many must fail the same way. */
 export const BASE_RUNS = 3;
 export const BASE_MATCHES = 2;
+/** The longest the default branch's probe (a rerun of its job, #727) is waited for, within the stage's own time. */
+export const BASE_PROBE_MS = 30 * 60_000;
 const PASSED = ["success", "neutral", "skipped"];
 
 /** `text` within `cap` characters: the tail kept, with a first line that says what was cut. */
@@ -46,9 +51,10 @@ export const sameBySignature = async (a, b) => {
  * once the answer is settled. Resolves {base, said, exact, undecided}: `said` how the base's newest run was judged and
  * `exact` whether without the decision model; `undecided` the first judgement with no answer that could have made it a
  * base failure (its `cause`, `said`, `limited`; one the stage harness's usage limit stopped ends the questions and is
- * always returned), else null.
+ * always returned), else null. `need`: how many must fail the same way (BASE_MATCHES; 1 for a base run newer than the red,
+ * which is a second, independent red beside it: #727).
  */
-export async function baseMatch(job, runs, same = sameBySignature) {
+export async function baseMatch(job, runs, same = sameBySignature, need = BASE_MATCHES) {
   const newest = (runs || []).slice(0, BASE_RUNS);
   let matches = 0;
   let open = 0;
@@ -62,7 +68,7 @@ export async function baseMatch(job, runs, same = sameBySignature) {
       continue;
     }
     // Settled: already steady, or too few runs left to get there.
-    if ((newestSame && matches >= BASE_MATCHES) || matches + open + newest.length - i < BASE_MATCHES) break;
+    if ((newestSame && matches >= need) || matches + open + newest.length - i < need) break;
     const j = await same(job, x.side ?? { name: job.name, sig: x.sig ?? null });
     if (i === 0) {
       said = j.said;
@@ -77,8 +83,8 @@ export async function baseMatch(job, runs, same = sameBySignature) {
       if (j.limited) break;
     } else if (i === 0) break;
   }
-  const base = newestSame && matches >= BASE_MATCHES;
-  return { base, said, exact, undecided: !base && undecided && (undecided.limited || matches + open >= BASE_MATCHES) ? undecided : null };
+  const base = newestSame && matches >= need;
+  return { base, said, exact, undecided: !base && undecided && (undecided.limited || matches + open >= need) ? undecided : null };
 }
 
 /**
@@ -119,9 +125,17 @@ export function evidenceText({ branch, job, evidence, lines }) {
  * two-dot diff from it to `sha`, made by `diffOf(from, to)` (Pendulum's own mirror) or, when the red head descends from
  * it, GitHub's compare; `diffError` says why there is none.
  * With `sinceGreen` false (a merge queue commit, no head of the PR) neither is read: `green` and `diff` are null.
- * `token` reads the repository and the PR; `actionsToken` the job logs and jobs.
+ * `token` reads the repository and the PR; `actionsToken` the job logs and jobs, and reruns the probe's job.
+ * `probe` ({eligible(r), until, signal, pollMs?}, #727): for a failing job `eligible` lets (triage.mjs openTriage
+ * `probeBase`: no change-caused verdict at the floor, no failure naming what the PR changes), the default branch is
+ * read beside the red rather than steadily (freshBase): its newest run of the job, when that started at or after the red
+ * did (another stage's probe, a later push: GitHub's own state, so no second probe), else that job on the branch's head
+ * rerun once (triage.mjs rerunJob) and waited for until `until` (at most BASE_PROBE_MS) or `signal`. That one run decides:
+ * red the same way (`same`, else the signature) is a base failure, green is not. No run of the job on the head, a rerun
+ * refused or not done in time: the steady rule, as without `probe`, and the log says why. Such a job's `base` carries
+ * `fresh` ("newer" or "probe").
  */
-export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = 5, sinceGreen = true, same = null, cache = new Map() }) {
+export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = 5, sinceGreen = true, same = null, cache = new Map(), probe = null }) {
   const opts = { token };
   const actions = { token: actionsToken };
   const { jobs: picked, truncated } = jobsToDetail(failedRuns, required);
@@ -129,11 +143,15 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // The default branch's newest commits, newest first; each one's runs (every attempt) read once.
   const baseCommits = branch ? ((await rest(`repos/${repo.full}/commits?sha=${encodeURIComponent(branch)}&per_page=${lookBack}`, opts).catch(() => [])) || []).map((c) => c.sha) : [];
   const runsOn = new Map();
+  const onCommit = async (s) => {
+    if (!runsOn.has(s)) runsOn.set(s, await checkRuns(repo, s, opts, { all: true }).catch(() => []));
+    return runsOn.get(s);
+  };
+  const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
   const baseRunsOf = async (name) => {
     const out = [];
     for (const s of baseCommits) {
-      if (!runsOn.has(s)) runsOn.set(s, await checkRuns(repo, s, opts, { all: true }).catch(() => []));
-      const mine = runsOn.get(s).filter((r) => r.name === name && r.status === "completed").sort((a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0));
+      const mine = (await onCommit(s)).filter((r) => r.name === name && r.status === "completed").sort(newestFirst);
       for (const run of mine) out.push({ run, sha: s });
       if (out.length >= BASE_RUNS) break;
     }
@@ -144,7 +162,39 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   const jobOf = (id) => cachedJob(repo, id, { actionsToken, cache });
   const stepOf = (id) => jobOf(id).then((j) => failedStep(j)?.name || "");
   const short = (s) => String(s).slice(0, 7);
+  // A red base run's log, read once, and only its failure window kept.
+  const readSide = async (x, name) => {
+    if (PASSED.includes(x.run.conclusion) || x.side) return x;
+    const text = await jobLog(repo, x.run.id, actions, { cache: false }).catch(() => "");
+    x.sig = failureSignature(name, text);
+    x.side = { id: x.run.id, name, sig: x.sig, step: () => stepOf(x.run.id), window: failureWindow(text), label: `job ${x.run.id}, on ${branch}@${short(x.sha)}` };
+    return x;
+  };
+  const no = (r, why) => (logLine(`base probe of ${r.name} on ${branch}: ${why}; the steady rule (${BASE_MATCHES} of ${BASE_RUNS} runs) decides`), null);
+  // The probe (#727): the one base run read beside the red, {run, sha, how}, or null for the steady rule. `runs` are the
+  // base's newest completed runs of the job.
+  const freshBase = async (r, runs) => {
+    const redAt = Date.parse(r.started_at);
+    if (!Number.isFinite(redAt)) return no(r, "the red run's start is not known");
+    // GitHub's own state first: a base run that started at or after the red (another stage's probe) is read, not made again.
+    if (runs[0] && Date.parse(runs[0].run.started_at) >= redAt) return { ...runs[0], how: "newer" };
+    const head = baseCommits[0];
+    const mine = head ? (await onCommit(head)).filter((x) => x.name === r.name) : [];
+    const going = mine.find((x) => x.status !== "completed");
+    const last = mine.filter((x) => x.status === "completed").sort(newestFirst)[0];
+    if (!going && !last) return no(r, `${branch}@${short(head || "")} has no run of it to rerun`);
+    const until = Math.min(Number.isFinite(probe.until) ? probe.until : 0, Date.now() + BASE_PROBE_MS);
+    logLine(`base probe of ${r.name}: ${branch}'s newest run of it started before this red; ${going ? "waiting for its run already going" : "rerunning it"} on ${branch}@${short(head)}`);
+    const p = await rerunJob(repo, (going ?? last).id, { token: actionsToken, until, signal: probe.signal, running: !!going, ...(probe.pollMs !== undefined ? { pollMs: probe.pollMs } : {}) });
+    if (!p.done) return no(r, p.why);
+    runsOn.delete(head);
+    const after = (await onCommit(head)).filter((x) => x.name === r.name && x.status === "completed" && x.id !== last?.id).sort(newestFirst)[0];
+    if (!after) return no(r, `no new run of it on ${branch}@${short(head)} could be read`);
+    return { run: after, sha: head, how: "probe" };
+  };
   const jobs = [];
+  // Each job's base reads and its own side, for the probe after the steady rule (#727).
+  const kept = new Map();
   for (const r of picked) {
     const log = await jobLog(repo, r.id, actions).catch(() => "");
     const sig = failureSignature(r.name, log);
@@ -152,22 +202,43 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     const job = log ? await jobOf(r.id) : null;
     // The base's newest runs of the job; each red one's log is read once, and only its failure window kept.
     const runs = await baseRunsOf(r.name);
-    for (const x of runs) {
-      if (PASSED.includes(x.run.conclusion)) continue;
-      const text = await jobLog(repo, x.run.id, actions, { cache: false }).catch(() => "");
-      x.sig = failureSignature(r.name, text);
-      x.side = { id: x.run.id, name: r.name, sig: x.sig, step: () => stepOf(x.run.id), window: failureWindow(text), label: `job ${x.run.id}, on ${branch}@${short(x.sha)}` };
-    }
+    for (const x of runs) await readSide(x, r.name);
     // A required check that only gathers the others (isAggregate) and printed no failure line of its own: never asked.
     const aggregate = isAggregate(r, failedRuns, required) && !sig.lines.length;
+    const side = { id: r.id, name: r.name, sig, step: () => stepOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` };
     // Handed back only on a steady match of the same failure (`same`: the signature, else the decision model).
-    const match = aggregate ? { base: false, said: "", undecided: null } : await baseMatch({ id: r.id, name: r.name, sig, step: () => stepOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` }, runs, same ?? sameBySignature);
+    const match = aggregate ? { base: false, said: "", undecided: null } : await baseMatch(side, runs, same ?? sameBySignature);
     const base = match.base ? { sha: runs[0].sha, said: match.said, exact: match.exact } : null;
-    const u = match.undecided;
-    const baseUndecided = u ? { cause: u.cause || "pendulum", said: u.said, ...(u.limited ? { limited: u.limited } : {}) } : null;
     // A job that was cancelled (triage.mjs checkCancel): what the fix pass and a Block say of it.
     const cancel = await checkCancel(repo, r, { token, actionsToken, sha, runs: failedRuns, cache }).catch(() => null);
-    jobs.push({ name: r.name, id: r.id, suite: r.suite ?? null, required: required.includes(r.name), log: capped(log), window: logWindow(log, 4000, job), sig, base, baseUndecided, aggregate, evidence: baseEvidence(runs), cancel });
+    const j = { name: r.name, id: r.id, suite: r.suite ?? null, required: required.includes(r.name), log: capped(log), window: logWindow(log, 4000, job), sig, base, baseUndecided: undecidedOf(match), aggregate, evidence: baseEvidence(runs), cancel };
+    kept.set(j, { r, runs, side });
+    jobs.push(j);
+  }
+  // The probe (#727), only where it can make the red the default branch's: no job was left out, and every failing job
+  // not already a steady base match (an aggregate aside) qualifies (`probe.eligible`). The jobs are probed in order, up to
+  // the first whose fresh run says the red is not all the base's (or that could not be read), and each fresh run decides
+  // its job alone: one independent red beside the PR's.
+  const open = probe && branch && !truncated ? jobs.filter((j) => !j.base && !j.aggregate) : [];
+  let fit = open.length > 0;
+  for (const j of open) {
+    const ok = await Promise.resolve(probe.eligible(kept.get(j).r)).catch((e) => ({ ok: false, why: `its check failed (${String(e?.message || e).slice(0, 80)})` }));
+    if (ok?.ok) continue;
+    no(j, `not probed, as ${ok?.why || "nothing was said"}`);
+    fit = false;
+    break;
+  }
+  for (const j of fit ? open : []) {
+    const { r, runs, side } = kept.get(j);
+    const fresh = await freshBase(r, runs);
+    if (!fresh) break;
+    await readSide(fresh, r.name);
+    const match = await baseMatch(side, [fresh], same ?? sameBySignature, 1);
+    logLine(`base probe of ${r.name}: ${branch}@${short(fresh.sha)}'s ${fresh.how === "probe" ? "rerun" : "run newer than this red"} ${PASSED.includes(fresh.run.conclusion) ? "passed: the red is this change's" : match.base ? "fails the same way: a base failure" : "fails another way, or could not be judged"}`);
+    j.base = match.base ? { sha: fresh.sha, said: match.said, exact: match.exact, fresh: fresh.how } : null;
+    j.baseUndecided = undecidedOf(match);
+    if (!runs.some((x) => x.run.id === fresh.run.id)) j.evidence = baseEvidence([fresh, ...runs].slice(0, BASE_RUNS));
+    if (!j.base && (!j.baseUndecided || j.baseUndecided.limited)) break;
   }
   // A red required check whose run has other failing jobs: its workflow file at the run's head says which of them it
   // needs and which may fail without failing the run (triage.mjs workflowJobs), so the Block's lead (leadJobs) quotes a
@@ -195,6 +266,12 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   }
   return { jobs, truncated, branch, green, diff, diffError };
 }
+
+/** A baseMatch's judgement with no answer, as a job's `baseUndecided` ({cause, said, limited?}), else null. */
+const undecidedOf = (match) => {
+  const u = match.undecided;
+  return u ? { cause: u.cause || "pendulum", said: u.said, ...(u.limited ? { limited: u.limited } : {}) } : null;
+};
 
 /** The workflow file a check suite's run came from, at that run's head: "" when GitHub names none (not an Actions suite). */
 async function workflowAt(repo, suite, opts, actions) {
@@ -295,8 +372,18 @@ export const allOnBase = (detail) => !!detail?.jobs?.length && !detail.truncated
 export const baseFailureReason = (detail) => {
   const based = detail.jobs.filter((j) => j.base);
   const gathered = detail.jobs.filter((j) => !j.base && j.aggregate);
-  const how = (j) => (j.base.exact === false ? `${j.name}: ${j.base.said}` : j.sig.id);
+  const fresh = (j) => (j.base.fresh === "probe" ? ", on its rerun there now" : j.base.fresh === "newer" ? ", on a run there newer than this red" : "");
+  const how = (j) => `${j.base.exact === false ? `${j.name}: ${j.base.said}` : j.sig.id}${fresh(j)}`;
   return `base failure: ${based.map((j) => j.name).join(", ")} ${based.length > 1 ? "fail" : "fails"} the same way on ${detail.branch}@${String(based[0].base.sha).slice(0, 7)} (${based.map(how).join(", ")})${gathered.length ? `, and ${gathered.map((j) => j.name).join(", ")} only ${gathered.length > 1 ? "gather" : "gathers"} ${based.length > 1 ? "them" : "it"}` : ""}; not this change`;
+};
+
+/**
+ * What a red that is all base failures (allOnBase) waits for (#727): the default branch, its sha the base failure was
+ * read on, and the jobs that fail there (an aggregate that only gathers them goes with them, so it is not named).
+ */
+export const baseWaitOf = (detail) => {
+  const based = (detail?.jobs || []).filter((j) => j.base && !j.aggregate);
+  return based.length ? { branch: detail.branch, sha: based[0].base.sha, jobs: [...new Set(based.map((j) => j.name))] } : null;
 };
 
 /**

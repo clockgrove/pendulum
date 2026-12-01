@@ -26,6 +26,7 @@ import { CLAIM_PAUSE_MS, LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/lo
 import { MAX_PARTS, nextPart } from "./lib/handoff.mjs";
 import { FINISH_RETRY_MS, cardable, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
+import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, hungChecks, mergeBlockCause, mergeBlockReason, mergeReadyOne, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice, rebaseBlock } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { WAIT_MAX_MS, announceStarts, clearRebaseWait, orderSiblings, prFinder, rebaseWaitReason, reviewWaitResume, sayRebaseWait, sayWaiting, sendBackOrder, siblingTrials, waitReason } from "./lib/overlap.mjs";
@@ -1060,6 +1061,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   const thirdPartyResumed = [];
   // PRs whose account-label wait ended this tick: their review label went back on.
   const accountResumed = [];
+  // The default branch's head and check runs a base wait reads (base-wait.mjs), once a tick per branch.
+  const baseReads = new Map();
   // Objectives whose hand-off to review waits for a sibling on the same files (overlap.mjs): still waiting this tick,
   // and whose wait ended with the review label put on.
   const reviewHeld = [];
@@ -1162,7 +1165,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // worker job never ran, or died), so it is no rebase toward the bound; the issue is sent again.
         // A human recovery (re-applying pendulum:objective) starts the count over (session.mjs rebaseMarkers).
         const marks = kept ? kept.marks : await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts);
-        const { recent, already, since, record, stuck, unread, wait, accountWait, reviewWait, rebaseWait } = marks;
+        const { recent, already, since, record, stuck, unread, wait, accountWait, reviewWait, rebaseWait, baseWait } = marks;
         const reviewing = (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
         if (!kept && !reviewing && reviewWait && !reviewWait.released && pr) {
           waitsLast.set(issue.number, { open, pr, marks, landed: landed.length });
@@ -1194,6 +1197,26 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         if (waiting?.waiting) {
           due(issue.number, "third-party", waiting.until + WAKE_SLACK_MS);
           if (waiting.unread) retry(`PR #${open.number}'s review label time`);
+          continue;
+        }
+        // A stage that ended waiting for the default branch (base-wait.mjs, #727: every failing job failed the same way
+        // there): its PR is left as it is (no merge pass, no update, no send-back) until those jobs pass on the default
+        // branch's head, read conditionally each tick; then its red is refreshed and the review label goes back on.
+        const baseWaiting = !reviewing && baseWait && pr ? await baseWaitState({ repo, pr, wait: baseWait, opts, reads: baseReads }) : null;
+        if (baseWaiting?.resume) {
+          if (dryRun) continue;
+          try {
+            await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token });
+            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
+          } catch (e) {
+            log(`  #${issue.number}: the review label could not be put back after the wait for ${baseWait.branch} (${String(e.message).slice(0, 120)}); the next tick tries again`);
+            retry(`#${issue.number}'s review label`);
+          }
+          continue;
+        }
+        if (baseWaiting?.waiting) {
+          log(`  #${issue.number}: PR #${open.number}: waiting for ${baseWait.branch}: ${baseWaiting.why}`);
+          if (baseWaiting.unread) retry(`PR #${open.number}'s wait for ${baseWait.branch}`);
           continue;
         }
         // A review waiting on two account labels (lib/account-wait.mjs, #267): its label goes back once one account label or

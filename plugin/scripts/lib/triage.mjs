@@ -1682,6 +1682,17 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
     return { ok: true, why: "" };
   };
 
+  // Whether a failing job of a red on `sha` may have the default branch probed for it (reds.mjs redDetail `probe`, #727):
+  // triage gave it no change-caused verdict at the floor on this head, and its failure names no file or test the PR
+  // changes (namesChange). Unlike modelBase, a job with no verdict (triage off, an error, not asked) qualifies. {ok, why}.
+  const probeBase = async ({ sha, run }) => {
+    const floor = floorNow();
+    const caused = (asked.get(sha) || []).find((j) => j.name === run.name && j.verdict === "change_caused" && typeof j.confidence === "number" && j.confidence >= floor.min);
+    if (caused) return { ok: false, why: `triage read ${run.name} ${caused.confidence.toFixed(2)} as caused by the change (${floor.text})` };
+    if (await namesChange([run])) return { ok: false, why: `the failure of ${run.name} names a file or test the PR changes` };
+    return { ok: true, why: "" };
+  };
+
   // A fix pass that committed nothing left the red head as it was: its checks are not read again as a second red. The
   // failed jobs are rerun once for that head (the same once-per-head record as red()), no model asked, only when nothing
   // says the change caused the red: no change_caused verdict on this head, no failure pointing at a file the PR changes, no
@@ -1753,8 +1764,8 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // Triage off: no model to ask, so no red is called a flake; `named` says whether a failure names what the PR changes
   // (namesChange: a changed path, or a changed file or added test by name), the only sign left that it is the PR's own.
   const offClassify = async (r) => ((await offRed(r)), { flaky: false, off: true, named: r.failedRuns?.length ? await namesChange(r.failedRuns) : false });
-  if (code) return { model, off: code, floor: floorNow, red: offRed, again, infra, classify: offClassify, same, modelBase, cache };
-  return { model, floor: floorNow, red, again, infra, classify, same, modelBase, cache };
+  if (code) return { model, off: code, floor: floorNow, red: offRed, again, infra, classify: offClassify, same, modelBase, probeBase, cache };
+  return { model, floor: floorNow, red, again, infra, classify, same, modelBase, probeBase, cache };
 }
 
 /** How often a workflow run that must complete before its rerun is read. */
@@ -1763,12 +1774,13 @@ const RUN_POLL_MS = 20_000;
 /**
  * Whether workflow run `id` completed: its status read until it is `completed`, while it is not and `until` (ms) is
  * ahead. A run whose read fails is read again, within the same bound. `signal` aborted ends the reading (false).
+ * `attempt`: the least run attempt that counts (a rerun's: until GitHub shows it, the run's last attempt is no answer).
  */
-async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RUN_POLL_MS, signal = null }) {
+export async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RUN_POLL_MS, signal = null, attempt = 0 }) {
   for (;;) {
     if (signal?.aborted) return false;
     const run = await rest(`repos/${repo.full}/actions/runs/${id}`, { token }).catch(() => null);
-    if (run?.status === "completed") return true;
+    if (run?.status === "completed" && !((run.run_attempt ?? 1) < attempt)) return true;
     if (!(Date.now() < until) || signal?.aborted) return false;
     await new Promise((r) => {
       let t = null;
@@ -1781,4 +1793,30 @@ async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RUN_POLL_
       signal?.addEventListener("abort", done, { once: true });
     });
   }
+}
+
+/**
+ * Rerun one Actions job (`jobId`, its check run's id) and wait for its workflow run to complete, within `until` (ms) and
+ * `signal`, as triage's reruns do (waitRunCompleted). The default branch's probe (reds.mjs redDetail, #727). `running`:
+ * the job is already being run again (another stage's probe, a push), so it is waited for and not rerun. Resolves
+ * {done} (the run completed), {done: false, why} (not within the bound, or aborted), or {refused, why} when GitHub
+ * would not rerun it (a 403 names the missing permission: Actions write); never throws.
+ */
+export async function rerunJob(repo, jobId, { token, until = 0, signal = null, pollMs = RUN_POLL_MS, running = false }) {
+  const job = await rest(`repos/${repo.full}/actions/jobs/${jobId}`, { token }).catch(() => null);
+  if (!job?.run_id) return { refused: true, why: `job ${jobId} is no Actions job that can be read` };
+  // The run's attempt now (an earlier probe of another of its jobs may have moved it on): the rerun's is the next one.
+  const run = await rest(`repos/${repo.full}/actions/runs/${job.run_id}`, { token }).catch(() => null);
+  let attempt = Math.max(job.run_attempt ?? 1, run?.run_attempt ?? 1);
+  if (!running) {
+    try {
+      await rest(`repos/${repo.full}/actions/jobs/${jobId}/rerun`, { token, method: "POST", body: {} });
+      attempt += 1;
+    } catch (e) {
+      const why = e?.status === 403 && !e.rateLimited ? "403, no permission to rerun jobs (Actions: write)" : `${e?.status || "error"}${e?.rateLimited ? ", rate limited" : ""}`;
+      return { refused: true, why: `the rerun of job ${jobId} was refused (${why})` };
+    }
+  }
+  const done = await waitRunCompleted(repo, job.run_id, { token, until, signal, pollMs, attempt });
+  return done ? { done: true } : { done: false, why: signal?.aborted ? "the wait was stopped" : `workflow run ${job.run_id} did not complete in time` };
 }
