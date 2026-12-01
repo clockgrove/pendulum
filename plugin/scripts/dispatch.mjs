@@ -81,11 +81,11 @@ const SERVE_FIX = "start `pendulum serve` on the machine that runs it, then resu
  * and its dollars are its spend line, so the sum is one paged comment read whatever the day's artifact count. Runner
  * jobs' artifacts from earlier on the day a repository switched to the sandbox are not counted.
  */
-export async function todaysSpend(repo, inputs, { token, now = new Date() }) {
+export async function todaysSpend(repo, inputs, { token, now = new Date(), cache = null }) {
   let records = [];
   let usageError = null;
   try {
-    if (!inputs.sandbox) records = await todaysUsage(repo, { token: inputs.githubToken || token, dateIso: now.toISOString().slice(0, 10) });
+    if (!inputs.sandbox) records = await todaysUsage(repo, { token: inputs.githubToken || token, dateIso: now.toISOString().slice(0, 10), cache });
   } catch (e) {
     usageError = e.message.slice(0, 200);
     log(`today's usage could not be read (${usageError}); treating daily_usd as reached`);
@@ -93,7 +93,7 @@ export async function todaysSpend(repo, inputs, { token, now = new Date() }) {
   // Local runs (any machine) upload no artifacts; each records its dollars in its progress comment instead.
   let local = { usd: 0, unknown: 0 };
   try {
-    local = await localSpendToday(repo, { dateIso: now.toISOString().slice(0, 10), token });
+    local = await localSpendToday(repo, { dateIso: now.toISOString().slice(0, 10), token, cache });
   } catch (e) {
     usageError = usageError || e.message.slice(0, 200);
     log(`today's local spend could not be read (${e.message.slice(0, 120)}); treating daily_usd as reached`);
@@ -142,11 +142,13 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // The longest a hand-off or a rebase waits for a sibling ahead of it (sibling_hold, sibling_wait_hours).
   const siblingWait = inputs.siblingWaitMs ?? WAIT_MAX_MS;
   // notice: local mode's App for Blocked notices (session.mjs applyExit); null on Actions, where the App posts everything.
-  const opts = { token, notice };
-  // Conditional reads (rest's `cache`): a local loop keeps the Map across its ticks, so an unchanged page costs no quota.
-  const cached = { ...opts, cache: readCache ?? new Map() };
+  // Conditional reads (rest's `cache`, #715): every read of this tick goes with its page's last ETag, and a local loop
+  // keeps the Map across its ticks (serve's merge pass read ~17 unchanged pages a tick for each PR it waited on), so an
+  // unchanged page answers 304, which GitHub's rate limit does not count. Writes ignore it.
+  const opts = { token, notice, cache: readCache ?? new Map() };
+  const cached = opts;
   // Actions reads (live jobs, usage artifacts) use the job token (actions: read), which the App has not.
-  const readToken0 = { token: inputs.githubToken || token };
+  const readToken0 = { token: inputs.githubToken || token, cache: opts.cache };
   const watch = stopwatch();
   // Every moment at which only time changes what this dispatcher does (logic.mjs WAKE_KINDS): the wake job sleeps to
   // the earliest of its kinds; the rest are listed so the log shows each wait and whose it is.
@@ -323,7 +325,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   }
 
   // Today's spend is read beside everything below: it decides only the picks at the end. It never rejects.
-  const spend = todaysSpend(repo, inputs, { token, now });
+  const spend = todaysSpend(repo, inputs, { token, now, cache: opts.cache });
 
   // Blocking: REST relations when the API answers, else body lines. Recorded per issue; a few read at a time, so the
   // reads beside them stay clear of GitHub's secondary rate limit. A rate-limited one leaves its issue unpicked this tick.
@@ -604,7 +606,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // Stale Running: a Running issue with no worker job alive (a runner kill past the reserve, a crash the
   // catch could not reach) would hold a slot forever. Past a 15-minute grace for the matrix to start, it
   // is Blocked with the reason, and the human re-applies the label as for any Blocked card.
-  const readToken = { token: inputs.githubToken || token };
+  const readToken = { token: inputs.githubToken || token, cache: opts.cache };
   const vanished = [];
   const paused = [];
   const unclaimed = [];

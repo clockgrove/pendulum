@@ -664,3 +664,40 @@ test("claimedLocally: a runner job steps aside only for a marked claim whose aut
     else process.env.GITHUB_API_URL = saved;
   }
 });
+
+test("#715: serve's next tick reads an unchanged page with its ETag; GitHub's 304 answers it and is counted apart, with the quota left", async () => {
+  const { dispatch } = await import("../scripts/dispatch.mjs");
+  const { ReadCache, callsLine, takeCalls } = await import("../scripts/lib/github.mjs");
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  const saved = Object.fromEntries(["PENDULUM_LOCAL", "GITHUB_API_URL"].map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { PENDULUM_LOCAL: "1", GITHUB_API_URL: "https://github.test" });
+  // GitHub as serve's idle tick reads it: an ETag on every page, a 304 for a read that sends it back unchanged.
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const body = u.pathname === "/graphql" ? { data: {} } : u.pathname === "/repos/acme/app" ? { default_branch: "main" } : u.pathname.endsWith("/actions/artifacts") ? { total_count: 0, artifacts: [] } : [];
+    const etag = `"${u.pathname}${u.search}"`;
+    const headers = { etag, "x-ratelimit-remaining": "4321", "x-ratelimit-resource": u.pathname === "/graphql" ? "graphql" : "core" };
+    sent.push({ path: u.pathname, ifNoneMatch: init.headers?.["If-None-Match"] ?? null });
+    if (init.headers?.["If-None-Match"] === etag) return new Response(null, { status: 304, headers });
+    return new Response(JSON.stringify(body), { status: 200, headers: { ...headers, "content-type": "application/json" } });
+  };
+  try {
+    const readCache = new ReadCache();
+    const tick = () => dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 2, dailyUsd: 0, ciChecks: [], timeoutMinutes: 60 }, { token: "t", decisionRole: "serve", localSlots: 2, readCache });
+    await tick();
+    takeCalls();
+    sent.length = 0;
+    await tick();
+    const repoRead = sent.find((s) => s.path === "/repos/acme/app");
+    assert.equal(repoRead.ifNoneMatch, '"/repos/acme/app"', "the merge-queue read goes with the ETag its first tick got");
+    const { by, left } = takeCalls();
+    assert.deepEqual(by.get("repo"), { n: 0, free: 1 }, "its 304 is counted apart from the calls the rate limit counts");
+    assert.equal(left.get("core"), 4321);
+    assert.match(callsLine({ by, left, since: Date.now() - 3600_000 }), /^GitHub calls in the last 60 min: \d+ counted, \d+ answered 304 \(not counted\): .*repo 0 \(\+1 304\).*; quota left: core 4321/);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});

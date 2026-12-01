@@ -1559,7 +1559,8 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     }
     if (onPhase) await onPhase(`waiting for ${checks.what || "required checks"} (${checks.names.join(checks.request ? "; " : ", ")}) on ${sha.slice(0, 7)}`, (waitStep = { step: "ci", sha, wait: true, crossOs: !!checks.request }));
     // A sibling's merge can make the PR conflict while its checks are awaited: GitHub then starts none, so the wait ends.
-    const conflicted = async () => conflictsAt(await getPr(checks.repo, checks.prNumber, { token: checks.token }), sha);
+    // Read each poll, so conditionally (#715): with the wait's other reads' ETags (etags, below).
+    const conflicted = async () => conflictsAt(await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags }), sha);
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
     // then (classify, checksNotStarted): its own producing workflow runs all ended before their jobs ran (kind `ended`),
     // or no workflow on the head produces it (`unreported`: a wrong check name) or its workflow skips this change

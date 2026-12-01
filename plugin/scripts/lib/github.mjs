@@ -93,8 +93,89 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
     body: requestBody(body),
     ...(signal ? { signal } : {}),
   });
+  countCall(url, method, r);
   if (!maxBytes || !r.ok || !r.body) return { r, text: await r.text() };
   return { r, text: await tailOf(r.body, maxBytes) };
+}
+
+// ------------------------------------------------------------- call counts
+
+/**
+ * This process's GitHub requests (#715), counted where every one is sent (`call`): by purpose (callPurpose), `n` the
+ * answers GitHub's rate limit counts and `free` the 304s (a conditional read of an unchanged page, which it does not),
+ * and the last x-ratelimit-remaining seen for each quota (core, graphql, ...). takeCalls reads them and starts again.
+ */
+const CALLS = { by: new Map(), left: new Map(), since: Date.now() };
+/** Path segments a name follows (`*`): one segment, or (`ref`, `refs`, `labels`, `contents`) the rest of the path. */
+const NAME_NEXT = new Set(["collaborators", "branches", "workflows", "variables", "environments", "secrets", "tags"]);
+const NAME_REST = new Set(["ref", "refs", "labels", "contents"]);
+
+/** A request's purpose from its path: the repository's part, numbers as `#`, commit SHAs as `@`, names as `*`; `graphql`. A write is prefixed with its method. */
+export function callPurpose(url, method = "GET") {
+  let path = String(url);
+  try {
+    path = new URL(path).pathname;
+  } catch {
+    // a bare path
+  }
+  if (/\/graphql$/.test(path)) return "graphql";
+  const segs = path.replace(/^\/(api\/v3\/)?/, "").split("/").filter(Boolean);
+  const own = segs[0] === "repos" ? segs.slice(3) : segs;
+  const out = [];
+  for (let i = 0; i < own.length; i += 1) {
+    const s = own[i];
+    out.push(/^\d+$/.test(s) ? "#" : /^[0-9a-f]{40,64}$/i.test(s) ? "@" : s);
+    if (NAME_REST.has(s) && i + 1 < own.length) {
+      out.push("*");
+      break;
+    }
+    if (NAME_NEXT.has(s) && i + 1 < own.length) {
+      out.push("*");
+      i += 1;
+    }
+  }
+  const what = out.join("/") || (segs[0] === "repos" ? "repo" : "?");
+  return String(method).toUpperCase() === "GET" ? what : `${String(method).toUpperCase()} ${what}`;
+}
+
+function countCall(url, method, r) {
+  const key = callPurpose(url, method);
+  const c = CALLS.by.get(key) ?? { n: 0, free: 0 };
+  if (r.status === 304) c.free += 1;
+  else c.n += 1;
+  CALLS.by.set(key, c);
+  const left = Number.parseInt(r.headers?.get?.("x-ratelimit-remaining") ?? "", 10);
+  if (Number.isFinite(left)) CALLS.left.set(r.headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core"), left);
+}
+
+/** The calls counted since the last take (`{by, left, since}`), and the count started again; the quota left stays known. */
+export function takeCalls(now = Date.now()) {
+  const taken = { by: new Map(CALLS.by), left: new Map(CALLS.left), since: CALLS.since };
+  CALLS.by.clear();
+  CALLS.since = now;
+  return taken;
+}
+
+/** takeCalls' count as one log line: the counted and free (304) totals, each purpose's, most first, and the quota left. */
+export function callsLine({ by, left, since }, now = Date.now()) {
+  const all = [...by].sort((a, b) => b[1].n - a[1].n || b[1].free - a[1].free);
+  const counted = all.reduce((s, [, c]) => s + c.n, 0);
+  const free = all.reduce((s, [, c]) => s + c.free, 0);
+  const shown = all.slice(0, CALLS_SHOWN).map(([k, c]) => `${k} ${c.n}${c.free ? ` (+${c.free} 304)` : ""}`);
+  const more = all.length > CALLS_SHOWN ? `, ${all.length - CALLS_SHOWN} more purpose(s) ${all.slice(CALLS_SHOWN).reduce((s, [, c]) => s + c.n, 0)}` : "";
+  const quota = [...left].map(([q, n]) => `${q} ${n}`).join(", ");
+  return `GitHub calls in the last ${Math.round((now - since) / 60_000)} min: ${counted} counted, ${free} answered 304 (not counted)${all.length ? `: ${shown.join(", ")}${more}` : ""}; quota left: ${quota || "not seen"}`;
+}
+const CALLS_SHOWN = 12;
+
+/** How often a long-running loop (serve, `pendulum wait`) logs its calls: callsLine, once an hour. */
+export const CALLS_LOG_MS = 60 * 60_000;
+let callsTimer = null;
+/** Log this process's calls (callsLine) every `everyMs`, the first line counting from the process's start; once per process, never keeping it alive. */
+export function logCallsHourly(everyMs = CALLS_LOG_MS) {
+  if (callsTimer) return;
+  callsTimer = setInterval(() => log(callsLine(takeCalls())), everyMs);
+  callsTimer.unref?.();
 }
 
 /** A request's JSON body with every held secret redacted (inputs.mjs redactSecrets); undefined without one. */
@@ -532,6 +613,24 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     url = next;
   }
   return pages.flatMap((p) => (Array.isArray(p) ? p : p && typeof p === "object" ? Object.values(p).find(Array.isArray) || [p] : []));
+}
+
+/**
+ * rest's `cache` for a loop that runs for days (serve): at most `max` pages kept, the one written longest ago dropped
+ * first, so URLs that differ every tick (a `since` of now) never pile up.
+ */
+export class ReadCache extends Map {
+  constructor(max = 2000) {
+    super();
+    this.max = max;
+  }
+
+  set(key, value) {
+    this.delete(key);
+    super.set(key, value);
+    if (this.size > this.max) this.delete(this.keys().next().value);
+    return this;
+  }
 }
 
 /**
@@ -1744,11 +1843,11 @@ const USAGE_DOWNLOADS = 8;
  * counts on the day it names. Every stage writes its spend line here and marks its usage artifact `spendInProgress`, so
  * nothing here is counted twice with the artifacts.
  */
-export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token } = {}) {
+export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token, cache = null } = {}) {
   const since = new Date(Date.parse(`${dateIso}T00:00:00Z`) - 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
   // One paged read of the repository's comments updated since (issues and PRs alike), not one per Objective.
   // Only Pendulum's marked comments count, so only their authors' push access is verified.
-  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
+  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
   let usd = 0;
   let unknown = 0;
   const lines = [];
@@ -1773,9 +1872,10 @@ export async function localSpendToday(repo, { dateIso = new Date().toISOString()
  * before it wrote one; the upload runs whatever happened) is one run of unknown cost (usage.mjs UNKNOWN_WHY), never
  * dropped and never priced from its raw stream.
  */
-export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download } = {}) {
-  // The artifacts endpoint wraps each page as {total_count, artifacts}; rest's pagination returns the artifacts.
-  const artifacts = (await rest(`repos/${repo.full}/actions/artifacts?per_page=100`, { token, paginate: true })) || [];
+export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download, cache = null } = {}) {
+  // The artifacts endpoint wraps each page as {total_count, artifacts}; rest's pagination returns the artifacts. With
+  // `cache` (rest), each page is a conditional read.
+  const artifacts = (await rest(`repos/${repo.full}/actions/artifacts?per_page=100`, { token, paginate: true, cache })) || [];
   // Names and run ids go to `gh` as arguments: only Pendulum's own artifact names and numeric ids.
   const today = artifacts.filter((a) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso));
   // One download is about a second and a busy day has a hundred artifacts, so eight at a time. With a cloud sandbox

@@ -1296,7 +1296,9 @@ async function main() {
   };
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
-  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token) });
+  // Read once a minute for the stage's life, so conditionally (#715): an unchanged issue answers 304, not counted.
+  const watchReads = { ...token, cache: new Map() };
+  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, watchReads), list: () => listComments(repo, issue, watchReads) });
   await readObjective.prime();
   watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });
