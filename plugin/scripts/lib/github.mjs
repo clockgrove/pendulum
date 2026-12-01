@@ -726,9 +726,13 @@ export async function getIssue(repo, number, opts) {
   return rest(`repos/${repo.full}/issues/${number}`, opts);
 }
 
-/** Issues with the label closed in the last `hours` (for the Done reconcile). */
+/**
+ * Issues with the label closed in the last `hours` (for the Done reconcile). `since` is cut to the minute, so a loop's
+ * ticks within a minute ask for the same URL and its ETag answers 304 while nothing closed (#715); the window's start is
+ * up to a minute earlier, which the reconcile takes as it is (it skips an issue it has tidied).
+ */
 export async function recentlyClosedByLabel(repo, label, hours, opts) {
-  const since = new Date(Date.now() - hours * 3600_000).toISOString();
+  const since = new Date(Math.floor((Date.now() - hours * 3600_000) / 60_000) * 60_000).toISOString();
   const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, paginate: true });
   return (items || []).filter((i) => !i.pull_request);
 }
@@ -1873,11 +1877,9 @@ export async function localSpendToday(repo, { dateIso = new Date().toISOString()
  * dropped and never priced from its raw stream.
  */
 export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download, cache = null } = {}) {
-  // The artifacts endpoint wraps each page as {total_count, artifacts}; rest's pagination returns the artifacts. With
-  // `cache` (rest), each page is a conditional read.
-  const artifacts = (await rest(`repos/${repo.full}/actions/artifacts?per_page=100`, { token, paginate: true, cache })) || [];
   // Names and run ids go to `gh` as arguments: only Pendulum's own artifact names and numeric ids.
-  const today = artifacts.filter((a) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso));
+  const ours = (a) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso);
+  const today = (await todaysArtifacts(repo, { token, dateIso, cache })).filter(ours);
   // One download is about a second and a busy day has a hundred artifacts, so eight at a time. With a cloud sandbox
   // the dispatcher reads none of them (dispatch.mjs todaysSpend): each stage's dollars are in its spend line.
   const one = async (a) => {
@@ -1890,6 +1892,73 @@ export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dat
     }
   };
   return (await pooled(today, USAGE_DOWNLOADS, one)).filter(Boolean);
+}
+
+/**
+ * The repository's Actions artifacts that may be today's (UTC), newest first. A loop that keeps `cache` (rest's ETag
+ * cache: serve's dispatcher) reads them incrementally across its ticks (#715): a repository whose CI uploads an
+ * artifact every half minute changes its list every tick, so no ETag saves the full read (24 pages a tick on one such
+ * repository), while the artifacts new since the last tick are on its first page. GitHub lists them newest first, by id;
+ * each tick reads pages only until one reaches an id it read before or an artifact made before today, and adds them to
+ * those kept. That order is checked on every page read (ids strictly descending, within and across pages, an id a shift
+ * between two page reads repeats aside): where it does not hold, on a new UTC day, or with nothing kept, the whole list
+ * is read, as without `cache`. An artifact deleted during the day stays counted, as one read before its deletion was.
+ */
+const artifactsRead = new WeakMap();
+async function todaysArtifacts(repo, { token, dateIso, cache }) {
+  const url = `repos/${repo.full}/actions/artifacts?per_page=100`;
+  const isToday = (a) => String(a.created_at || "").startsWith(dateIso);
+  const before = (a) => String(a.created_at || "").slice(0, 10) < dateIso;
+  const kept = cache ? artifactsRead.get(cache)?.get(repo.full) : null;
+  // Pages of the list, newest first, read one at a time until `enough(page)` says so; null when the order broke.
+  const pages = async (enough) => {
+    const read = [];
+    const seen = new Set();
+    let last = Infinity;
+    let next = url;
+    while (next) {
+      let link = null;
+      const page = (await rest(next, { token, cache, onLink: (l) => (link = l) })) || {};
+      const list = Array.isArray(page) ? page : page.artifacts || [];
+      for (const a of list) {
+        if (seen.has(a.id)) continue;
+        if (!(a.id < last)) return null;
+        seen.add(a.id);
+        last = a.id;
+        read.push(a);
+      }
+      if (enough(list)) break;
+      next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1] ?? null;
+    }
+    return read;
+  };
+  const keep = (list) => {
+    if (!cache) return;
+    if (!artifactsRead.has(cache)) artifactsRead.set(cache, new Map());
+    artifactsRead.get(cache).set(repo.full, { day: dateIso, top: list.reduce((m, a) => Math.max(m, a.id), kept?.day === dateIso ? kept.top : 0), today: list.filter(isToday) });
+  };
+  if (kept?.day === dateIso) {
+    const fresh = await pages((list) => list.some((a) => a.id <= kept.top || before(a)));
+    if (fresh) {
+      const known = new Set(kept.today.map((a) => a.id));
+      const added = fresh.filter((a) => a.id > kept.top && !known.has(a.id));
+      const all = [...added, ...kept.today];
+      keep(all);
+      return all;
+    }
+  }
+  // The whole list: with nothing kept for today, or an order that did not hold.
+  const all = (await rest(url, { token, paginate: true, cache })) || [];
+  artifactsRead.get(cache)?.delete(repo.full);
+  const seen = new Set();
+  let last = Infinity;
+  const ordered = all.every((a) => {
+    if (seen.has(a.id)) return true;
+    seen.add(a.id);
+    return a.id < last && ((last = a.id), true);
+  });
+  if (cache && ordered) keep([...new Map(all.map((a) => [a.id, a])).values()]);
+  return all;
 }
 
 /** An artifact with no result.json read from it: one run of unknown cost. */
