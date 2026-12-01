@@ -2,6 +2,7 @@
 // Every write the plan routes through the App (push, PR, review request, card move,
 // merge) goes through here with the App token in env; the job token is never passed.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,8 +94,95 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
     body: requestBody(body),
     ...(signal ? { signal } : {}),
   });
+  countCall(url, method, r, t);
   if (!maxBytes || !r.ok || !r.body) return { r, text: await r.text() };
   return { r, text: await tailOf(r.body, maxBytes) };
+}
+
+// ------------------------------------------------------------- call counts
+
+/**
+ * This process's GitHub requests (#715), counted where every one is sent (`call`): by purpose (callPurpose), `n` the
+ * answers GitHub's rate limit counts and `free` the 304s (a conditional read of an unchanged page, which it does not),
+ * and the last x-ratelimit-remaining seen for each quota (core, graphql, ...) of each token, as `core@<tag>` (tokenTag).
+ * takeCalls reads them and starts again.
+ */
+const CALLS = { by: new Map(), left: new Map(), since: Date.now() };
+/** Path segments a name follows (`*`): one segment (a login, a file), or the rest of the path (a ref or branch, which may hold `/`). Branch names and logins never reach the log. */
+const NAME_NEXT = new Set(["collaborators", "workflows", "variables", "environments", "secrets", "tags", "users", "orgs"]);
+const NAME_REST = new Set(["ref", "refs", "matching-refs", "labels", "contents", "branches", "compare"]);
+
+/** A request's purpose from its path: the repository's part, numbers as `#`, commit SHAs as `@`, names as `*`; `graphql`. A write is prefixed with its method. */
+export function callPurpose(url, method = "GET") {
+  let path = String(url);
+  try {
+    path = new URL(path).pathname;
+  } catch {
+    // a bare path
+  }
+  if (/\/graphql$/.test(path)) return "graphql";
+  const segs = path.replace(/^\/(api\/v3\/)?/, "").split("/").filter(Boolean);
+  const own = segs[0] === "repos" ? segs.slice(3) : segs;
+  const out = [];
+  for (let i = 0; i < own.length; i += 1) {
+    const s = own[i];
+    // A commit named by a ref (a branch, a tag), not a SHA: a name.
+    out.push(/^\d+$/.test(s) ? "#" : /^[0-9a-f]{40,64}$/i.test(s) ? "@" : own[i - 1] === "commits" ? "*" : s);
+    if (NAME_REST.has(s) && i + 1 < own.length) {
+      out.push("*");
+      break;
+    }
+    if (NAME_NEXT.has(s) && i + 1 < own.length) {
+      out.push("*");
+      i += 1;
+    }
+  }
+  const what = out.join("/") || (segs[0] === "repos" ? "repo" : "?");
+  return String(method).toUpperCase() === "GET" ? what : `${String(method).toUpperCase()} ${what}`;
+}
+
+/** A token's tag in the quota figures: the first 6 hex of its SHA-256, never the token; `none` without one. */
+const tokenTag = (t) => (t ? createHash("sha256").update(String(t)).digest("hex").slice(0, 6) : "none");
+
+function countCall(url, method, r, token) {
+  const key = callPurpose(url, method);
+  const c = CALLS.by.get(key) ?? { n: 0, free: 0 };
+  if (r.status === 304) c.free += 1;
+  else c.n += 1;
+  CALLS.by.set(key, c);
+  const left = Number.parseInt(r.headers?.get?.("x-ratelimit-remaining") ?? "", 10);
+  // Per token: the App's quota is not the account's.
+  if (Number.isFinite(left)) CALLS.left.set(`${r.headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`, left);
+}
+
+/** The calls counted since the last take (`{by, left, since}`), and the count started again; the quota left stays known. */
+export function takeCalls(now = Date.now()) {
+  const taken = { by: new Map(CALLS.by), left: new Map(CALLS.left), since: CALLS.since };
+  CALLS.by.clear();
+  CALLS.since = now;
+  return taken;
+}
+
+/** takeCalls' count as one log line: the counted and free (304) totals, each purpose's, most first, and the quota left. */
+export function callsLine({ by, left, since }, now = Date.now()) {
+  const all = [...by].sort((a, b) => b[1].n - a[1].n || b[1].free - a[1].free);
+  const counted = all.reduce((s, [, c]) => s + c.n, 0);
+  const free = all.reduce((s, [, c]) => s + c.free, 0);
+  const shown = all.slice(0, CALLS_SHOWN).map(([k, c]) => `${k} ${c.n}${c.free ? ` (+${c.free} 304)` : ""}`);
+  const more = all.length > CALLS_SHOWN ? `, ${all.length - CALLS_SHOWN} more purpose(s) ${all.slice(CALLS_SHOWN).reduce((s, [, c]) => s + c.n, 0)}` : "";
+  const quota = [...left].map(([q, n]) => `${q} ${n}`).join(", ");
+  return `GitHub calls in the last ${Math.round((now - since) / 60_000)} min: ${counted} counted, ${free} answered 304 (not counted)${all.length ? `: ${shown.join(", ")}${more}` : ""}; quota left: ${quota || "not seen"}`;
+}
+const CALLS_SHOWN = 12;
+
+/** How often a long-running loop (serve, `pendulum wait`) logs its calls: callsLine, once an hour. */
+export const CALLS_LOG_MS = 60 * 60_000;
+let callsTimer = null;
+/** Log this process's calls (callsLine) every `everyMs`, the first line counting from the process's start; once per process, never keeping it alive. */
+export function logCallsHourly(everyMs = CALLS_LOG_MS) {
+  if (callsTimer) return;
+  callsTimer = setInterval(() => log(callsLine(takeCalls())), everyMs);
+  callsTimer.unref?.();
 }
 
 /** A request's JSON body with every held secret redacted (inputs.mjs redactSecrets); undefined without one. */
@@ -495,7 +583,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     const { r, text } = res;
     const date = Date.parse(r.headers.get("date") || "");
     if (Number.isFinite(date)) clockSkewMs = date - Date.now();
-    if (kept && r.status === 304) return { r, text: kept.text, link: kept.link };
+    if (kept && r.status === 304) return { r, text: kept.text, link: kept.link, unchanged: true };
     if (r.ok) {
       const etag = conditional ? r.headers.get("etag") : null;
       if (etag) cache.set(url, { etag, text, link: r.headers.get("link") });
@@ -527,11 +615,59 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     const data = text.trim() ? JSON.parse(text) : null;
     if (!paginate) return data;
     pages.push(data);
-    const next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1];
+    let next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1];
+    // A 304 answers with the page's kept Link header, which its ETag may not cover: a full page kept as the last may have
+    // a page after it now (an ascending list grew), so that page is asked for anyway; an empty one ends the list.
+    if (!next && res.unchanged && fullPage(data, url)) {
+      const u = new URL(url);
+      u.searchParams.set("page", String((Number(u.searchParams.get("page")) || 1) + 1));
+      next = u.href;
+    }
     if (!next) break;
     url = next;
   }
   return pages.flatMap((p) => (Array.isArray(p) ? p : p && typeof p === "object" ? Object.values(p).find(Array.isArray) || [p] : []));
+}
+
+/** Whether a page holds a whole per_page of items (GitHub's default 30): one more may follow it. */
+const fullPage = (data, url) => {
+  const items = Array.isArray(data) ? data : data && typeof data === "object" ? Object.values(data).find(Array.isArray) : null;
+  const per = Number(new URL(url).searchParams.get("per_page")) || 30;
+  return Array.isArray(items) && items.length >= per;
+};
+
+/** A kept page's rough size in bytes (its text and Link header, two bytes a character). */
+const keptBytes = (v) => 2 * (String(v?.text ?? "").length + String(v?.link ?? "").length);
+
+/**
+ * rest's `cache` for a loop that runs for days (serve): at most `max` pages and about `maxBytes` of them kept, the one
+ * written longest ago dropped first, so neither many URLs nor large pages pile up.
+ */
+export class ReadCache extends Map {
+  constructor(max = 2000, maxBytes = 64 * 1024 * 1024) {
+    super();
+    this.max = max;
+    this.maxBytes = maxBytes;
+    this.bytes = 0;
+  }
+
+  set(key, value) {
+    this.delete(key);
+    super.set(key, value);
+    this.bytes += keptBytes(value);
+    while (this.size > 1 && (this.size > this.max || this.bytes > this.maxBytes)) this.delete(this.keys().next().value);
+    return this;
+  }
+
+  delete(key) {
+    if (this.has(key)) this.bytes -= keptBytes(this.get(key));
+    return super.delete(key);
+  }
+
+  clear() {
+    this.bytes = 0;
+    super.clear();
+  }
 }
 
 /**
@@ -627,10 +763,13 @@ export async function getIssue(repo, number, opts) {
   return rest(`repos/${repo.full}/issues/${number}`, opts);
 }
 
-/** Issues with the label closed in the last `hours` (for the Done reconcile). */
+/**
+ * Issues with the label closed in the last `hours` (for the Done reconcile). Never a conditional read: its URL (a
+ * `since` of now) differs at every call, so a kept copy would never be asked for again (#715).
+ */
 export async function recentlyClosedByLabel(repo, label, hours, opts) {
   const since = new Date(Date.now() - hours * 3600_000).toISOString();
-  const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, paginate: true });
+  const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, cache: null, paginate: true });
   return (items || []).filter((i) => !i.pull_request);
 }
 
@@ -1744,11 +1883,11 @@ const USAGE_DOWNLOADS = 8;
  * counts on the day it names. Every stage writes its spend line here and marks its usage artifact `spendInProgress`, so
  * nothing here is counted twice with the artifacts.
  */
-export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token } = {}) {
+export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token, cache = null } = {}) {
   const since = new Date(Date.parse(`${dateIso}T00:00:00Z`) - 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
   // One paged read of the repository's comments updated since (issues and PRs alike), not one per Objective.
   // Only Pendulum's marked comments count, so only their authors' push access is verified.
-  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
+  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
   let usd = 0;
   let unknown = 0;
   const lines = [];
@@ -1773,11 +1912,10 @@ export async function localSpendToday(repo, { dateIso = new Date().toISOString()
  * before it wrote one; the upload runs whatever happened) is one run of unknown cost (usage.mjs UNKNOWN_WHY), never
  * dropped and never priced from its raw stream.
  */
-export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download } = {}) {
-  // The artifacts endpoint wraps each page as {total_count, artifacts}; rest's pagination returns the artifacts.
-  const artifacts = (await rest(`repos/${repo.full}/actions/artifacts?per_page=100`, { token, paginate: true })) || [];
+export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download, cache = null } = {}) {
   // Names and run ids go to `gh` as arguments: only Pendulum's own artifact names and numeric ids.
-  const today = artifacts.filter((a) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso));
+  const ours = (a) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso);
+  const today = (await todaysArtifacts(repo, { token, dateIso, cache })).filter(ours);
   // One download is about a second and a busy day has a hundred artifacts, so eight at a time. With a cloud sandbox
   // the dispatcher reads none of them (dispatch.mjs todaysSpend): each stage's dollars are in its spend line.
   const one = async (a) => {
@@ -1790,6 +1928,75 @@ export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dat
     }
   };
   return (await pooled(today, USAGE_DOWNLOADS, one)).filter(Boolean);
+}
+
+/**
+ * The repository's Actions artifacts that may be today's (UTC), newest first. A loop that keeps `cache` (rest's ETag
+ * cache: serve's dispatcher) reads them incrementally across its ticks (#715): a repository whose CI uploads an
+ * artifact every half minute changes its list every tick, so no ETag saves the full read (24 pages a tick on one such
+ * repository), while the artifacts new since the last tick are on its first pages. GitHub lists them newest first, by
+ * id; each tick reads pages until a whole page is artifacts it keeps or made before today (so at least one page past the
+ * first known one: an artifact GitHub lists late, below a newer id read before, is still found there), and adds every
+ * one it does not keep. That order is checked on every page read (ids strictly descending, within and across pages, an
+ * id a shift between two page reads repeats aside): where it does not hold, on a new UTC day, or with nothing kept, the
+ * whole list is read, as without `cache`. An artifact deleted during the day stays counted, as one read before its
+ * deletion was.
+ */
+const artifactsRead = new WeakMap();
+async function todaysArtifacts(repo, { token, dateIso, cache }) {
+  const url = `repos/${repo.full}/actions/artifacts?per_page=100`;
+  const isToday = (a) => String(a.created_at || "").startsWith(dateIso);
+  const before = (a) => String(a.created_at || "").slice(0, 10) < dateIso;
+  const kept = cache ? artifactsRead.get(cache)?.get(repo.full) : null;
+  // Pages of the list, newest first, read one at a time until `enough(page)` says so; null when the order broke.
+  const pages = async (enough) => {
+    const read = [];
+    const seen = new Set();
+    let last = Infinity;
+    let next = url;
+    while (next) {
+      let link = null;
+      const page = (await rest(next, { token, cache, onLink: (l) => (link = l) })) || {};
+      const list = Array.isArray(page) ? page : page.artifacts || [];
+      for (const a of list) {
+        if (seen.has(a.id)) continue;
+        if (!(a.id < last)) return null;
+        seen.add(a.id);
+        last = a.id;
+        read.push(a);
+      }
+      if (enough(list)) break;
+      next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1] ?? null;
+    }
+    return read;
+  };
+  const keep = (list) => {
+    if (!cache) return;
+    if (!artifactsRead.has(cache)) artifactsRead.set(cache, new Map());
+    artifactsRead.get(cache).set(repo.full, { day: dateIso, today: list.filter(isToday) });
+  };
+  if (kept?.day === dateIso) {
+    const known = new Set(kept.today.map((a) => a.id));
+    const fresh = await pages((list) => list.every((a) => known.has(a.id) || before(a)));
+    if (fresh) {
+      const added = fresh.filter((a) => !known.has(a.id));
+      const all = [...added, ...kept.today].sort((a, b) => b.id - a.id);
+      keep(all);
+      return all;
+    }
+  }
+  // The whole list: with nothing kept for today, or an order that did not hold.
+  const all = (await rest(url, { token, paginate: true, cache })) || [];
+  artifactsRead.get(cache)?.delete(repo.full);
+  const seen = new Set();
+  let last = Infinity;
+  const ordered = all.every((a) => {
+    if (seen.has(a.id)) return true;
+    seen.add(a.id);
+    return a.id < last && ((last = a.id), true);
+  });
+  if (cache && ordered) keep([...new Map(all.map((a) => [a.id, a])).values()]);
+  return all;
 }
 
 /** An artifact with no result.json read from it: one run of unknown cost. */

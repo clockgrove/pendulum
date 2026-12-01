@@ -39,7 +39,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand } from "./lib/checkout.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ghLoginToken, activeWorkIssues, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, findProject, getIssue, getPr, getPrSettled, labeledAtIn, listComments, listIssuesByLabel, markReady, moveCard, postReview, prComment, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, setStateLabel, transientError, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { ReadCache, logCallsHourly, ghLoginToken, activeWorkIssues, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, findProject, getIssue, getPr, getPrSettled, labeledAtIn, listComments, listIssuesByLabel, markReady, moveCard, postReview, prComment, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, setStateLabel, transientError, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { PENDULUM_VERSION, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, parseSecretValues, parseWorkerSecrets } from "./lib/worker-secrets.mjs";
@@ -143,6 +143,9 @@ export const PAUSED_BEAT_MS = 60 * 60_000;
 
 /** How often `run --wait` asks whether a stage paused on an outage may resume (waitPaused): serve's default tick. */
 export const RESUME_POLL_MS = 30_000;
+
+/** serve's tick with nothing in flight, in review, paused or due on its box: this many intervals (#715). */
+export const IDLE_TICKS = 4;
 
 /**
  * `pendulum run`'s exit status when its Objective is left paused, resumable (runToEnd): EX_TEMPFAIL of sysexits.h, a
@@ -822,7 +825,7 @@ export class Local {
   async backfillMark(issue, opts = this.opts ?? { token: this.token }) {
     if (!this.unmarked?.has(issue)) return;
     const tries = (this.markTries ??= new Map());
-    const r = await markLocalRoute(this.repo, issue, opts, { check: true, timeline: (repo, n, opts) => timelineOf(repo, n, { ...opts, cache: (this.timelines ??= new Map()) }) });
+    const r = await markLocalRoute(this.repo, issue, opts, { check: true, timeline: (repo, n, opts) => timelineOf(repo, n, { ...opts, cache: (this.timelines ??= new ReadCache()) }) });
     // Ended by its caller (withClaim's heartbeat at its stage's end): no try.
     if (opts.stopSignal?.aborted) return;
     const tried = (tries.get(issue) ?? 0) + 1;
@@ -1899,7 +1902,7 @@ export class Local {
     const stintNow = async () => {
       try {
         // Conditional reads: a timeline page unchanged since this loop last read it is a 304, which the rate limit does not count.
-        return runningStint(await timelineOf(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new Map()) })).key;
+        return runningStint(await timelineOf(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) })).key;
       } catch (e) {
         throw Object.assign(e, { startFailed: "claim-read" });
       }
@@ -2662,7 +2665,9 @@ export class Local {
   async pausedHere(running) {
     const out = [];
     const issues = [];
-    for (const label of ["pendulum:running", "pendulum:in-review"]) issues.push(...(await listIssuesByLabel(this.repo, label, this.opts).catch(() => [])));
+    // Read every tick, so conditionally (#715): an unchanged list or claim answers 304, which the rate limit does not count.
+    const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
+    for (const label of ["pendulum:running", "pendulum:in-review"]) issues.push(...(await listIssuesByLabel(this.repo, label, cached).catch(() => [])));
     for (const issue of issues) {
       if (running.has(issue.number) || out.includes(issue.number)) continue;
       if (!BACKENDS.local.trigger.routes(issue, this.baseEnv())) continue;
@@ -2672,7 +2677,7 @@ export class Local {
         this.offline?.delete(issue.number);
         continue;
       }
-      const c = await localClaim(this.repo, issue.number, this.opts).catch(() => null);
+      const c = await localClaim(this.repo, issue.number, cached).catch(() => null);
       if (!c || !sameMachineHolder(c.holder)) continue;
       // A claim this loop stepped aside from (cede): another loop's under its name until that loop's next heartbeat.
       if (c.holder === this.holder && this.ceded?.has(issue.number)) continue;
@@ -2737,7 +2742,7 @@ export class Local {
     for (const name of names) {
       const issue = Number(name);
       if (running.has(issue)) continue;
-      const data = await getIssue(this.repo, issue, this.opts).catch(() => null);
+      const data = await getIssue(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }).catch(() => null);
       if (data?.state !== "closed") continue;
       // A harness a dead stage left goes first: its record is in the directory removed below. A stage still running is left.
       this.reapHere(issue);
@@ -2808,7 +2813,7 @@ export class Local {
     // Only GitHub's own 5xx is GitHub's status page's to judge: a pause on another host waits on, within the bound.
     const verdict = paused && serverDown(off.code) && !!off.server && isGithubOrigin(off.origin) && now - off.since < OUTAGE.blockMs ? await this.serverVerdict(issue, off) : null;
     const own = verdict?.block ?? null;
-    const draftOpts = { ...this.opts, cache: (this.timelines ??= new Map()) };
+    const draftOpts = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
     if (paused && (own || now - off.since >= OUTAGE.blockMs)) {
       const data = await getIssue(this.repo, issue, this.opts).catch(() => null);
       if (!data || stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
@@ -3502,16 +3507,17 @@ export class Local {
    * with none since the Question, a body still asking a `QUESTION:` makes it a Question again (review.mjs readyMark).
    */
   async pendingReviews() {
-    const prs = (await rest(`repos/${this.repo.full}/pulls?state=open&per_page=100`, { ...this.opts, paginate: true }).catch(() => [])) || [];
-    // Conditional reads (a 304 for an unchanged page is not counted): the Questions, only when a PR may be one's.
-    const cached = { ...this.opts, cache: (this.timelines ??= new Map()) };
+    // Conditional reads (a 304 for an unchanged page is not counted), every tick: the open PRs, the Questions (only when
+    // a PR may be one's), each review's issue, timeline and claim.
+    const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
+    const prs = (await rest(`repos/${this.repo.full}/pulls?state=open&per_page=100`, { ...cached, paginate: true }).catch(() => [])) || [];
     const questions = prs.some(readyIssue) ? new Map(((await listIssuesByLabel(this.repo, "pendulum:question", cached).catch(() => [])) || []).map((i) => [i.number, i])) : new Map();
     const out = [];
     for (const pr of prs) {
       const asked = questions.get(readyIssue(pr)) ?? null;
       const issue = reviewIssue(pr) || asked?.number || 0;
       if (!issue) continue;
-      const data = asked ?? (await getIssue(this.repo, issue, this.opts).catch(() => null));
+      const data = asked ?? (await getIssue(this.repo, issue, cached).catch(() => null));
       // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review.
       if (!data || isBlocked(data) || stopCause(data, this.objectiveLabel()) || !BACKENDS.local.trigger.routes(data, this.baseEnv())) continue;
       const events = await timelineOf(this.repo, issue, cached).catch(() => null);
@@ -3524,7 +3530,7 @@ export class Local {
         const askedAt = labeledAtIn(events, "pendulum:question");
         if (!readyAfter(askedAt ? await timelineOf(this.repo, pr.number, cached).catch(() => []) : [], askedAt)) continue;
       }
-      if ((await localClaim(this.repo, issue, this.opts).catch(() => null))?.fresh) continue;
+      if ((await localClaim(this.repo, issue, cached).catch(() => null))?.fresh) continue;
       out.push({ issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null });
     }
     return out;
@@ -3563,6 +3569,8 @@ export class Local {
       return { kind: "queue", key: entry ? `${entry.state}:${entry.position}:${entry.head}` : "unread", desc, text: `in the merge queue (entry ${desc})` };
     };
     const cache = {};
+    // Each poll's reads conditional (#715): an unchanged page answers 304, which the rate limit does not count.
+    const reads = { ...this.opts, cache: new ReadCache() };
     // When this wait outside the merge queue began (null while the PR is in it, or waits for the queue ahead), and
     // since when the PR has been in the queue (or waited for it) with nothing changed.
     let outSince = now();
@@ -3575,7 +3583,7 @@ export class Local {
       // The merge pass the dispatcher runs (session.mjs mergeReadyOne): this loop holds the Objective, so it runs it.
       if (inputs.autoMerge) {
         const report = {};
-        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, checkNames: inputs.ciChecks, report, hungMs, queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, this.opts).catch((e) => log(`#${issue} merge: ${e.message.slice(0, 160)}`));
+        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, checkNames: inputs.ciChecks, report, hungMs, queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, reads).catch((e) => log(`#${issue} merge: ${e.message.slice(0, 160)}`));
         // Its edit and comment checks outside a stage that no record carried: this loop's decisions comment.
         await flushDecisionSpend(this.repo, this.opts, { role: "serve" });
         const why = mergeBlockReason(how, report);
@@ -3609,7 +3617,7 @@ export class Local {
         phase = entry ? inQueue(entry) : { kind: "out", text: `waiting for a person to merge it${queue ? " or put it in the merge queue" : ""} (auto_merge is off)` };
       }
       if (phase.text !== said) log(`#${issue}: following PR #${prNumber}: ${(said = phase.text)}`);
-      const pr = await getPr(this.repo, prNumber, this.opts).catch(() => null);
+      const pr = await getPr(this.repo, prNumber, reads).catch(() => null);
       if (pr?.merged_at) {
         const project = await findProject(this.repo, this.opts).catch(() => null);
         // A split part: the issue stays open and the next part starts from the default branch (handoff.mjs nextPart).
@@ -4074,6 +4082,8 @@ export class Local {
     // primary rate limit spent is waited out the same way, to its reset: no tick reads, resumes or starts anything until
     // then, said once.
     waitOutages();
+    // Once an hour, this process's GitHub calls by purpose, the 304s apart, and the quota left (#715).
+    if (!once) logCallsHourly();
     // The stop waits for the dispatch under way (it may be marking picks Running), then for every start and stage,
     // those started after the signal included.
     this.stopOnSignals(async () => {
@@ -4181,7 +4191,18 @@ export class Local {
       const marked = [];
       // No Action runs here (actionState): this loop picks the Objectives without pendulum:local too, labelling each first.
       const adopt = (await this.actionState().catch(() => null)) === "none";
-      const tick = () => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: slots.take, localFull: waitLine || box.why || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => this.limitHold(issue.labels, issue.number, issue.updated_at ?? null), localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), readCache: (this.timelines ??= new Map()) });
+      // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
+      // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
+      let waiting = false;
+      const tick = () => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
+          const got = slots.take(n);
+          if (got < n) waiting = true;
+          return got;
+        }, localFull: waitLine || box.why || "this loop is at PENDULUM_LOCAL_MAX_CONCURRENT", localHeld, localHold: (issue) => {
+          const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
+          if (held) waiting = true;
+          return held;
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), readCache: (this.timelines ??= new ReadCache()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
@@ -4199,6 +4220,7 @@ export class Local {
           return tick().catch(failed(false));
         }
         log(`dispatch failed: ${e.message.slice(0, 200)}`);
+        waiting = true;
         return { ready: [] };
       };
       this.dispatching = tick().catch(failed(true)).then(async (r) => {
@@ -4259,7 +4281,14 @@ export class Local {
         await Promise.all(running.values());
         return;
       }
-      await new Promise((r) => setTimeout(r, intervalMs));
+      // Nothing in flight, in review, paused, due or waiting here (a full machine, a usage-limit hold, a failed dispatch):
+      // the next tick waits IDLE_TICKS intervals (#715). An idle tick
+      // still lists the queue, the merge-queue rules and today's spend (on a repository whose CI uploads an artifact every
+      // half minute, every page of its artifact list each tick), about half of serve's GitHub quota when nothing runs; a
+      // newly queued Objective is picked within two minutes instead of thirty seconds.
+      const active = new Set(["Running", "In review", "Question"]);
+      const idle = !running.size && !paused.length && !pending.length && !switching && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
+      await new Promise((r) => setTimeout(r, idle ? intervalMs * IDLE_TICKS : intervalMs));
     }
   }
 }
@@ -4811,6 +4840,8 @@ async function waitForQueue(flags) {
   const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
   waitOutages({ until: () => deadline });
   const { objectiveLabel } = resolveInputs({ args: { repo: repoFull }, env: process.env });
+  // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
+  logCallsHourly();
   const r = await waitQueue(repoOf(repoFull), {
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
     opts: { token: sessionToken(repoFull), deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },

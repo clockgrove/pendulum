@@ -89,7 +89,7 @@ Copilot runs locally only on Linux and WSL2 hosts where its outer sandbox starts
 ## Run it
 
 ```sh
-pendulum serve [--once] [--all] [--interval 30]   # a loop: the dispatcher's rules, every 30 s (/pendulum:pendulum-serve)
+pendulum serve [--once] [--all] [--interval 30]   # a loop: the dispatcher's rules, every 30 s, 2 min when idle (/pendulum:pendulum-serve)
 pendulum run <issue> [--wait]                     # one Objective, from the stage its state calls for (and, with --wait, to merged) (/pendulum:pendulum-run)
 pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here), below
