@@ -2350,6 +2350,38 @@ export async function answerDiff(mgit, { base, from, head, maxBytes = 1024 * 102
 }
 
 /**
+ * A file's text at commit `sha` in Pendulum's mirror, for the finding check's windows (#721, finding-check.mjs): null
+ * when the commit's tree has no file at `path` (git ls-tree lists nothing). Throws when the commit cannot be had, `path`
+ * is no file there, or the file is over `maxBytes`.
+ */
+export async function fileAt(mgit, sha, path, { maxBytes = 2 * 1024 * 1024 } = {}) {
+  await mirrorCommit(mgit, sha);
+  const t = await mgit(["ls-tree", "-l", "-z", sha, "--", path]);
+  if (t.code !== 0) throw new Error(`git ls-tree failed (${t.code})`);
+  const entry = String(t.stdout).split("\0").find(Boolean);
+  if (!entry) return null;
+  // <mode> <type> <object> <size>\t<path>
+  const m = /^\d+ (\w+) ([0-9a-f]+) +(-|\d+)\t([\s\S]*)$/.exec(entry);
+  if (!m || m[1] !== "blob" || m[4] !== path) throw new Error(`${path} is no file at ${sha.slice(0, 7)}`);
+  if (Number(m[3]) > maxBytes) throw new Error(`${path} is over ${maxBytes} bytes at ${sha.slice(0, 7)}`);
+  const b = await mgit(["cat-file", "blob", m[2]], { maxBytes });
+  if (b.code !== 0 || b.truncated) throw new Error(`git cat-file failed (${b.code})`);
+  return String(b.stdout);
+}
+
+/**
+ * git's `-U0` diff of `path` from `from` (the commit a finding was raised on) to `head`, in Pendulum's mirror: the moves
+ * kept.mjs newLine carries the finding's line through (#721). Unlike answerDiff it keeps the default branch's changes,
+ * which move lines too. Throws when git cannot make it.
+ */
+export async function lineMoves(mgit, { from, head, path, maxBytes = 16 * 1024 * 1024 }) {
+  for (const sha of [from, head]) await mirrorCommit(mgit, sha);
+  const d = await mgit(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", from, head, "--", path], { maxBytes });
+  if (d.code !== 0 || d.truncated) throw new Error(d.truncated ? `the diff is over ${maxBytes} bytes` : `git diff failed (${d.code})`);
+  return String(d.stdout);
+}
+
+/**
  * The PR body as it stood at `at` (#584), from github.mjs prBodyHistory's `history`: the newest version edited at or
  * before `at`, the body as it stands when it was never edited; null when that cannot be told (no `at`, a version a person
  * deleted from the history, a history that does not reach back to `at`). Line ends as `\n`.

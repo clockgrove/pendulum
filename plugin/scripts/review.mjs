@@ -87,6 +87,8 @@ import {
   unaddressedReviewComments,
   answerDiff,
   bodyChanges,
+  fileAt,
+  lineMoves,
   checkState,
   lastTests,
   openFindingsExit,
@@ -138,7 +140,9 @@ export const sinceBrief = (since, { judge = true } = {}) =>
  * outbox's): `diffOf(from)`, what the PR changed from the commit a finding was raised on to `head` without the default
  * branch's changes (session.mjs answerDiff; review.mjs gives the hand-over patch beside it, #705), and `bodyDiffOf(at)`, what the PR body changed since a finding was raised,
  * from GitHub's record of the body's edits, read once per check and only for a reply that says its fix is in the body
- * (session.mjs bodyChanges, github.mjs prBodyHistory, #584).
+ * (session.mjs bodyChanges, github.mjs prBodyHistory, #584). For the finding's place then and now (#721): `head`,
+ * `fileAt(sha, path)`, a file's text at a commit (null: no such file; session.mjs fileAt), and `movesOf(from, path)`,
+ * git's `-U0` diff of that file from `from` to `head` (session.mjs lineMoves).
  */
 /**
  * The replies a check again judges (#368): Pendulum's earlier answers to the findings the last stage got no verdict on,
@@ -149,6 +153,9 @@ export const againReplies = (again) => JSON.stringify(again.map((c) => ({ id: c.
 export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
   diffOf: (from) => answerDiff(git, { base, from, head }),
   bodyDiffOf: bodyChanges(git, () => prBodyHistory(repo, prNumber, token)),
+  head,
+  fileAt: (sha, path) => fileAt(git, sha, path),
+  movesOf: (from, path) => lineMoves(git, { from, head, path }),
 });
 
 /**
