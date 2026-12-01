@@ -1,6 +1,6 @@
 {
   "name": "@actions/expressions",
-  "version": "0.3.61",
+  "version": "0.3.62",
   "license": "MIT",
   "type": "module",
   "source": "./src/index.ts",
@@ -62,5 +62,5 @@
     "ts-jest": "^29.0.3",
     "typescript": "^5.8.3"
   },
-  "gitHead": "b71ac284fc6a7382c22ecbf3e0009a6ae216823b"
+  "gitHead": "8e5973b4c9a14ebd526a44799823ac168dbcd291"
 }
