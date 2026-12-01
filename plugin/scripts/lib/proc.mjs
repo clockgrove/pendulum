@@ -428,6 +428,9 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
     // (reapRecorded).
     const tag = group ? randomBytes(12).toString("hex") : null;
     const files = toFiles ? fileStdio(maxBytes) : null;
+    // A harness in its own process group never gets a terminal's signal, so this process stops it first: trapped
+    // before the spawn, a stop signal from then on always goes through stopGroups, never the default exit.
+    if (group) trapStops();
     let child;
     try {
       child = spawn(cmd, args, { cwd, env: tag ? { ...(env ?? process.env), PENDULUM_RUN_TAG: tag } : env ?? process.env, stdio: ["pipe", ...(files ? files.stdio : ["pipe", "pipe"])], detached: group });
@@ -1098,11 +1101,9 @@ function trackGroup(pid, tag, recordDir) {
       const owner = processRecord();
       writeFileSync(record, JSON.stringify({ pid, start: startTime(pid), tag, owner: owner.pid, ownerStart: owner.start, boot: owner.boot }), { mode: 0o600 });
     } catch {
-      // no record: the signal path below still stops it
+      // no record: the trap (execOnce) still stops it
     }
   }
-  // A process with a harness in its own process group stops it before it exits: a terminal's signal never reaches it.
-  trapStops();
 }
 
 /**
