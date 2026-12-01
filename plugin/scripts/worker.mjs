@@ -26,6 +26,7 @@ import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, lastMessage, liveActivity, markRunning, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
+import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective } from "./lib/stop.mjs";
 import { GENERATED_ATTR, openOutbox } from "./lib/outbox.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
@@ -1209,7 +1210,7 @@ async function main() {
     harness: { ...rec, ok: rec.ok || evidenceOk, died, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded },
     pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null,
     commits: delta.count,
-    validation: validation?.handedOff ? { passes: validation.passes, green: true } : validation && !validation.died && !validation.harness && !validation.question && !conflict ? { passes: validation.passes, green: validation.green, lastOutput: validation.lastOutput, command: validation.command, baseFailure: validation.baseFailure, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause } : undefined,
+    validation: validation?.handedOff ? { passes: validation.passes, green: true } : validation && !validation.died && !validation.harness && !validation.question && !conflict ? { passes: validation.passes, green: validation.green, lastOutput: validation.lastOutput, command: validation.command, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause } : undefined,
     protectedHits: protectedTouched(delta.files, protectedList),
     unresolved,
     record: asked.record,
@@ -1234,7 +1235,9 @@ async function main() {
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
   if (decision.handoverOnly) await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
-  if (decision.exit === "delivered" && pr) {
+  // A base failure's wait (#727) is a delivery held for the default branch: its part goes on the record now too, so the
+  // review it resumes reads it as the split part it is.
+  if ((decision.exit === "delivered" || decision.exit === "waiting") && pr) {
     // A split Objective: this part's PR joins the record, with the items left for the next part (none for the last).
     const remaining = partLeft(asked.record);
     // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst).
@@ -1318,6 +1321,20 @@ async function main() {
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.
   const fixes = decision.exit === "blocked" ? [decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null, decision.missingSecrets ? missingSecretsFix(decision.missingSecrets, inputs.workerSecrets, backend().name === "local" ? "local" : "runner") : null].filter(Boolean) : [];
   const fix = fixes.length ? fixes.join(" ") : null;
+  // A red that is the default branch's (#727): the PR goes ready and In review, unlabelled, with the wait recorded on it,
+  // and the stage ends `waiting`; the dispatcher puts the review label on once the jobs pass on the default branch's head.
+  // A wait that cannot be recorded Blocks as before.
+  if (decision.exit === "waiting") {
+    const end = await baseWaitEnd({ repo, issue, pr, head: outbox.expected() || pr.head.sha, wait: decision.baseWait, work: true, token: token.token });
+    if (end.ok) {
+      const reason = `${decision.reason}; waiting for ${decision.baseWait.jobs.join(", ")} to pass on ${decision.baseWait.branch}'s head`;
+      log(`${reason}; the review starts when the dispatcher puts the review label on`);
+      await finish("waiting", reason);
+      return;
+    }
+    log(`${end.why}; Blocking instead`);
+    Object.assign(decision, { exit: "blocked", reason: `${decision.reason}; ${end.why}` });
+  }
   // A Block that came from an outage (an exit step that met it) ends the stage on that outage instead (session.mjs
   // outageFirst, outageExit); any other Block stands.
   outageFirst(decision);

@@ -447,19 +447,19 @@ const checkoutThenCancelled = { ...checkoutFailed, steps: [checkoutFailed.steps[
  * GitHub on fetch for one red head, before and after a rerun: `runs` the head's check runs (`rerunRuns` once a rerun was
  * accepted), `jobs` by id, `logs` by job id, the workflow file at the head, and the rerun's answer (`rerun`, a status).
  */
-async function withHead({ runs, rerunRuns = runs, jobs = {}, logs = {}, workflow = CI_YML, rerun = 201, prFiles = [], heads = {}, base = null, runStatus = () => "completed" }, fn) {
+async function withHead({ runs, rerunRuns = runs, jobs = {}, logs = {}, workflow = CI_YML, rerun = 201, prFiles = [], heads = {}, probed = {}, base = null, runStatus = () => "completed" }, fn) {
   const realFetch = globalThis.fetch;
   const before = process.env.GITHUB_API_URL;
   process.env.GITHUB_API_URL = "https://github.test";
-  const seen = { reruns: 0, contents: 0, logs: 0, jobs: 0 };
+  const seen = { reruns: 0, contents: 0, logs: 0, jobs: 0, probes: 0 };
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(url);
     const p = u.pathname;
     const method = init.method || "GET";
     const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
     if (/\/commits\/[0-9a-f]+\/check-runs$/.test(p)) {
-      // `heads`: a later head's own runs (a commit a fix pass made), by its id.
-      const own = heads[p.split("/").at(-2)];
+      // `heads`: a later head's own runs (a commit a fix pass made), by its id; `probed`, once one job was rerun alone.
+      const own = (seen.probes ? probed[p.split("/").at(-2)] : null) ?? heads[p.split("/").at(-2)];
       const now = own ?? (seen.reruns ? rerunRuns : runs);
       return json({ total_count: now.length, check_runs: now });
     }
@@ -472,7 +472,8 @@ async function withHead({ runs, rerunRuns = runs, jobs = {}, logs = {}, workflow
       seen.reruns += 1;
       return json({}, rerun);
     }
-    if (/\/actions\/runs\/\d+$/.test(p)) return json({ status: runStatus(), path: ".github/workflows/ci.yml" });
+    if (method === "POST" && /\/actions\/jobs\/\d+\/rerun$/.test(p)) return (seen.probes += 1), json({}, 201);
+    if (/\/actions\/runs\/\d+$/.test(p)) return json({ status: runStatus(), path: ".github/workflows/ci.yml", run_attempt: 1 + seen.probes });
     if (/\/contents\/\.github\/workflows\/ci\.yml$/.test(p)) return (seen.contents += 1), workflow === null ? json({ message: "Not Found" }, 404) : new Response(workflow, { status: 200 });
     if (/\/pulls\/\d+\/files$/.test(p)) return json(prFiles.map((filename) => ({ filename })));
     // `base`: the default branch and its newest commits, newest first (their runs are in `heads`).
@@ -802,7 +803,7 @@ function recordingCodex({ outputTokens = [] } = {}) {
  * at 0.55 (below the bar, so a fix pass runs).
  */
 let freshId = 900;
-async function freshRun({ before = testFailed, after = before, logBefore = failingLog, logAfter = logBefore, logMain = logAfter, key = true, decider = asking({ verdict: "flaky_or_infra", confidence: 0.55 }), triageWith = (t) => t, commits = false, nextRed = false, outputTokens = [], maxUsd = 0, windowMs = 10 * 60_000, onMain = false } = {}) {
+async function freshRun({ before = testFailed, after = before, logBefore = failingLog, logAfter = logBefore, logMain = logAfter, key = true, decider = asking({ verdict: "flaky_or_infra", confidence: 0.55 }), triageWith = (t) => t, commits = false, nextRed = false, outputTokens = [], maxUsd = 0, windowMs = 10 * 60_000, onMain = false, mainOlder = false } = {}) {
   const { validationLoop } = await import("../scripts/lib/session.mjs");
   const sha = "9".repeat(40);
   const next = "b".repeat(40);
@@ -812,16 +813,19 @@ async function freshRun({ before = testFailed, after = before, logBefore = faili
   const rerunRuns = [{ ...red[0], id: id + 1 }];
   const heads = {
     [next]: [{ ...red[0], id: id + 2, conclusion: nextRed ? "failure" : "success" }],
-    ...Object.fromEntries(mainHeads.map((h, i) => [h, onMain ? [{ ...red[0], id: id + 3 + i, completed_at: `2026-11-11T2${i}:00:00Z` }] : []])),
+    ...Object.fromEntries(mainHeads.map((h, i) => [h, onMain ? [{ ...red[0], id: id + 3 + i, completed_at: `2026-11-11T2${i}:00:00Z` }] : mainOlder ? [{ ...red[0], id: id + 3 + i, conclusion: "success", started_at: `2026-11-11T1${9 - i}:00:00Z`, completed_at: `2026-11-11T1${9 - i}:05:00Z` }] : []])),
   };
-  const logs = { [id]: logBefore, [id + 1]: logAfter, [id + 2]: failingLog, ...Object.fromEntries(mainHeads.map((_, i) => [id + 3 + i, logMain])) };
+  // `mainOlder`: the default branch's runs of quality all passed before this red started; its head's job rerun alone (the
+  // probe, #727) fails as the default branch's newer run does (`logMain`).
+  const probed = mainOlder ? { [mainHeads[0]]: [...heads[mainHeads[0]], { ...red[0], id: id + 9, started_at: "2026-11-11T22:10:00Z", completed_at: "2026-11-11T22:15:00Z" }] } : {};
+  const logs = { [id]: logBefore, [id + 1]: logAfter, [id + 2]: failingLog, [id + 9]: logMain, ...Object.fromEntries(mainHeads.map((_, i) => [id + 3 + i, logMain])) };
   const session = { canResume: true, id: "t-0" };
   const codex = recordingCodex({ outputTokens });
   const home = mkdtempSync(join(tmpdir(), "nokey-"));
   const phases = [];
   const fences = [];
   try {
-    const result = await withHead({ runs: red, rerunRuns, heads, base: { branch: "main", commits: mainHeads }, jobs: { [id]: { ...before, id }, [id + 1]: { ...after, id: id + 1 }, [id + 2]: { ...testFailed, id: id + 2 }, ...Object.fromEntries(mainHeads.map((_, i) => [id + 3 + i, { ...testFailed, id: id + 3 + i }])) }, logs }, (seen) =>
+    const result = await withHead({ runs: red, rerunRuns, heads, probed, base: { branch: "main", commits: mainHeads }, jobs: { [id]: { ...before, id }, [id + 1]: { ...after, id: id + 1 }, [id + 2]: { ...testFailed, id: id + 2 }, ...Object.fromEntries(mainHeads.map((_, i) => [id + 3 + i, { ...testFailed, id: id + 3 + i }])) }, logs }, (seen) =>
       validationLoop({
         checkout: codex.work,
         commands: [],
@@ -837,7 +841,7 @@ async function freshRun({ before = testFailed, after = before, logBefore = faili
         outbox: { push: async () => true, expected: () => (commits && codex.calls().length >= 2 ? next : sha), fence: async (f) => fences.push(f), agentGit: async () => ({ code: 0, stdout: `${commits && codex.calls().length >= 2 ? next : sha}\n` }) },
         triage: triageWith(openTriage({ inputs: {}, env: {}, home, repo: repo165, issue: 4, prNumber: 5, token: "t", ...(key ? { decider } : {}) })),
         onPhase: async (l) => phases.push(l),
-      }).then((r) => ({ ...r, reruns: seen.reruns })),
+      }).then((r) => ({ ...r, reruns: seen.reruns, probes: seen.probes })),
     );
     return { result, phases, calls: codex.calls(), session, fences };
   } finally {
@@ -1039,6 +1043,20 @@ test("#413: validation loop: a red that may be the default branch's, whose same-
   const same = await freshRun({ onMain: true, logMain: movedLog, decider: byQuestion({ red_cause: flaky(0.55), same_failure: { verdict: "same_failure", confidence: 0.9 } }) });
   assert.equal(same.calls.length, 0);
   assert.match(same.result.baseFailure, /^base failure: quality fails the same way on main@ccccccc \(quality: same_failure 0\.90 /);
+});
+
+test("#727: a red whose base runs all predate it probes the base once; red the same way there, the stage ends waiting for the base with no fix pass and no Block", async () => {
+  const { decideExit } = await import("../scripts/lib/logic.mjs");
+  const run = await freshRun({ mainOlder: true, windowMs: 20 * 60_000 });
+  assert.equal(run.result.probes, 1, "the base head's job rerun once");
+  assert.equal(run.calls.length, 0, "no fix pass");
+  assert.equal(run.result.reruns, 0, "nothing rerun on the PR");
+  assert.match(run.result.baseFailure, /^base failure: quality fails the same way on main@ccccccc \([0-9a-f]{12}, on its rerun there now\); not this change$/);
+  assert.deepEqual(run.result.baseWait, { branch: "main", sha: "c".repeat(40), jobs: ["quality"] });
+  assert.ok(run.phases.some((l) => /red: base failure: .+; no fix run: the stage waits, holding no slot, for quality to pass on main's head \(failing on main@ccccccc\), then goes on by itself$/.test(l)), run.phases.join("\n"));
+  const exit = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: { passes: run.result.passes, green: false, baseFailure: run.result.baseFailure, baseWait: run.result.baseWait } });
+  assert.equal(exit.exit, "waiting");
+  assert.deepEqual(exit.baseWait, run.result.baseWait);
 });
 
 // ------------------------------------------------------------------ a job cancelled at its time limit (#519)

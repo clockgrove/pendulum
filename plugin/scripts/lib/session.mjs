@@ -97,7 +97,8 @@ import { cacheSummary, clampTotal, copilotSessionTotal, markUnknown, mergeUsage,
 import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
-import { allOnBase, baseFailureReason, evidenceText, lastGreenHead, leadJobs, redDetail, undecidedOnBase } from "./reds.mjs";
+import { baseWaitRecord } from "./base-wait.mjs";
+import { allOnBase, baseFailureReason, baseWaitOf, evidenceText, lastGreenHead, leadJobs, redDetail, undecidedOnBase } from "./reds.mjs";
 import { HUNG_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -1815,11 +1816,15 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (u?.limited) throw new UsageLimitReached(u.limited, { since: Date.now(), label: "same-failure check" });
     return u;
   };
+  // The default branch's probe (reds.mjs redDetail `probe`, #727): for a failing job triage does not read as the change's
+  // and whose failure names nothing the PR changes, a base run older than the red is rerun once, within the stage's
+  // wall clock less CHECKS_WAIT_GUARD_MS (at most reds.mjs BASE_PROBE_MS), and its fresh run decides.
+  const probeOf = (v) => (triage?.probeBase ? { eligible: (r) => triage.probeBase({ sha: v.sha, run: r }), until: Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), signal, ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}) } : null);
   const redOf = async (v) => {
     const failed = v.failed;
     const read = v.fromChecks && v.failedRuns?.length && !failed.timedOut;
     const same = read ? await baseJudge(triage, { sha: v.sha, failedRuns: v.failedRuns }) : null;
-    const detail = read ? await redDetail({ repo: checks.repo, issue: checks.issue, prNumber: checks.prNumber, sha: v.sha, failedRuns: v.failedRuns, required: checks.names, token: checks.token, actionsToken: checks.actionsToken || checks.token, diffOf: outbox?.git ? (from, to) => mirrorDiff(outbox.git, from, to) : null, same, cache: cancelReads }).catch((e) => {
+    const detail = read ? await redDetail({ repo: checks.repo, issue: checks.issue, prNumber: checks.prNumber, sha: v.sha, failedRuns: v.failedRuns, required: checks.names, token: checks.token, actionsToken: checks.actionsToken || checks.token, diffOf: outbox?.git ? (from, to) => mirrorDiff(outbox.git, from, to) : null, same, cache: cancelReads, probe: probeOf(v) }).catch((e) => {
       log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
       return null;
     }) : null;
@@ -1949,9 +1954,10 @@ export async function validationLoop({ checkout, commands, harness, model, effor
           const now = await redOf(v.rerunRed);
           if (allOnBase(now.detail)) {
             const reason = baseFailureReason(now.detail);
+            const wait = baseWaitOf(now.detail);
             log(`${label} pass ${passes} red after its rerun: ${reason}`);
-            if (onPhase) await onPhase(`${label} pass ${passes} red after its rerun: ${reason}; handed back, no fresh worker pass`, { step: "ci", red: "base" });
-            return { green: false, passes, lastOutput: String(v.rerunRed.failed.output || "").slice(-6000), command: v.command, usage, baseFailure: reason };
+            if (onPhase) await onPhase(`${label} pass ${passes} red after its rerun: ${reason}; no fresh worker pass: ${baseWaitText(wait)}`, { step: "ci", red: "base", ...baseWaitStep(wait) });
+            return { green: false, passes, lastOutput: String(v.rerunRed.failed.output || "").slice(-6000), command: v.command, usage, baseFailure: reason, baseWait: wait };
           }
           const unjudged = unjudgedBase(now.detail);
           if (unjudged) {
@@ -2027,12 +2033,14 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (v.green) return { green: true, passes, lastOutput: "", usage, sha: v.sha ?? null, given, handed };
     const failed = v.failed;
     const { detail, failures, lead, tail } = await redOf(v);
-    // Every failing job fails the same way on the default branch: not this change's, so no fix pass; handed back.
+    // Every failing job fails the same way on the default branch: not this change's, so no fix pass; the stage ends
+    // waiting for those jobs to pass there (`baseWait`, #727), not Blocked.
     if (allOnBase(detail)) {
       const reason = baseFailureReason(detail);
+      const wait = baseWaitOf(detail);
       log(`${label} pass ${passes} red: ${reason}`);
-      if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; handed back, no fix run`, { step: "ci", red: "base" });
-      return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: reason };
+      if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no fix run: ${baseWaitText(wait)}`, { step: "ci", red: "base", ...baseWaitStep(wait) });
+      return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: reason, baseWait: wait };
     }
     const unjudged = unjudgedBase(detail);
     if (unjudged) {
@@ -3592,7 +3600,8 @@ export async function rebaseMarkers(repo, { issue, pr, objectiveLabel }, opts, n
   // Its account-wait record (account-wait.mjs): a review waiting on two account labels.
   // Its review-wait record (overlap.mjs reviewHold): a hand-off to review waiting for a sibling it conflicts with.
   // Its rebase-wait record (overlap.mjs sendBackOrder): a send-back waiting for a sibling ahead of it to merge.
-  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), reviewWait: reviewWaitOf(listed, issue), rebaseWait: rebaseWaitOf(listed, issue) };
+  // Its base-wait record (base-wait.mjs, #727): a stage that ended waiting for the default branch to pass a check again.
+  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), reviewWait: reviewWaitOf(listed, issue), rebaseWait: rebaseWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue) };
 }
 
 /**
@@ -3718,6 +3727,11 @@ export const queueJobs = (jobs) =>
 
 /** A failure class of the queue's red: the failing job's failure signature (triage.mjs failureSignature), else its name. */
 export const queueRedClass = (job) => (job?.sig?.id ? `sig:${job.sig.id}` : `job:${job?.name}`);
+
+/** A base failure's wait (reds.mjs baseWaitOf) as a progress line says it (#727). */
+export const baseWaitText = (wait) => (wait ? `the stage waits, holding no slot, for ${wait.jobs.join(", ")} to pass on ${wait.branch}'s head (failing on ${wait.branch}@${String(wait.sha).slice(0, 7)}), then goes on by itself` : "handed back");
+/** The same wait's fields on its progress step (progress-card.mjs: the waiting line). */
+export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.branch, baseSha: wait.sha } : {});
 
 /**
  * The same-failure judge redDetail may judge a red on `sha` the default branch's with (triage.mjs openTriage `same`),

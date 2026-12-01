@@ -110,6 +110,8 @@ export function stepOf(step, t, line = "") {
       break;
     case "ci":
       Object.assign(e, { wait: s.wait === true, counts: s.wait === true, outcome: code(s.outcome), red: code(s.red), check: text(s.check, 200), clause: text(s.clause, 300), minutes: count(s.minutes), result: text(s.result, 300), late: s.late === true });
+      // A base failure's wait (#727): the jobs it waits for to pass on the default branch, and the sha they failed on.
+      if (Array.isArray(s.waitJobs)) Object.assign(e, { waitJobs: s.waitJobs.map((j) => clean(j, 100)).filter(Boolean).slice(0, 10), base: text(s.base, 100), baseSha: sha7(s.baseSha) });
       // A line that begins a CI round is no wait of its own: its row's Took is the waits'.
       if (s.begin === true) e.end = e.start;
       break;
@@ -330,7 +332,7 @@ function rowDetail(r, { at, max, data }) {
         // A held red the stage's next pass fixed: with the review's comments when that pass answered them, else alone.
         const following = (kind) => Math.min(...eventsOf(data, kind).filter((a) => a.pass && a.t >= e.t).map((a) => a.t), data.current?.kind === kind && data.current.t >= e.t ? data.current.t : Infinity);
         const answered = following("answer") < following("fix");
-        const words = { "late-start": `CI had not started; waited up to ${e.minutes} min`, "held-answer": `failed: ${codeSpan(e.check)}; ${answered ? "fixed while answering the review" : "fixed in the next step"}`, "held-next": `failed: ${codeSpan(e.check)}; fixed in the next step`, stuck: `CI did not finish: ${firstClause(e.clause)}`, "not-started": "CI did not start (GitHub's side)", base: "fails the same way on the default branch; not this change", unjudged: "could not tell whether the default branch fails the same way", setting: `setting problem: ${e.clause}` }[e.red];
+        const words = { "late-start": `CI had not started; waited up to ${e.minutes} min`, "held-answer": `failed: ${codeSpan(e.check)}; ${answered ? "fixed while answering the review" : "fixed in the next step"}`, "held-next": `failed: ${codeSpan(e.check)}; fixed in the next step`, stuck: `CI did not finish: ${firstClause(e.clause)}`, "not-started": "CI did not start (GitHub's side)", base: e.waitJobs?.length ? "fails the same way on the default branch; not this change: waiting for it to pass there" : "fails the same way on the default branch; not this change", unjudged: "could not tell whether the default branch fails the same way", setting: `setting problem: ${e.clause}` }[e.red];
         if (words) w.push(words);
       } else if (result && r.kind === "crossOs") w.push(result);
       else {
@@ -606,6 +608,8 @@ function actionLines(d, atZ) {
   }
   if (d.exit === "paused") return [`> **What to do:** nothing; Pendulum goes on when the usage limit resets${s?.resetAt ? ` at ${atZ(s.resetAt)}` : ""}.`];
   if (d.exit === "waiting") {
+    const b = eventsOf(d, "ci").findLast((e) => e.red === "base" && e.waitJobs?.length);
+    if (b) return [`> **What to do:** nothing; waiting for ${b.waitJobs.map((j) => codeSpan(j)).join(", ")} to pass on ${b.base ? codeSpan(b.base) : "the default branch"}'s head (failing there at ${b.baseSha ? codeSpan(b.baseSha) : "its last run"}, so not this change's). Pendulum goes on by itself then.`];
     const o = eventsOf(d, "outside").findLast((e) => e.waiting?.length);
     return [`> **What to do:** nothing; waiting for ${o ? `${o.waiting.join(", ")} until ${o.until ? atZ(o.until) : "its bound"}` : "an outside review"}.`];
   }
