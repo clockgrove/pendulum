@@ -377,6 +377,7 @@ const VALUE_RULES = (() => {
     PENDULUM_LOCAL_MEDIA_MAX_MB: above0,
     ...Object.fromEntries(Object.entries(LOCAL_BOUNDS).map(([k, b]) => [k, [(v) => localBound(k, v).problem === null, `a whole number from ${b.min} to ${b.max}`]])),
     PENDULUM_RESUME_POLICY: oneOf("fresh", "fix-passes"),
+    PENDULUM_REVIEW_POLICY: oneOf("all", "safety-only"),
     PENDULUM_SIBLING_HOLD: oneOf("on", "off"),
     PENDULUM_DECISION_ROUTE: oneOf("auto", "gateway", "off"),
     PENDULUM_PROMPT_CACHE_TTL: oneOf("off", "auto", "1h", "5m"),

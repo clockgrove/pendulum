@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { RETRY, resolvePendulumThreads } from "../scripts/lib/github.mjs";
 import { postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
-import { decideExit, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { decideExit, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, checkState, lastTests, objectiveDecisions, openFindingsExit, progressReporter, readAnswerRounds, unaddressedReviewComments } from "../scripts/lib/session.mjs";
@@ -95,7 +95,7 @@ function github({ lineComments = [], reviews = [{ id: 1, user: app, author_assoc
     if (method === "GET" && p.startsWith("/labels/")) return json({ name: decodeURIComponent(p.slice("/labels/".length)) });
     if (method === "GET" && p === "/issues") return json(state.issues.filter((i) => i.labels.some((l) => l.name === u.searchParams.get("labels"))));
     if (method === "POST" && p === "/issues") {
-      const i = { number: 900 + state.issues.length, html_url: `https://github.test/acme/app/issues/${900 + state.issues.length}`, user: state.me, title: body.title, body: body.body, labels: body.labels.map((name) => ({ name })) };
+      const i = { number: 900 + state.issues.length, html_url: `https://github.test/acme/app/issues/${900 + state.issues.length}`, state: "open", user: state.me, title: body.title, body: body.body, labels: body.labels.map((name) => ({ name })) };
       state.issues.push(i);
       return json(i, 201);
     }
@@ -1044,8 +1044,17 @@ test("review_policy safety-only: after the one answer round a PR whose open find
   const by = (c) => ({ ...c, user: OWNER, author_association: "OWNER" });
   const review = by({ id: 1, body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass." });
   const diff = `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,10 @@\n${Array.from({ length: 10 }, (_, i) => `+line ${i}`).join("\n")}\n`;
-  const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [], comments: [{ path: "src/b.ts", line: 9, class: "follow-up", reason: "A missing case, no safety risk.", body: "FOLLOW: the empty list is not handled." }, { path: "src/b.ts", line: 4, body: "BLOCK: the token is written to the log." }] }, diff, policy: "safety-only" }).comments;
-  const [follow, blocking] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
+  const comments = [
+    { path: "src/b.ts", line: 9, class: "follow-up", reason: "A missing case, no safety risk.", body: "FOLLOW: the empty list is not handled." },
+    { path: "src/b.ts", line: 4, body: "BLOCK: the token is written to the log." },
+    { path: "src/b.ts", line: 7, class: "follow-up", reason: "Wording.", body: "FOLLOW-2: the message is unclear." },
+    { path: "src/z.ts", line: 3, class: "blocking", reason: "Data loss.", body: "the write drops rows." },
+  ];
+  const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [{ entry: "1", met: false, path: "src/b.ts", line: 2, evidence: "" }], comments }, diff, policy: "safety-only" }).comments;
+  // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking.
+  assert.deepEqual([posted[3].path, findingPath(posted[3])], ["src/b.ts", "src/z.ts"]);
+  assert.ok(posted[4].body.startsWith("**Class: blocking.** An acceptance entry is not met."));
+  const [follow, blocking, later] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
   const answer = (id, text) => by({ id: id + 1000, in_reply_to_id: id, body: `${marker(7, "reply", id)}\n${text}` });
   const gh = github({ reviews: [review], lineComments: [follow, answer(200, "Left as is: the caller never passes an empty list.")], writers: ["owner-kim"], me: OWNER });
   const ctx = { repo: REPO, issue: 7, prNumber: 12, objectiveLabel: "pendulum:objective", policy: "safety-only", thirdParty: answeredReviewers([]) };
@@ -1067,6 +1076,12 @@ test("review_policy safety-only: after the one answer round a PR whose open find
       // A stage started again on the same findings finds the issue by its marker: no second issue, no entry twice.
       await openFindingsExit(exitFor(1), { ...ctx, open }, { token: "t" });
       assert.deepEqual([gh.state.issues.length, gh.state.issues[0].body.split(marker(7, "follow-up-finding", 200)).length], [1, 2]);
+      assert.deepEqual(await followUpRecord(REPO, { issue: 7, prNumber: 12 }, { token: "t" }), { number: 900, url: "https://github.test/acme/app/issues/900", count: 1 });
+      // A later follow-up finding, with the issue closed meanwhile: it goes into the same issue, reopened.
+      gh.state.issues[0].state = "closed";
+      gh.state.lineComments.push(later);
+      await openFindingsExit(exitFor(1), { ...ctx, open: await list() }, { token: "t" });
+      assert.deepEqual([gh.state.issues.length, gh.state.issues[0].state, (await followUpRecord(REPO, { issue: 7, prNumber: 12 }, { token: "t" })).count], [1, "open", 2]);
       // A blocking finding still open after the answer round Blocks at once, naming it.
       gh.state.lineComments.push(blocking, answer(201, "Fixed."));
       const left = await list();

@@ -1593,6 +1593,17 @@ export function diffLines(diff) {
 /** A path or line as review text shows it: on one line, no backtick to break the code span. */
 const shownPath = (p) => String(p ?? "").replace(/[`\r\n]/g, "'");
 const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInteger(line) ? ` line ${line}` : ""}` : "the PR as a whole (no file named)");
+/**
+ * The file a line comment's finding was raised on (`c`, as GitHub lists it): the place fitComments names first in a
+ * comment it moved to a line GitHub takes (`**Finding on <place>**`), else the comment's own path; null for a finding on
+ * the PR as a whole.
+ */
+export function findingPath(c) {
+  const body = String(c?.body ?? "");
+  if (body.startsWith("**Finding on the PR as a whole")) return null;
+  const moved = /^\*\*Finding on `([^`\n]*)`/.exec(body);
+  return moved ? moved[1] : c?.path || null;
+}
 
 /**
  * Place each comment on a line GitHub takes. `shown` maps each path that takes comments to {lines (Set), first}, in

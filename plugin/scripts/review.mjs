@@ -23,7 +23,7 @@ import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, h
 import { addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, runningSince, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, refusalExit } from "./lib/local.mjs";
@@ -47,7 +47,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -889,10 +889,14 @@ export async function answerSettle(mgit, { base, reviewedAt, head, answerQuestio
 
 /**
  * Whether what was written from `from` to `head` (session.mjs writtenSince, the default branch's changes left out)
- * touches a file a `blocking` finding among `comments` names (logic.mjs findingClass); true when it cannot be counted.
+ * touches a file a `blocking` finding among `comments` names (logic.mjs findingClass), where the reviewer raised it
+ * (logic.mjs findingPath); true when one names no file, or what was written cannot be counted.
  */
 export async function blockingWritten(mgit, { base, from, head, comments = [], thirdParty = [] }) {
-  const named = new Set(comments.filter((c) => c.path && findingClass(c, { thirdParty }) === "blocking").map((c) => String(c.path).replace(/^\.\//, "")));
+  const paths = comments.filter((c) => findingClass(c, { thirdParty }) === "blocking").map(findingPath);
+  // A blocking finding on no file could be about anything written.
+  if (paths.some((p) => !p)) return true;
+  const named = new Set(paths.map((p) => String(p).replace(/^\.\//, "")));
   const w = await writtenSince(mgit, { base, from, head });
   return !w || w.files.some((f) => named.has(f.path));
 }
@@ -2456,10 +2460,10 @@ async function main() {
     if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
   }
   // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
-  // those that went to the follow-up issue, with its link.
+  // those the PR's follow-up issue lists, with its link (this stage's filing, else the PR's record of an earlier one).
   if (inputs.reviewPolicy === SAFETY_ONLY) {
     const blocking = listedOpen.filter((c) => findingClass(c, { thirdParty: thirdPartyNames }) === "blocking").length;
-    const sent = decision.followUp;
+    const sent = decision.followUp ?? (await followUpRecord(repo, { issue, prNumber: pr.number }, token).catch((e) => (log(`follow-up record: ${String(e?.message || e).slice(0, 120)}`), null)));
     await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${sent ? `${sent.count} went to follow-up issue #${sent.number}${sent.url ? ` (${sent.url})` : ""}` : "none went to a follow-up issue"}`, { step: "note" });
   }
   // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
@@ -2506,7 +2510,7 @@ async function main() {
         await recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token);
         recorded = true;
         const report = {};
-        const how = await mergeReadyOne(repo, { issue, prNumber: pr.number, queue: await hasMergeQueue(repo, token).catch(() => true), checkNames: inputs.ciChecks, report, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), thirdParty, editCheck }, token);
+        const how = await mergeReadyOne(repo, { issue, prNumber: pr.number, queue: await hasMergeQueue(repo, token).catch(() => true), checkNames: inputs.ciChecks, report, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck }, token);
         log(`PR #${pr.number}: ${{ merged: "merged", queued: "in the merge queue", pending: "its required checks are still running; the dispatcher merges it once they are green", "queue-wait": "the merge queue took it out for a conflict with a PR ahead of it; the dispatcher puts it back once no PR in the queue conflicts with it", "re-review": "its head moved; the review runs again", unread: "a maintainer commented; the review runs again", "answer-threads": "a review thread the answer pass takes is still open; the review runs again to answer it", held: "a person took it out of the merge queue; it stays out until they enqueue it again", "queue-red": "the merge queue's run failed; the review runs again to read the failure", "text-edit": "the Objective's text changed since its plan and the edit could not be judged here; the review runs again to judge it", stopped: "its Objective was stopped; nothing merges", conflict: `it conflicts with ${defaultBranch}; the dispatcher sends it back for a rebase` }[how] || how}`);
         const why = mergeBlockReason(how, report);
         // A sibling merged first (#2647): not a Block. Unlabelled and In review, the dispatcher sends it back to rebase

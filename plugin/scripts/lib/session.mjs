@@ -4090,9 +4090,10 @@ export const ANSWER_ROUNDS = 2;
 
 /**
  * The answer rounds after the answer pass a review policy allows (inputs.mjs reviewPolicySetting): ANSWER_ROUNDS, and
- * none under `safety-only`, whose one answer round is the review stage's own answer pass.
+ * none under `safety-only`, whose one answer round is the review stage's own answer pass; `late`, for the threads the
+ * merge pass sends back (conversationsGate), which no answer pass was given: one under `safety-only`.
  */
-export const answerRounds = (policy) => (policy === SAFETY_ONLY ? 0 : ANSWER_ROUNDS);
+export const answerRounds = (policy, { late = false } = {}) => (policy === SAFETY_ONLY ? (late ? 1 : 0) : ANSWER_ROUNDS);
 
 /** The most review stages in a row whose finding check got no verdict (the gateway failed) before the stage Blocks. */
 export const FINDING_CHECK_TRIES = 2;
@@ -4304,10 +4305,13 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * once, before any answer round, with `report.reason` naming each open one: its author, file and line; it never reaches
  * a model. Otherwise null: the merge goes
  * on. Unreadable threads or rules are null too, and GitHub's own rule decides the merge; an unreadable or unwritable
- * round count is "pending".
+ * round count is "pending". Under the safety-only review policy (`policy`), an open thread whose finding is `follow-up`
+ * (logic.mjs findingClass: a named reviewer's, or an App's the answer pass takes) goes to the PR's follow-up issue and is
+ * resolved there (finding-check.mjs fileFollowUps), so it never holds the merge (one that cannot be filed: "pending");
+ * the rest keep the route above, with one answer round (answerRounds `late`).
  */
 async function conversationsGate(repo, ctx, report, opts) {
-  const { issue, prNumber, base, thirdParty = [], objectiveLabel } = ctx;
+  const { issue, prNumber, base, thirdParty = [], objectiveLabel, policy = "all" } = ctx;
   let read;
   try {
     read = await reviewThreads(repo, prNumber, issue, opts, { thirdParty: answeredReviewers(thirdParty), unlisted: true });
@@ -4345,6 +4349,26 @@ async function conversationsGate(repo, ctx, report, opts) {
     open.push(t);
   }
   const scanning = (t) => t.author === CODE_SCANNING;
+  if (policy === SAFETY_ONLY) {
+    const named = answeredReviewers(thirdParty);
+    const follow = open.filter((t) => (t.by === "named" || t.by === "unlisted") && findingClass({ from: t.author, ...(t.writer ? { writer: t.author } : {}) }, { thirdParty: named }) === "follow-up");
+    if (follow.length) {
+      try {
+        const byId = new Map((await listReviewComments(repo, prNumber, opts)).map((c) => [String(c.id), c]));
+        const all = [...byId.values()];
+        const findings = follow.map((t) => {
+          const reply = all.filter((c) => String(c.in_reply_to_id) === String(t.rootId) && pendulumReply(c)).at(-1);
+          return { id: t.rootId, path: t.path, line: t.line, body: byId.get(String(t.rootId))?.body ?? "", from: t.author, ...(reply ? { earlier: answerText(reply.body) } : {}) };
+        });
+        await fileFollowUps(repo, { issue, prNumber, findings, thirdParty: named }, opts);
+      } catch (e) {
+        log(`#${issue}: ${follow.length} follow-up thread(s) on PR #${prNumber} could not go to its follow-up issue (${errCode(e)}); next tick`);
+        return "pending";
+      }
+      ctx.resolvedNow = (ctx.resolvedNow || 0) + follow.length;
+      open.splice(0, open.length, ...open.filter((t) => !follow.includes(t)));
+    }
+  }
   if (open.some((t) => !scanning(t))) await ruleOn();
   // The answer pass's: code scanning's open comment on every repository; under the rule, a named or unlisted reviewer's
   // that no person answered (Pendulum's own answer the finding check did not resolve included).
@@ -4356,7 +4380,7 @@ async function conversationsGate(repo, ctx, report, opts) {
   if (back.length && !stays.length) {
     let round;
     try {
-      round = await takeAnswerRound(repo, { issue, prNumber, objectiveLabel }, opts);
+      round = await takeAnswerRound(repo, { issue, prNumber, objectiveLabel }, opts, { bound: answerRounds(policy, { late: true }) });
     } catch (e) {
       log(`#${issue}: the answer rounds on PR #${prNumber} could not be read or recorded (${errCode(e)}); next tick`);
       return "pending";
@@ -4464,7 +4488,7 @@ async function textEdit(repo, issue, prNumber, opts) {
  * `watch: true` whenever the PR is left in the queue, so the caller has it watched until it merges or leaves
  * (dispatch.mjs watchQueue) rather than waiting for an event GitHub may hold for approval, or a cron.
  */
-export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], editCheck = null, commentCheck = null }, opts) {
+export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", editCheck = null, commentCheck = null }, opts) {
   const pr = await getPr(repo, prNumber, opts);
   if (pr.state !== "open" || pr.draft) return "not-open";
   // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
@@ -4706,7 +4730,7 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
   }
   // A review conversation the merge would be refused for, read structurally before the merge rather than from GitHub's
   // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationsGate).
-  const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel };
+  const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = await conversationsGate(repo, conversations, report, opts);
   if (held) return held;
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).

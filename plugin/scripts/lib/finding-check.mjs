@@ -21,7 +21,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { openDecider } from "./decider.mjs";
-import { ensureLabel, postReply, rest, resolveThread, reviewThreads, upsertComment } from "./github.mjs";
+import { ensureLabel, listComments, postReply, rest, resolveThread, reviewThreads, upsertComment } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
@@ -660,6 +660,24 @@ const FOLLOW_UP_TEXT_MAX = 1500;
 /** The most characters of a follow-up issue's body (GitHub takes 65,536); entries past it are named by place alone. */
 const FOLLOW_UP_BODY_MAX = 60_000;
 
+/** The record line of the PR's comment that links its follow-up issue (fileFollowUps): JSON {issue, url, count} follows. */
+const FOLLOW_UP_RECORD = (issue) => `<!-- pendulum:${Number(issue)}:follow-up-record `;
+
+/**
+ * The PR's follow-up issue as its linking comment records it (fileFollowUps), from Pendulum's own comment (its login,
+ * else someone who can push): {number, url, count}, or null when there is none.
+ */
+export async function followUpRecord(repo, { issue, prNumber }, opts) {
+  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(marker(issue, "follow-up"));
+  const line = String((await listComments(repo, prNumber, opts)).find(ours)?.body ?? "").split("\n").find((l) => l.startsWith(FOLLOW_UP_RECORD(issue)) && l.endsWith(" -->"));
+  try {
+    const v = line ? JSON.parse(line.slice(FOLLOW_UP_RECORD(issue).length, -4)) : null;
+    return Number.isInteger(v?.issue) ? { number: v.issue, url: typeof v.url === "string" ? v.url : null, count: Number.isInteger(v.count) ? v.count : 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One finding's entry in a follow-up issue: its place, who raised it, its text and the answer it got, each sanitised and cut. */
 function followUpEntry(issue, f, n, { short = false } = {}) {
   const head = [`### ${n}. \`${findingPlace({ path: f.path, line: f.line ?? f.original_line ?? null })}\``, marker(issue, "follow-up-finding", f.id)];
@@ -676,7 +694,8 @@ function followUpEntry(issue, f, n, { short = false } = {}) {
  * `<!-- pendulum:<issue>:follow-up:<pr> -->` at the start of its body, and links the PR and the Objective; Pendulum's
  * own (its login, else someone who can push) labelled issue with that marker is the one, found again on every call, so
  * a stage started again adds to it rather than open another, and a finding already listed (its entry's marker) is not
- * listed twice. The PR links it in a comment of Pendulum's (`<!-- pendulum:<issue>:follow-up -->`, upserted). Each
+ * listed twice, and a closed one is reopened when new entries go in. The PR links it in a comment of Pendulum's
+ * (`<!-- pendulum:<issue>:follow-up -->`, upserted), whose record line followUpRecord reads. Each
  * finding's thread is then resolved with a reply that links the issue, under Pendulum's resolved marker; a finding in a
  * review's body gets that reply as a PR comment, which is what resolves it; code scanning's alert is only listed.
  * Returns {number, url, count}: `count`, the findings the issue lists. Throws when a read or a write fails.
@@ -701,9 +720,10 @@ export async function fileFollowUps(repo, { issue, prNumber, findings = [], thir
     const made = await rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: `Review follow-ups from PR #${prNumber}`, body, labels: [FOLLOW_UP_LABEL] } });
     number = made.number;
     url = made.html_url ?? null;
-  } else if (fresh.length) await rest(`repos/${repo.full}/issues/${number}`, { ...opts, method: "PATCH", body: { body } });
+  } else if (fresh.length) await rest(`repos/${repo.full}/issues/${number}`, { ...opts, method: "PATCH", body: { body, ...(found.state === "closed" ? { state: "open" } : {}) } });
   const count = listed.size + fresh.length;
-  await upsertComment(repo, prNumber, marker(issue, "follow-up"), `Pendulum: ${count} review finding(s) on this PR are left for follow-up issue #${number}. Under the repository's safety-only review policy none of them holds the merge.`, opts);
+  const record = JSON.stringify({ issue: number, url, count }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  await upsertComment(repo, prNumber, marker(issue, "follow-up"), `${FOLLOW_UP_RECORD(issue)}${record} -->\nPendulum: ${count} review finding(s) on this PR are left for follow-up issue #${number}. Under the repository's safety-only review policy none of them holds the merge.`, opts);
   const said = `Pendulum: left for follow-up issue #${number}. Under the repository's safety-only review policy this finding does not hold the merge.`;
   const lines = findings.filter((f) => !isBodyFindingId(f.id) && f.from !== CODE_SCANNING);
   const threads = lines.length ? new Map((await reviewThreads(repo, prNumber, issue, opts, { thirdParty, unlisted: true })).filter((t) => t.rootId != null).map((t) => [String(t.rootId), t])) : new Map();

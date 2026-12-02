@@ -177,7 +177,8 @@ export function noReviewReason(recs, reviewOf) {
  * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
  * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` each line comment starts with its class line
- * (findingClass reads it): the class and reason the reviewer gave it (`class`, `reason`), else `blocking`.
+ * (findingClass reads it): the class and reason the reviewer gave it (`class`, `reason`), else `blocking`; the comment
+ * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge.
  */
 export function reviewPost({ issue, review, diff, entries = [], ok = true, splitPart = false, foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
@@ -196,7 +197,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
   const openEntries = new Set(own(open).map(commentEntry).filter(Boolean));
   // No comment is added for an entry judged deferred on a split part that is not the last (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   const comments = snapComments(
     [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? sanitize(policy === SAFETY_ONLY ? classed(c) : c.body) : c.body })),
     diff,
