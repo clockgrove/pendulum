@@ -21,7 +21,7 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchTextProblem, rawEntries } from "./handover.mjs";
-import { hunkView, hunksOf } from "./kept.mjs";
+import { addedOf, allChanged, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
 export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key (docs/PLAN.md, Worker secrets)";
@@ -59,9 +59,12 @@ export const JUDGE_MAX_BYTES = 32 * 1024;
 export const JUDGE_VIEW_LINES = 60;
 /**
  * The most of a path's hunks and its file (or their views) asked about in one question: more goes in groups of hunks
- * packed in order up to it, and a hunk whose own question (the hunk with the file or its view) is over it is not judged.
+ * packed in order up to it; a hunk whose own question (the hunk with the file or its view) is over it is kept when it
+ * only adds lines and the head's file holds them all (kept.mjs linesHeld), else not judged.
  */
 export const JUDGE_PATH_MAX_BYTES = 64 * 1024;
+/** The options of every `-U0` diff the rebase check reads ranges from: no hunks joined, one fixed algorithm. */
+const U0 = ["-U0", "--inter-hunk-context=0", "--diff-algorithm=myers"];
 /** The gitattributes attribute that declares a path generated: written whole by the repository's `regenerate` command. */
 export const GENERATED_ATTR = "pendulum-generated";
 /** What a hunk over JUDGE_PATH_MAX_BYTES is told beside "not judged": the declaring step, for a file that is generated. */
@@ -654,9 +657,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * Each open path (unsettled) decided: kept when the head has exactly the branch's entry, blob and mode (a path the
    * replay conflicted on: as the branch left it; any other: as replayed). Exactly not kept: the same blob with another
    * mode, a binary or Git LFS file, or a path the head moved or removed where git cannot merge the branch's change into
-   * it. Any other text file goes to `judge` (kept.mjs), JUDGE_AT_ONCE questions at a time, at most JUDGE_MAX_PATHS paths
-   * and `maxMs` (JUDGE_MAX_MS) in all; past either it is not judged, and a hunk whose own question is over
-   * JUDGE_PATH_MAX_BYTES is not judged, naming the path with that hunk, the other hunks unasked. The branch's change is,
+   * it. A file the branch adds (one hunk from no line) is decided on its lines: not kept when the head has no such file,
+   * kept when the default branch has none there and the head's file holds every line of it (kept.mjs linesHeld, a
+   * multiset of exact lines), else judged. Any other text file goes to `judge` (kept.mjs), JUDGE_AT_ONCE questions at a
+   * time, at most JUDGE_MAX_PATHS paths and `maxMs` (JUDGE_MAX_MS) in all; past either it is not judged. A hunk whose own
+   * question is over JUDGE_PATH_MAX_BYTES is kept when it removes no line and the head's file holds each line it adds as
+   * many times as the branch's file does; any other is not judged, naming the path with that hunk, the other hunks
+   * unasked. A hunk the model judges surely lost on a replay conflict, whose every `-U0` change removes or replaces lines
+   * the default branch also changed since the base, is asked whether that made it moot (MOOT_QUESTION). The branch's change is,
    * for a replay conflict, its side from their base; for a path where merging the branch's change into the head
    * conflicts, its side of that merge; for any other path, what that merge would still change there. Its hunks are judged
    * against the head's file, whole or around each hunk (kept.mjs hunkView): all in one question, or in groups packed in
@@ -709,6 +717,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     let held = null;
     // A moved file kept: said on the progress comment, naming both paths.
     const movedKept = [];
+    // #740: a hunk the default branch made moot (judgePath settle): said on the progress comment too.
+    const mooted = [];
     for (const p of paths) {
       const st = stages.get(p);
       const theirs = st ? st[3] || "" : await entry(replayed.tree, p);
@@ -752,7 +762,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // (`merged`: what it would still change).
       const ms = !st && mergeConflicts.has(p) ? merged.stages.get(p) : null;
       const change = at ? { before: "", after: theirs } : st ? { before: st[1] || "", after: st[3] || "" } : ms ? { before: ms[1] || "", after: ms[3] || "" } : { before: now, after: await entry(merged.tree, p), merged: true };
-      prepare.set(p, { now, change, at });
+      // #740: for a replay conflict on a file the base had, the base and the default branch's side, so a hunk not kept
+      // whose every changed line the default branch changed too can be asked whether that made it moot.
+      prepare.set(p, { now, change, at, main: st && !at && st[1] ? { base: st[1], ours: st[2] || "" } : null });
       verdicts.set(p, null);
     }
     const queued = paths.filter((p) => verdicts.get(p) === null);
@@ -764,7 +776,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // the model.
     const ready = async (p) => {
       const { now, change } = prepare.get(p);
-      const branchDiff = await diff(change.before, change.after, p, { max: readMaxBytes });
+      const branchDiff = await diff(change.before, change.after, p, { extra: ["--diff-algorithm=myers"], max: readMaxBytes });
       if (branchDiff === null) return `not judged: the branch's diff of the file is over ${readMaxBytes} bytes`;
       const list = hunksOf(branchDiff);
       if (!list.length) {
@@ -786,17 +798,25 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (r.truncated) return `not judged: the file is over ${readMaxBytes} bytes`;
         file = r.stdout;
       }
+      // #740: a file the branch adds (one hunk from no line, `@@ -0,0 +1,N @@`) is decided on its lines, no model: not
+      // kept when the head has no such file; kept when the default branch has none there either and the head's file holds
+      // every line of it, each as many times (linesHeld); else judged like any file.
+      if (list.length === 1 && !oid(change.before) && list[0].from === 0 && list[0].count === 0) {
+        if (!oid(now)) return "the branch adds the file, and the head has no such file";
+        const added = addedOf(list[0]);
+        if (!(await entry(onto, p)) && linesHeld(added, added.join("\n"), file)) return "";
+      }
       const limit = `${JUDGE_PATH_MAX_BYTES / 1024} KiB`;
       const hunks = list.map((h, i) => ({ at: i + 1, text: h.text, header: h.header, raw: h, over: "" }));
       if (Buffer.byteLength(file ?? "") <= JUDGE_MAX_BYTES) {
         for (const h of hunks) if (Buffer.byteLength(h.text) + Buffer.byteLength(file ?? "") > JUDGE_PATH_MAX_BYTES) h.over = `not judged: the hunk with the file is over ${limit}; ${DECLARE_GENERATED}`;
-        return { file, hunks };
+        return { file, hunks, text: file };
       }
       // Where the change's lines are in the head's file: from its base side, or (what the merge would still change) the
       // head's own lines.
       let moves = [];
       if (!change.merged) {
-        const d = await diff(change.before, now, p, { extra: ["-U0"], max: readMaxBytes });
+        const d = await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
         if (d === null) return `not judged: the file is over ${readMaxBytes} bytes`;
         moves = hunksOf(d);
       }
@@ -806,7 +826,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         h.view = room > 0 ? hunkView({ file, hunk: h.raw, moves, max: room, context: JUDGE_VIEW_LINES, whole: false }) : null;
         if (!h.view) h.over = `not judged: the hunk with the lines around it is over ${limit}; ${DECLARE_GENERATED}`;
       }
-      return { file: null, hunks };
+      return { file: null, hunks, text: file };
     };
     let over = false;
     // Every question to the decision model, at most JUDGE_AT_ONCE at a time across all paths: `skip()` true, or the time
@@ -834,20 +854,66 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const judgePath = async (p) => {
       const got = await ready(p);
       if (typeof got === "string") return got;
-      const { now, change, at: moved } = prepare.get(p);
-      const { file, hunks } = got;
+      const { now, change, at: moved, main } = prepare.get(p);
+      const { file, hunks, text } = got;
       const of = hunks.length;
       const item = (hs) => ({ path: moved ?? p, ...(moved ? { moved: p } : {}), ...(movedTo.size ? { renames: [...movedTo] } : {}), of, merged: !!change.merged, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view }) => ({ at, text, view })) });
       const named = (h, why) => `hunk ${h.at} of ${of} (${h.header}): ${why}`;
-      // A hunk no question can hold leaves the path not kept, each such hunk named; the others are not asked.
-      const unjudged = hunks.filter((h) => h.over);
+      // A hunk no question can hold is kept when it removes no line and the head's file holds each line it adds at least
+      // as many times as the branch's file does (#740, linesHeld, exact lines, no model); any other such hunk leaves the
+      // path not kept, each named, and the others are not asked.
+      let after;
+      const afterText = async () => {
+        if (after === undefined) {
+          const r = oid(change.after) ? await git(["cat-file", "blob", oid(change.after)], { maxBytes: readMaxBytes }) : { code: 1 };
+          after = r.code === 0 && !r.truncated ? r.stdout : null;
+        }
+        return after;
+      };
+      const unjudged = [];
+      for (const h of hunks.filter((x) => x.over)) {
+        const a = removesAny(h.raw) ? null : await afterText();
+        if (a === null || !linesHeld(addedOf(h.raw), a, text)) unjudged.push(h);
+      }
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
+      const open = hunks.filter((h) => !h.over);
+      if (!open.length) return "";
+      // #740: the default branch's change to the file and the branch's, each a -U0 diff from the replay conflict's base,
+      // read once.
+      const u0 = new Map();
+      const ranges = async (b, a) => {
+        const k = `${oid(b)}..${oid(a)}`;
+        if (!u0.has(k)) u0.set(k, hunksOf((await diff(b, a, p, { extra: U0, max: readMaxBytes })) ?? ""));
+        return u0.get(k);
+      };
+      // A hunk the model judged surely lost: when every change of it (the branch's -U0 hunks within its old lines)
+      // removes or replaces lines and the default branch changed or removed every one of those lines too, asked whether
+      // that made it moot; "" when it did, null when the time ran out first, else the hunk named with why.
+      const settle = async (h, ans) => {
+        if (!main || !ans.lost) return named(h, ans.why);
+        const why = ans.why;
+        const end = h.raw.from + h.raw.count - 1;
+        const subs = (await ranges(change.before, change.after)).filter((m) => (m.count ? m.from >= h.raw.from && m.from + m.count - 1 <= end : m.from >= h.raw.from - 1 && m.from <= end));
+        const lines = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
+        const moves = await ranges(main.base, main.ours);
+        if (!subs.length || subs.some((m) => !m.count) || !allChanged(lines, moves)) return named(h, why);
+        const touching = moves.filter((m) => m.count > 0 && lines.some((n) => n >= m.from && n < m.from + m.count));
+        const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${onto}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
+        const by = `the default branch${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed every line it changes`;
+        const question = { ...item([h]), main: touching.map((m) => m.text).join("\n") };
+        if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return named(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
+        const a = await ask(question);
+        if (!a) return null;
+        if (!a.moot) return named(h, `${why}; ${by}, and the decision model did not judge it moot: ${a.why}`);
+        mooted.push(`hunk ${h.at} of ${p}${commits.length ? ` (${listed(commits, 3)})` : ""}`);
+        return "";
+      };
       // The groups: the file whole counts once in each question, each view with its hunk.
       const base = Buffer.byteLength(file ?? "");
       const cost = (h) => Buffer.byteLength(h.text) + Buffer.byteLength(h.view?.file ?? "");
       const groups = [];
       let size = base;
-      for (const h of hunks) {
+      for (const h of open) {
         if (groups.length && size + cost(h) <= JUDGE_PATH_MAX_BYTES) groups.at(-1).push(h);
         else {
           groups.push([h]);
@@ -861,15 +927,26 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const all = await ask(item(g), stop);
         if (!all || all.skipped) return all ? undefined : null;
         if (all.kept) return "";
-        if (g.length === 1) return named(g[0], all.why);
+        if (g.length === 1) return settle(g[0], all);
         // Each hunk alone: to name the one not kept, and, after an unsure answer for the group, to decide. A sure `lost`
-        // for the group stands even when every hunk alone reads kept.
+        // for the group stands even when every hunk alone reads kept; with a hunk moot (settle), the group without the
+        // moot hunks is asked again, and a sure `lost` for that stands.
+        const moot = new Set();
         for (const h of g) {
           const one = await ask(item([h]));
           if (!one) return null;
-          if (!one.kept) return named(h, one.why);
+          if (one.kept) continue;
+          const r = await settle(h, one);
+          if (r !== "") return r;
+          moot.add(h);
         }
-        return all.lost ? `${all.why} for ${groups.length === 1 ? "the file" : `hunks ${g[0].at} to ${g.at(-1).at}`} as a whole, though no hunk asked alone was` : "";
+        if (!all.lost) return "";
+        const rest = g.filter((h) => !moot.has(h));
+        if (!rest.length) return "";
+        const again = moot.size ? await ask(item(rest)) : all;
+        if (!again) return null;
+        const which = moot.size ? `hunks ${rest.map((h) => h.at).join(", ")}` : groups.length === 1 ? "the file" : `hunks ${g[0].at} to ${g.at(-1).at}`;
+        return again.lost ? `${again.why} for ${which} as a whole, though no hunk asked alone was` : "";
       };
       const res = await Promise.all(
         groups.map(async (g) => {
@@ -914,6 +991,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     if (lost.length) return `the branch it left drops the Objective's change to ${lost.length} path(s): ${lost.join("; ")}`;
     if (movedKept.length) box.rebaseNote = [box.rebaseNote, `the conflict pass renamed the branch's ${movedKept.join(", ")}, which keeps its change`].filter(Boolean).join("; ");
+    if (mooted.length) box.rebaseNote = [box.rebaseNote, `the default branch rewrote or removed every line of the branch's ${mooted.join(", ")}, which the decision model judged moot`].filter(Boolean).join("; ");
     return "";
   };
 

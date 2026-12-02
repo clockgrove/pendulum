@@ -86,7 +86,8 @@ export function regenerateStep({ command, paths = [], defaultBranch }) {
  * or "" (no send-back conflict, `onto` null, or a good rebase). `judge`: the decision model for a file not exactly the
  * branch's (kept.mjs openKeptCheck), null with no decider; `progress`: where the check's note goes (outbox rebaseNote).
  * In local mode a finished rebase the check stops is kept on a branch of the Objective's clone (`issue`'s, outbox.mjs
- * setAside), and the reason gives its full sha, what to check and the command that delivers it.
+ * setAside), and the reason gives its full sha, what to check and the command that delivers it: a merge commit with its
+ * tree on the PR's head and the base, so the push is a fast-forward and needs no force.
  * `limited()`: the stage harness's usage limit that stopped the check's questions (kept.mjs). Then nothing is pushed and
  * it throws UsageLimitReached: the stage ends as a pass meeting the limit does (paused locally until the reset, held or
  * Blocked `provider-quota` elsewhere), and an unanswered question never reads as a change not kept.
@@ -128,7 +129,7 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
       ? `; this pass left nothing to keep, so the result of an earlier one kept on the branch \`${kept.name}\` of ${clone} was removed`
       : kept.failed
         ? `; its result could not be kept on a branch of ${clone} (the local loop's log says why)`
-        : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}. To deliver it, first check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), then push it from your own checkout of the repository, where \`.pendulum\` is (the clone has no GitHub credentials): \`git fetch ${issue ? `.pendulum/${issue}/repo` : "<the clone>"} ${kept.name} && git push --force-with-lease=refs/heads/${kept.branch}:${onto.from} origin ${kept.sha}:refs/heads/${kept.branch}\`, and resume through Draft: the stages after it validate and review that head like any other`;
+        : `; the conflict pass's result is kept as ${kept.sha} on the branch \`${kept.name}\` of ${clone}. To deliver it, first check that it keeps the Objective's change and touches no secret or protected path (Pendulum's push checks did not run on it), then push it from your own checkout of the repository, where \`.pendulum\` is (the clone has no GitHub credentials), as a merge commit with its tree whose parents are the PR's head and \`${defaultBranch}\` at ${onto.base.slice(0, 7)}, which moves the PR's branch forward with no force: \`git fetch ${issue ? `.pendulum/${issue}/repo` : "<the clone>"} ${kept.name} && git fetch origin refs/heads/${kept.branch} && c=$(git commit-tree ${kept.sha}^{tree} -p ${onto.from} -p ${onto.base} -m 'Merge the default branch: the conflict pass result') && git push origin "$c:refs/heads/${kept.branch}"\`, and resume through Draft: the stages after it validate and review that head like any other`;
   const why = `the worker could not resolve the conflict with \`${defaultBranch}\` at ${onto.base.slice(0, 7)} in ${conflictFiles(onto.files)}: ${left}; nothing of it was pushed${resume}`;
   outbox.block(why);
   log(why);

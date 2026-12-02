@@ -99,7 +99,7 @@ The `harness` vendor:
   - The drift advisory asks every two minutes while a worker runs.
   - The answer gate asks once per review stage whose answer and fix passes committed.
   - The finding check asks once per reviewer finding the answer pass replied to without naming a test, and per one whose named test is no evidence (it passes without the fix too, or cannot be run without it).
-  - The rebase check asks once per file a send-back's conflict pass left other than the branch's version, with all the branch's hunks to it and the file; for a file of several hunks that answer does not keep, once per hunk, each with the file again.
+  - The rebase check asks once per file a send-back's conflict pass left other than the branch's version, with all the branch's hunks to it and the file; for a file of several hunks that answer does not keep, once per hunk, each with the file again; and once more for a hunk judged lost whose changed lines the default branch changed too, whether that made it moot (then once for the question's other hunks). A file the branch adds that the head holds whole, and a hunk too large for any question that only adds lines the head holds, are decided on their lines without it.
   - The fix-progress check asks once per red after a fix pass whose progress the exact checks cannot tell.
   - The edit check asks once per distinct title and body of an Objective edited after its plan was made (a label change is never asked about), its verdict kept on the plan comment.
   - The plan-answer check asks once per repository a plan-time Question named that has a maintainer comment since the ask, in each work stage that reruns after that Question.
