@@ -4469,7 +4469,10 @@ async function textEdit(repo, issue, prNumber, opts) {
  * of; the caller Blocks), "text-edit" (such an edit that `editCheck`, the edit check this process can ask (edit-check.mjs
  * openEditCheck), could not judge: the review label goes back on and the review stage's start judges it), "conflict" (the PR conflicts with the
  * default branch, read before the merge or after GitHub refused it: never a Block here; the caller sends it back for a
- * rebase under logic.mjs staleDecision's rules), "dropped" (the merge queue
+ * rebase under logic.mjs staleDecision's rules), "behind" (with no merge queue, the PR is behind the default branch,
+ * which strict required checks refuse to merge: read from the PR before the merge call, which is then not made, or
+ * after GitHub refused it; never a Block, the caller has GitHub update its branch, staleDecision "update", and its
+ * checks run again before the merge), "dropped" (the merge queue
  * dropped it QUEUE_TRIES times since the latest of its review, its head's commit and the issue's last re-entry (the
  * latest activation) or Block: logic.mjs queueSince and queueRetry; the caller Blocks with mergeBlockReason),
  * "queue-red" (the queue's newest drop is a red run on its commit, QUEUE_RED_CODE, that no review stage has read: its
@@ -4733,6 +4736,9 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = await conversationsGate(repo, conversations, report, opts);
   if (held) return held;
+  // No merge queue and the PR fell behind the default branch (a sibling merged a moment ago): strict required checks
+  // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
+  if (!queue && pr.mergeable_state === "behind") return "behind";
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).
   const parts = await partsRecord(repo, issue, opts).catch(() => null);
   let how;
@@ -4751,6 +4757,9 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
       return "queued";
     }
     if (now?.state === "open" && now.mergeable_state === "dirty") return "conflict";
+    // Behind the default branch (GitHub had not worked it out when the PR was read, or a sibling merged since): refused
+    // for that alone, never a Block (#744).
+    if (!queue && now?.state === "open" && now.mergeable_state === "behind") return "behind";
     // A conversation opened since the read above: named as one, never a bare refusal.
     let late = null;
     if (now?.state === "open") late = await conversationsGate(repo, conversations, report, opts);

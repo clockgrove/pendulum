@@ -39,6 +39,7 @@ function gitRepo() {
   git("add", "store.mjs");
   git("commit", "-q", "-m", "base");
   const conflicts = (head) => spawnSync("git", ["-C", dir, "merge-tree", "--write-tree", "main", head]).status === 1;
+  const behind = (head) => spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", "main", head]).status !== 0;
   // o/r on the test's git server (temp.mjs GITHUB_SERVER_URL), where Pendulum's trial merges fetch from: `publish()`
   // pushes every branch there as it is now.
   const origin = join(process.env.GITHUB_SERVER_URL, "o", "r.git");
@@ -48,7 +49,7 @@ function gitRepo() {
     execFileSync("git", ["init", "-q", "--bare", "--initial-branch=main", origin]);
     git("push", "-q", origin, "refs/heads/*:refs/heads/*");
   };
-  return { dir, git, commit, conflicts, publish, main: () => git("rev-parse", "main") };
+  return { dir, git, commit, conflicts, behind, publish, main: () => git("rev-parse", "main") };
 }
 
 /** GitHub as the merge pass reads it, over the git repository: PRs, comments, reviews, green CI and the merge queue. */
@@ -66,8 +67,9 @@ function fakeGitHub(g) {
   // `rules`: the active rules GitHub lists for main; `labelled`: labels added; `resolved`: threads Pendulum resolved.
   // `checkRuns`: the check runs on any head; `queueTimeout`: the merge queue ruleset's check timeout (minutes), with which
   // the repository and its rulesets are read (0: a ruleset with no merge queue), else they are unread. `entry`: a queued
-  // PR's merge queue entry (GraphQL's shape), else none is read; `entryFails`: the entry read fails.
-  const state = { checkRuns: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }], queueTimeout: null, entry: null, entryFails: false, race: null, removals: [], entries: [], waiting: null, mainAt: "2026-01-01T00:00:00Z", threads: [], protection: false, rules: [], labelled: [], resolved: [], timeline: [], refuseOnce: false, permissions: { dana: "write", kirk: "write" } };
+  // PR's merge queue entry (GraphQL's shape), else none is read; `entryFails`: the entry read fails. `strict`: required
+  // checks must run on a head up to date with main (no merge queue): a PR behind it reads `behind` and its merge is refused.
+  const state = { strict: false, checkRuns: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }], queueTimeout: null, entry: null, entryFails: false, race: null, removals: [], entries: [], waiting: null, mainAt: "2026-01-01T00:00:00Z", threads: [], protection: false, rules: [], labelled: [], resolved: [], timeline: [], refuseOnce: false, permissions: { dana: "write", kirk: "write" } };
   // GitHub's own rule: an unresolved conversation refuses the merge when protection or a ruleset requires them resolved.
   const conversationsHeld = () => state.threads.some((t) => !t.isResolved) && (state.protection || state.rules.some((r) => r.type === "pull_request" && r.parameters?.required_review_thread_resolution));
   let id = 1;
@@ -78,7 +80,7 @@ function fakeGitHub(g) {
       return { ...pr, mergeable: null, mergeable_state: "unknown" };
     }
     const dirty = g.conflicts(pr.head.sha);
-    return { ...pr, mergeable: !dirty, mergeable_state: dirty ? "dirty" : "clean" };
+    return { ...pr, mergeable: !dirty, mergeable_state: dirty ? "dirty" : state.strict && g.behind(pr.head.sha) ? "behind" : "clean" };
   };
   const runRace = async () => {
     const race = state.race;
@@ -136,6 +138,7 @@ function fakeGitHub(g) {
       await runRace();
       if (pr.merged) return json(405, { message: "Pull Request is not mergeable" });
       if (conversationsHeld()) return json(405, { message: "Review conversations must be resolved" });
+      if (state.strict && g.behind(pr.head.sha)) return json(405, { message: "Repository rule violations found" });
       Object.assign(pr, { merged: true, state: "closed" });
       return json(200, { merged: true });
     }
@@ -305,6 +308,30 @@ test("#2647: a conflict GitHub had not worked out when the PR was read is read a
     await recordMergeable(repo, 12, 2, two, { token: "t" });
     assert.equal(await merge(2, 12), "conflict");
     assert.equal(gh.enqueued.length, 0);
+  });
+});
+
+test("#744: no merge queue, strict checks: a reviewed PR behind main is no Block; the merge is not asked for, and a refusal read as behind is behind too", async () => {
+  await withGitHub(async (g, gh) => {
+    const two = g.commit("pendulum/2", g.main(), "export const version = 1;\nexport function saveTwo() {}\n", "two");
+    // A sibling merged to main a moment after the review, in another file: behind, no conflict.
+    g.git("checkout", "-q", "main");
+    writeFileSync(join(g.dir, "other.mjs"), "export const other = 1;\n");
+    g.git("add", "other.mjs");
+    g.git("commit", "-q", "-m", "sibling");
+    gh.state.strict = true;
+    const pr = gh.open(12, 2, two);
+    await recordMergeable(repo, 12, 2, two, { token: "t" });
+    const direct = () => mergeReadyOne(repo, { issue: 2, prNumber: 12, queue: false, checkNames: ["ci"] }, { token: "t" });
+    assert.equal(await direct(), "behind");
+    assert.deepEqual(gh.attempts, [], "no merge GitHub would refuse");
+    assert.equal(mergeBlockReason("behind"), null);
+    assert.equal(staleDecision({ pr: await (await gh.fetch("https://api.github.com/repos/o/r/pulls/12")).json(), queue: false }), "update", "the dispatcher's tick updates its branch");
+    // GitHub had not worked it out when the PR was read: the merge's 405 is read again as behind, not thrown.
+    pr.unknownOnce = true;
+    assert.equal(await direct(), "behind");
+    assert.deepEqual(gh.attempts, [12]);
+    assert.equal(pr.merged, false);
   });
 });
 
