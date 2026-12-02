@@ -14,6 +14,27 @@ A label name is at most 50 characters: 35 for the model id of `pendulum:model:<i
 
 An Objective's sandboxes reach GitHub, the npm and Yarn registries and the hosts the repository allows for every Objective. When the work needs one more (a model hub, a vendor's API), offer a `pendulum:host:<host>` label per host (`pendulum:host:huggingface.co`, or `pendulum:host:*.hf.co` for subdomains): it opens that host to this Objective's sandboxes alone, and counts only when someone who can push applies it. A host name only: no scheme, port, path, IP address or `localhost`, and at most 36 characters. `*.` is refused over a top-level name (`*.com`) and over any name the Public Suffix List holds as a public suffix, or holds one below (`*.co.uk`, `*.github.io`, `*.amazonaws.com`). The check is on the name alone: a name that resolves to a loopback or link-local address is not refused. Offer the narrowest host the work needs.
 
+## Sizing
+
+The unit is one outcome that merges on its own and that one review pass can judge, however many lines it takes. The draft is several Objectives when:
+
+- its acceptance entries cover outcomes that stand apart, such as a new capability and each place that adopts it;
+- its entries need different kinds of proof, or a different maintainer step;
+- the title needs an "and";
+- its parts could merge in any order, or each would be useful alone;
+- the worker would have to split it into sequential PRs.
+
+Parts of one Objective run one after another, one PR at a time, and whatever waits on the Objective waits on every part. Separate Objectives run side by side unless one blocks another.
+
+To split it:
+
+1. Cut it so parts can run side by side: the shared piece (a contract, fixture or harness) first, then one Objective per independent adopter, each blocked only by what it needs.
+2. Write each part as SKILL.md writes an Objective. Each must be doable from the default branch once its blockers have merged.
+3. Show the whole set: titles, bodies, blockers and the order they will run in. Write nothing until the user says yes to the set.
+4. Create every part with both `pendulum:objective` and `pendulum:draft`, add each dependency (Blocking Objectives), then start the ones the user wants started. Never start a part before its dependency is recorded.
+
+**A started Objective found too big.** Narrow it to its first part. Add `pendulum:draft` and wait for any running stage to stop. Rewrite the body to that part, with your decision on any open Question in it. File the rest as blocked drafts, then remove Draft. A Draft removal is an activation, so the next work stage plans again from the new text and keeps the branch and PR. Answering a Question does not narrow it: comments are never edits, so the plan keeps its later parts.
+
 ## Blocking Objectives
 
 When the work must follow another Objective `<N>`, record the GitHub issue dependency while Draft is on. The dispatcher reads that dependency. A `Blocked by #N` line counts only on a host without dependencies. In this order:
