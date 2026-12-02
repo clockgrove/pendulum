@@ -50,7 +50,7 @@ import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, 
 import { HEARTBEAT_MS, parseClaim, LOCAL_DOMAINS, LOCAL_LABEL, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaim, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, localClaim, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, writeClaim, beatClaim, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, REVIEW_LABEL, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, staleDecision, marker } from "./lib/logic.mjs";
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, isSplitPart, nextPart, partsRecord, planSync, postNote, postReplies, publishPr, readOut, recordPart, reviewMissed, reviewPost } from "./lib/handoff.mjs";
-import { applyExit, servedSilent, commitAuthor, gitIdentity, mergeBlockCause, mergeBlockReason, mergeReadyOne, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, rebaseNotice, rebaseBlock, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, noticePost, servedSilent, commitAuthor, gitIdentity, mergeBlockCause, mergeBlockReason, mergeReadyOne, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, rebaseNotice, rebaseBlock, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
@@ -181,6 +181,16 @@ const probeServed = (rec) => !!rec && rec.ok === true && !rec.noRun && !rec.time
 export const PIN_RETRY_MS = 10 * 60_000;
 /** The least time between two switches to a new pinned release (followPin), so a pin that keeps moving cannot hold the loop. */
 export const SWITCH_GAP_MS = 30 * 60_000;
+/**
+ * While stages in flight here hold a switch to a new pinned release (followPin), serve goes on starting stages on the
+ * release it runs for this long from when it saw the pin, then starts none for at most PIN_DRAIN_MS so they can end and
+ * it can switch, then starts them again, and so on: a long stage never holds every other one for longer than
+ * PIN_DRAIN_MS at a time (#739).
+ */
+export const PIN_HOLD_MS = 15 * 60_000;
+export const PIN_DRAIN_MS = 15 * 60_000;
+/** The stages in flight here that hold a switch (followPin's `held`), named for the log and the owner's notice. */
+const holdersText = (held) => held.map((h) => `#${h.issue}'s ${h.stage === "resume" ? "resumed" : h.stage} stage${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
 /** The env name a serve that started again on a new release (restartOn) learns when it last switched from. */
 const SWITCHED_ENV = "PENDULUM_SERVE_SWITCHED_AT";
 /** The env name that tells a serve started again on a new release where it came from, for a failure at its start (main). */
@@ -3844,14 +3854,20 @@ export class Local {
 
   /**
    * The workflow's Pendulum pin against the Pendulum this serve runs (#276), at each tick. A new release tag or commit
-   * SHA there is taken at a stage boundary: serve fetches it from Pendulum's own repository (lib/release.mjs), starts no
-   * new stage meanwhile, and once no stage runs here starts again on it in this same process (restartOn), which resumes
-   * this loop's paused work. Only a serve that runs a release follows it (a checkout at its own release tag, or one serve
-   * fetched): one started from any other checkout, a branch or a change of your own, keeps running what you started, and
-   * says the pin differs. Never an older release (pinDecision, releaseCheckout). A switch starts at most once in
-   * SWITCH_GAP_MS. Said once per pin. Returns true while new stages wait for the switch.
+   * SHA there is taken at a stage boundary: serve fetches it from Pendulum's own repository (lib/release.mjs) and, at the
+   * first tick no stage runs here, starts again on it in this same process (restartOn), which resumes this loop's paused
+   * work. Stages in flight here (`held`: each `{ issue, stage, since, pr }`) hold the switch, never every other stage
+   * (#739): serve goes on starting stages on the release it runs, the same release as those in flight, from the workflow's
+   * settings as refreshSettings takes them; from PIN_HOLD_MS after it saw the pin it starts none for at most PIN_DRAIN_MS
+   * so they can end, then starts them again, and so on. The first time a stage holds a drain, its Objective gets one
+   * owner notice (switchNotice); `this.pinWait` names the holders and since when, for each tick's log line. Only a serve
+   * that runs a release follows a pin (a checkout at its own release tag, or one serve fetched): one started from any
+   * other checkout, a branch or a change of your own, keeps running what you started, and says the pin differs. Never an
+   * older release (pinDecision, releaseCheckout). A switch starts at most once in SWITCH_GAP_MS. Said once per pin.
+   * Returns true while new stages wait for the switch (a drain).
    */
-  async followPin(inFlight, { once = false } = {}) {
+  async followPin(held = [], { once = false } = {}) {
+    this.pinWait = null;
     this.pendulum ??= runningPendulum();
     const name = runningName(this.pendulum);
     const d = pinDecision(this.pins, this.pendulum);
@@ -3877,8 +3893,8 @@ export class Local {
     // Counted from the last switch this process made (restartOn), never from a try that did not switch.
     if (!this.repin && Date.now() - (this.switchedAt || 0) < SWITCH_GAP_MS) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; serve switched releases less than ${Math.round(SWITCH_GAP_MS / 60_000)} minutes ago, so it takes this pin from ${whenText(this.switchedAt + SWITCH_GAP_MS)} and runs ${name} until then`);
     if (!this.repin) {
-      log(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}. It fetches ${ref} from ${RELEASES_URL} and starts no new stage meanwhile; ${inFlight ? `once the ${inFlight} stage(s) in flight here end` : "once fetched"}, serve runs on ${ref}`);
-      const r = (this.repin = { ref, state: "fetching" });
+      log(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}. It fetches ${ref} from ${RELEASES_URL} and runs on it at the first tick no stage is in flight here; until then stages start on ${name}, but from ${Math.round(PIN_HOLD_MS / 60_000)} minutes on, for ${Math.round(PIN_DRAIN_MS / 60_000)} minutes in every ${Math.round((PIN_HOLD_MS + PIN_DRAIN_MS) / 60_000)}, none starts so those in flight can end`);
+      const r = (this.repin = { ref, state: "fetching", since: Date.now() });
       r.fetch = releaseCheckout(ref, { ...this.releaseOpts, running: this.pendulum })
         .then(async (c) => {
           const problem = await startProblem(c.dir);
@@ -3896,11 +3912,47 @@ export class Local {
         });
     }
     const r = this.repin;
-    if (r.state === "fetching") return true;
-    if (r.state !== "ready") return false;
-    if (inFlight) return true;
-    if (this.stopping) return false;
-    return this.restartOn(r);
+    if (r.state !== "fetching" && r.state !== "ready") return false;
+    if (r.state === "ready" && !held.length) return this.stopping ? false : this.restartOn(r);
+    // Stages hold the switch, or the fetch is under way: stages start on this release, but in a drain window (#739).
+    const now = Date.now();
+    const into = (now - r.since) % (PIN_HOLD_MS + PIN_DRAIN_MS);
+    const pinned = `clockgrove/pendulum@${ref} (pinned on ${where}, seen ${whenText(r.since)})`;
+    const holders = held.length ? `: held by ${holdersText(held)}` : "";
+    if (r.state === "fetching") {
+      this.pinWait = `serve fetches ${pinned} to switch to it${holders}; stages start on ${name} meanwhile`;
+      return false;
+    }
+    if (into >= PIN_HOLD_MS) {
+      const until = now - into + PIN_HOLD_MS + PIN_DRAIN_MS;
+      this.pinWait = `no new stage until serve runs on ${pinned}${holders}; at most until ${whenText(until)}, when stages start on ${name} again`;
+      await this.switchNotice(r, held, { pinned, name, until });
+      return true;
+    }
+    this.pinWait = `serve switches to ${pinned} at the first tick nothing is in flight here${holders}; stages start on ${name} meanwhile, until ${whenText(now - into + PIN_HOLD_MS)}, then none for at most ${Math.round(PIN_DRAIN_MS / 60_000)} minutes`;
+    return false;
+  }
+
+  /**
+   * The owner's notice that stages in flight hold a switch to a new pinned release while serve starts no other (#739):
+   * logged, and one comment on each holding Objective that @mentions the workflow's notify user, posted as the notice
+   * App where there is one (noticePost), once per pin and Objective, never at each tick. It names the stages, since
+   * when, and how to switch now. A write that fails is logged, never the switch's end.
+   */
+  async switchNotice(r, held, { pinned, name, until }) {
+    r.noticed ??= new Set();
+    const fresh = held.filter((h) => !r.noticed.has(h.issue));
+    if (!fresh.length) return;
+    for (const h of fresh) r.noticed.add(h.issue);
+    log(`the switch to ${pinned} is held by ${holdersText(held)}: no new stage starts here until they end, at most until ${whenText(until)}; a notice goes on ${fresh.map((h) => `#${h.issue}`).join(", ")}`);
+    if (!this.repo) return;
+    const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
+    const at = inputs.notify ? `@${inputs.notify} ` : "";
+    for (const h of fresh) {
+      const others = held.filter((x) => x !== h);
+      const body = `${at}Pendulum's \`serve\` on this machine is to switch to ${pinned} and starts no new stage until none runs here, at most until ${whenText(until)}, when stages start on ${name} again. This Objective's ${h.stage === "resume" ? "resumed" : h.stage} stage${h.pr ? ` (PR #${h.pr})` : ""}, in flight here since ${whenText(h.since)}, holds the switch${others.length ? `, with ${holdersText(others)}` : ""}. It runs on to its end; to switch sooner, remove \`${inputs.objectiveLabel}\` to stop it.`;
+      await noticePost({ notice: this.notice, token: this.token, what: "release-switch notice", post: (o) => upsertComment(this.repo, h.issue, marker(h.issue, "release-switch", r.ref), body, o) }).catch((e) => log(`#${h.issue}: the release-switch notice could not be written (${String(e?.message || e).slice(0, 120)})`));
+    }
   }
 
   /**
@@ -4023,14 +4075,19 @@ export class Local {
       }
       return got;
     };
-    const start = (n, stage, task) => {
+    const start = (n, stage, task, pr = null) => {
       // A start without a slot taken for it would be a bug in the counts above: it then holds none rather than fail.
       const slot = held.shift() ?? { assign() {}, release() {} };
       slot.assign({ issue: n, stage });
+      // What each stage in flight is and since when, for a switch it holds (followPin).
+      const stages = (this.stagesHere ??= new Map());
+      const mine = { issue: n, stage, since: Date.now(), pr };
+      stages.set(n, mine);
       running.set(
         n,
         task().finally(() => {
           running.delete(n);
+          if (stages.get(n) === mine) stages.delete(n);
           slot.release();
         }),
       );
@@ -4136,8 +4193,10 @@ export class Local {
       // The workflow as the default branch has it now: its settings, and its Pendulum pin, taken at this stage boundary.
       await this.refreshSettings().catch((e) => log(`settings: ${e.message.slice(0, 160)}`));
       this.applyLocalLimits();
-      // A new pinned release: no new stage starts here until serve runs on it (followPin); stages in flight end as they are.
-      const switching = await this.followPin(running.size, { once }).catch((e) => {
+      // A new pinned release: serve runs on it at the first tick no stage is in flight here; until then stages start on this
+      // release, but in followPin's drain windows (#739). Stages in flight end as they are.
+      const held = [...running.keys()].map((n) => this.stagesHere?.get(n) ?? { issue: n, stage: "work", since: Date.now() });
+      const switching = await this.followPin(held, { once }).catch((e) => {
         log(`pin: ${e.message.slice(0, 160)}`);
         return false;
       });
@@ -4162,7 +4221,9 @@ export class Local {
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
-      const waitLine = switching ? `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work;
+      const waitLine = switching ? this.pinWait || `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work;
+      // A switch the stages in flight hold while new ones still start: each tick's line names them (#739).
+      const pinLine = !switching && this.pinWait ? `; ${this.pinWait}` : "";
       // Resumes and reviews too, unless the hold is a clone's (they run in the clone their work made).
       const holdAll = switching || !!machine.all;
       const paused = holdAll ? [] : await this.pausedHere(running);
@@ -4177,7 +4238,7 @@ export class Local {
       const free = pending.filter((r) => !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
       // Each review starts as soon as its slot is taken, as resumes do: never a slot held idle through the dispatch.
       const reviews = holdAll ? [] : free.slice(0, slots.take(free.length));
-      for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withClaim(r.issue, () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)));
+      for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withClaim(r.issue, () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every review this loop owes
       // (starting now or waiting for a slot), so the dispatcher never Blocks one this live loop is about to run.
       const localHeld = { ...this.startHolds(), ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries([...running.keys()].map((n) => [n, "its stage runs on this box"])) };
@@ -4278,7 +4339,7 @@ export class Local {
       if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for a free slot on this machine`);
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${hold}; ${running.size} in flight here, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
       for (const n of picks) slots.start(n, "work", () => track(n, this.runObjective(n)).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
       slots.spare();
       if (once) {
@@ -4291,7 +4352,7 @@ export class Local {
       // half minute, every page of its artifact list each tick), about half of serve's GitHub quota when nothing runs; a
       // newly queued Objective is picked within two minutes instead of thirty seconds.
       const active = new Set(["Running", "In review", "Question"]);
-      const idle = !running.size && !paused.length && !pending.length && !switching && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
+      const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
       await new Promise((r) => setTimeout(r, idle ? intervalMs * IDLE_TICKS : intervalMs));
     }
   }
