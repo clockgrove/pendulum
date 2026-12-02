@@ -20,9 +20,7 @@ Ask only for what the issue cannot be written without. Where the user left a cho
 
 ## Size it
 
-One Objective is one outcome that merges on its own and that one review pass can judge. Size in lines or files is no limit: one large outcome stays one Objective.
-
-When the draft is several outcomes, split it before anything reaches GitHub ([reference.md](reference.md), Sizing). Each part is its own issue, doable from the default branch once its blocker has merged. Prefer the cut that lets parts run side by side: the shared piece first, then one Objective per independent adopter. Show the whole set and its order before creating any of them. The worker's own split into sequential PRs is the fallback for what you could not foresee, not the plan.
+One Objective is one outcome that merges on its own and that one review pass can judge, at any size. Split a draft of several outcomes into linked issues before anything reaches GitHub, the shared piece first and the whole set shown first ([reference.md](reference.md), Sizing).
 
 ## Check it
 

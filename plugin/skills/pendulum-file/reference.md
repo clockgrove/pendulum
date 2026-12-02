@@ -24,7 +24,7 @@ The unit is one outcome that merges on its own and that one review pass can judg
 - its parts could merge in any order, or each would be useful alone;
 - the worker would have to split it into sequential PRs.
 
-Parts of one Objective run one after another, one PR at a time, and whatever waits on the Objective waits on every part. Separate Objectives run side by side unless one blocks another.
+Parts of one Objective run one after another, one PR at a time, and whatever waits on the Objective waits on every part. Separate Objectives run side by side unless one blocks another. The worker's own split into sequential PRs is the fallback for what the author could not foresee, not the plan.
 
 To split it:
 
