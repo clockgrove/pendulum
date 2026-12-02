@@ -18,6 +18,10 @@ The issue is the whole specification. Read its text, labels and readiness before
 
 Ask only for what the issue cannot be written without. Where the user left a choice open, write the simplest reading and say so.
 
+## Size it
+
+One Objective is one outcome that merges on its own and that one review pass can judge, at any size. Split a draft of several outcomes into linked issues before anything reaches GitHub, the shared piece first and the whole set shown first ([reference.md](reference.md), Sizing).
+
 ## Check it
 
 - **Doable now, here.** Every entry can be met from the default branch as it stands, in this repository; another repository's work is its own Objective.
