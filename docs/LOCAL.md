@@ -539,12 +539,15 @@ How a change applies:
 
 **Following a new pin.** A new Pendulum pin (`uses: clockgrove/pendulum@<ref>`, a release tag `vX.Y.Z` or a full commit SHA) is followed by a `serve` that runs a release: started from a checkout at its own release tag with no tracked file changed, or from one `serve` fetched.
 - Only a later release is followed: a tag of an older version, or a SHA the running commit does not come before on Pendulum's `main`, is named once (start `serve` from it yourself to downgrade).
-- `serve` says it is switching and starts no new stage meanwhile.
+- `serve` says it is switching, and runs on the new release at the first tick no stage is in flight here.
 - It fetches the ref from `github.com/clockgrove/pendulum` only, with none of your git config, `GIT_*` variables or `.netrc`, into a new directory under `~/.cache/pendulum/releases` (no sandbox may write there; the newest three are kept, and any one a live `serve` on this machine runs).
 - Right after the fetch it checks the checkout with git (HEAD is the fetched commit; no tracked file is flagged to hide a change, changed or added, ignored files included; a tag's `plugin.json` names that release) and records a SHA-256 of every file in it, its `.git` included, in its own memory.
 - Right before it runs the checkout it hashes every file again, without git, and runs it only if every file, and no other, matches.
 - Then, once no stage runs here, it starts again on it in the same process, which takes up the Objectives it held paused at once, as after any restart.
-  Stages in flight are never interrupted; one that would start waits for the switch.
+- Stages in flight are never interrupted, and they hold the switch, not every other stage: until the switch, stages go on starting on the release `serve` runs (the same release as those in flight, with the settings it takes from the workflow as above).
+  - From 15 minutes after `serve` saw the pin, it starts no new stage for 15 minutes in every 30, so those in flight can end and it can switch; a long stage holds the others for at most 15 minutes at a time.
+  - Each tick's log line names the stages that hold the switch, with when each started and when `serve` saw the pin.
+  - The first time a stage holds such a window, its Objective gets one comment that @mentions `PENDULUM_NOTIFY` (as the notice App, when there is one), naming the stage, since when, and that removing `pendulum:objective` stops it so the switch can happen.
 
 **What it does not follow.**
 - A `serve` started from any other checkout (a branch, a commit between releases, a change of your own) keeps running it and says the pin differs, as does `serve --once`.

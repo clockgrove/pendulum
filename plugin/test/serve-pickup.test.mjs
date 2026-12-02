@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { budgetHome, fakeProc } from "./fixtures/machine.mjs";
-import { Local, deadHereHolder, holderId, machineIdentity } from "../scripts/local.mjs";
+import { Local, PIN_DRAIN_MS, PIN_HOLD_MS, deadHereHolder, holderId, machineIdentity } from "../scripts/local.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
@@ -371,13 +371,15 @@ test("restartOn: a checkout that changed after its fetch is not run; serve stays
 /**
  * A GitHub with one Objective, #7, that the dispatcher picks for this loop. `variables()` answers the repository's
  * variables list: {status} alone refuses it, else {vars} is listed with an ETag, and a request that sends that ETag back
- * gets 304 (`seen` records each list request's If-None-Match).
+ * gets 304 (`seen` records each list request's If-None-Match). `posts` records each issue comment posted.
  */
-async function fakeGitHub({ variables = () => ({ vars: {} }), seen = [] } = {}) {
+async function fakeGitHub({ variables = () => ({ vars: {} }), seen = [], posts = [] } = {}) {
   const server = createServer((req, res) => {
-    req.resume();
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const url = new URL(req.url, "http://x");
+      if (req.method === "POST" && /\/issues\/\d+\/comments$/.test(url.pathname)) posts.push({ path: url.pathname, body: JSON.parse(Buffer.concat(chunks).toString() || "{}").body });
       const send = (status, body, headers = {}) => res.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
       if (url.pathname === "/repos/o/r/actions/variables") {
         const v = variables();
@@ -448,39 +450,66 @@ async function serveOver(ad, { wf, pendulum, atTick, paused = () => [], stubs = 
   return { lines, loop };
 }
 
-test("serve: a new pinned release holds new stages while one runs, and serve starts again on it once none runs (#276)", async () => {
-  const ad = adopter({ PENDULUM_LOCAL_MAX_CONCURRENT: "3" });
+test("serve: stages in flight hold a new pinned release's switch, not other stages past a drain window; the log and one notice name them (#739)", async () => {
+  const ad = adopter({ PENDULUM_LOCAL_MAX_CONCURRENT: "3", PENDULUM_NOTIFY: "owner#1" });
   const fx = pendulumRepo();
   fx.release("9.9.9");
   const home = mkdtempSync(join(tmpdir(), "home-"));
   let stageEnd = null;
+  let phase = "hold";
   const offered = [];
+  const resumed = [];
   const execs = [];
-  const { loop } = await serveOver(ad, {
-    wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "3" },
+  const posts = [];
+  const { lines, loop } = await serveOver(ad, {
+    wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "3", PENDULUM_NOTIFY: "owner#1" },
     pendulum: { version: "0.9.30", commit: null, root: "/f", release: true },
+    github: { posts },
     atTick: (n, l) => {
-      // Tick 1 starts #7; the repin lands before tick 2. The stage in flight ends a few ticks after the release is ready.
-      if (n === 1) ad.push({ PENDULUM_LOCAL_MAX_CONCURRENT: "3" }, "v9.9.9");
-      if (l.repin?.state === "ready" && (l.waited = (l.waited || 0) + 1) === 3) stageEnd({ exit: "delivered" });
-      if (n >= 200) l.stopping = true;
+      // Tick 1 starts #7, a long stage; the repin lands before tick 2. The clock moves by shifting when serve saw the pin.
+      if (n === 1) ad.push({ PENDULUM_LOCAL_MAX_CONCURRENT: "3", PENDULUM_NOTIFY: "owner#1" }, "v9.9.9");
+      const r = l.repin;
+      if (phase === "hold" && resumed.length) {
+        phase = "drain";
+        r.since -= PIN_HOLD_MS;
+      } else if (phase === "drain" && (l.drained = (l.drained || 0) + 1) === 3) {
+        phase = "again";
+        r.since -= PIN_DRAIN_MS;
+      } else if (phase === "again" && offered.some((o) => o.phase === "again")) {
+        // The next drain window: #7 ends in it, and serve switches at the next tick.
+        phase = "end";
+        r.since -= PIN_HOLD_MS;
+      } else if (phase === "end" && l.pinWait?.startsWith("no new stage") && stageEnd) {
+        stageEnd({ exit: "delivered" });
+        stageEnd = null;
+      }
+      if (n >= 400) l.stopping = true;
     },
+    // #8, paused here, is the other stage ready to start; serve asks for it only when it may start stages.
     paused: (n, l) => {
-      offered.push({ n, waiting: !!l.repin && !execs.length });
-      return [];
+      offered.push({ phase, draining: l.pinWait?.startsWith("no new stage") ?? false });
+      return l.repin?.state === "ready" && !resumed.length ? [8] : [];
     },
     stubs: (loop) => ({
       releaseOpts: { home, url: fx.url },
       runObjective: () => new Promise((ok) => (stageEnd = ok)),
+      resume: async (n) => (resumed.push(n), { exit: "delivered" }),
       execve: (...args) => {
         execs.push(args);
         loop.stopping = true;
       },
     }),
   });
-  assert.ok(loop.waited >= 3, "the switch waited for the stage in flight");
-  assert.deepEqual(offered.filter((o) => o.waiting), [], "no paused work is resumed while the switch waits");
-  assert.equal(execs.length, 1, "started again once");
+  const text = lines.join("");
+  assert.deepEqual(resumed, [8], "another stage started on the release serve runs while #7 held the switch");
+  assert.match(text, /serve switches to clockgrove\/pendulum@v9\.9\.9 \(pinned on origin\/main, seen [^)]+\) at the first tick nothing is in flight here: held by #7's work stage, in flight since /);
+  assert.ok(loop.drained >= 3 && /no new stage until serve runs on clockgrove\/pendulum@v9\.9\.9 \(pinned [^)]+\): held by #7's work stage, in flight since [^;]+; at most until /.test(text), "the drain window holds new stages and names the holder");
+  assert.deepEqual(offered.filter((o) => o.draining), [], "nothing starts in the drain window");
+  assert.ok(offered.some((o) => o.phase === "again"), "stages start again once the drain window ends");
+  const notices = posts.filter((p) => p.path === "/repos/o/r/issues/7/comments");
+  assert.equal(notices.length, 1, "one notice, not one per tick");
+  assert.match(notices[0].body, /^<!-- pendulum:7:release-switch:v9\.9\.9 -->\n@owner .*clockgrove\/pendulum@v9\.9\.9.*This Objective's work stage, in flight here since .*remove `pendulum:objective`/s);
+  assert.equal(execs.length, 1, "started again once, when #7 ended");
   const [file, argv, env] = execs[0];
   assert.equal(file, process.execPath);
   assert.match(argv.at(-1 - (process.argv.length - 2)), new RegExp(`^${releasesDir(home)}/v9\\.9\\.9-[0-9a-z]+/plugin/scripts/local\\.mjs$`));
@@ -517,47 +546,51 @@ test("followPin: a new switch waits until 30 minutes after the last, and a SHA b
   const write = process.stdout.write;
   process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
   try {
+    const one = [{ issue: 7, stage: "work", since: Date.now() }];
     const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "9.9.8", commit: older, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, switchedAt: Date.now() - 60_000 });
-    assert.equal(await loop.followPin(0), false);
-    assert.equal(await loop.followPin(0), false);
+    assert.equal(await loop.followPin([]), false);
+    assert.equal(await loop.followPin([]), false);
     assert.equal(loop.repin, undefined, "no switch within 30 minutes of the last");
     assert.equal(lines.filter((l) => /switched releases less than 30 minutes ago/.test(l)).length, 1, "said once");
     loop.switchedAt = Date.now() - 31 * 60_000;
-    assert.equal(await loop.followPin(1), true, "past the gap: the switch starts and holds new stages");
+    assert.equal(await loop.followPin(one), false, "past the gap: the switch starts, and stages go on starting meanwhile");
+    assert.equal(loop.repin.state, "fetching");
     await loop.repin.fetch;
     assert.equal(loop.repin.state, "ready");
     // A failed try is tried again after ten minutes: only a switch counts toward the gap.
     loop.repin = { ref: "v9.9.9", state: "failed", retryAt: Date.now() - 1 };
-    assert.equal(await loop.followPin(1), true, "the same pin is tried again");
+    assert.equal(await loop.followPin(one), false);
+    assert.equal(loop.repin.state, "fetching", "the same pin is tried again");
     await loop.repin.fetch;
     // A mistyped pin that fails, then the right one: taken at once, no gap.
     loop.repin = null;
     loop.pins = ["v9.9.99"];
-    await loop.followPin(0);
+    await loop.followPin([]);
     await loop.repin.fetch;
     assert.equal(loop.repin.state, "failed");
     loop.pins = ["v9.9.9"];
-    assert.equal(await loop.followPin(1), true, "the corrected pin starts at once");
+    assert.equal(await loop.followPin(one), false);
+    assert.equal(loop.repin.state, "fetching", "the corrected pin starts at once");
     await loop.repin.fetch;
     assert.equal(loop.repin.state, "ready");
     assert.equal(lines.filter((l) => /switched releases less than/.test(l)).length, 1, "the gap was said only for the real switch");
     // A full SHA that is not on Pendulum's main: refused until the pin changes, never fetched again every ten minutes.
     loop.pins = ["0123456789abcdef0123456789abcdef01234567"];
-    await loop.followPin(0);
+    await loop.followPin([]);
     await loop.repin.fetch;
     assert.equal(loop.repin.state, "refused");
     loop.repin.retryAt = Date.now() - 1;
     const tried = loop.repin;
-    assert.equal(await loop.followPin(0), false);
+    assert.equal(await loop.followPin([]), false);
     assert.equal(loop.repin, tried, "not tried again");
     // A SHA before the commit serve runs: refused, said once, and no stage waits for it.
     loop.pendulum = { version: "9.9.9", commit: newer, root: "/f", release: true };
     loop.pins = [older];
     loop.switchedAt = 0;
-    await loop.followPin(1);
+    await loop.followPin(one);
     await loop.repin.fetch;
     assert.equal(loop.repin.state, "refused");
-    assert.equal(await loop.followPin(1), false);
+    assert.equal(await loop.followPin(one), false);
     assert.equal(lines.filter((l) => l.includes(DOWNGRADE_LINE)).length, 1);
   } finally {
     process.stdout.write = write;
