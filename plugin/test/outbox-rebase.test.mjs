@@ -174,8 +174,10 @@ test("outbox: a resolution that keeps a commit but takes main's side of its conf
   const { asked, judge } = fakeJudge({}, "lost");
   const lost = await rebasedBranch(takeMain, judge);
   const c1 = lost.r.run(lost.r.work, "rev-parse", "--short=7", `${lost.from}~1`);
-  assert.equal(lost.left, `the branch it left drops the Objective's change to 1 path(s): conf.txt (${c1}): hunk 1 of 1 (@@ -1 +1 @@): the decision model (fake/model) judged it lost at 0.90`);
-  assert.deepEqual(asked.map((a) => a.path), ["conf.txt"], "only conf.txt is not the branch's version");
+  const sibling = lost.r.run(lost.r.work, "rev-parse", "--short=7", lost.onto);
+  // Main changed the very line the Objective changed (#740): asked whether that made the hunk moot; a conflict is not.
+  assert.equal(lost.left, `the branch it left drops the Objective's change to 1 path(s): conf.txt (${c1}): hunk 1 of 1 (@@ -1 +1 @@): the decision model (fake/model) judged it lost at 0.90; the default branch (${sibling}) also changed or removed every line it changes, and the decision model did not judge it moot: it said lost at 0.90`);
+  assert.deepEqual(asked.map((a) => [a.path, a.question.name]), [["conf.txt", "hunks_kept"], ["conf.txt", "hunk_moot"]], "only conf.txt is not the branch's version");
   const { input, question } = asked[0];
   assert.equal(question, KEPT_QUESTION);
   const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(input)[1];
@@ -425,7 +427,55 @@ test("#673: a branch-added file the conflict pass renumbers past main's is check
   assert.equal(kept.left, "");
   // The index renumbered to match is judged knowing the rename.
   assert.match(kept.asked.find((a) => a.path === "m/index.txt").input, /m\/0002_y\.sql -> m\/0003_y\.sql/);
-  assert.match(await pass(false), /: m\/0002_y\.sql \([0-9a-f]{7}\): hunk 1 of 1 \(@@ -0,0 \+1,4 @@\): the decision model \(fake\/model\) judged it lost/);
+  assert.match(await pass(false), /: m\/0002_y\.sql \([0-9a-f]{7}\): the branch adds the file, and the head has no such file$/);
+});
+
+test("#740: an added file, a hunk too large to ask about and a hunk main made moot are kept without a Block; a line of the large hunk dropped still Blocks", async () => {
+  // cedar.json is one line: the branch edits two assertions, main removes them and adds others. big.txt: the branch
+  // inserts over 64 KiB of lines where main edits the lines around. review.md: a 400-line file the branch adds.
+  const cedar = (as) => `${JSON.stringify({ assert: as.map(([k, v]) => ({ k, v })) })}\n`;
+  const base = Array.from({ length: 100 }, (_, i) => `base line ${i + 1}`);
+  const block = Array.from({ length: 1000 }, (_, i) => `inserted line ${i + 1}: ${"x".repeat(60)}`);
+  const big = (lines) => `${lines.join("\n")}\n`;
+  const withMain = (b) => [...base.slice(0, 49), "main line 50", ...b, "main line 51", ...base.slice(51)];
+  const review = Array.from({ length: 400 }, (_, i) => `| rule ${i + 1} | ${"golden review note ".repeat(4)}|`);
+  const pass = async (dropped) => {
+    const t = await sentBack({
+      base: { "worlds/cedar.json": cedar([["height", 1], ["girth", 2], ["age", 3]]), "data/big.txt": big(base) },
+      commits: [{ "worlds/cedar.json": cedar([["height", 1.5], ["girth", 2.5], ["age", 3]]), "data/big.txt": big([...base.slice(0, 50), ...block, ...base.slice(50)]), "docs/review.md": big(review) }],
+      main: { "worlds/cedar.json": cedar([["age", 3], ["leaf", 4], ["root", 5], ["bark", 6], ["ring", 7]]), "data/big.txt": big(withMain([])) },
+    });
+    assert.throws(() => t.go("rebase", "-q", "origin/main"));
+    // The conflict pass takes main's cedar.json (--ours is main in a rebase) and joins big.txt; then lengthens review.md.
+    t.go("checkout", "-q", "--ours", "worlds/cedar.json");
+    writeFileSync(join(t.r.work, "data/big.txt"), big(withMain(block.filter((_, i) => i !== dropped))));
+    t.go("add", "worlds/cedar.json", "data/big.txt");
+    t.go("-c", "core.editor=true", "rebase", "--continue");
+    writeFileSync(join(t.r.work, "docs/review.md"), big([...review.filter((_, i) => dropped < 0 || i !== 200), ...Array.from({ length: 24 }, (_, i) => `| added by the pass ${i + 1} |`)]));
+    t.go("commit", "-q", "-am", "Lengthen the review");
+    const asked = [];
+    const decider = {
+      name: "fake",
+      model: "fake/model",
+      async decide(input, question) {
+        asked.push({ path: /^File:\n<<<BEGIN [0-9a-f]{16}>>>\n(.+)\n/.exec(input)[1], input, question: question.name });
+        return { verdict: question.name === "hunk_moot" ? "moot" : "lost", confidence: 0.9 };
+      },
+    };
+    const left = await t.box.rebaseLeft({ from: t.from, onto: t.onto, judge: openKeptCheck({ inputs: { triageModel: "fake/model" }, decider }).judge });
+    return { left, asked, note: t.box.rebaseNote };
+  };
+  const kept = await pass(-1);
+  assert.equal(kept.left, "");
+  // review.md (added, 400 of its lines in the head) and big.txt (every inserted line in the head) are decided on their
+  // lines; only cedar.json is asked: lost, then moot with main's change to its one line.
+  assert.deepEqual(kept.asked.map((a) => [a.path, a.question]), [["worlds/cedar.json", "hunks_kept"], ["worlds/cedar.json", "hunk_moot"]]);
+  assert.match(kept.asked[1].input, /The default branch's change to the same lines, from the same base:\n<<<BEGIN [0-9a-f]{16}>>>\n@@ -1 \+1 @@\n-\{"assert":\[\{"k":"height"[^\n]*\n\+\{"assert":\[\{"k":"age"/);
+  assert.match(kept.note, /every line of the branch's hunk 1 of worlds\/cedar\.json \([0-9a-f]{7}\), which the decision model judged moot/);
+  // One line of the large insertion, and one of the added file's 400, dropped: neither is kept on its lines any more,
+  // and both are too large to ask about.
+  const dropped = await pass(500);
+  assert.match(dropped.left, /drops the Objective's change to 2 path\(s\): data\/big\.txt \([0-9a-f]{7}\): hunk 1 of 1 \(@@ [^)]*\): not judged: the hunk with the lines around it is over 64 KiB[\s\S]*; docs\/review\.md \([0-9a-f]{7}\): hunk 1 of 1 \(@@ -0,0 \+1,400 @@\): not judged: the hunk with the lines around it is over 64 KiB/);
 });
 
 test("#452: in local mode a conflict pass the check cannot pass is kept on a branch of the Objective's clone, and nothing of it is pushed", async () => {
@@ -434,7 +484,10 @@ test("#452: in local mode a conflict pass the check cannot pass is kept on a bra
   const head = t.r.run(t.r.work, "rev-parse", "HEAD");
   const why = await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["src/stale.ts"] }, defaultBranch: "main", judge: fakeJudge({}, 0.23).judge, issue: 1 });
   assert.ok(why.includes("pendulum/1-conflict-pass"), why);
-  assert.ok(why.includes(`git fetch .pendulum/1/repo pendulum/1-conflict-pass && git push --force-with-lease=refs/heads/pendulum/1:${t.from} origin ${head}:refs/heads/pendulum/1`), why);
+  // #740: delivered as a merge commit with the pass's tree on the PR's head and main: a fast-forward, no force.
+  const deliver = `git fetch .pendulum/1/repo pendulum/1-conflict-pass && git fetch origin refs/heads/pendulum/1 && c=$(git commit-tree ${head}^{tree} -p ${t.from} -p ${t.onto} -m 'Merge the default branch: the conflict pass result') && git push origin "$c:refs/heads/pendulum/1"`;
+  assert.ok(why.includes(deliver), why);
+  assert.doesNotMatch(why, /--force/);
   assert.equal(await t.box.push(), false);
   assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), t.from, "the branch on GitHub is as it was");
   // The next stage puts the clone back on the branch as GitHub has it; the conflict pass's head stays on its branch.
@@ -442,6 +495,12 @@ test("#452: in local mode a conflict pass the check cannot pass is kept on a bra
   assert.equal((await t.box.putOn("refs/remotes/origin/pendulum/1")).code, 0);
   assert.equal(t.r.run(t.r.work, "rev-parse", "HEAD"), t.from);
   assert.equal(t.r.run(t.r.work, "rev-parse", "pendulum/1-conflict-pass"), head);
+  // The command, run in the owner's own checkout, moves GitHub's branch forward to the pass's tree.
+  const who = { GIT_AUTHOR_NAME: "o", GIT_AUTHOR_EMAIL: "o@o", GIT_COMMITTER_NAME: "o", GIT_COMMITTER_EMAIL: "o@o" };
+  execFileSync("sh", ["-c", deliver.replace(".pendulum/1/repo", t.r.work)], { cwd: t.r.other, env: { ...process.env, ...quiet, ...who }, stdio: "pipe" });
+  const pushed = t.r.run(t.r.origin, "rev-parse", "pendulum/1");
+  assert.deepEqual(t.r.run(t.r.origin, "rev-list", "--parents", "-n", "1", pushed).split(" ").slice(1), [t.from, t.onto]);
+  assert.equal(t.r.run(t.r.origin, "rev-parse", `${pushed}^{tree}`), t.r.run(t.r.work, "rev-parse", `${head}^{tree}`));
 });
 
 
