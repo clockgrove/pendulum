@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, closedPrsFor, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, withoutHandoverLine } from "./handover.mjs";
-import { decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { FINDING_CLASSES, SAFETY_ONLY, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { commandFailed, log } from "./inputs.mjs";
@@ -56,6 +56,16 @@ const judgedLine = (a, { splitPart = false, by = null, open = false } = {}) => {
   const how = a.met ? "met" : by ? `not met; assigned by ${by.author}'s decision${by.url ? ` ${by.url}` : ""}` : splitPart && a.deferred ? "deferred to a later part" : open ? "not met; its finding is already open on this PR" : "not met";
   const text = sanitize(`${a.entry}: ${how}${a.evidence ? ` (${a.evidence})` : ""}`).replace(/\s+/g, " ").trim();
   return `- ${text.length > 300 ? `${text.slice(0, 299)}…` : text}`;
+};
+
+/**
+ * A finding's text under the safety-only policy: its class line first (logic.mjs classLine), from the class and reason
+ * the reviewer gave it, one line and cut at 300 characters; a finding with no class it names is `blocking`.
+ */
+const classed = (c) => {
+  const cls = FINDING_CLASSES.includes(c.class) ? c.class : null;
+  const reason = typeof c.reason === "string" ? c.reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+  return `${cls ? classLine(cls, reason) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
 };
 
 /** The comment's entry: its `entry` field, else an "acceptance X:" prefix of its body. */
@@ -166,8 +176,11 @@ export function noReviewReason(recs, reviewOf) {
  * carries the foundation marker (reviewsCover). `review` null with `foundation`: the foundation pass alone, on a PR whose
  * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
+ * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` each line comment starts with its class line
+ * (findingClass reads it): the class and reason the reviewer gave it (`class`, `reason`), else `blocking`; the comment
+ * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge.
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, splitPart = false, foundation = null, since = null, decisions = [], open = [] }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, splitPart = false, foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
   if (!review && !foundation) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
@@ -184,9 +197,9 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
   const openEntries = new Set(own(open).map(commentEntry).filter(Boolean));
   // No comment is added for an entry judged deferred on a split part that is not the last (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   const comments = snapComments(
-    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? sanitize(c.body) : c.body })),
+    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? sanitize(policy === SAFETY_ONLY ? classed(c) : c.body) : c.body })),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];

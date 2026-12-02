@@ -26,11 +26,11 @@ Either posts a public review as the user (local mode's token, else their `gh` lo
 
 ## Sandboxed
 
-Run it in the background and report its `[#<issue> …]` lines, its exit and the review's link. Where this harness cannot run a command in the background, give the user the command to run in a terminal of their own, and read its output once they say it has ended.
+Run it in the background and report its `[#<issue> …]` lines, its exit and the review's link. Where this harness cannot, give the user the command to run in their own terminal, and read its output once they say it ended.
 
 ## Review
 
-Read `<plugin root>/skills/pendulum-review-pr/SKILL.md` (the reviewer's skill) and follow it. The reviewer is one model call on the top model: if this session's model is not the reviewer model pinned in this plugin's `agents/` for this harness, spawn the `reviewer` agent definition and give it the issue text, the diff, the PR body and the skill's absolute path (`<plugin root>/skills/pendulum-review-pr/SKILL.md`, its `reference.md` beside it); otherwise do the pass yourself. Either way the result is the skill's JSON: `acceptance` (one judgment per entry) and `comments` (`path`, `line`, `entry`, `body`). A foundation Objective (`pendulum:foundation`, as `pendulum issue` says) needs the foundation pass too: [reference.md](reference.md).
+Read `<plugin root>/skills/pendulum-review-pr/SKILL.md` (the reviewer's skill) and follow it. The reviewer is one model call on the top model: if this session's model is not the reviewer model pinned in this plugin's `agents/` for this harness, spawn the `reviewer` agent definition and give it the issue text, the diff, the PR body and the skill's absolute path (`<plugin root>/skills/pendulum-review-pr/SKILL.md`, its `reference.md` beside it); otherwise do the pass yourself. Either way the result is the skill's JSON: `acceptance` (one judgment per entry) and `comments` (`path`, `line`, `entry`, `body`; under a safety-only review policy `class` and `reason` too). A foundation Objective (`pendulum:foundation`, as `pendulum issue` says) needs the foundation pass too; both: [reference.md](reference.md).
 
 Write that JSON to a file outside the clone. Show the user the judgments and the comments, one per line as `path:line: first sentence`, and ask whether to post them. On a yes, run `pendulum post-review <pr> <file>` ([reference.md](reference.md), Posting). Post nothing yourself; never approve, never request changes.
 

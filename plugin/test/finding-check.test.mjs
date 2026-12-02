@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { RETRY, resolvePendulumThreads } from "../scripts/lib/github.mjs";
-import { postReplies } from "../scripts/lib/handoff.mjs";
-import { decideExit, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
+import { decideExit, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, checkState, lastTests, objectiveDecisions, openFindingsExit, progressReporter, readAnswerRounds, unaddressedReviewComments } from "../scripts/lib/session.mjs";
@@ -31,7 +31,7 @@ const app = { login: SELF, type: "Bot" };
  * comments, the review threads (one per root line comment, resolved as `resolved` says) and the writes made.
  */
 function github({ lineComments = [], reviews = [{ id: 1, user: app, author_association: "NONE", body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass." }], writers = null, me = app } = {}) {
-  const state = { lineComments, reviews, prComments: [], issueComments: [], resolved: new Set(), labels: [], writes: [], writers, me };
+  const state = { lineComments, reviews, prComments: [], issueComments: [], issues: [], resolved: new Set(), labels: [], writes: [], writers, me };
   let id = 50_000;
   const node = (c) => ({ databaseId: c.id, body: c.body, authorAssociation: c.author_association || "NONE", author: { __typename: c.user.type === "Bot" ? "Bot" : "User", login: c.user.login.replace(/\[bot\]$/, "") }, pullRequestReview: c.pull_request_review_id ? { body: state.reviews.find((r) => r.id === c.pull_request_review_id)?.body || "", authorAssociation: "NONE", author: { __typename: "Bot", login: "pendulum-app" } } : null });
   const threads = () =>
@@ -91,6 +91,15 @@ function github({ lineComments = [], reviews = [{ id: 1, user: app, author_assoc
     // The repository's writers (`writers`, logins with push access); anyone else's permission reads as `read`.
     if (method === "GET" && state.writers && p === "/collaborators") return json(state.writers.map((login) => ({ login })));
     if (method === "GET" && state.writers && (m = /^\/collaborators\/([^/]+)\/permission$/.exec(p))) return json({ permission: state.writers.includes(decodeURIComponent(m[1])) ? "write" : "read" });
+    // The repository's other issues (`issues`: the follow-up issues filed under the safety-only review policy); every label exists.
+    if (method === "GET" && p.startsWith("/labels/")) return json({ name: decodeURIComponent(p.slice("/labels/".length)) });
+    if (method === "GET" && p === "/issues") return json(state.issues.filter((i) => i.labels.some((l) => l.name === u.searchParams.get("labels"))));
+    if (method === "POST" && p === "/issues") {
+      const i = { number: 900 + state.issues.length, html_url: `https://github.test/acme/app/issues/${900 + state.issues.length}`, state: "open", user: state.me, title: body.title, body: body.body, labels: body.labels.map((name) => ({ name })) };
+      state.issues.push(i);
+      return json(i, 201);
+    }
+    if (method === "PATCH" && (m = /^\/issues\/(9\d\d)$/.exec(p))) return json(Object.assign(state.issues.find((i) => i.number === Number(m[1])), body));
     if (method === "POST" && p === "/issues/12/labels") {
       state.labels.push(...body.labels);
       return json([]);
@@ -758,7 +767,7 @@ test("#677: a finding left open as test-failed on a PR that conflicts goes to th
     // The review stage's exit: open findings and a conflict (review.mjs passes `sendBack: conflict`).
     const src = (await import("node:fs")).readFileSync(join(import.meta.dirname, "..", "scripts", "review.mjs"), "utf8");
     assert.match(src, /if \(decision\.findingsOpen && !publishRefused && !overBudget && decideExit\(/);
-    assert.match(src, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict \}/);
+    assert.match(src, /openFindingsExit\(decision, \{[^\n]*sendBack: conflict, policy: inputs\.reviewPolicy, thirdParty: thirdPartyNames \}/);
     const d = await openFindingsExit(exitFor(1), { ...ctx, open: await list(), found: out.found, sendBack: true }, { token: "t" });
     assert.deepEqual(d, { exit: "delivered", rerun: false, reason: `1 reviewer finding(s) still open after the answer pass (src/store.mjs:9 (test failed: \`node scripts/test.mjs test/store.test.mjs\` exited 1 on f8f8118)); the review after the rebase answers them (round 1 of ${ANSWER_ROUNDS})` });
     assert.deepEqual(gh.state.labels, [], "no review label: the dispatcher's send-back rebases it first");
@@ -1027,4 +1036,61 @@ test("#705: an answer that fixed the finding in the hand-over patch is judged on
     assert.match(asked[0], /The hand-over: Pendulum never pushes a change under \.github\/, so it goes to a person as this patch[^\n]*part of the pull request's change[^\n]*\n<<<BEGIN \w+>>>\ndiff --git a\/\.github\/workflows\/ci\.yml[\s\S]*\+# lint runs on every push\n<<<END/);
     assert.deepEqual(out.resolved, [100]);
   });
+});
+
+test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them in one follow-up issue; an open blocking finding Blocks naming it", async () => {
+  // Pendulum's reviewer posts as the owner's own login (local mode): its findings are told by its review's marker, and
+  // each one's class by the class line its review put first (reviewPost); one with none is blocking.
+  const by = (c) => ({ ...c, user: OWNER, author_association: "OWNER" });
+  const review = by({ id: 1, body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass." });
+  const diff = `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,10 @@\n${Array.from({ length: 10 }, (_, i) => `+line ${i}`).join("\n")}\n`;
+  const comments = [
+    { path: "src/b.ts", line: 9, class: "follow-up", reason: "A missing case, no safety risk.", body: "FOLLOW: the empty list is not handled." },
+    { path: "src/b.ts", line: 4, body: "BLOCK: the token is written to the log." },
+    { path: "src/b.ts", line: 7, class: "follow-up", reason: "Wording.", body: "FOLLOW-2: the message is unclear." },
+    { path: "src/z.ts", line: 3, class: "blocking", reason: "Data loss.", body: "the write drops rows." },
+  ];
+  const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [{ entry: "1", met: false, path: "src/b.ts", line: 2, evidence: "" }], comments }, diff, policy: "safety-only" }).comments;
+  // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking.
+  assert.deepEqual([posted[3].path, findingPath(posted[3])], ["src/b.ts", "src/z.ts"]);
+  assert.ok(posted[4].body.startsWith("**Class: blocking.** An acceptance entry is not met."));
+  const [follow, blocking, later] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
+  const answer = (id, text) => by({ id: id + 1000, in_reply_to_id: id, body: `${marker(7, "reply", id)}\n${text}` });
+  const gh = github({ reviews: [review], lineComments: [follow, answer(200, "Left as is: the caller never passes an empty list.")], writers: ["owner-kim"], me: OWNER });
+  const ctx = { repo: REPO, issue: 7, prNumber: 12, objectiveLabel: "pendulum:objective", policy: "safety-only", thirdParty: answeredReviewers([]) };
+  await withGitHub(
+    gh,
+    async () => {
+      // The finding check judged the answer not fixed: no further answer round, the finding goes to the follow-up issue.
+      const open = await list();
+      const d = await openFindingsExit(exitFor(open.length), { ...ctx, open, found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] }, { token: "t" });
+      assert.deepEqual([d.exit, d.rerun, d.followUp], ["delivered", undefined, { number: 900, url: "https://github.test/acme/app/issues/900", count: 1 }]);
+      assert.deepEqual(gh.state.labels, [], "no review label: no other answer round");
+      const [filed] = gh.state.issues;
+      assert.deepEqual(filed.labels, [{ name: "pendulum:follow-up" }]);
+      for (const text of ["PR #12", "Objective #7", "`src/b.ts:9`", "**Class: follow-up.** A missing case, no safety risk.", "FOLLOW: the empty list is not handled.", "Left as is: the caller never passes an empty list."]) assert.ok(filed.body.includes(text), text);
+      assert.ok(gh.state.prComments.some((c) => c.body.startsWith(marker(7, "follow-up")) && c.body.includes("follow-up issue #900")), "the PR links it");
+      assert.ok(gh.state.resolved.has("T200"), "its thread resolved");
+      assert.ok(gh.state.lineComments.some((c) => c.in_reply_to_id === 200 && c.body.startsWith(marker(7, "resolved", 200)) && c.body.includes("#900")), "with a reply linking the issue");
+      assert.deepEqual(await list(), [], "nothing left open");
+      // A stage started again on the same findings finds the issue by its marker: no second issue, no entry twice.
+      await openFindingsExit(exitFor(1), { ...ctx, open }, { token: "t" });
+      assert.deepEqual([gh.state.issues.length, gh.state.issues[0].body.split(marker(7, "follow-up-finding", 200)).length], [1, 2]);
+      assert.deepEqual(await followUpRecord(REPO, { issue: 7, prNumber: 12 }, { token: "t" }), { number: 900, url: "https://github.test/acme/app/issues/900", count: 1 });
+      // A later follow-up finding, with the issue closed meanwhile: it goes into the same issue, reopened.
+      gh.state.issues[0].state = "closed";
+      gh.state.lineComments.push(later);
+      await openFindingsExit(exitFor(1), { ...ctx, open: await list() }, { token: "t" });
+      assert.deepEqual([gh.state.issues.length, gh.state.issues[0].state, (await followUpRecord(REPO, { issue: 7, prNumber: 12 }, { token: "t" })).count], [1, "open", 2]);
+      // A blocking finding still open after the answer round Blocks at once, naming it.
+      gh.state.lineComments.push(blocking, answer(201, "Fixed."));
+      const left = await list();
+      assert.deepEqual(left.map((c) => c.id), [201]);
+      const b = await openFindingsExit(exitFor(1), { ...ctx, open: left }, { token: "t" });
+      assert.deepEqual([b.exit, b.cause], ["blocked", "work"]);
+      assert.match(b.reason, /^1 blocking reviewer finding\(s\) still open on PR #12 after its answer round \(review policy safety-only\): src\/b\.ts:4\. /);
+      assert.deepEqual([gh.state.labels, gh.state.issues.length], [[], 1]);
+    },
+    "owner-kim",
+  );
 });

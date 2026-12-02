@@ -8,6 +8,10 @@ When `pendulum issue` says the Objective is a foundation one (`pendulum:foundati
 
 On a foundation Objective whose reviews lack `<!-- pendulum:<issue>:foundation -->`, the foundation pass has not run: re-applying `pendulum:review` has the review job run it alone. The review job runs it on such an Objective and this review replaces the job's, so `post-review` refuses a foundation Objective's file without it, and any other Objective's file with it.
 
+# Review policy
+
+When `.github/workflows/pendulum.yml` on the default branch sets `PENDULUM_REVIEW_POLICY: safety-only`, give every comment (the foundation pass's too) a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge; a follow-up one still open after the answer pass goes to a follow-up issue. A comment with no class is taken as blocking. `post-review` writes the class as the comment's first line, as the review job does.
+
 # Posting
 
 `pendulum post-review <pr> <file>` fits each comment to the diff, adds one for each entry judged not met without one, neutralises mentions and markers in the text, and posts one comment-only review with the judgments in its body on the head with the `<!-- pendulum:<issue>:review -->` marker, so the Action's review job does not repeat the pass. It posts nothing from a file with no reviewer JSON or no judgment of the issue's entries; fix the file and run it again.

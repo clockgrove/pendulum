@@ -79,6 +79,7 @@ export const DEFAULTS = {
   ci_checks: "",
   third_party_reviewers: "", // reviewer logins outside Pendulum (`greptile-apps[bot]`) whose review the review stage waits for and answers (lib/third-party-review.mjs); empty: none
   third_party_wait_minutes: "20", // how long the review stage waits for their review of the head (lib/third-party-review.mjs)
+  review_policy: "all", // all | safety-only: which review findings can hold a merge (reviewPolicySetting, session.mjs openFindingsExit)
   cross_os_workflow: "", // the repository's CI workflow file the work stage runs on the branch for its macOS and Windows legs (lib/cross-os.mjs); empty: off
   cross_os_checks: "", // the check names of those legs, one per line; empty: off
   cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs)
@@ -229,7 +230,7 @@ export function workflowSettings(wf = {}) {
 export const WORKFLOW_ONLY_SETTINGS = new Set(
   [
     ...["CREDENTIAL", "AUTO_MERGE", "NOTIFY", "MAINTAINERS", "PROTECTED_PATHS", "ALLOWED_DOMAINS", "LOCAL_DOMAINS", "WORKER_SECRETS", "LOCAL_ENV", "SANDBOX", "HARNESS_VERSION", "HARNESS_MIN_AGE_DAYS", "SETUP", "INSTALL", "BUDGET_COMMAND", "REGENERATE", "LOCAL_SETUP", "LOCAL_DB"],
-    ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
+    ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "REVIEW_POLICY", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
     ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
     ...["PUBLISH_TRANSCRIPTS"],
@@ -376,6 +377,7 @@ const VALUE_RULES = (() => {
     PENDULUM_LOCAL_MEDIA_MAX_MB: above0,
     ...Object.fromEntries(Object.entries(LOCAL_BOUNDS).map(([k, b]) => [k, [(v) => localBound(k, v).problem === null, `a whole number from ${b.min} to ${b.max}`]])),
     PENDULUM_RESUME_POLICY: oneOf("fresh", "fix-passes"),
+    PENDULUM_REVIEW_POLICY: oneOf("all", "safety-only"),
     PENDULUM_SIBLING_HOLD: oneOf("on", "off"),
     PENDULUM_DECISION_ROUTE: oneOf("auto", "gateway", "off"),
     PENDULUM_PROMPT_CACHE_TTL: oneOf("off", "auto", "1h", "5m"),
@@ -744,6 +746,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     ciChecks: list(get("ci_checks")),
     thirdPartyReviewers: list(get("third_party_reviewers")),
     thirdPartyWaitMs: ((m) => (m <= THIRD_PARTY_WAIT_MAX_MINUTES ? m : 20))(above0(get("third_party_wait_minutes"), 20)) * 60_000,
+    // Which review findings can hold a merge (reviewPolicySetting): `all`, or `safety-only`.
+    reviewPolicy: reviewPolicySetting(get("review_policy")),
     // Cross-OS CI (lib/cross-os.mjs crossOs): the workflow file as given, its legs' check names one per line (a matrix
     // leg's name holds commas), and the wait on a head.
     crossOsWorkflow: get("cross_os_workflow").trim(),
@@ -826,6 +830,21 @@ export function triageFloorSetting({ args = {}, env = process.env } = {}) {
   const n = confidenceValue(raw);
   if (n === null) log(`triage_min_confidence ${JSON.stringify(String(raw).slice(0, 40))} is not a number from 0 to 1; the default floor applies`);
   return n;
+}
+
+/**
+ * `review_policy` as one of its values: `all` (every finding holds the merge until it is settled, within the answer
+ * rounds), or `safety-only` (one answer round; only a `blocking` finding holds the merge, and every other one still open
+ * after it goes to one follow-up issue: session.mjs openFindingsExit). Anything else is refused with a line and reads as
+ * `all`.
+ */
+export const REVIEW_POLICY_VALUES = ["all", "safety-only"];
+export function reviewPolicySetting(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (!v) return "all";
+  if (REVIEW_POLICY_VALUES.includes(v)) return v;
+  log(`review_policy ${JSON.stringify(v.slice(0, 40))} is not one of ${REVIEW_POLICY_VALUES.join(", ")}; using all`);
+  return "all";
 }
 
 /** `prompt_cache_ttl` as one of its four values; anything else is refused with a warning and reads as `off`. */

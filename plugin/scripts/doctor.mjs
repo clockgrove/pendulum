@@ -19,7 +19,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -2494,16 +2494,23 @@ export function doctorArgs(argv) {
 
 /**
  * Each effective setting and the layer it came from (#284, inputs.mjs settingLayers), as one row, the ones left at
- * Pendulum's defaults named only with `verbose`; and a WARN naming the repository variables that are ignored: a setting
- * only the reviewed workflow file sets, no setting at all, or a value Pendulum would not take as given.
+ * Pendulum's defaults named only with `verbose`; a WARN naming the repository variables that are ignored: a setting
+ * only the reviewed workflow file sets, no setting at all, or a value Pendulum would not take as given; and a WARN
+ * naming a value the workflow or this machine sets that Pendulum would not take as given (inputs.mjs valueProblem),
+ * which reads as its default.
  */
 export function settingsRows(layers, { verbose = true } = {}) {
   const lines = layerLines({ values: layers.values, from: layers.from }, { defaults: verbose });
   const ignored = ignoredLines(layers);
   const more = verbose ? "" : "; --verbose names the ones left at Pendulum's defaults too";
+  const untaken = Object.keys(layers.values || {})
+    .filter((k) => layers.from?.[k] !== "variable" && String(layers.values[k] ?? "") !== "" && valueProblem(k, String(layers.values[k])))
+    .sort()
+    .map((k) => `${k} ${JSON.stringify(String(layers.values[k]).slice(0, 40))} (${layers.from[k] === "machine" ? "this machine" : layers.from[k]}): ${valueProblem(k, String(layers.values[k]))}`);
   return [
     PASS("settings", lines.length ? `each over the one below (Pendulum's defaults, the workflow, the repository's variables, this machine)${more}:\n       ${lines.join("\n       ")}` : `every one at Pendulum's defaults${more}`),
     ...(ignored.length ? [WARN("repository variables", ignored.join("; "), "delete or correct those variables; a setting only the workflow file sets goes in its env block, through a pull request")] : []),
+    ...(untaken.length ? [WARN("setting values", `${untaken.join("; ")}; each reads as its default`, "correct the value in the workflow's env block (or this machine's environment)")] : []),
   ];
 }
 

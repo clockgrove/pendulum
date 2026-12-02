@@ -67,7 +67,7 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { EXIT_PROMPT, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -78,6 +78,7 @@ import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
+import { fileFollowUps } from "./finding-check.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
 import { noticeFromParent } from "./app-token.mjs";
@@ -4087,6 +4088,13 @@ const THREADS_NAMED = 5;
  */
 export const ANSWER_ROUNDS = 2;
 
+/**
+ * The answer rounds after the answer pass a review policy allows (inputs.mjs reviewPolicySetting): ANSWER_ROUNDS, and
+ * none under `safety-only`, whose one answer round is the review stage's own answer pass; `late`, for the threads the
+ * merge pass sends back (conversationsGate), which no answer pass was given: one under `safety-only`.
+ */
+export const answerRounds = (policy, { late = false } = {}) => (policy === SAFETY_ONLY ? (late ? 1 : 0) : ANSWER_ROUNDS);
+
 /** The most review stages in a row whose finding check got no verdict (the gateway failed) before the stage Blocks. */
 export const FINDING_CHECK_TRIES = 2;
 
@@ -4156,19 +4164,20 @@ const writeAnswerRecord = (repo, { issue, prNumber }, rec, opts) =>
   upsertComment(repo, issue, marker(issue, "answer-rounds"), `${ROUNDS_RECORD(issue)}${JSON.stringify({ pr: Number(prNumber), rounds: rec.rounds, checks: rec.checks.slice(-FINDING_CHECK_TRIES - 1).map(({ tests, ...x }, i, all) => (i === all.length - 1 && tests?.length ? { ...x, tests: tests.slice(0, TESTS_KEPT) } : x)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->\nPendulum: PR #${Number(prNumber)} had review findings still open after its answer pass; the review ran again to answer them ${rec.rounds.length} time(s) since its last re-entry (at most ${ANSWER_ROUNDS}).`, opts);
 
 /**
- * Start one more answer round on `prNumber` when the bound allows: under ANSWER_ROUNDS since the last re-entry
- * (readAnswerRounds), one more is recorded and `{taken: true, round}` returned; at the bound, `{taken: false, rounds}`.
+ * Start one more answer round on `prNumber` when the bound allows: under `bound` (ANSWER_ROUNDS; answerRounds) since the
+ * last re-entry (readAnswerRounds), one more is recorded and `{taken: true, round}` returned; at the bound, `{taken:
+ * false, rounds}`.
  * `check` ({ids, error}), the stage's finding check, goes in the same record. The caller puts the review label back on.
  * Throws when the record or the timeline cannot be read or written.
  */
-export async function takeAnswerRound(repo, ctx, opts, { check = null, rec = null } = {}) {
+export async function takeAnswerRound(repo, ctx, opts, { check = null, rec = null, bound = ANSWER_ROUNDS } = {}) {
   const now = rec ?? (await readAnswerRounds(repo, ctx, opts));
   // Each round's time is later than the last one recorded: the record is read back as a set of times (records two routes
   // wrote may repeat one), so two rounds taken in one millisecond would count as one.
   const last = Math.max(...now.rounds.map(Date.parse).filter(Number.isFinite), -Infinity);
   const at = new Date(Math.max(Date.now(), last + 1)).toISOString();
   const checks = check ? [...now.checks, { at, ids: check.ids, ...(check.error ? { error: check.error } : {}), ...(check.limit ? { limit: true } : {}), ...(check.tests?.length ? { tests: check.tests } : {}) }] : now.checks;
-  if (now.rounds.length >= ANSWER_ROUNDS) return { taken: false, rounds: now.rounds.length };
+  if (now.rounds.length >= bound) return { taken: false, rounds: now.rounds.length };
   // The round and the check it follows share their time: that stage answers (checkState judgeOnly).
   const rounds = [...now.rounds, at];
   await writeAnswerRecord(repo, ctx, { rounds, checks }, opts);
@@ -4201,12 +4210,34 @@ const checkCause = (error) => (error === "auth" ? "setup" : error === "rate_limi
  * - `sendBack`: the PR conflicts with the default branch, and the dispatcher sends it back for a rebase. Within the bounds
  *   the exit is delivered with no `rerun` and the review label stays off: the round is taken (or the check recorded) now,
  *   and the review after the rebase answers (or judges) them. Past a bound the Block stands as above.
- * A record that cannot be read or written, or a label that cannot go back on, Blocks as any exit step does (exitStep).
+ * - `policy` `safety-only` (inputs.mjs reviewPolicySetting): each finding is classed (logic.mjs findingClass, `thirdParty`
+ *   the named reviewers). Every `follow-up` one, whatever the check found on it (no verdict included), goes to the PR's
+ *   follow-up issue (finding-check.mjs fileFollowUps), recorded on `decision.followUp` ({number, url, count}); with no
+ *   `blocking` one left the exit is delivered and the PR goes on to merge. A `blocking` one is handled as above, but with
+ *   no answer round after the answer pass (answerRounds): one the check judged still open Blocks, naming it.
+ * A record that cannot be read or written, or a label that cannot go back on, Blocks as any exit step does (exitStep);
+ * so does a follow-up issue that cannot be filed.
  * Returns `decision`, changed.
  */
-export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], decider = null, limit = null, sendBack = false }, opts) {
+export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], decider = null, limit = null, sendBack = false, policy = "all", thirdParty = [] }, opts) {
   delete decision.findingsOpen;
   const ctx = { issue, prNumber, objectiveLabel };
+  if (policy === SAFETY_ONLY) {
+    const follow = open.filter((c) => findingClass(c, { thirdParty }) === "follow-up");
+    if (follow.length) {
+      const filed = await exitStep(decision, `the follow-up issue for ${follow.length} follow-up finding(s) on PR #${prNumber} could not be filed`, () => fileFollowUps(repo, { issue, prNumber, findings: follow, thirdParty }, opts));
+      if (!filed) return decision;
+      decision.followUp = filed;
+      log(`#${issue}: ${follow.length} follow-up finding(s) on PR #${prNumber} went to follow-up issue #${filed.number}`);
+    }
+    open = open.filter((c) => !follow.includes(c));
+    if (!open.length) {
+      Object.assign(decision, { exit: "delivered", reason: `${follow.length} follow-up finding(s) still open after the answer round went to follow-up issue #${decision.followUp.number}; no blocking finding is open, so the PR goes on` });
+      delete decision.cause;
+      log(decision.reason);
+      return decision;
+    }
+  }
   const rec = await exitStep(decision, `the answer rounds on PR #${prNumber} could not be read`, () => readAnswerRounds(repo, ctx, opts));
   if (!rec) return decision;
   const errors = new Map(unjudged.map((u) => [String(u.id), u.error]));
@@ -4245,12 +4276,13 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
     if (!sendBack) await relabel(`the answers to ${pending.length} reviewer finding(s) are still to be judged`);
     return decision;
   }
-  const round = await exitStep(decision, `the answer rounds on PR #${prNumber} could not be recorded`, () => takeAnswerRound(repo, ctx, opts, { check, rec }));
+  const round = await exitStep(decision, `the answer rounds on PR #${prNumber} could not be recorded`, () => takeAnswerRound(repo, ctx, opts, { check, rec, bound: answerRounds(policy) }));
   if (!round) return decision;
   if (!round.taken) {
     // The named tests that failed, each with its output's tail, as the Block's detail (applyExit's Last output).
     if (tests.length) decision.detail = tests.map((t) => `${placeOf(judged.find((c) => String(c.id) === String(t.id)) ?? {})}: ${t.note}\n${t.output}`).join("\n\n");
-    Object.assign(decision, { exit: "blocked", cause: "work", reason: `${judged.length} reviewer finding(s) still open on PR #${prNumber} after ${round.rounds} answer round(s): ${where(judged)}. Fix them on the branch, or answer each on the PR: a reply by someone who can push in its thread, or resolve the thread (for a finding in the review body, a comment by someone who can push starting \`<!-- pendulum:${issue}:resolved:<finding id> -->\`); then ${RESUME_OBJECTIVE}` });
+    const after = policy === SAFETY_ONLY ? `blocking reviewer finding(s) still open on PR #${prNumber} after its answer round (review policy safety-only${decision.followUp ? `; ${decision.followUp.count} follow-up finding(s) went to follow-up issue #${decision.followUp.number}` : ""})` : `reviewer finding(s) still open on PR #${prNumber} after ${round.rounds} answer round(s)`;
+    Object.assign(decision, { exit: "blocked", cause: "work", reason: `${judged.length} ${after}: ${where(judged)}. Fix them on the branch, or answer each on the PR: a reply by someone who can push in its thread, or resolve the thread (for a finding in the review body, a comment by someone who can push starting \`<!-- pendulum:${issue}:resolved:<finding id> -->\`); then ${RESUME_OBJECTIVE}` });
     return decision;
   }
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${ANSWER_ROUNDS})` });
@@ -4273,10 +4305,13 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * once, before any answer round, with `report.reason` naming each open one: its author, file and line; it never reaches
  * a model. Otherwise null: the merge goes
  * on. Unreadable threads or rules are null too, and GitHub's own rule decides the merge; an unreadable or unwritable
- * round count is "pending".
+ * round count is "pending". Under the safety-only review policy (`policy`), an open thread whose finding is `follow-up`
+ * (logic.mjs findingClass: a named reviewer's, or an App's the answer pass takes) goes to the PR's follow-up issue and is
+ * resolved there (finding-check.mjs fileFollowUps), so it never holds the merge (one that cannot be filed: "pending");
+ * the rest keep the route above, with one answer round (answerRounds `late`).
  */
 async function conversationsGate(repo, ctx, report, opts) {
-  const { issue, prNumber, base, thirdParty = [], objectiveLabel } = ctx;
+  const { issue, prNumber, base, thirdParty = [], objectiveLabel, policy = "all" } = ctx;
   let read;
   try {
     read = await reviewThreads(repo, prNumber, issue, opts, { thirdParty: answeredReviewers(thirdParty), unlisted: true });
@@ -4314,6 +4349,26 @@ async function conversationsGate(repo, ctx, report, opts) {
     open.push(t);
   }
   const scanning = (t) => t.author === CODE_SCANNING;
+  if (policy === SAFETY_ONLY) {
+    const named = answeredReviewers(thirdParty);
+    const follow = open.filter((t) => (t.by === "named" || t.by === "unlisted") && findingClass({ from: t.author, ...(t.writer ? { writer: t.author } : {}) }, { thirdParty: named }) === "follow-up");
+    if (follow.length) {
+      try {
+        const byId = new Map((await listReviewComments(repo, prNumber, opts)).map((c) => [String(c.id), c]));
+        const all = [...byId.values()];
+        const findings = follow.map((t) => {
+          const reply = all.filter((c) => String(c.in_reply_to_id) === String(t.rootId) && pendulumReply(c)).at(-1);
+          return { id: t.rootId, path: t.path, line: t.line, body: byId.get(String(t.rootId))?.body ?? "", from: t.author, ...(reply ? { earlier: answerText(reply.body) } : {}) };
+        });
+        await fileFollowUps(repo, { issue, prNumber, findings, thirdParty: named }, opts);
+      } catch (e) {
+        log(`#${issue}: ${follow.length} follow-up thread(s) on PR #${prNumber} could not go to its follow-up issue (${errCode(e)}); next tick`);
+        return "pending";
+      }
+      ctx.resolvedNow = (ctx.resolvedNow || 0) + follow.length;
+      open.splice(0, open.length, ...open.filter((t) => !follow.includes(t)));
+    }
+  }
   if (open.some((t) => !scanning(t))) await ruleOn();
   // The answer pass's: code scanning's open comment on every repository; under the rule, a named or unlisted reviewer's
   // that no person answered (Pendulum's own answer the finding check did not resolve included).
@@ -4325,7 +4380,7 @@ async function conversationsGate(repo, ctx, report, opts) {
   if (back.length && !stays.length) {
     let round;
     try {
-      round = await takeAnswerRound(repo, { issue, prNumber, objectiveLabel }, opts);
+      round = await takeAnswerRound(repo, { issue, prNumber, objectiveLabel }, opts, { bound: answerRounds(policy, { late: true }) });
     } catch (e) {
       log(`#${issue}: the answer rounds on PR #${prNumber} could not be read or recorded (${errCode(e)}); next tick`);
       return "pending";
@@ -4433,7 +4488,7 @@ async function textEdit(repo, issue, prNumber, opts) {
  * `watch: true` whenever the PR is left in the queue, so the caller has it watched until it merges or leaves
  * (dispatch.mjs watchQueue) rather than waiting for an event GitHub may hold for approval, or a cron.
  */
-export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], editCheck = null, commentCheck = null }, opts) {
+export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", editCheck = null, commentCheck = null }, opts) {
   const pr = await getPr(repo, prNumber, opts);
   if (pr.state !== "open" || pr.draft) return "not-open";
   // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
@@ -4675,7 +4730,7 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
   }
   // A review conversation the merge would be refused for, read structurally before the merge rather than from GitHub's
   // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationsGate).
-  const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel };
+  const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = await conversationsGate(repo, conversations, report, opts);
   if (held) return held;
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).

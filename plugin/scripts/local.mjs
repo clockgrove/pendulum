@@ -3587,7 +3587,7 @@ export class Local {
       // The merge pass the dispatcher runs (session.mjs mergeReadyOne): this loop holds the Objective, so it runs it.
       if (inputs.autoMerge) {
         const report = {};
-        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, checkNames: inputs.ciChecks, report, hungMs, queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, reads).catch((e) => log(`#${issue} merge: ${e.message.slice(0, 160)}`));
+        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, checkNames: inputs.ciChecks, report, hungMs, queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, reads).catch((e) => log(`#${issue} merge: ${e.message.slice(0, 160)}`));
         // Its edit and comment checks outside a stage that no record carried: this loop's decisions comment.
         await flushDecisionSpend(this.repo, this.opts, { role: "serve" });
         const why = mergeBlockReason(how, report);
@@ -4761,9 +4761,10 @@ async function handoverForPerson(issue, flags) {
  * Objective (`foundation`, foundationTrusted) the file also holds the foundation pass, `"foundation": {"comments": [...]}`,
  * posted as the review job posts it; a file without it, or with it on any other Objective, is refused. Nothing is
  * posted then, so the user fixes the file and runs the command again; a review carrying the marker would stop the
- * Action's own reviewer pass.
+ * Action's own reviewer pass. `policy`: the workflow's review policy, under which each comment gets its class line as
+ * the review job's does (handoff.mjs reviewPost).
  */
-export function reviewPostFor({ issue, text, file, diff, entries, foundation = false }) {
+export function reviewPostFor({ issue, text, file, diff, entries, foundation = false, policy = "all" }) {
   // The file as one JSON object, read once, each pass taken from it by its key in any order; text that is not one JSON
   // value (a fenced block, prose around it) is read as the review job reads an answer, and holds no foundation pass.
   let whole;
@@ -4778,7 +4779,7 @@ export function reviewPostFor({ issue, text, file, diff, entries, foundation = f
   const pass = whole && typeof whole === "object" && !Array.isArray(whole) ? whole.foundation : undefined;
   if (foundation && !Array.isArray(pass?.comments)) throw new Error(`${file} holds no foundation pass ("foundation": {"comments": [...]}), which #${issue}'s pendulum:foundation label asks for; nothing posted`);
   if (!foundation && pass !== undefined) throw new Error(`${file} holds a foundation pass, but #${issue} is not a foundation Objective (no trusted pendulum:foundation label); nothing posted`);
-  return reviewPost({ issue, review, diff, entries, foundation: foundation ? { comments: pass.comments, acceptance: null, parsed: true } : null });
+  return reviewPost({ issue, review, diff, entries, foundation: foundation ? { comments: pass.comments, acceptance: null, parsed: true } : null, policy });
 }
 
 /**
@@ -4823,7 +4824,7 @@ async function postFindings(prNumber, file, flags) {
   } finally {
     dropOwned(tmp.pendulum);
   }
-  const post = reviewPostFor({ issue, text: readFileSync(file, "utf8"), file, diff, entries: acceptanceEntries(trusted.issueData.body), foundation: found.foundation });
+  const post = reviewPostFor({ issue, text: readFileSync(file, "utf8"), file, diff, entries: acceptanceEntries(trusted.issueData.body), foundation: found.foundation, policy: inputs.reviewPolicy });
   const { comments } = post;
   const posted = await postReview(repo, prNumber, { body: post.body, comments, commitId: pr.head.sha }, opts);
   log(`PR #${prNumber}: review posted with ${comments.length} comment(s)${posted.moved ? `; ${posted.moved} moved to a line GitHub takes` : ""}${posted.inBody ? `; ${posted.inBody} in the review body${posted.retried ? ` (GitHub answered ${posted.retried} to the line comments)` : " (no line GitHub can take)"}` : ""}`);
