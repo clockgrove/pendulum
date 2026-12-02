@@ -1356,9 +1356,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
           retry(`#${issue.number}'s send-backs`);
           continue;
         }
-        if (decision === "update") {
-          // Behind, not conflicting: one API call brings the branch up to date and its checks re-run. No worker, no
-          // model; GitHub's signed merge commit is the one new head the merge pass accepts without another review.
+        // Behind, not conflicting: one API call brings the branch up to date and its checks re-run. No worker, no
+        // model; GitHub's signed merge commit is the one new head the merge pass accepts without another review.
+        const updateBranch = async () => {
           updated.push(issue.number);
           if (!dryRun) {
             try {
@@ -1384,7 +1384,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
               }
             }
           }
-        } else if (decision === "rebase") {
+        };
+        if (decision === "update") await updateBranch();
+        else if (decision === "rebase") {
           // When Pendulum merges, the send-backs go in the release order once every PR is read (below); else each goes now.
           if (inputs.autoMerge) dirty.push({ issue, pr, open, recent, already, reviewWait, rebaseWait });
           else {
@@ -1411,6 +1413,12 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
           // Merged now (not only queued): no longer a sibling anything waits for this tick.
           if (how === "merged") landed.push(issue.number);
           if (how === "held") personHeld.add(issue.number);
+          // No merge queue and it fell behind after the read above (#744): no Block; GitHub updates its branch this tick,
+          // as for staleDecision "update", and a later merge pass merges that update once its checks are green.
+          if (how === "behind") {
+            if (unread) retry(`#${issue.number}'s send-backs`);
+            else await updateBranch();
+          }
           if (report.watch) queueWatch.push(open.number);
           if (report.retry) retry(`#${issue.number}'s hung queue step`);
           if (how && !["not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "stopped"].includes(how)) log(`  #${issue.number}: PR #${open.number} ${how}`);
