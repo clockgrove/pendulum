@@ -428,7 +428,7 @@ test("hand-over: every route's work stage says it before any harness, and every 
   const review = src("review.mjs");
   assert.match(review, /const handover = handoverChecker\(\(\) => io\.files\(\), outbox\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\) \}/);
   assert.match(review, /handoverRefused: handover\.refused\(\),/);
-  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch \}\)/g) || []).length, 2, "the reviewer gets the published patch");
+  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy \}\)/g) || []).length, 2, "the reviewer gets the published patch");
   const local = src("local.mjs");
   const deliver = local.slice(local.indexOf("async function deliver("));
   assert.match(deliver, /const checker = handoverChecker\(\(\) => files, outbox\);/);

@@ -2588,6 +2588,36 @@ export const CODE_SCANNING = "github-advanced-security[bot]";
 export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 
 /**
+ * The review policy under which only `blocking` findings hold a merge (inputs.mjs reviewPolicySetting, `safety-only`):
+ * one answer round, and every `follow-up` finding still open after it goes to one follow-up issue (session.mjs
+ * openFindingsExit, finding-check.mjs fileFollowUps).
+ */
+export const SAFETY_ONLY = "safety-only";
+/** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */
+export const FINDING_CLASSES = Object.freeze(["blocking", "follow-up"]);
+/**
+ * The class line Pendulum writes into each of its reviewer's findings under SAFETY_ONLY (handoff.mjs reviewPost), before
+ * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`. findingClass reads the first one.
+ */
+export const classLine = (cls, reason = "") => `**Class: ${cls}.**${reason ? ` ${reason}` : ""}`;
+const CLASS_LINE = /^\*\*Class: (blocking|follow-up)\.\*\*/m;
+
+/**
+ * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
+ * Pendulum's reviewer's findings from anyone else's by the marker on Pendulum's own reviews, never by login). Code
+ * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` a login that is no
+ * App's), are `blocking`. A third-party reviewer's (`from` one of the named reviewers, `thirdParty`, or another App's
+ * `[bot]` login) is `follow-up`. Pendulum's own reviewer's is the class its first class line names (classLine), and
+ * `blocking` when it has none.
+ */
+export function findingClass(c, { thirdParty = [] } = {}) {
+  const from = loginKey(c?.from);
+  if (from === CODE_SCANNING || c?.writer) return "blocking";
+  if (from) return thirdParty.map(loginKey).includes(from) || from.endsWith("[bot]") ? "follow-up" : "blocking";
+  return CLASS_LINE.exec(String(c?.body ?? ""))?.[1] ?? "blocking";
+}
+
+/**
  * Whether the answer pass may take a review thread `item` (its root comment) opened, from a reviewer nobody named, when
  * the base's rules require every review conversation resolved before a merge (#595): someone who can push
  * (trustedAuthor), or a GitHub App (a `[bot]` login of type Bot), which can comment on a repository only through an
