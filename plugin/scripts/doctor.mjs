@@ -369,6 +369,11 @@ export async function holdsIssueChecks({ repo, opts = {}, accounts = "", auto = 
   } catch (e) {
     return [WARN("account holds", `could not read Pendulum's holds issue (${String(e.message).slice(0, 100)})`, "run doctor with a token that can read the repository's issues")];
   }
+  return holdsIssueVerdict(list, { self });
+}
+
+/** holdsIssueChecks' rows from the labelled issues `list`: Pendulum's own (by `self`, else any App's), how many, locked. */
+export function holdsIssueVerdict(list, { self = null } = {}) {
   const key = (l) => String(l ?? "").toLowerCase();
   const ours = list.filter((i) => !i.pull_request && i.title === HOLDS_TITLE && (self ? key(i.user?.login) === key(self) : i.user?.type === "Bot")).sort((a, b) => a.number - b.number);
   if (!ours.length) return [PASS("account holds", "no holds issue yet: Pendulum opens it, closed and locked, at the first usage limit on an account")];
@@ -475,6 +480,11 @@ export async function secretChecks({ inputs, repo, accounts = "" }) {
   } catch (e) {
     return [WARN("secrets", `could not list secret names (${String(e.message).slice(0, 100)})`, "run doctor with a gh login that administers the repository")];
   }
+  return secretsVerdict(names, inputs, accounts);
+}
+
+/** secretChecks' row from the secret `names` the repository can read (a Set): FAIL naming each needed one missing, else PASS. */
+export function secretsVerdict(names, inputs, accounts = "") {
   const missing = neededSecrets(inputs, accounts).filter((n) => ![].concat(n).some((x) => names.has(x)));
   const present = neededSecrets(inputs, accounts).map((n) => [].concat(n).filter((x) => names.has(x)).join(", "));
   return [missing.length ? FAIL("secrets", `missing ${missing.map(secretName).join(", ")} (repository, or organization secrets visible to it)`, "add them: gh secret set NAME, or at the organization with --repos") : PASS("secrets", `${present.join(", ")} exist; the job mints the App token`)];

@@ -1,91 +1,42 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+// Several accounts on GitHub Actions and the cloud sandbox (#267). GitHub's data is given as plain values through the
+// readers' own seams (stageAccount `read`, objective-trust.mjs `gh`); every secret value here is a fake.
+import { NO_ACCOUNT, accountLabelNote, accountPin, validAccountName, chatgptLogin, routeAccounts, routeAccountsText, routeCredentialRef, routeSecretSuffix, routeTwoLine } from "../scripts/lib/accounts.mjs";
+import { stageAccount } from "../scripts/objective-account.mjs";
+import { accountGate, routeAccountCheck, trustedRoutePin } from "../scripts/lib/objective-trust.mjs";
+import { Evaluator, Lexer, Parser, data as exprData } from "../vendor/@actions/expressions/dist/index.js";
+import { parseYaml } from "../scripts/lib/yaml.mjs";
+import { missingCredential, stageEnvironment } from "../scripts/launch.mjs";
+import { credentialEnv } from "../scripts/lib/harness.mjs";
+import { credentialChecks, neededSecrets, routeAccountChecks, secretReferences, secretsVerdict, workflowSecretChecks } from "../scripts/doctor.mjs";
+import { narrowPermissions } from "../scripts/lib/app-token.mjs";
+import { twoAccountsHold } from "../scripts/dispatch.mjs";
+import { accountWaitOf, accountWaitVerdict } from "../scripts/lib/account-wait.mjs";
+import { setSelf } from "../scripts/lib/logic.mjs";
 
-// Several accounts on GitHub Actions and the cloud sandbox (#267). GitHub is a fetch stand-in at this URL, set before the
-// App-token client reads it; every secret value here is a fake.
-process.env.GITHUB_API_URL = "https://github.test";
-const { RETRY } = await import("../scripts/lib/github.mjs");
-const { NO_ACCOUNT, accountLabelNote, validAccountName, chatgptLogin, routeAccounts, routeAccountsText, routeCredentialRef, routeSecretSuffix } = await import("../scripts/lib/accounts.mjs");
-const { accountStep, stageAccount } = await import("../scripts/objective-account.mjs");
-const { accountGate, routeAccountCheck } = await import("../scripts/lib/objective-trust.mjs");
 const { keptArgs, pickRunner, workflowSettings, workflowText } = await import("../scripts/setup.mjs");
 const { resolveInputs } = await import("../scripts/lib/inputs.mjs");
-const { Evaluator, Lexer, Parser, data: exprData } = await import("../vendor/@actions/expressions/dist/index.js");
-const { parseYaml } = await import("../scripts/lib/yaml.mjs");
-const { missingCredential, stageEnvironment } = await import("../scripts/launch.mjs");
-const { credentialEnv } = await import("../scripts/lib/harness.mjs");
-const { credentialChecks, neededSecrets, routeAccountChecks, secretChecks, secretReferences, workflowSecretChecks } = await import("../scripts/doctor.mjs");
-
-RETRY.sleep = async () => {};
 const ROOT = join(import.meta.dirname, "..", "..");
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const ACCOUNTS = JSON.stringify({ claude: ["claude", "claude-2"], codex: ["codex-2"] });
-const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-const KEY = privateKey.export({ type: "pkcs1", format: "pem" });
 
 /**
- * A GitHub for Objective #8 and its PR #9: the issue's labels, each applied by `by[label]` (kirk, who can push, unless
- * named), any more timeline `events`, the App's token mint (each request's permissions in `minted`), the repository's
- * secret names (`secrets`), the PR's labels and comments (Pendulum's own as `pendulum-test[bot]`), and every request made,
- * in `reads`. Label and comment writes change that state.
+ * GitHub's answers for Objective #8 as objective-trust.mjs's `gh` takes them: each label's labeler (`by[label]`, kirk
+ * unless named), the timeline's account-label `events`, and each login's permission (kirk can push, anyone else reads).
  */
-async function withGitHub({ labels = ["pendulum:objective"], by = {}, events = [], secrets = [], prLabels = ["pendulum:review"], comments = [] }, fn) {
-  const reads = [];
-  const state = { issue: new Set(labels), pr: new Set(prLabels), comments: [...comments], minted: [] };
-  let id = 500;
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const p = u.pathname;
-    reads.push(`${method} ${p}`);
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    const body = init.body ? JSON.parse(init.body) : null;
-    if (p === "/app") return json({ slug: "pendulum-test", name: "Pendulum test" });
-    if (p === "/repos/acme/app/installation") return json({ id: 3, permissions: { issues: "write", metadata: "read", contents: "write", pull_requests: "write" }, account: { type: "Organization" } });
-    if (method === "POST" && p === "/app/installations/3/access_tokens") return state.minted.push(body.permissions), json({ token: "ghs_fakeminted0000", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: body.permissions, repositories: [{ full_name: "acme/app" }] }, 201);
-    if (p === "/repos/acme/app/issues/8") return json({ number: 8, state: "open", labels: [...state.issue].map((name) => ({ name })) });
-    if (p === "/repos/acme/app/issues/8/timeline") return json([...labels.map((name, i) => ({ event: "labeled", label: { name }, created_at: new Date(Date.UTC(2026, 10, 15, 0, i)).toISOString(), actor: { login: by[name] || "kirk", type: "User", id: 7 } })), ...events]);
-    const perm = /^\/repos\/acme\/app\/collaborators\/([^/]+)\/permission$/.exec(p);
-    if (perm) return json({ permission: perm[1] === "kirk" ? "write" : "read" });
-    if (p === "/repos/acme/app/actions/secrets") return json({ secrets: secrets.map((name) => ({ name })) });
-    if (p === "/repos/acme/app/actions/organization-secrets") return json({ message: "no organization" }, 422);
-    const lab = /^\/repos\/acme\/app\/issues\/(8|9)\/labels(?:\/(.+))?$/.exec(p);
-    if (lab) {
-      const set = lab[1] === "8" ? state.issue : state.pr;
-      if (method === "DELETE") return set.delete(decodeURIComponent(lab[2])) ? json([]) : json({ message: "Label does not exist" }, 404);
-      if (method === "POST") return body.labels.forEach((l) => set.add(l)), json([...set].map((name) => ({ name })));
-    }
-    if (p === "/repos/acme/app/issues/9/comments" && method === "GET") return json(state.comments);
-    if (p === "/repos/acme/app/issues/9/comments" && method === "POST") return state.comments.push({ id: ++id, user: { login: "pendulum-test[bot]", type: "Bot" }, body: body.body, created_at: new Date().toISOString() }), json(state.comments.at(-1), 201);
-    const one = /^\/repos\/acme\/app\/issues\/comments\/(\d+)$/.exec(p);
-    if (one && method === "DELETE") return (state.comments = state.comments.filter((c) => c.id !== Number(one[1]))), new Response(null, { status: 204 });
-    if (one && method === "PATCH") return json(Object.assign(state.comments.find((c) => c.id === Number(one[1])), { body: body.body }));
-    if (p.endsWith("/graphql")) return json({ data: { repository: null, viewer: { login: "pendulum-test[bot]" } } });
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    return await fn(reads, state);
-  } finally {
-    globalThis.fetch = real;
-  }
-}
+const ghOf = ({ by = {}, events = [] } = {}) => ({
+  labelers: async (_repo, _issue, names) => Object.fromEntries(names.map((name) => [name, { at: "2026-11-15T00:00:00Z", actor: { login: by[name] || "kirk", type: "User", id: 7 } }])),
+  permission: async (_repo, login) => (login === "kirk" ? "write" : "read"),
+  timeline: async () => events,
+});
 
-/** The account step as the Action runs it (accountStep: the App's token minted, then stageAccount), its outputs read back. */
-async function runStep({ labels, by, events, accounts = ACCOUNTS, rendered = routeAccountsText(accounts), harness = "claude", issue = "8", branch = "none" }) {
-  const out = join(mkdtempSync(join(tmpdir(), "acct-")), "output");
-  writeFileSync(out, "");
-  const env = { GITHUB_REPOSITORY: "acme/app", GITHUB_OUTPUT: out, PENDULUM_ACCOUNTS: accounts, PENDULUM_RENDERED_ACCOUNTS: rendered, PENDULUM_HARNESS: harness, PENDULUM_INPUT_APP_ID: "12", PENDULUM_INPUT_APP_PRIVATE_KEY: KEY };
-  let reads;
-  let minted;
-  await withGitHub({ labels, by, events }, (r, st) => ((reads = r), (minted = st.minted), accountStep({ args: { repo: "acme/app", issue, branch }, env })));
-  return { minted, outputs: Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map((l) => l.split(/=(.*)/s).slice(0, 2))), reads };
-}
+/** The account step's pick (stageAccount) for Objective #8 with `labels` on it, its reads answered as above. */
+const pickFor = ({ labels, by, events, accounts = ACCOUNTS, rendered = routeAccountsText(accounts), harness = "claude", issue = "8", branch = "none" }) =>
+  stageAccount({ repo: REPO, issue, branch, harness, accounts, rendered, opts: { token: "t" }, read: { issue: async (_repo, n) => (assert.equal(n, 8), { number: 8, labels: labels.map((name) => ({ name })) }), gh: ghOf({ by, events }) } });
 
 test("the accounts declaration is a JSON object of each harness's account names; anything else is refused naming why, never echoing it (#267)", () => {
   assert.deepEqual(routeAccounts(""), { ok: true, declared: false, accounts: { claude: [], codex: [], copilot: [] } });
@@ -125,24 +76,20 @@ test("each account's secrets carry its own suffix, the account named after its h
 });
 
 test("the account step picks the trusted label's account, else the harness's default, and names no account for a label it cannot act on (#267)", async () => {
-  // A trusted pin: that account. Read-only token, narrowed.
-  const pinned = await runStep({ labels: ["pendulum:objective", "pendulum:account:claude-2"] });
-  assert.deepEqual(pinned.outputs, { account: "claude-2" });
-  assert.ok(pinned.reads.includes("GET /repos/acme/app/issues/8/timeline"), "the labeler is read");
-  assert.deepEqual(pinned.minted, [{ issues: "read", metadata: "read" }], "the step's token is read-only: issues and metadata, nothing more");
+  // A trusted pin: that account.
+  assert.equal((await pickFor({ labels: ["pendulum:objective", "pendulum:account:claude-2"] })).account, "claude-2");
+  // The step's token is read-only: issues and metadata, nothing more (narrowPermissions narrows it).
+  assert.match(readFileSync(join(ROOT, "plugin", "scripts", "objective-account.mjs"), "utf8"), /mintInstallationToken\(\{[^}]*narrowTo: \{ issues: "read", metadata: "read" \} \}\)/);
   // No label: the harness's first declared account, on today's secrets (it is named after the harness).
-  const plain = await runStep({ labels: ["pendulum:objective"] });
-  assert.deepEqual(plain.outputs, { account: "claude" });
+  assert.equal((await pickFor({ labels: ["pendulum:objective"] })).account, "claude");
   // A pin removed by someone who cannot push still stands; removed by someone who can, the default again.
   const removal = (login) => [{ event: "labeled", label: { name: "pendulum:account:claude-2" }, created_at: "2026-11-15T01:00:00Z", actor: { login: "kirk", type: "User", id: 7 } }, { event: "unlabeled", label: { name: "pendulum:account:claude-2" }, created_at: "2026-11-15T02:00:00Z", actor: { login, type: "User", id: 9 } }];
-  assert.equal((await runStep({ labels: ["pendulum:objective"], events: removal("stranger") })).outputs.account, "claude-2");
-  assert.equal((await runStep({ labels: ["pendulum:objective"], events: removal("kirk") })).outputs.account, "claude");
+  assert.equal((await pickFor({ labels: ["pendulum:objective"], events: removal("stranger") })).account, "claude-2");
+  assert.equal((await pickFor({ labels: ["pendulum:objective"], events: removal("kirk") })).account, "claude");
   // A harness label: that harness's default account.
-  const codex = await runStep({ labels: ["pendulum:objective", "pendulum:harness:codex"] });
-  assert.deepEqual(codex.outputs, { account: "codex-2" });
+  assert.equal((await pickFor({ labels: ["pendulum:objective", "pendulum:harness:codex"] })).account, "codex-2");
   // A review job names its PR's branch, not the issue.
-  const review = await runStep({ labels: ["pendulum:objective", "pendulum:account:claude-2"], issue: "0", branch: "pendulum/8" });
-  assert.equal(review.outputs.account, "claude-2");
+  assert.equal((await pickFor({ labels: ["pendulum:objective", "pendulum:account:claude-2"], issue: "0", branch: "pendulum/8" })).account, "claude-2");
   // No account: a labeler who cannot push, a name no account of the harness has, another harness's account, two labels.
   for (const [labels, by] of [
     [["pendulum:objective", "pendulum:account:claude-2"], { "pendulum:account:claude-2": "stranger" }],
@@ -150,8 +97,7 @@ test("the account step picks the trusted label's account, else the harness's def
     [["pendulum:objective", "pendulum:account:codex-2"], {}],
     [["pendulum:objective", "pendulum:account:claude", "pendulum:account:claude-2"], {}],
   ]) {
-    const r = await runStep({ labels, by });
-    assert.deepEqual(r.outputs, { account: NO_ACCOUNT }, labels.join(" "));
+    assert.equal((await pickFor({ labels, by })).account, NO_ACCOUNT, labels.join(" "));
   }
 });
 
@@ -234,9 +180,10 @@ test("with no accounts declared, the rendered workflow names exactly v0.9.32's s
 test("with accounts declared, each stage job picks its account first and its step's environment holds that account's credential alone (#267, #351)", async () => {
   // Every secret of every account, fake values.
   const secrets = { ANTHROPIC_API_KEY: "fake-claude-default", CLAUDE_CODE_OAUTH_TOKEN: "fake-claude-plan", ANTHROPIC_API_KEY_CLAUDE_2: "fake-claude-2", CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2: "fake-claude-2-plan", CODEX_API_KEY: "fake-codex-default", CODEX_API_KEY_CODEX_2: "fake-codex-2", PENDULUM_CODEX_GATEWAY_KEY_CODEX_2: "fake-codex-2-gw", COPILOT_GITHUB_TOKEN: "fake-copilot" };
-  const pinned = (await runStep({ labels: ["pendulum:objective", "pendulum:account:claude-2"] })).outputs;
-  const none = (await runStep({ labels: ["pendulum:objective", "pendulum:account:claude-9"] })).outputs;
-  const codex = (await runStep({ labels: ["pendulum:objective", "pendulum:harness:codex"] })).outputs;
+  // The account step's outputs (its picks: a pin, a label it cannot act on, a harness label).
+  const pinned = { account: "claude-2" };
+  const none = { account: NO_ACCOUNT };
+  const codex = { account: "codex-2" };
   const toEnv = actionInputEnv();
   assert.equal(toEnv.anthropic_api_key, "PENDULUM_INPUT_ANTHROPIC_API_KEY");
   for (const sandbox of [false, true]) {
@@ -282,15 +229,15 @@ test("with accounts declared, each stage job picks its account first and its ste
 test("a workflow rendered for other accounts than PENDULUM_ACCOUNTS declares passes no credential: the account step picks none and the stage asks for a re-render (#351)", async () => {
   // A third account added to the env block without a re-render: its secret is named nowhere in the jobs.
   const more = JSON.stringify({ claude: ["claude", "claude-2", "claude-3"], codex: ["codex-2"] });
-  const stale = await runStep({ labels: ["pendulum:objective", "pendulum:account:claude-3"], accounts: more, rendered: routeAccountsText(ACCOUNTS) });
-  assert.deepEqual(stale.outputs, { account: "" });
-  assert.ok(!stale.reads.includes("GET /repos/acme/app/issues/8"), "decided before any read of the Objective");
+  const unread = { issue: async () => assert.fail("decided before any read of the Objective") };
+  const stale = await stageAccount({ repo: REPO, issue: "8", harness: "claude", accounts: more, rendered: routeAccountsText(ACCOUNTS), opts: { token: "t" }, read: unread });
+  assert.equal(stale.account, "");
   // Declared by hand in a workflow rendered with none.
-  assert.deepEqual((await runStep({ labels: ["pendulum:objective"], rendered: "" })).outputs, { account: "" });
+  assert.equal((await stageAccount({ repo: REPO, issue: "8", harness: "claude", accounts: ACCOUNTS, rendered: "", opts: { token: "t" }, read: unread })).account, "");
   // The same accounts written otherwise still match.
-  assert.deepEqual((await runStep({ labels: ["pendulum:objective"], rendered: '{"codex":["codex-2"],"claude":["claude","claude-2"]}' })).outputs, { account: "claude" });
+  assert.equal((await pickFor({ labels: ["pendulum:objective"], rendered: '{"codex":["codex-2"],"claude":["claude","claude-2"]}' })).account, "claude");
   const applied = [];
-  await withGitHub({ labels: ["pendulum:objective"] }, () => accountGate({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: more, PENDULUM_STAGE_ACCOUNT: "" }, opts: { token: "t" }, apply: async (_r, e) => applied.push(e), stage: "work" }));
+  await accountGate({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: more, PENDULUM_STAGE_ACCOUNT: "" }, opts: { token: "t" }, apply: async (_r, e) => applied.push(e), stage: "work", gh: ghOf() });
   assert.match(applied[0].reason, /declares accounts \(PENDULUM_ACCOUNTS\), but its workflow was not rendered for them/);
   assert.match(applied[0].fix, /Re-render the workflow .* after every change to PENDULUM_ACCOUNTS/);
   // Doctor: the re-render it needs, and the exposure of a workflow that reads secrets by a computed name (v0.9.33's).
@@ -316,7 +263,7 @@ test("a workflow rendered for other accounts than PENDULUM_ACCOUNTS declares pas
 test("the stage runs only on the account it was prepared with: a changed or unusable pin Blocks before any harness; none declared is today's route (#267)", async () => {
   const gate = async (labels, env, by = {}) => {
     const applied = [];
-    const r = await withGitHub({ labels, by }, () => accountGate({ repo: REPO, issue: 8, harness: "claude", labels, env, opts: { token: "t" }, apply: async (_repo, e) => applied.push(e), stage: "work" }));
+    const r = await accountGate({ repo: REPO, issue: 8, harness: "claude", labels, env, opts: { token: "t" }, apply: async (_repo, e) => applied.push(e), stage: "work", gh: ghOf({ by }) });
     return { r, applied };
   };
   const pin = ["pendulum:objective", "pendulum:account:claude-2"];
@@ -351,7 +298,7 @@ test("the stage runs only on the account it was prepared with: a changed or unus
 
 test("the launcher checks the account before any sandbox spend, names that account's secret when its credential is missing, and hands the stage its account (#267)", async () => {
   const pin = ["pendulum:objective", "pendulum:account:claude-2"];
-  const c = await withGitHub({ labels: pin }, () => routeAccountCheck({ repo: REPO, issue: 8, harness: "claude", labels: pin, env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: "claude" }, opts: { token: "t" } }));
+  const c = await routeAccountCheck({ repo: REPO, issue: 8, harness: "claude", labels: pin, env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: "claude" }, opts: { token: "t" }, gh: ghOf() });
   assert.match(c.refusal.reason, /labels now pick `claude-2`/);
   const miss = missingCredential({ harness: "claude" }, "claude-2");
   assert.match(miss.reason, /no claude credential of account `claude-2` reached the launch job/);
@@ -388,52 +335,24 @@ test("doctor checks each declared account's secret by name, and the declaration 
   const inputs = { harness: "claude", credential: "plan" };
   assert.deepEqual(neededSecrets(inputs), ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "none declared: today's");
   assert.deepEqual(neededSecrets(inputs, ACCOUNTS), ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2", ["PENDULUM_CODEX_GATEWAY_KEY_CODEX_2", "CODEX_API_KEY_CODEX_2"]]);
-  const [fail] = await withGitHub({ secrets: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY_CODEX_2"] }, () => secretChecks({ inputs, repo: REPO, accounts: ACCOUNTS }));
+  const [fail] = secretsVerdict(new Set(["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY_CODEX_2"]), inputs, ACCOUNTS);
   assert.equal(fail.status, "FAIL");
   assert.match(fail.detail, /^missing CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2 /);
-  const [pass] = await withGitHub({ secrets: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2", "CODEX_API_KEY_CODEX_2"] }, () => secretChecks({ inputs, repo: REPO, accounts: ACCOUNTS }));
+  const [pass] = secretsVerdict(new Set(["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2", "CODEX_API_KEY_CODEX_2"]), inputs, ACCOUNTS);
   assert.equal(pass.status, "PASS");
   assert.deepEqual(routeAccountChecks(""), []);
   assert.equal(routeAccountChecks("{").at(0).status, "FAIL");
   assert.match(routeAccountChecks(ACCOUNTS)[0].detail, /claude: claude, claude-2 \(default claude\); codex: codex-2 \(default codex-2\)/);
 });
 
-test("the dispatcher holds an Objective with two account labels Queued on these routes, never Blocking it (#267)", async () => {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const issue = (number, labels) => ({ number, state: "open", labels: ["pendulum:objective", ...labels].map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" } });
-  const open = [issue(5, ["pendulum:account:claude", "pendulum:account:claude-2"]), issue(6, [])];
-  const real = globalThis.fetch;
-  const saved = process.env.PENDULUM_ACCOUNTS;
-  const writes = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (method !== "GET" && !u.pathname.endsWith("/graphql")) writes.push(`${method} ${u.pathname}`);
-    if (u.pathname === "/user") return json({ login: "maintainer", type: "User" });
-    if (u.pathname === "/repos/acme/app/issues") return json(u.searchParams.get("state") === "closed" ? [] : open);
-    if (/\/actions\/workflows\/[^/]+\/runs$/.test(u.pathname)) return json({ workflow_runs: [] });
-    if (/\/(timeline|comments)$/.test(u.pathname) || u.pathname.endsWith("/collaborators") || u.pathname === "/repos/acme/app/pulls") return json([]);
-    if (method !== "GET") return json({}, 200);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    const run = async (accounts) => {
-      if (accounts === undefined) delete process.env.PENDULUM_ACCOUNTS;
-      else process.env.PENDULUM_ACCOUNTS = accounts;
-      return dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 5, dailyUsd: 0, ciChecks: [], timeoutMinutes: 60 }, { token: "t" });
-    };
-    const held = await run(ACCOUNTS);
-    assert.deepEqual(held.ready, [6]);
-    assert.match(held.skipped.find((s) => s.number === 5).reason, /both pin this Objective to an account, so no stage of it starts until one is left/);
-    assert.ok(!writes.some((w) => w.startsWith("POST /repos/acme/app/issues/5/comments")), "no Block for it");
-    // None declared: the labels do nothing here, and it is picked as ever.
-    assert.deepEqual((await run(undefined)).ready.sort(), [5, 6]);
-  } finally {
-    globalThis.fetch = real;
-    if (saved === undefined) delete process.env.PENDULUM_ACCOUNTS;
-    else process.env.PENDULUM_ACCOUNTS = saved;
-  }
+test("the dispatcher holds an Objective with two account labels Queued on these routes, never Blocking it (#267)", () => {
+  const two = ["pendulum:objective", "pendulum:account:claude", "pendulum:account:claude-2"].map((name) => ({ name }));
+  assert.equal(twoAccountsHold(two, { accounts: ACCOUNTS, local: false }), true);
+  assert.match(routeTwoLine(accountPin(two).two), /both pin this Objective to an account, so no stage of it starts until one is left/);
+  assert.equal(twoAccountsHold([{ name: "pendulum:objective" }, { name: "pendulum:account:claude" }], { accounts: ACCOUNTS, local: false }), false, "one label: picked");
+  // None declared: the labels do nothing here, and it is picked as ever; local mode's loop holds its own.
+  assert.equal(twoAccountsHold(two, { accounts: undefined, local: false }), false);
+  assert.equal(twoAccountsHold(two, { accounts: ACCOUNTS, local: true }), false);
 });
 
 test("the accounts are the workflow file's alone: no repository variable or local setting takes them, and a re-render keeps them (#267)", async () => {
@@ -508,76 +427,43 @@ test("the launcher refuses a ChatGPT-login Codex credential before any sandbox i
   assert.ok(check > 0 && check < src.indexOf("const claim = randomBytes(6)"), "before the claim and the sandbox");
 });
 
-test("a narrowed App token that would hold none of the asked permissions is not minted (#267)", async () => {
-  const { mintInstallationToken } = await import("../scripts/lib/app-token.mjs");
-  await withGitHub({}, async (_r, st) => {
-    await assert.rejects(mintInstallationToken({ appId: "12", privateKey: KEY, owner: "acme", repo: "app", narrowTo: { checks: "read" } }), /grants none of checks/);
-    assert.deepEqual(st.minted, [], "no token asked for");
-  });
+test("a narrowed App token that would hold none of the asked permissions is not minted (#267)", () => {
+  const granted = { issues: "write", metadata: "read", contents: "write", pull_requests: "write", checks: "none" };
+  assert.throws(() => narrowPermissions({ checks: "read" }, granted), /grants none of checks/);
+  assert.deepEqual(narrowPermissions({ issues: "read", metadata: "read" }, granted), { issues: "read", metadata: "read" });
+  assert.deepEqual(narrowPermissions({ metadata: "write", actions: "read" }, granted), { metadata: "read" }, "no higher than the grant, none it lacks");
+  assert.deepEqual(narrowPermissions({ contents: "write" }, { contents: "admin" }), { contents: "write" }, "write asked of an admin grant stays write");
+  assert.deepEqual(narrowPermissions({ administration: "admin" }, { administration: "write" }), { administration: "write" }, "admin asked of a write grant is write");
 });
 
-test("the dispatcher's tick puts a waiting review's label back once one account label is left, and not before (#267)", async () => {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const { setSelf } = await import("../scripts/lib/logic.mjs");
-  const run = async (labels) => {
-    setSelf("pendulum-test[bot]");
-    const issue = { number: 8, state: "open", labels: labels.map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "kirk" } };
-    const pr = { number: 9, state: "open", draft: false, labels: [], head: { ref: "pendulum/8", sha: "abc1234" }, base: { ref: "main" }, mergeable: true, mergeable_state: "clean" };
-    const comments = [{ id: 77, user: { login: "pendulum-test[bot]", type: "Bot" }, body: "<!-- pendulum:8:account-wait -->\nPendulum: waiting", created_at: new Date().toISOString() }];
-    const writes = [];
-    const real = globalThis.fetch;
-    const saved = process.env.PENDULUM_ACCOUNTS;
-    process.env.PENDULUM_ACCOUNTS = ACCOUNTS;
-    globalThis.fetch = async (url, init = {}) => {
-      const u = new URL(url);
-      const method = init.method || "GET";
-      const p = u.pathname;
-      const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-      if (method !== "GET" && !p.endsWith("/graphql")) writes.push(`${method} ${p}`);
-      if (p.endsWith("/graphql")) return json({ data: { viewer: { login: "pendulum-test[bot]" }, repository: null } });
-      if (p === "/user") return json({ login: "kirk", type: "User" });
-      if (p === "/repos/acme/app/issues") return json(u.searchParams.get("state") === "closed" ? [] : [issue]);
-      if (p === "/repos/acme/app/pulls") return json(u.searchParams.get("head") === "acme:pendulum/8" ? [pr] : []);
-      if (p === "/repos/acme/app/pulls/9") return json(pr);
-      if (p === "/repos/acme/app/issues/9/comments" && method === "GET") return json(comments);
-      if (/\/actions\/workflows\/[^/]+\/runs$/.test(p)) return json({ workflow_runs: [] });
-      if (/\/(timeline|comments|collaborators|reviews|commits|check-runs|status)$/.test(p)) return json([]);
-      if (method !== "GET") return method === "DELETE" ? new Response(null, { status: 204 }) : json({}, 200);
-      return json({ message: "Not Found" }, 404);
-    };
-    try {
-      const r = await dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 5, dailyUsd: 0, ciChecks: [], timeoutMinutes: 60 }, { token: "t" });
-      return { r, writes };
-    } finally {
-      globalThis.fetch = real;
-      if (saved === undefined) delete process.env.PENDULUM_ACCOUNTS;
-      else process.env.PENDULUM_ACCOUNTS = saved;
-    }
-  };
-  const still = await run(["pendulum:objective", "pendulum:in-review", "pendulum:account:claude", "pendulum:account:claude-2"]);
-  assert.deepEqual(still.r.accountResumed, []);
-  assert.ok(!still.writes.some((w) => w === "POST /repos/acme/app/issues/9/labels"), "two left: the label stays off");
-  const one = await run(["pendulum:objective", "pendulum:in-review", "pendulum:account:claude-2"]);
-  assert.deepEqual(one.r.accountResumed, [8]);
-  assert.ok(one.writes.includes("POST /repos/acme/app/issues/9/labels"), "the review label goes back on");
-  assert.ok(one.writes.includes("DELETE /repos/acme/app/issues/comments/77"), "the wait record goes");
+test("the dispatcher's tick puts a waiting review's label back once one account label is left, and not before (#267)", () => {
+  setSelf("pendulum-test[bot]");
+  const at = "2026-11-15T03:00:00Z";
+  const comments = [{ id: 76, user: { login: "stranger", type: "User" }, body: "<!-- pendulum:8:account-wait -->\nnot ours", created_at: at }, { id: 77, user: { login: "pendulum-test[bot]", type: "Bot" }, body: "<!-- pendulum:8:account-wait -->\nPendulum: waiting", created_at: at }];
+  const wait = accountWaitOf(comments, 8);
+  assert.deepEqual(wait, { id: 77, at });
+  const labels = (...names) => ["pendulum:objective", "pendulum:in-review", ...names].map((name) => ({ name }));
+  assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude", "pendulum:account:claude-2") }), "waiting", "two left: the label stays off");
+  assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude-2") }), "resume", "the review label goes back on, the wait record goes");
+  assert.equal(accountWaitVerdict({ wait, labels: labels() }), "resume");
+  assert.equal(accountWaitVerdict({ wait: null, labels: labels() }), "waiting", "no record: nothing to resume");
+  assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude", "pendulum:account:claude-2"), labelledAt: "2026-11-15T04:00:00Z" }), "stale", "a label put back since: the record is stale");
+  assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude-2"), labelledAt: "2026-11-15T02:00:00Z" }), "resume");
+  assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude-2"), labelledAt: at }), "resume", "labelled at the record's own time: not stale");
 });
 
 test("with no account label on, the pin is the pusher's newest still standing, a replaced one never back; a non-pusher neither moves nor wedges it, and the stage reads no timeline when the step prepared the default (#267)", async () => {
-  const { trustedRoutePin } = await import("../scripts/lib/objective-trust.mjs");
   const ev = (event, name, login, min) => ({ event, label: { name }, created_at: new Date(Date.UTC(2026, 10, 15, 1, min)).toISOString(), actor: { login, type: "User", id: login === "kirk" ? 7 : 9 } });
   // A is not the default account, so a pin kept is told apart from the default.
   const A = "pendulum:account:claude-2";
   const B = "pendulum:account:claude";
-  const pinOf = (events) => withGitHub({ labels: [], events }, () => trustedRoutePin(REPO, 8, { token: "t" }));
+  const pinOf = (events) => trustedRoutePin(REPO, 8, { token: "t" }, ghOf({ events }));
   // (b) A pusher applies A, then B, then removes B; a stranger removes A: A.
   const kept = [ev("labeled", A, "kirk", 1), ev("labeled", B, "kirk", 2), ev("unlabeled", B, "kirk", 3), ev("unlabeled", A, "stranger", 4)];
   assert.equal(await pinOf(kept), A);
-  assert.equal((await runStep({ labels: ["pendulum:objective"], events: kept })).outputs.account, "claude-2");
   // (a) A pusher pins A, a stranger removes it, the pusher pins B, the stranger removes B: B, never two (no wedge, no loop).
   const probed = [ev("labeled", A, "kirk", 1), ev("unlabeled", A, "stranger", 2), ev("labeled", B, "kirk", 3), ev("unlabeled", B, "stranger", 4)];
   assert.equal(await pinOf(probed), B);
-  assert.equal((await runStep({ labels: ["pendulum:objective"], events: probed })).outputs.account, "claude");
   // (c) A pin the pusher replaced never comes back: A off by a stranger, B on and off by the pusher: the default.
   assert.equal(await pinOf([ev("labeled", A, "kirk", 1), ev("unlabeled", A, "stranger", 2), ev("labeled", B, "kirk", 3), ev("unlabeled", B, "kirk", 4)]), null);
   // (d) A and B both on by the pusher, a stranger removes both: B, the newest, not a wait.
@@ -586,13 +472,10 @@ test("with no account label on, the pin is the pusher's newest still standing, a
   assert.equal(await pinOf([ev("labeled", A, "kirk", 1), ev("labeled", B, "stranger", 2), ev("unlabeled", B, "stranger", 3), ev("unlabeled", A, "stranger", 4)]), A);
   assert.equal(await pinOf([ev("labeled", A, "stranger", 1), ev("unlabeled", A, "stranger", 2)]), null);
   assert.equal(await pinOf([ev("labeled", A, "kirk", 1), ev("unlabeled", A, "kirk", 2)]), null);
-  const c = await withGitHub({ labels: ["pendulum:objective"], events: probed }, () => routeAccountCheck({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: NO_ACCOUNT }, opts: { token: "t" } }));
+  const c = await routeAccountCheck({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: NO_ACCOUNT }, opts: { token: "t" }, gh: ghOf({ events: probed }) });
   assert.equal(c.wait, undefined, "the history never makes it wait");
   // The step prepared the harness's default: the stage and the launcher take its answer, with no timeline read.
-  const reads = await withGitHub({ labels: ["pendulum:objective"] }, async (r) => {
-    const ok = await routeAccountCheck({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: "claude" }, opts: { token: "t" } });
-    assert.equal(ok.account, "claude");
-    return r;
-  });
-  assert.deepEqual(reads, [], "no read at all");
+  const none = async () => assert.fail("no read at all");
+  const ok = await routeAccountCheck({ repo: REPO, issue: 8, harness: "claude", labels: ["pendulum:objective"], env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: "claude" }, opts: { token: "t" }, gh: { labelers: none, permission: none, timeline: none } });
+  assert.equal(ok.account, "claude");
 });

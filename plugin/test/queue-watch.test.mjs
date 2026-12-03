@@ -1,748 +1,388 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { watchQueue } from "../scripts/dispatch.mjs";
-import { HUNG_CODE, marker, setSelf, setVerified } from "../scripts/lib/logic.mjs";
-import { mergeBlockReason, mergeReadyOne, queueRedBody, queueRedMarker, queueRedRecords, readQueueRed, recordQueueTry } from "../scripts/lib/session.mjs";
-import { openTriage, unsureRed } from "../scripts/lib/triage.mjs";
+import { watchStep } from "../scripts/dispatch.mjs";
+import { HUNG_CODE, QUEUE_CLEARED_MAX, hungOutcome, queueHangs, queueSince, queueStall, setSelf, setVerified, stepKey } from "../scripts/lib/logic.mjs";
+import { mergeBlockReason, queueRedBody, queueRedKind, queueRedMarker, queueRedRecords, queueRedSteps, queueTryEnd, requeueBody, slowHangSteps } from "../scripts/lib/session.mjs";
+import { recoveryEpoch } from "../scripts/lib/stop.mjs";
+import { unsureRed } from "../scripts/lib/triage.mjs";
 import { openProgressCheck } from "../scripts/lib/fix-progress.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { HEAD, SELF, mergeOf, stepName } from "./fixtures/merge-steps.mjs";
+import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 
 // #2683: in the scratch repository, PR #468's queue commit hung in CI's setup step; the queue dropped it with checks_timed_out, and
 // the `dequeued` run that would re-enqueue it was held for approval (its actor, github-merge-queue[bot], is an outside
 // contributor under all_external_contributors). Recovery must come from the queue watch, which no approval holds.
+// The merge pass (session.mjs mergeSteps, on PR #12 of Objective 2: fixtures/merge-steps.mjs) and the review stage's
+// read of a red drop (queueRedSteps) are driven with GitHub's answers as plain values.
 
-const SELF = "pendulum-app[bot]";
-const repo = { full: "o/r", owner: "o", name: "r" };
-const ACTIONS = { id: 15368, slug: "github-actions" };
-const HEAD = "a".repeat(40);
-const ISSUE = 7;
-const PR = 21;
-
-/** GitHub as the merge pass and the queue watch read it: one reviewed, green PR, the merge queue, its timeline. */
-function fakeGitHub({ clock = () => Date.now() } = {}) {
-  const s = {
-    entry: null, // the PR's merge queue entry: { state, enqueuedAt, head, headAt }
-    runs: { [HEAD]: [{ id: 1, name: "Quality", status: "completed", conclusion: "success", app: ACTIONS }] },
-    removals: [], // timeline RemovedFromMergeQueueEvent nodes
-    enqueued: [],
-    dequeued: 0,
-    comments: { [PR]: [{ id: 100, user: { login: SELF }, body: `<!-- pendulum:${ISSUE}:mergeable:${HEAD} -->\nPendulum: reviewed`, created_at: new Date(clock() - 3 * 3600_000).toISOString() }] },
-    reviewedAt: new Date(clock() - 3 * 3600_000).toISOString(),
-    timeout: 60, // the ruleset's check_response_timeout_minutes
-    failEnqueue: 0, // enqueue calls GitHub answers with a 502
-    jobs: {}, // Actions jobs by id (a check run's id is its job's)
-    history: [], // the Quality workflow's recent green runs: { stepName: ms }
-    headAt: new Date(clock() - 3 * 3600_000).toISOString(), // the PR head's committer date
-    timeline: {}, // issue timeline events (REST) by number
-    queueRuns: [], // the merge_group workflow runs (REST actions/runs)
-    annotations: {}, // check-run annotations by check-run id
-    labels: [], // the PR's label writes, in order: "+name" or "-name"
-    logs: {}, // Actions job logs by job id
-    mainCommits: [], // the default branch's newest commits, newest first
-    prFiles: [{ filename: "src/add.js", patch: "+export const add = (a, b) => a - b;" }], // the PR's files
-    workflow: null, // the workflow file every Actions run came from (.github/workflows/ci.yml), at any ref
-  };
-  let id = 200;
-  const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-  const drop = (reason, login, type) => {
-    s.entry = null;
-    s.removals.push({ createdAt: new Date(clock()).toISOString(), reason, actor: { login, __typename: type } });
-  };
-  const fetch = async (url, init = {}) => {
-    const u = String(url);
-    const method = init.method || "GET";
-    const body = init.body ? JSON.parse(init.body) : null;
-    let m;
-    // The Objective's issue, open and labelled: the merge pass reads it before any merge (session.mjs mergeReadyOne).
-    if (method === "GET" && /\/issues\/\d+$/.test(u.split("?")[0])) return json(200, { number: Number(/(\d+)$/.exec(u.split("?")[0])[1]), state: "open", labels: [{ name: "pendulum:objective" }] });
-    if (/\/graphql$/.test(u)) {
-      const q = body.query;
-      const pull = (x) => json(200, { data: { repository: { pullRequest: x } } });
-      if (q.includes("isInMergeQueue")) return pull({ isInMergeQueue: !!s.entry });
-      if (q.includes("mergeQueueEntry { state")) return pull({ mergeQueueEntry: s.entry && { state: s.entry.state, enqueuedAt: s.entry.enqueuedAt, headCommit: s.entry.head ? { oid: s.entry.head, committedDate: s.entry.headAt } : null } });
-      if (q.includes("timelineItems")) return pull({ timelineItems: { nodes: s.removals } });
-      if (q.includes("dequeuePullRequest")) {
-        s.dequeued += 1;
-        drop("MANUAL", "pendulum-app", "Bot");
-        return json(200, { data: { dequeuePullRequest: { mergeQueueEntry: { id: "e" } } } });
-      }
-      if (q.includes("enqueuePullRequest")) {
-        if (s.failEnqueue > 0) {
-          s.failEnqueue -= 1;
-          return json(502, { message: "Bad Gateway" });
-        }
-        if (s.entry) return json(200, { errors: [{ type: "UNPROCESSABLE", message: "Pull request is already in the queue" }] });
-        s.enqueued.push(body.variables.oid);
-        s.entry = { state: "QUEUED", enqueuedAt: new Date(clock()).toISOString(), head: null, headAt: null };
-        return json(200, { data: { enqueuePullRequest: { mergeQueueEntry: { id: "e" } } } });
-      }
-      return json(200, { data: {} });
-    }
-    if (method === "GET" && /\/repos\/o\/r$/.test(u)) return json(200, { default_branch: "main" });
-    if (method === "GET" && (m = /\/actions\/jobs\/(\d+)\/logs$/.exec(u))) return new Response(s.logs[m[1]] ?? "", { status: 200 });
-    if (method === "GET" && /\/pulls\/\d+\/files/.test(u)) return json(200, s.prFiles);
-    if (method === "GET" && (m = /\/actions\/jobs\/(\d+)$/.exec(u))) return s.jobs[m[1]] ? json(200, s.jobs[m[1]]) : json(404, { message: "Not Found" });
-    if (method === "GET" && (m = /\/actions\/runs\/(\d+)\/jobs/.exec(u))) {
-      const steps = s.history[Number(m[1]) - 1000] || {};
-      const t = Date.parse("2026-11-01T00:00:00Z");
-      return json(200, { jobs: [{ name: "Quality", steps: Object.entries(steps).map(([name, ms]) => ({ name, conclusion: "success", started_at: new Date(t).toISOString(), completed_at: new Date(t + ms).toISOString() })) }] });
-    }
-    if (method === "GET" && /\/actions\/runs\/\d+$/.test(u)) return json(200, { workflow_id: 77, ...(s.workflow ? { path: ".github/workflows/ci.yml" } : {}) });
-    if (method === "GET" && s.workflow && /\/contents\/\.github\/workflows\/ci\.yml\?ref=[0-9a-f]{40}$/.test(u)) return new Response(s.workflow, { status: 200 });
-    if (method === "GET" && /\/actions\/runs\?/.test(u)) {
-      const q = new URL(u).searchParams;
-      const from = Date.parse((q.get("created") || "").replace(/^>=/, ""));
-      // `status=failure`: finished runs that failed only, as GitHub lists them.
-      return json(200, { total_count: 0, workflow_runs: s.queueRuns.filter((r) => q.get("event") === "merge_group" && r.event === "merge_group" && (!Number.isFinite(from) || Date.parse(r.created_at) >= from) && (!q.get("status") || r.conclusion === q.get("status"))) });
-    }
-    if (method === "GET" && (m = /\/check-runs\/(\d+)\/annotations/.exec(u))) return json(200, s.annotations[m[1]] || []);
-    // The default branch's newest commits, newest first (reds.mjs redDetail).
-    if (method === "GET" && /\/repos\/o\/r\/commits\?/.test(u)) return json(200, s.mainCommits.map((sha) => ({ sha })));
-    if (method === "GET" && (m = /\/commits\/([0-9a-z]+)$/.exec(u))) return json(200, { sha: m[1], commit: { committer: { date: s.headAt } }, parents: [] });
-    if (method === "GET" && /\/actions\/workflows\/77\/runs/.test(u)) return json(200, { workflow_runs: s.history.map((_, k) => ({ id: 1000 + k, event: k % 2 ? "merge_group" : "push", head_branch: k % 2 ? "gh-readonly-queue/main/pr-1" : "main" })) });
-    if (method === "GET" && /\/repos\/o\/r\/rulesets\?/.test(u)) return json(200, [{ id: 1, target: "branch", enforcement: "active" }]);
-    if (method === "GET" && /\/repos\/o\/r\/rulesets\/1$/.test(u))
-      return json(200, {
-        conditions: { ref_name: { include: ["~DEFAULT_BRANCH"] } },
-        rules: [
-          { type: "merge_queue", parameters: { check_response_timeout_minutes: s.timeout } },
-          { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Quality", integration_id: ACTIONS.id }] } },
-        ],
-      });
-    if (method === "GET" && new RegExp(`/repos/o/r/pulls/${PR}$`).test(u)) return json(200, { number: PR, state: "open", draft: false, merged: false, node_id: "PR_21", title: "Objective 7", labels: [], head: { sha: HEAD, ref: `pendulum/${ISSUE}` }, base: { ref: "main" }, mergeable: true, mergeable_state: "clean" });
-    if (method === "GET" && /\/pulls\/\d+\/reviews/.test(u)) return json(200, [{ id: 1, user: { login: SELF }, body: `${marker(ISSUE, "review")}\nPendulum reviewer`, submitted_at: s.reviewedAt }]);
-    if (method === "GET" && /\/pulls\/\d+\/comments/.test(u)) return json(200, []);
-    if (method === "GET" && (m = /\/issues\/(\d+)\/comments/.exec(u))) return json(200, s.comments[m[1]] || []);
-    if (method === "POST" && (m = /\/issues\/(\d+)\/comments$/.exec(u))) {
-      const c = { id: id++, user: { login: SELF }, body: body.body, created_at: new Date(clock()).toISOString() };
-      (s.comments[m[1]] ||= []).push(c);
-      return json(201, c);
-    }
-    if (method === "PATCH" && (m = /\/issues\/comments\/(\d+)$/.exec(u))) {
-      const c = Object.values(s.comments).flat().find((x) => x.id === Number(m[1]));
-      c.body = body.body;
-      return json(200, c);
-    }
-    if (method === "GET" && (m = /\/commits\/([0-9a-z]+)\/check-runs/.exec(u))) return json(200, { total_count: (s.runs[m[1]] || []).length, check_runs: s.runs[m[1]] || [] });
-    if (method === "GET" && /\/commits\/[0-9a-z]+\/status$/.test(u)) return json(200, { statuses: [] });
-    if (method === "GET" && /\/commits\/[0-9a-z]+\/check-suites/.test(u)) return json(200, { check_suites: [] });
-    if (method === "GET" && (m = /\/issues\/(\d+)\/timeline/.exec(u))) return json(200, s.timeline[m[1]] || []);
-    if (method === "POST" && /\/issues\/\d+\/labels$/.test(u)) {
-      s.labels.push(...body.labels.map((l) => `+${l}`));
-      return json(200, body.labels.map((name) => ({ name })));
-    }
-    if (method === "DELETE" && (m = /\/issues\/\d+\/labels\/(.+)$/.exec(u))) {
-      s.labels.push(`-${decodeURIComponent(m[1])}`);
-      return json(200, []);
-    }
-    return json(404, { message: `Not Found: ${method} ${u}` });
-  };
-  /**
-   * The queue builds a commit for the entry at `at`; its `Quality` job gets a runner `wait` ms later, spends `before` ms on
-   * earlier steps, and runs `step` since (its check run's id is the job's). `status: "queued"` keeps it waiting for a
-   * runner; `steps: false` gives a job with a runner and no steps yet.
-   */
-  let jobId = 500;
-  const building = (sha, at, { wait = 5_000, status = "in_progress", step = "Run scripts/ci/setup.sh", before = 3_000, steps = true } = {}) => {
-    const id = jobId++;
-    s.entry = { state: "AWAITING_CHECKS", enqueuedAt: new Date(at).toISOString(), head: sha, headAt: new Date(at).toISOString() };
-    const started = new Date(at + wait).toISOString();
-    s.runs[sha] = [{ id, name: "Quality", status, conclusion: null, app: ACTIONS, started_at: status === "queued" ? new Date(at + 1_000).toISOString() : started }];
-    s.jobs[id] = {
-      id,
-      run_id: 42,
-      name: "Quality",
-      workflow_name: "Quality",
-      status,
-      started_at: status === "queued" ? null : started,
-      steps:
-        status === "queued" || !steps
-          ? []
-          : [
-              { name: "Set up job", number: 1, status: "completed", started_at: started, completed_at: new Date(at + wait + before).toISOString() },
-              { name: step, number: 2, status: "in_progress", started_at: new Date(at + wait + before).toISOString(), completed_at: null },
-              { name: "Post Run actions/checkout@v7", number: 3, status: "pending", started_at: null, completed_at: null },
-            ],
-    };
-  };
-  return { s, fetch, drop, building };
-}
-
-async function withGitHub(fake, fn) {
-  const real = globalThis.fetch;
-  setSelf(SELF);
-  globalThis.fetch = fake.fetch;
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = real;
-  }
-}
-
-// The Actions route: the job token reads Actions (actionsToken). The local route passes none.
-const merge = (report = {}, extra = {}) => mergeReadyOne(repo, { issue: ISSUE, prNumber: PR, queue: true, checkNames: ["Quality"], report, actionsToken: "job", ...extra }, { token: "t" });
-const requeues = (s) => (s.comments[ISSUE] || []).filter((c) => c.body.includes(`<!-- pendulum:${ISSUE}:requeue:`));
-/**
- * A review stage read each red queue drop (FAILED_CHECKS) as no failure of the PR's own (#312: session.mjs queueRedOf):
- * its record says so, and the merge pass treats the drop as any other.
- */
-const readByReview = (fake, kind = "flaky") => {
-  for (const r of fake.s.removals.filter((x) => x.reason === "FAILED_CHECKS")) {
-    const body = `${queueRedMarker(ISSUE, r.createdAt)}\n${queueRedBody(ISSUE, PR, { at: r.createdAt, state: "requeued", kind })}`;
-    const had = (fake.s.comments[ISSUE] || []).find((c) => c.body.startsWith(queueRedMarker(ISSUE, r.createdAt)));
-    if (had) had.body = body;
-    else (fake.s.comments[ISSUE] ||= []).push({ id: 5000 + fake.s.removals.indexOf(r), user: { login: SELF }, body, created_at: r.createdAt });
-  }
-};
+setSelf(SELF);
+const ISSUE = 2;
+const PR = 12;
 const MIN = 60_000;
-/**
- * Moves every removal so far, Pendulum's records of them (their times and the queue's deadlines they keep) and every
- * job's times `ms` into the past: the next pass comes that much later.
- */
-const earlier = (fake, ms) => {
-  const back = (t) => (t ? new Date(Date.parse(t) - ms).toISOString() : t);
-  for (const r of fake.s.removals) r.createdAt = back(r.createdAt);
-  for (const c of requeues(fake.s)) c.body = c.body.replace(/("(?:at|by)":")([^"]+)"/g, (_, k, t) => `${k}${back(t)}"`);
-  for (const x of [...Object.values(fake.s.jobs).flatMap((j) => [j, ...(j.steps || [])]), ...Object.values(fake.s.runs).flat()]) for (const k of ["started_at", "completed_at"]) x[k] = back(x[k]);
-};
-/**
- * The job `id` and its judged step (number 2) finish: the step with `step` at `stepAt`, the job, and so its check run on
- * the queue commit, with `job` at `jobAt`.
- */
-const finish = (fake, id, { step = "success", stepAt, job = "success", jobAt = stepAt }) => {
-  Object.assign(fake.s.jobs[id].steps[1], { status: "completed", conclusion: step, completed_at: new Date(stepAt).toISOString() });
-  const end = { status: "completed", conclusion: job, completed_at: new Date(jobAt).toISOString() };
-  Object.assign(fake.s.jobs[id], end);
-  for (const run of Object.values(fake.s.runs).flat()) if (run.id === id) Object.assign(run, end);
-};
-const tries = (s) => requeues(s).map((c) => /try (\d)/.exec(c.body)?.[1] ?? "wait");
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+/** A removal from the merge queue as github.mjs mergeQueueRemovals gives it. */
+const queueDrop = (at, reason = "FAILED_CHECKS") => ({ at, reason, actor: "github-merge-queue", person: false });
+/** Pendulum's record of a red drop (queueRedBody) as an issue comment, by Pendulum's login unless `user`. */
+const redComment = (rec, user = SELF) => ({ id: Date.parse(rec.at), user: { login: user }, body: `${queueRedMarker(ISSUE, rec.at)}\n${queueRedBody(ISSUE, PR, rec)}`, created_at: rec.at });
+/** The head's commit as GitHub's REST gives it, committed at `date`. */
+const commitAt = (date) => ({ sha: HEAD, commit: { committer: { date } }, parents: [] });
+/** The merge pass's answers after a queue drop: reviewed 5 h ago, its head committed then, no re-entry since. */
+const dropped = (removals, more = {}) => ({
+  reviews: [[{ id: 1, user: { login: SELF }, body: `<!-- pendulum:${ISSUE}:review -->\nPendulum reviewer`, submitted_at: ago(5 * 3600_000) }]],
+  removals: [removals],
+  comments: [[]],
+  epoch: null,
+  commit: commitAt(ago(5 * 3600_000)),
+  slow: { cleared: false, pending: null, unread: false },
+  "not-started": [[]],
+  "failure-lines": "",
+  "queue-red": null,
+  unlabel: null,
+  label: null,
+  "requeue-notice": null,
+  "requeue-wait": null,
+  ...more,
+});
+const writes = (r, name) => r.asked.filter((s) => s.write === name);
 
-test("queue watch: a PR the queue drops after its CI started ticks the dispatcher, with no dequeued run; the merge pass re-enqueues it once (#2683)", async () => {
-  let now = Date.now();
-  const fake = fakeGitHub({ clock: () => now });
-  await withGitHub(fake, async () => {
-    // CI started on the queue commit: before #2683 the watch let the PR go here, and a drop was left to `dequeued`.
-    const queuedAt = now;
-    fake.building("b".repeat(40), queuedAt);
-    const sleep = async (ms) => {
-      now += ms;
-      // Four minutes in, the queue drops the PR (its checks failed on the queue commit). No `dequeued` run follows.
-      if (fake.s.entry && now >= queuedAt + 4 * MIN) fake.drop("FAILED_CHECKS", "github-merge-queue", "Bot");
-    };
-    const r = await watchQueue(repo, [PR], { token: "t" }, { now: () => now, sleep, maxMs: 2 * 3600_000 });
-    assert.deepEqual(r, { tick: true, pr: PR, left: true }, "the watch outlives the check starting and ticks when the PR leaves");
-
-    // That tick's merge pass hands the red run to the review stage first (#312); the review read it as a flake.
-    assert.equal(await merge({}), "queue-red");
-    assert.deepEqual(fake.s.labels, ["-pendulum:review", "+pendulum:review"], "the review label back on: the review stage reads the failure");
-    assert.equal(fake.s.enqueued.length, 0);
-    readByReview(fake);
-    // Then the merge pass: enqueued again once, with the one line on the issue, and watched again.
-    const report = {};
-    assert.equal(await merge(report), "queued");
-    assert.equal(fake.s.enqueued.length, 1);
-    assert.equal(report.watch, true, "the re-enqueued PR is watched again");
-    assert.equal(requeues(fake.s).length, 1);
-    assert.match(requeues(fake.s)[0].body, /the merge queue dropped PR #21 \(failed_checks\).*enqueued again \(try 2\)/, "the queue's drop is said to be the queue's");
-
-    // The `dequeued` run, where GitHub does run it, is the same merge pass a moment later: nothing is enqueued twice.
-    const again = {};
-    assert.equal(await merge(again), "in-queue");
-    assert.equal(fake.s.enqueued.length, 1, "the dequeued run and the watch's tick enqueue once between them");
-    assert.equal(requeues(fake.s).length, 1, "one notice");
-    assert.equal(again.watch, true, "a PR left in the queue is watched until it leaves, whatever its checks show");
-  });
+test("queue watch: a PR out of the queue ticks whatever its checks did; a stalled one ticks; an unread one stays watched (#2683)", () => {
+  assert.equal(watchStep(null), "left", "the drop after CI started is no longer left to the `dequeued` run");
+  assert.equal(watchStep({ state: "AWAITING_CHECKS", head: "b".repeat(40), stalled: true, hung: [] }), "stalled");
+  assert.equal(watchStep({ unread: true }), "unread");
+  assert.equal(watchStep({ state: "AWAITING_CHECKS", head: "b".repeat(40), waitMs: 1000 }), "watch");
 });
 
-test("hung queue check: tonight's case, a setup step normally ~1 min, is left at 15 min and re-enqueued once past 16, then Blocks naming the step (#2683)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    fake.s.history = Array.from({ length: 12 }, (_, k) => ({ "Run scripts/ci/setup.sh": 50_000 + k * 800, "Run npm test": 20 * MIN }));
-    // max(3 x ~1 min, ~1 min + 15 min): not stalled at 15 minutes.
-    fake.building("0".repeat(40), Date.now() - 15 * MIN);
-    assert.equal(await merge({}), "in-queue");
-    assert.equal(fake.s.dequeued, 0, "15 minutes of a normal ~1 is under the bound");
-    const since = Date.now() - 16.2 * MIN;
-    fake.building("d".repeat(40), since);
-
-    // The watch sees it first and ticks.
-    const w = await watchQueue(repo, [PR], { token: "t" }, { sleep: async () => {}, maxMs: 0, actionsToken: "job" });
-    assert.deepEqual(w, { tick: true, pr: PR, stalled: true });
-
-    // The merge pass takes it out (CI restarts on the new queue commit) and puts it back once, naming the stuck step
-    // and its times, and saying Pendulum, not the queue, took it out.
-    const report = {};
-    assert.equal(await merge(report), "queued");
-    assert.equal(fake.s.dequeued, 1);
-    assert.equal(fake.s.enqueued.length, 1);
-    assert.equal(requeues(fake.s).length, 1);
-    assert.match(requeues(fake.s)[0].body, new RegExp(`Pendulum took PR #21 out of the merge queue \\(${HUNG_CODE}; no progress: \`Quality\` / \`Run scripts/ci/setup\\.sh\` running 16 min, normally ~1 min\\).*try 2`));
-
-    // It hangs again on the new queue commit: out again. Whether the first removal counts waits for its job, which is
-    // still running before the queue's own deadline: the PR stays out, unwatched, and nothing Blocks yet.
-    fake.building("e".repeat(40), since);
-    const waiting = {};
-    assert.equal(await merge(waiting), "pending");
-    assert.equal(waiting.watch, undefined, "out of the queue and unwatched: the run's end or the next tick brings the next pass");
-    assert.equal(fake.s.entry, null);
-    // The queue's deadline passes with both jobs still running: they hung, and the Objective Blocks with the step named.
-    earlier(fake, 45 * MIN);
-    const blocked = {};
-    const how = await merge(blocked);
-    assert.equal(how, "dropped");
-    assert.equal(fake.s.dequeued, 2);
-    assert.equal(fake.s.enqueued.length, 1, "no third enqueue");
-    assert.match(mergeBlockReason(how, blocked), /`Quality` \/ `Run scripts\/ci\/setup\.sh` running 16 min, normally ~1 min.*re-enqueued the PR once/);
-    assert.doesNotMatch(mergeBlockReason(how, blocked), /checks_never_started/);
-  });
+test("queue drop: the merge pass enqueues a dropped PR again once, said on the issue as the queue's drop, and has it watched (#2683)", async () => {
+  const report = {};
+  const r = await mergeOf({ report }, dropped([queueDrop(ago(5 * MIN), "CHECKS_TIMED_OUT")]));
+  assert.equal(r.value, "queued");
+  assert.equal(report.watch, true, "the re-enqueued PR is watched again");
+  assert.deepEqual(writes(r, "requeue-notice").map((s) => s.tryNo), [2]);
+  assert.match(writes(r, "requeue-notice")[0].body, /the merge queue dropped PR #12 \(checks_timed_out\).*enqueued again \(try 2\)/);
+  assert.deepEqual(writes(r, "label"), [], "a drop of another kind than a red run is never handed to the review stage");
+  // Still in the queue, the PR is watched until it leaves, whatever its checks show.
+  const again = {};
+  const q = await mergeOf({ report: again }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "b".repeat(40), headAt: ago(MIN), waitMs: 1000 } });
+  assert.equal(q.value, "in-queue");
+  assert.equal(again.watch, true);
 });
 
-test("hung queue check: a hung removal whose step and job then finished green before the queue's own timeout counts toward no try, once; a step slow on every try still Blocks (#437)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    fake.s.history = Array.from({ length: 12 }, () => ({ "Run scripts/ci/setup.sh": MIN }));
-    // A cold cache: setup, normally ~1 min, runs 25; Pendulum takes the PR out and puts it back (try 2).
-    const first = Date.now() - 25 * MIN;
-    fake.building("d".repeat(40), first);
-    const job = fake.s.runs["d".repeat(40)][0].id;
-    assert.equal(await merge({}), "queued");
-    const record = JSON.parse(/requeue-drop (\{.*\}) -->/.exec(requeues(fake.s)[0].body)[1]);
-    assert.deepEqual(record.hung.map((h) => [h.name, h.job, h.step, h.number, h.by]), [["Quality", job, "Run scripts/ci/setup.sh", 2, new Date(first + 60 * MIN).toISOString()]], "the record names the check, the step and the queue's deadline for its commit");
-    // That step then finished green 24 minutes in, and its job at 30: well before the queue's 60.
-    finish(fake, job, { stepAt: first + 24 * MIN, jobAt: first + 30 * MIN });
-    earlier(fake, 20 * MIN);
+test("hung queue check: a setup step normally ~1 min is left at 15 min and stalled past 16; the merge pass takes it out, puts it back once naming the step, then Blocks naming it (#2683)", async () => {
+  const head = "d".repeat(40);
+  const job = (since) => ({ id: 77, name: "Quality", status: "in_progress", started_at: ago(since + 1000), steps: [{ name: "Set up job", number: 1, status: "completed", started_at: ago(since + 1000), completed_at: ago(since) }, { name: "Run scripts/ci/setup.sh", number: 2, status: "in_progress", started_at: ago(since) }] });
+  const hangs = (since) => queueHangs({ names: ["Quality"], checks: [{ id: 77, name: "Quality", status: "in_progress", started_at: ago(since + 1000), app: 15368 }], jobs: new Map([[77, job(since)]]), baselines: new Map([[stepKey(job(since), "Run scripts/ci/setup.sh"), 60_000]]), headAt: ago(since + 2000) });
+  // max(3 x ~1 min, ~1 min + 15 min): not stalled at 15 minutes, stalled at 16.2.
+  assert.deepEqual(hangs(15 * MIN), []);
+  const hung = hangs(16.2 * MIN);
+  assert.deepEqual(hung.map((h) => [h.name, h.step, h.job, h.number]), [["Quality", "Run scripts/ci/setup.sh", 77, 2]]);
+  const entry = { state: "AWAITING_CHECKS", head, headAt: ago(17 * MIN), enqueuedAt: ago(17 * MIN) };
+  assert.deepEqual(queueStall(entry, { started: true, hung }), { stalled: true, hung });
+  assert.equal(watchStep({ ...entry, stalled: true, hung }), "stalled", "the watch ticks");
 
-    // Slow again on the new queue commit: out again, and back in, not Blocked; its notice is try 3, beside try 2's.
-    const second = Date.now() - 25 * MIN;
-    fake.building("e".repeat(40), second);
-    const job2 = fake.s.runs["e".repeat(40)][0].id;
-    assert.equal(await merge({}), "queued");
-    assert.equal(fake.s.dequeued, 2);
-    assert.equal(fake.s.enqueued.length, 2);
-    assert.deepEqual(tries(fake.s), ["2", "3"], "the first record stays, so its removal keeps its code");
+  // The merge pass takes it out (CI restarts on the new queue commit) and puts it back once, naming the stuck step.
+  const report = {};
+  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, dequeue: null, ...dropped([]) });
+  assert.equal(r.value, "queued");
+  assert.deepEqual(writes(r, "dequeue").length, 1);
+  assert.equal(writes(r, "requeue-notice")[0].tryNo, 2);
+  assert.match(writes(r, "requeue-notice")[0].body, new RegExp(`Pendulum took PR #12 out of the merge queue \\(${HUNG_CODE}; no progress: \`Quality\` / \`Run scripts/ci/setup\\.sh\` running 16 min, normally ~1 min\\).*try 2`));
 
-    // Slow again, and green in time again: one removal at most is cleared, so the third Blocks rather than looping.
-    finish(fake, job2, { stepAt: second + 24 * MIN, jobAt: second + 30 * MIN });
-    earlier(fake, 20 * MIN);
-    fake.building("f".repeat(40), Date.now() - 25 * MIN);
-    const blocked = {};
-    const how = await merge(blocked);
-    assert.equal(how, "dropped");
-    assert.equal(fake.s.enqueued.length, 2, "no third enqueue");
-    assert.match(mergeBlockReason(how, blocked), /no progress on the merge queue's commit .*re-enqueued the PR 2 times/);
-  });
+  // Hung again: whether the first removal counts waits for its job, before the queue's own deadline: out, unwatched,
+  // its removal recorded, nothing Blocked.
+  const first = { at: ago(10 * MIN), reason: "STALLED", actor: SELF, person: false };
+  const notice = { id: 9, user: { login: SELF }, body: writes(r, "requeue-notice")[0].body.replace(/"at":"[^"]+"/, `"at":"${first.at}"`), created_at: first.at };
+  const waiting = {};
+  const w = await mergeOf({ report: waiting }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, dequeue: null, ...dropped([first], { comments: [[notice]], slow: { cleared: false, pending: { at: first.at, by: ago(-30 * MIN) }, unread: false } }) });
+  assert.equal(w.value, "pending");
+  assert.equal(waiting.watch, undefined, "out of the queue and unwatched: the run's end or the next tick brings the next pass");
+  assert.equal(writes(w, "requeue-wait").length, 1, "this removal's record goes on the issue");
+  assert.deepEqual(writes(w, "merge"), []);
+  // The deadline passed with the jobs still running: they hung, and the Objective Blocks with the step named.
+  const blocked = {};
+  const b = await mergeOf({ report: blocked }, { "in-queue": true, "queue-checks": [["Quality"]], "queue-timeout": 60, entry: { ...entry, stalled: true, hung }, dequeue: null, ...dropped([first], { comments: [[notice]] }) });
+  assert.equal(b.value, "dropped");
+  assert.deepEqual(writes(b, "merge"), [], "no third enqueue");
+  assert.match(mergeBlockReason("dropped", blocked), /`Quality` \/ `Run scripts\/ci\/setup\.sh` running 16 min, normally ~1 min.*re-enqueued the PR once/);
+  assert.ok(!b.names.includes("not-started"), "a hang names its step, never checks_never_started");
 });
 
-test("hung queue check: an enqueue that fails after Pendulum took the PR out leaves it watched, and the next pass puts it back (#2683 F3)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    fake.building("4".repeat(40), Date.now() - 52 * MIN);
-    fake.s.failEnqueue = 1;
-    const report = {};
-    await assert.rejects(merge(report));
-    assert.equal(fake.s.dequeued, 1);
-    assert.equal(fake.s.entry, null, "out of the queue");
-    assert.equal(report.watch, true, "the caller has it watched, so its next pass comes without a cron");
-    // The watch's first read sees it out and ticks; that pass enqueues it again.
-    assert.deepEqual(await watchQueue(repo, [PR], { token: "t" }, { sleep: async () => {}, maxMs: 0, actionsToken: "job" }), { tick: true, pr: PR, left: true });
-    assert.equal(await merge({}), "queued");
-    assert.equal(fake.s.enqueued.length, 1);
-  });
+test("hung queue check: a hung step whose job then finished green before the queue's deadline was slow, not hung; one still running waits; failed or late counts (#437)", () => {
+  const by = ago(-10 * MIN);
+  const hung = [{ name: "Quality", job: 5, step: "Run scripts/ci/setup.sh", number: 2, head: "d".repeat(40), by }];
+  const done = (at, conclusion = "success") => ({ status: "completed", conclusion, completed_at: at });
+  const job = (at, conclusion) => ({ id: 5, ...done(at, conclusion), steps: [{ name: "Run scripts/ci/setup.sh", number: 2, ...done(at, conclusion) }] });
+  const checks = (at, conclusion) => new Map([["d".repeat(40), [{ id: 5, name: "Quality", started_at: ago(30 * MIN), ...done(at, conclusion) }]]]);
+  assert.equal(hungOutcome(hung, { jobs: new Map([[5, job(ago(MIN))]]), checks: checks(ago(MIN)), names: ["Quality"] }), "green");
+  assert.equal(hungOutcome(hung, { jobs: new Map([[5, { id: 5, status: "in_progress", steps: [] }]]), checks: checks(ago(MIN)), names: ["Quality"] }), "pending");
+  assert.equal(hungOutcome(hung, { jobs: new Map(), checks: new Map(), names: ["Quality"] }, Date.parse(by) + 1), "counted", "never past the deadline");
+  assert.equal(hungOutcome(hung, { jobs: new Map([[5, job(ago(MIN), "failure")]]), checks: checks(ago(MIN), "failure"), names: ["Quality"] }), "counted");
+  assert.equal(hungOutcome(hung, { jobs: new Map([[5, job(ago(-20 * MIN))]]), checks: checks(ago(-20 * MIN)), names: ["Quality"] }, Date.now() + 30 * MIN), "counted", "green after the deadline");
+  assert.equal(QUEUE_CLEARED_MAX, 1, "one removal at most is cleared, so a step slow on every try still Blocks");
+});
+
+/** A hung removal's record (requeueBody `hung`) of job `job` on queue commit `head`, its deadline `by`. */
+const hungAt = (at, job, head, by) => ({ at, reason: "STALLED", code: HUNG_CODE, hung: [{ name: "Quality", job, step: "Run scripts/ci/setup.sh", number: 2, head, by }] });
+const greenBy = (id) => ({ id, status: "completed", conclusion: "success", completed_at: ago(MIN), steps: [{ name: "Run scripts/ci/setup.sh", number: 2, status: "completed", conclusion: "success", completed_at: ago(2 * MIN) }] });
+const greenChecks = (s) => [{ id: s.sha.charCodeAt(0), name: "Quality", status: "completed", conclusion: "success", started_at: ago(30 * MIN), completed_at: ago(MIN) }];
+/** clearSlowHangs' decision (slowHangSteps) on `removals`, the jobs and checks read as `answers`. */
+const slowOf = (removals, answers = { job: (s) => greenBy(s.id), checks: greenChecks }, actions = true) => stepsOf(slowHangSteps({ issue: ISSUE, prNumber: PR, removals, since: ago(3 * 3600_000), names: ["Quality"], actions }), inOrder(answers, stepName));
+
+test("hung queue check: a hung removal whose step and job then finished green in time is cleared, one at most; an undecided one stops the reading; no Actions token reads nothing (#437)", async () => {
+  const by = ago(-30 * MIN);
+  const removals = [hungAt(ago(50 * MIN), 5, "d".repeat(40), by), hungAt(ago(20 * MIN), 6, "e".repeat(40), by)];
+  const r = await slowOf(removals);
+  assert.deepEqual(r.value, { cleared: true, pending: null, unread: false });
+  assert.deepEqual(removals.map((x) => !!x.cleared), [true, false], "a step slow on every try still Blocks");
+  assert.deepEqual(r.asked.map((s) => s.id ?? s.sha), [5, "d".repeat(40)], "nothing past QUEUE_CLEARED_MAX is read");
+  const running = [hungAt(ago(50 * MIN), 5, "d".repeat(40), by), hungAt(ago(20 * MIN), 6, "e".repeat(40), by)];
+  const p = await slowOf(running, { job: { id: 5, status: "in_progress", steps: [] }, checks: greenChecks });
+  assert.deepEqual(p.value.pending, { at: running[0].at, by });
+  assert.equal(p.asked.length, 2, "the later removal waits on the first");
+  const unread = await slowOf([hungAt(ago(50 * MIN), 5, "d".repeat(40), by)], { job: new Error("HTTP 502"), checks: greenChecks });
+  assert.equal(unread.value.unread, true);
+  assert.deepEqual((await slowOf([hungAt(ago(50 * MIN), 5, "d".repeat(40), by)], {}, false)).asked, []);
+  const red = [hungAt(ago(50 * MIN), 5, "d".repeat(40), by)];
+  const failed = await slowOf(red, { job: { ...greenBy(5), conclusion: "failure" }, checks: greenChecks });
+  assert.deepEqual([failed.value.cleared, !!red[0].cleared], [false, false], "a step that failed was hung, never cleared");
+  // In the merge pass: a cleared removal counts toward no try, so the PR goes back in rather than Blocking.
+  const first = hungAt(ago(50 * MIN), 5, "d".repeat(40), by);
+  const notice = { id: 9, user: { login: SELF }, body: `<!-- pendulum:${ISSUE}:requeue:2 -->\n${requeueBody(ISSUE, PR, { at: first.at, code: HUNG_CODE, self: true }, 2, first.hung)}`, created_at: first.at };
+  const m = await mergeOf({}, dropped([{ ...first, code: undefined, hung: undefined, actor: SELF }, queueDrop(ago(10 * MIN), "CHECKS_TIMED_OUT")], { comments: [[notice]], slow: async (s) => (await slowOf(s.removals)).value }));
+  assert.equal(m.value, "queued");
+});
+
+test("hung queue check: Pendulum's removal has the PR watched before the enqueue, so an enqueue that then fails still brings the next pass (#2683 F3)", async () => {
+  const report = {};
+  const r = await mergeOf({ report }, { "in-queue": true, "queue-checks": [["ci"]], "queue-timeout": 60, entry: { state: "AWAITING_CHECKS", head: "4".repeat(40), headAt: ago(52 * MIN), stalled: true }, dequeue: null, ...dropped([]), merge: new Error("HTTP 502"), "pr-settled": new Error("HTTP 502") });
+  assert.ok(r.error, "the enqueue failed");
+  assert.equal(report.watch, true, "the caller has it watched, so its next pass comes without a cron");
+  assert.equal(watchStep(null), "left", "the watch's first read sees it out and ticks");
 });
 
 // #9: the queue dropped the PR twice (GitHub never started its merge_group jobs: a billing lock), the Objective Blocked,
 // and a re-entry pushed a new head and delivered with the old review standing. The old drops are not this head's.
-const ago = (ms) => new Date(Date.now() - ms).toISOString();
-const queueDrop = (at) => ({ createdAt: at, reason: "FAILED_CHECKS", actor: { login: "github-merge-queue", __typename: "Bot" } });
-const labeled = (name, at) => ({ event: "labeled", label: { name }, created_at: at });
-
-test("queue drops: drops before the issue's last re-entry or Block, or before the head's commit, do not count; drops after them still Block (#9)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    fake.s.reviewedAt = ago(5 * 3600_000);
-    fake.s.headAt = ago(5 * 3600_000);
-    fake.s.removals = [queueDrop(ago(4 * 3600_000)), queueDrop(ago(3.5 * 3600_000))];
-    fake.s.timeline[ISSUE] = [labeled("pendulum:blocked", ago(3.4 * 3600_000)), labeled("pendulum:objective", ago(3 * 3600_000))];
-    readByReview(fake);
-    const report = {};
-    assert.equal(await merge(report), "queued", "the re-entry starts the count over: the new head is enqueued");
-    assert.equal(fake.s.enqueued.length, 1);
-    assert.equal(requeues(fake.s).length, 0, "no drop counted, so no re-enqueue notice");
-
-    // The Block alone (no re-entry yet read) moves the count too, and so does a head committed after the drops.
-    fake.s.entry = null;
-    fake.s.timeline[ISSUE] = [labeled("pendulum:blocked", ago(3.4 * 3600_000))];
-    assert.equal(await merge({}), "queued");
-    fake.s.entry = null;
-    fake.s.timeline[ISSUE] = [];
-    fake.s.headAt = ago(3 * 3600_000);
-    assert.equal(await merge({}), "queued", "a head committed after the drops: they were the old head's");
-
-    // A head date in the future is no time GitHub recorded: it never puts the drops out of count.
-    fake.s.entry = null;
-    fake.s.headAt = new Date(Date.now() + 24 * 3600_000).toISOString();
-    assert.equal(await merge({}), "dropped", "the review is the bound again: two drops since it Block");
-
-    // Two drops after the re-entry still Block.
-    fake.s.entry = null;
-    fake.s.headAt = ago(5 * 3600_000);
-    fake.s.timeline[ISSUE] = [labeled("pendulum:objective", ago(3 * 3600_000))];
-    fake.s.removals.push(queueDrop(ago(2 * 3600_000)), queueDrop(ago(3600_000)));
-    readByReview(fake);
-    const blocked = {};
-    assert.equal(await merge(blocked), "dropped");
-    assert.match(mergeBlockReason("dropped", blocked), /dropped the reviewed PR 2 times/);
-  });
+test("queue drops: drops before the issue's last re-entry or Block, or before the head's commit, do not count; a future head date is ignored; drops after them still Block (#9)", async () => {
+  const drops = [queueDrop(ago(4 * 3600_000)), queueDrop(ago(3.5 * 3600_000))];
+  const read = (r) => redComment({ at: r.at, state: "requeued", kind: "flaky" });
+  const comments = [drops.map(read)];
+  const labeled = (name, at) => ({ event: "labeled", label: { name }, actor: { login: "kirk" }, created_at: at });
+  const trusted = async () => true;
+  const states = { states: ["pendulum:blocked"] };
+  const reentry = ago(3 * 3600_000);
+  assert.equal(await recoveryEpoch([labeled("pendulum:blocked", ago(3.4 * 3600_000)), labeled("pendulum:objective", reentry)], ISSUE, "pendulum:objective", trusted, states), reentry, "the re-entry");
+  assert.ok(Math.abs(Date.parse(await recoveryEpoch([labeled("pendulum:blocked", ago(3.4 * 3600_000))], ISSUE, "pendulum:objective", trusted, states)) - Date.parse(ago(3.4 * 3600_000))) < 1000, "the Block alone");
+  assert.equal(await recoveryEpoch([], ISSUE, "pendulum:objective", trusted, states), null);
+  const re = await mergeOf({}, dropped(drops, { comments, epoch: ago(3 * 3600_000) }));
+  assert.equal(re.value, "queued", "the re-entry starts the count over");
+  assert.deepEqual(writes(re, "requeue-notice"), [], "no drop counted");
+  const head = await mergeOf({}, dropped(drops, { comments, commit: commitAt(ago(3 * 3600_000)) }));
+  assert.equal(head.value, "queued", "a head committed after the drops: they were the old head's");
+  // A head date in the future is no time GitHub recorded: the review is the bound again, and two drops Block.
+  const reviewed = ago(5 * 3600_000);
+  assert.equal(queueSince([reviewed, ago(-24 * 3600_000)]), reviewed);
+  const future = {};
+  const f = await mergeOf({ report: future }, dropped(drops, { comments, commit: commitAt(ago(-24 * 3600_000)) }));
+  assert.equal(f.value, "dropped");
+  assert.match(mergeBlockReason("dropped", future), /dropped the reviewed PR 2 times/);
+  // Two drops after the re-entry still Block.
+  const later = [queueDrop(ago(2 * 3600_000)), queueDrop(ago(3600_000))];
+  const after = {};
+  const a = await mergeOf({ report: after }, dropped([...drops, ...later], { comments: [[...drops, ...later].map(read)], epoch: ago(3 * 3600_000) }));
+  assert.equal(a.value, "dropped");
+  assert.match(mergeBlockReason("dropped", after), /dropped the reviewed PR 2 times/);
 });
 
 // ------------------------------------------------------------------ a red merge-queue run (#312)
 
-const testLog = ["##[group]Run npm test", "not ok 1 - adds", "  AssertionError [ERR_ASSERTION]: 2 == 3", "##[error]Process completed with exit code 1."].join("\n");
+test("queue red: a red run on the queue's commit goes to the review stage once per drop, before any re-enqueue or Block; other drops do not (#312)", async () => {
+  const drop = queueDrop(ago(5 * MIN));
+  const report = { watch: true };
+  const r = await mergeOf({ report }, dropped([drop]));
+  assert.equal(r.value, "queue-red");
+  assert.deepEqual(writes(r, "queue-red").map((s) => [s.rec.at, s.rec.state, s.rec.head]), [[drop.at, "handed", HEAD]]);
+  assert.deepEqual(r.names.slice(r.names.indexOf("queue-red")), ["queue-red", "unlabel", "label"], "the review label back on, and nothing enqueued");
+  assert.equal(report.watch, undefined);
+  // Not read yet (the stage did not run): handed again, with the one record.
+  const handed = redComment({ at: drop.at, state: "handed", head: HEAD });
+  const again = await mergeOf({}, dropped([drop], { comments: [[handed]] }));
+  assert.equal(again.value, "queue-red");
+  assert.deepEqual(writes(again, "queue-red"), []);
+  assert.deepEqual(writes(again, "label").length, 1);
+  // A second red drop after a re-enqueue is its own: handed too, before the Block the two drops would make.
+  const second = queueDrop(ago(2 * MIN));
+  const read = redComment({ at: drop.at, state: "requeued", kind: "flaky" });
+  const two = await mergeOf({}, dropped([drop, second], { comments: [[read]] }));
+  assert.equal(two.value, "queue-red");
+  assert.deepEqual(writes(two, "queue-red").map((s) => [s.rec.at, s.rec.state]), [[second.at, "handed"]]);
+  assert.ok(!two.names.includes("not-started") && !two.names.includes("failure-lines"), "handed before any Block");
+  // Read as the review stage's, the same two drops Block.
+  const both = await mergeOf({ report: {} }, dropped([drop, second], { comments: [[read, redComment({ at: second.at, state: "requeued", kind: "flaky" })]] }));
+  assert.equal(both.value, "dropped");
+});
 
-/** The queue's failed run for PR 21 on its merge_group commit `sha`, its Quality job (id) as `job` has it, with `log`. */
-function queueRed(fake, { sha = "c".repeat(40), id = 610, at = ago(10 * MIN), job = {}, log = testLog } = {}) {
-  fake.s.queueRuns.push({ id: 900 + id, event: "merge_group", head_branch: `gh-readonly-queue/main/pr-${PR}-${"f".repeat(40)}`, head_sha: sha, created_at: at, conclusion: "failure" });
-  fake.s.runs[sha] = [{ id, name: "Quality", status: "completed", conclusion: "failure", app: ACTIONS, check_suite: { id: 800 }, started_at: at, completed_at: at }];
-  fake.s.jobs[id] = { id, run_id: 900 + id, name: "Quality", status: "completed", conclusion: "failure", steps: [{ name: "Run npm test", conclusion: "failure", number: 3 }], runner_id: 5, runner_name: "r", ...job };
-  fake.s.logs[id] = log;
-  return sha;
-}
-const records = (fake) => queueRedRecords(fake.s.comments[ISSUE] || [], ISSUE);
+/** A drop's record the merge pass wrote (`handed`), as the review stage reads it. */
+const handedAt = (at, more = {}) => redComment({ at, state: "handed", head: HEAD, ...more });
+const sig = (n) => `sig:${String(n).repeat(12)}`;
+/** queueRedOf's reading of the drop: the PR's own change, failing job Quality with signature `n`. */
+const ownRed = (n, more = {}) => ({ kind: "own", sha: "c".repeat(40), reason: `Quality (required check): failure ${n}`, sigs: [sig(n)], jobs: [["Quality", String(n).repeat(12), `f${n}`]], passed: [], red: { sha: "c".repeat(40), lead: `--- Quality (required check): failure ${n}`, queue: true }, ...more });
 
 /**
- * The review stage's step (session.mjs readQueueRed) on the fake, with triage's decider answering `verdict` (none: off),
- * on the PR's `head`, then how its fix pass ended as review.mjs records it (recordQueueTry): `pass` {before, after,
- * pushed, rec, question}, by default a pass that committed and pushed; null, no pass ran.
- * `progressCheck`: the fix-progress check (fix-progress.mjs); none judges by the exact checks alone.
+ * The review stage's read (queueRedSteps) of the records `comments`, the drop read as `red` (queueRedOf's answer), the
+ * last re-entry `epoch`; `progressCheck` the fix-progress check (none: exactJudge). `{value, records}`: the step and
+ * the records written.
  */
-async function reviewReads(fake, verdict = null, { head = HEAD, pass = COMMITTED, progressCheck = null, diffStat = null } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "nokey-"));
-  try {
-    const triage = openTriage({ inputs: {}, env: {}, home, repo, issue: ISSUE, prNumber: PR, token: "t", actionsToken: "job", ...(verdict ? { decider: { decide: async () => verdict } } : {}) });
-    const step = await readQueueRed({ repo, issue: ISSUE, prNumber: PR, base: "main", head, names: async () => ["Quality"], triage, progressCheck, diffStat, token: "t", actionsToken: "job" });
-    if (step?.state === "fixing") await recordQueueTry(repo, ISSUE, PR, step.record, { rec: null, ...pass }, { token: "t" });
-    return step;
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+async function reviewReads(comments, red, { epoch = null, progressCheck = null, head = HEAD } = {}) {
+  const r = await stepsOf(queueRedSteps({ issue: ISSUE, head, progressCheck }), inOrder({ comments: [comments], names: [["Quality"]], red, epoch, "queue-red": null }, stepName));
+  if (r.error) throw r.error;
+  return { value: r.value, records: writes(r, "queue-red").map((s) => s.rec), asked: r.asked };
 }
-const own = { verdict: "change_caused", confidence: 0.95 };
-/** How a queue fix pass ended (session.mjs queueTryEnd): committed and pushed; ran and committed nothing; never ran. */
-const COMMITTED = { before: "a".repeat(40), after: "b".repeat(40), pushed: true, rec: { ok: true } };
-const IDLE = { before: "a".repeat(40), after: "a".repeat(40), pushed: true, rec: { ok: true } };
-const NEVER_RAN = { before: "a".repeat(40), after: "a".repeat(40), pushed: true, rec: null };
-
-test("queue red: a red run on the queue's commit goes to the review stage once per drop, before any re-enqueue or Block; other drops do not (#312)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    fake.s.removals = [queueDrop(ago(5 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    assert.deepEqual(records(fake).map((r) => r.state), ["handed"]);
-    assert.deepEqual(fake.s.labels, ["-pendulum:review", "+pendulum:review"]);
-    assert.equal(fake.s.enqueued.length, 0, "nothing enqueued before the review stage read it");
-    assert.match(fake.s.comments[ISSUE].at(-1).body, /the merge queue's run of PR #21's required checks failed \(failed_checks\) at [^;]+; the review stage reads whether the failure is the PR's own change\./);
-    // Not read yet (the stage did not run): handed again, with the one record.
-    assert.equal(await merge({}), "queue-red");
-    assert.equal(records(fake).length, 1);
-    // A second red drop after a re-enqueue is its own: handed too, even past the queue's bound of drops.
-    readByReview(fake);
-    fake.s.removals.push(queueDrop(ago(2 * MIN)));
-    assert.equal(await merge({}), "queue-red", "before the Block the two drops would make");
-    assert.deepEqual(records(fake).map((r) => r.state), ["requeued", "handed"]);
-    // A drop of another kind (the queue's timeout) is enqueued again as before, never handed.
-    const other = fakeGitHub();
-    await withGitHub(other, async () => {
-      other.s.removals = [{ createdAt: ago(5 * MIN), reason: "CHECKS_TIMED_OUT", actor: { login: "github-merge-queue", __typename: "Bot" } }];
-      assert.equal(await mergeReadyOne(repo, { issue: ISSUE, prNumber: PR, queue: true, checkNames: ["Quality"], actionsToken: "job" }, { token: "t" }), "queued");
-      assert.deepEqual(other.s.labels, []);
-    });
-  });
-});
-
-test("queue red: the review stage reads the PR's own change as one fix pass, handed the queue's failure; red again the same way after it, it Blocks (#312)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    const sha = queueRed(fake, { at: ago(20 * MIN) });
-    fake.s.removals = [queueDrop(ago(18 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    const step = await reviewReads(fake, own);
-    assert.equal(step.state, "fixing");
-    assert.equal(step.red.sha, sha);
-    assert.equal(step.red.queue, true);
-    assert.deepEqual(step.red.failures.map((f) => [f.command, f.code]), [["CI job Quality", 1]]);
-    assert.ok(step.red.failures[0].full.includes("AssertionError [ERR_ASSERTION]: 2 == 3"), "the job's whole log for $PENDULUM_IN/checks/");
-    assert.match(step.line, /^merge queue run red on ccccccc: Quality \(required check\): .+; the PR's own change, one fix pass \(the answer pass\)$/);
-    const [rec] = records(fake);
-    assert.equal(rec.state, "fixed");
-    assert.equal(rec.sigs.length, 1);
-    assert.match(rec.sigs[0], /^sig:[0-9a-f]{12}$/);
-    // Read once: nothing is pending now.
-    assert.equal(await reviewReads(fake), null);
-
-    // The fix's head goes back in; the queue's run fails again the same way: no second fix pass, Blocked.
-    const again = queueRed(fake, { sha: "d".repeat(40), id: 611, at: ago(12 * MIN) });
-    fake.s.removals.push(queueDrop(ago(10 * MIN)));
-    assert.equal(await merge({}), "queue-red");
-    const blocked = await reviewReads(fake, own);
-    assert.equal(blocked.state, "blocked");
-    assert.match(blocked.reason, new RegExp(`^the merge queue's run on its commit ${again.slice(0, 7)} failed in this PR's own change \\(Quality \\(required check\\): .+\\) after Pendulum's fix pass, which made no progress: the same jobs fail with the same failure lines`));
-    assert.deepEqual(records(fake).map((r) => r.state), ["fixed", "blocked"]);
-
-    // Another failure of the same job on a later drop: the decision model judges the fix pass before it; closer, it gets its fix pass.
-    queueRed(fake, { sha: "e".repeat(40), id: 612, at: ago(5 * MIN), log: testLog.replace("2 == 3", "4 == 5").replace("adds", "subtracts") });
-    fake.s.removals.push(queueDrop(ago(3 * MIN)));
-    assert.equal(await merge({}), "queue-red");
-    assert.equal((await reviewReads(fake, own, { progressCheck: closer() })).state, "fixing");
-    assert.deepEqual(records(fake).map((r) => r.state), ["fixed", "blocked", "fixed"]);
-  });
-});
-
-test("queue red: a deterministic failure only the queue's jobs run (another OS) is the PR's own change, judged from the log, and its fix pass gets that job's log (#312, assetgrove#174)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    // The PR's checks run Linux only and were green; the queue runs Windows too. The PR's new test expects SIGKILL,
-    // which Windows reports as null: red on Windows only, every time.
-    fake.s.prFiles = [{ filename: "test/kill.test.mjs", patch: '+test("kills", () => assert.equal(child.signalCode, "SIGKILL"));' }];
-    const sha = "7".repeat(40);
-    const at = ago(10 * MIN);
-    const winLog = ["##[group]Run npm test", "# Subtest: kills", "not ok 3 - kills", "  AssertionError [ERR_ASSERTION]: null == 'SIGKILL'", "      at TestContext.<anonymous> (file:///D:/a/app/app/test/kill.test.mjs:12:10)", "##[error]Process completed with exit code 1."].join("\n");
-    fake.s.queueRuns.push({ id: 951, event: "merge_group", head_branch: `gh-readonly-queue/main/pr-${PR}-${"f".repeat(40)}`, head_sha: sha, created_at: at, conclusion: "failure" });
-    fake.s.runs[sha] = [
-      { id: 620, name: "test (windows-latest)", status: "completed", conclusion: "failure", app: ACTIONS, check_suite: { id: 801 }, started_at: at, completed_at: ago(8 * MIN) },
-      { id: 621, name: "Quality", status: "completed", conclusion: "failure", app: ACTIONS, check_suite: { id: 801 }, started_at: ago(7 * MIN), completed_at: ago(7 * MIN) },
-    ];
-    fake.s.jobs[620] = { id: 620, run_id: 951, name: "test (windows-latest)", status: "completed", conclusion: "failure", steps: [{ name: "Run npm test", conclusion: "failure", number: 4 }], runner_id: 7, runner_name: "w" };
-    fake.s.jobs[621] = { id: 621, run_id: 951, name: "Quality", status: "completed", conclusion: "failure", steps: [{ name: "Run test \"$RESULT\" = success", conclusion: "failure", number: 2 }], runner_id: 8, runner_name: "l" };
-    fake.s.logs[620] = winLog;
-    fake.s.logs[621] = 'test "$RESULT" = success\n##[error]Process completed with exit code 1.';
-    fake.s.removals = [queueDrop(ago(5 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    // Even a decider that calls every job a flake does not decide it: the failure names a test the PR changed.
-    const step = await reviewReads(fake, { verdict: "flaky_or_infra", confidence: 0.95 });
-    assert.equal(step.state, "fixing", "the PR's own change: one fix pass, no re-enqueue");
-    assert.equal(step.red.sha, sha);
-    const win = step.red.failures.find((f) => f.command === "CI job test (windows-latest)");
-    assert.ok(win, step.red.failures.map((f) => f.command).join(", "));
-    assert.ok(win.full.includes("AssertionError [ERR_ASSERTION]: null == 'SIGKILL'"), "the failed job's whole log");
-    assert.match(step.red.lead, /test \(windows-latest\)[^\n]*\n?[\s\S]*null == 'SIGKILL'/, "the job named, with its first failing test");
-    assert.match(step.line, /test \(windows-latest\)/);
-  });
-});
-
-// ------------------------------------------------------------------ a queue job cancelled at its time limit (#519)
-
-// assetgrove's queue CI of 2026-11-16: the Windows leg under `timeout-minutes: 20`, Quality the required roll-up.
-const LIMIT_CI = "on: merge_group\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [ubuntu-26.04, windows-2025]\n    name: test (${{ matrix.os }}, 1/1)\n    runs-on: ${{ matrix.os }}\n    timeout-minutes: 20\n    steps:\n      - run: pnpm test\n  Quality:\n    needs: test\n    if: always()\n    runs-on: ubuntu-26.04\n    steps:\n      - run: test \"${{ needs.test.result }}\" = success\n";
-
-/** The queue's run on `sha`, started `startAgo` ms ago, whose Windows leg (id) was cancelled after `ranMs`, and the Quality roll-up red after it. */
-function queueCancel(fake, { sha, id, ranMs, startAgo = 40 * MIN }) {
-  const start = Date.now() - startAgo;
-  const at = (ms) => new Date(start + ms).toISOString();
-  const leg = "test (windows-2025, 1/1)";
-  fake.s.workflow = LIMIT_CI;
-  fake.s.queueRuns.push({ id: 900 + id, event: "merge_group", head_branch: `gh-readonly-queue/main/pr-${PR}-${"f".repeat(40)}`, head_sha: sha, created_at: at(0), conclusion: "failure" });
-  fake.s.runs[sha] = [
-    { id, name: leg, status: "completed", conclusion: "cancelled", app: ACTIONS, check_suite: { id: 802 }, started_at: at(0), completed_at: at(ranMs) },
-    { id: id + 1, name: "Quality", status: "completed", conclusion: "failure", app: ACTIONS, check_suite: { id: 802 }, started_at: at(ranMs + 2000), completed_at: at(ranMs + 5000) },
-  ];
-  fake.s.jobs[id] = { id, run_id: 900 + id, name: leg, status: "completed", conclusion: "cancelled", started_at: at(0), completed_at: at(ranMs), steps: [{ name: "Set up job", conclusion: "success", number: 1 }, { name: "Run pnpm test", conclusion: "cancelled", number: 3 }], runner_id: 7, runner_name: "w" };
-  fake.s.jobs[id + 1] = { id: id + 1, run_id: 900 + id, name: "Quality", status: "completed", conclusion: "failure", started_at: at(ranMs + 2000), completed_at: at(ranMs + 5000), steps: [{ name: "Run test", conclusion: "failure", number: 2 }], runner_id: 8, runner_name: "l" };
-  fake.s.logs[id] = ["##[group]Run pnpm test", "ok 41 - search indexes 3 assets", "# Subtest: transcodes the sample video", "##[error]The operation was canceled."].join("\n");
-  fake.s.logs[id + 1] = 'test "$RESULT" = success\n##[error]Process completed with exit code 1.';
-  return leg;
-}
-
-test("queue red: a job cancelled at its time limit is never a flake: one fix pass, said as the job running past its limit on the queue's commit, never as the PR's own change, and so is its Block (#519)", async () => {
-  const { queueFailureLines, redLines } = await import("../scripts/lib/session.mjs");
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    const sha = "8".repeat(40);
-    const leg = queueCancel(fake, { sha, id: 9630, ranMs: 20 * MIN + 11_000, startAgo: 60 * MIN });
-    fake.s.removals = [queueDrop(ago(38 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    // A decider that calls every job a flake never decides it: the leg is not asked.
-    const step = await reviewReads(fake, { verdict: "flaky_or_infra", confidence: 0.95 });
-    assert.equal(step.state, "fixing", "no re-enqueue as a flake");
-    assert.equal(step.line, `merge queue run red on 8888888: the ${leg} job ran past its 20-minute limit on the queue's commit 8888888; one fix pass (the answer pass)`);
-    const text = `the ${leg} job was cancelled at its 20-minute limit`;
-    assert.equal(step.red.lead.split("\n")[0], `--- Quality (required check), from ${leg}: ${text}`);
-    // The answer pass's ask: the leg's exit is the cancel.
-    assert.ok(redLines(step.red, { files: false }).includes(`Exit: ${text}`), redLines(step.red, { files: false }).join("\n"));
-    // The queue Block's failed-job lines say it too.
-    assert.match(await queueFailureLines(repo, { prNumber: PR, base: "main", since: ago(3 * 3600_000), actionsToken: "job" }, { token: "t" }), new RegExp(`^\`${leg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\`: ${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-
-    // The fix's head goes back in and runs past the limit again: no progress, Blocked, said as the limit again.
-    queueCancel(fake, { sha: "9".repeat(40), id: 9640, ranMs: 20 * MIN + 30_000, startAgo: 36 * MIN });
-    fake.s.removals.push(queueDrop(ago(14 * MIN)));
-    assert.equal(await merge({}), "queue-red");
-    const blocked = await reviewReads(fake, { verdict: "flaky_or_infra", confidence: 0.95 });
-    assert.equal(blocked.state, "blocked");
-    assert.match(blocked.reason, new RegExp(`^the merge queue's run on its commit 9999999 failed: the ${leg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} job ran past its 20-minute limit on the queue's commit 9999999, after Pendulum's fix pass, which made no progress`));
-    for (const said of [step.line, blocked.line, blocked.reason]) assert.doesNotMatch(said, /own change/);
-  });
-  // Triage off: a job past its limit is read exactly, so it gets its fix pass too, never a re-enqueue.
-  const off = fakeGitHub();
-  await withGitHub(off, async () => {
-    queueCancel(off, { sha: "8".repeat(40), id: 9650, ranMs: 20 * MIN + 11_000 });
-    off.s.removals = [queueDrop(ago(5 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    assert.equal((await reviewReads(off)).state, "fixing");
-  });
-});
-
-// ------------------------------------------------------------------ the queue's fix passes: bounded, recorded once done (#312 review)
-
-/** Three different failures of the PR's own on three drops, each with its own run and log. */
-const failureNo = (i) => testLog.replace("adds", ["alpha", "beta", "gamma", "delta"][i]).replace("2 == 3", `${i} is not ${i + 1}`);
-
 /** A fix-progress check whose decision model answers `verdict` (closer by default); `asked` the questions. */
 const closer = (verdict = { verdict: "closer", confidence: 0.9 }) => {
   const check = openProgressCheck({ inputs: {}, decider: { name: "fake", decide: async (input) => (check.asked.push(input), verdict) } });
   check.asked = [];
   return check;
 };
+/** The record a fix pass that committed leaves (recordQueueFix). */
+const fixedOf = (rec) => redComment({ ...rec, state: "fixed", ends: [...(rec.ends ?? []), "committed"] });
 
-test("queue red: the queue's fix passes go on while each makes progress, past two per re-entry; a failure seen before Blocks naming both; a re-entry starts over (#399)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    const states = [];
-    const check = closer();
-    for (let i = 0; i < 3; i++) {
-      queueRed(fake, { sha: String(i + 1).repeat(40), id: 630 + i, at: ago((40 - 10 * i) * MIN), log: failureNo(i) });
-      fake.s.removals.push(queueDrop(ago((38 - 10 * i) * MIN)));
-      assert.equal(await merge({}), "queue-red");
-      states.push((await reviewReads(fake, own, { progressCheck: check })).state);
-    }
-    assert.deepEqual(states, ["fixing", "fixing", "fixing"], "each a new failure the decision model reads as closer");
-    assert.equal(check.asked.length, 2, "the first red is not judged");
-    assert.deepEqual(records(fake).at(-1).jobs.map(([name]) => name), ["Quality"]);
-    // The first failure comes back: no progress, whatever the model would say.
-    queueRed(fake, { sha: "5".repeat(40), id: 634, at: ago(9 * MIN), log: failureNo(0) });
-    fake.s.removals.push(queueDrop(ago(8 * MIN)));
-    assert.equal(await merge({}), "queue-red");
-    const back = await reviewReads(fake, own, { progressCheck: check });
-    assert.equal(back.state, "blocked");
-    assert.equal(check.asked.length, 2);
-    assert.match(back.reason, /after Pendulum's fix pass, which made no progress: it brought back the red of the merge queue's run red at \S+: Quality, failing the same way, after the red it was handed \(the merge queue's run red at \S+: Quality\)/);
-    // A person re-applies the Objective label: the fixes before it are not this re-entry's.
-    fake.s.timeline[ISSUE] = [{ event: "labeled", label: { name: "pendulum:objective" }, created_at: ago(5 * MIN) }];
-    queueRed(fake, { sha: "4".repeat(40), id: 633, at: ago(4 * MIN), log: failureNo(0) });
-    fake.s.removals.push(queueDrop(ago(3 * MIN)));
-    assert.equal(await merge({}), "queue-red");
-    assert.equal((await reviewReads(fake, own)).state, "fixing");
-  });
+test("queue red: the PR's own change gets one fix pass; red again the same way after it, it Blocks; a new failure judged closer gets its fix pass (#312)", async () => {
+  const at = ago(18 * MIN);
+  const step = await reviewReads([handedAt(at)], ownRed(1));
+  assert.equal(step.value.state, "fixing");
+  assert.match(step.value.line, /^merge queue run red on ccccccc: Quality \(required check\): .+; the PR's own change, one fix pass \(the answer pass\)$/);
+  assert.deepEqual(step.records.map((r) => [r.state, r.tries, r.sigs]), [["handed", 1, [sig(1)]]]);
+  // Read once: nothing is pending now.
+  const fixed = fixedOf(step.value.record);
+  assert.equal((await reviewReads([fixed], ownRed(1))).value, null);
+  // Back in, red again the same way: no second fix pass, Blocked.
+  const at2 = ago(10 * MIN);
+  const blocked = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }));
+  assert.equal(blocked.value.state, "blocked");
+  assert.match(blocked.value.reason, /^the merge queue's run on its commit ddddddd failed in this PR's own change \(Quality \(required check\): .+\) after Pendulum's fix pass, which made no progress/);
+  assert.deepEqual(blocked.records.map((r) => r.state), ["blocked"]);
+  // Another failure on a later drop, judged closer: its fix pass.
+  assert.equal((await reviewReads([fixed, handedAt(at2)], ownRed(2), { progressCheck: closer() })).value.state, "fixing");
+  // Not the PR's own change: enqueued again as any drop, recorded with its kind; a head moved on is not read.
+  const flaky = await reviewReads([handedAt(at)], { kind: "flaky", sha: "c".repeat(40), reason: "triage reads every failing job as a flake" });
+  assert.equal(flaky.value.state, "requeued");
+  assert.deepEqual(flaky.records.map((r) => [r.state, r.kind]), [["requeued", "flaky"]]);
+  const moved = await stepsOf(queueRedSteps({ issue: ISSUE, head: "e".repeat(40) }), inOrder({ comments: [[handedAt(at)]], "queue-red": null }, stepName));
+  assert.equal(moved.value.state, "superseded");
+  assert.ok(!moved.asked.some((s) => s.read === "red"), "the drop is not read");
+});
+
+test("queue red: a job cancelled at its time limit gets one fix pass, said as the limit, never as the PR's own change, and so is its Block (#519)", async () => {
+  const leg = "test (windows-2025, 1/1)";
+  const limit = (sha, n) => ownRed(n, { sha, limit: true, reason: `the ${leg} job ran past its 20-minute limit on the queue's commit ${sha.slice(0, 7)}` });
+  const step = await reviewReads([handedAt(ago(38 * MIN))], limit("8".repeat(40), 1));
+  assert.equal(step.value.state, "fixing");
+  assert.equal(step.value.line, `merge queue run red on 8888888: the ${leg} job ran past its 20-minute limit on the queue's commit 8888888; one fix pass (the answer pass)`);
+  const blocked = await reviewReads([fixedOf(step.value.record), handedAt(ago(14 * MIN))], limit("9".repeat(40), 1));
+  assert.equal(blocked.value.state, "blocked");
+  assert.match(blocked.value.reason, /^the merge queue's run on its commit 9999999 failed: the test \(windows-2025, 1\/1\) job ran past its 20-minute limit on the queue's commit 9999999, after Pendulum's fix pass, which made no progress/);
+  for (const said of [step.value.line, blocked.value.line, blocked.value.reason]) assert.doesNotMatch(said, /own change/);
+});
+
+test("queue red: the queue's fix passes go on while each makes progress; a failure seen before Blocks naming both; a re-entry starts over (#399)", async () => {
+  const check = closer();
+  const comments = [];
+  const states = [];
+  for (let i = 0; i < 3; i++) {
+    const at = ago((38 - 10 * i) * MIN);
+    const r = await reviewReads([...comments, handedAt(at)], ownRed(i + 1), { progressCheck: check });
+    states.push(r.value.state);
+    comments.push(fixedOf(r.value.record));
+  }
+  assert.deepEqual(states, ["fixing", "fixing", "fixing"], "each a new failure the decision model reads as closer");
+  assert.equal(check.asked.length, 2, "the first red is not judged");
+  // The first failure comes back: no progress, whatever the model would say.
+  const back = await reviewReads([...comments, handedAt(ago(8 * MIN))], ownRed(1), { progressCheck: check });
+  assert.equal(back.value.state, "blocked");
+  assert.equal(check.asked.length, 2);
+  assert.match(back.value.reason, /after Pendulum's fix pass, which made no progress: it brought back the red of the merge queue's run red at \S+: Quality, failing the same way, after the red it was handed \(the merge queue's run red at \S+: Quality\)/);
+  // A person re-applies the Objective label: the fixes before it are not this re-entry's.
+  assert.equal((await reviewReads([...comments, handedAt(ago(3 * MIN))], ownRed(1), { epoch: ago(5 * MIN) })).value.state, "fixing");
 });
 
 test("queue red: each try's end is recorded; tries whose pass never ran never count, one that ran and committed nothing Blocks (#399)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    queueRed(fake, { id: 650, at: ago(20 * MIN) });
-    fake.s.removals = [queueDrop(ago(18 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    // A stage ends before its pass runs (a crash, a stop, a pause): nothing recorded, and the next takes it up again.
-    for (let i = 1; i <= 1; i++) {
-      assert.equal((await reviewReads(fake, own, { pass: NEVER_RAN })).state, "fixing", `early end ${i}`);
-      assert.deepEqual(records(fake).map((r) => [r.state, r.tries, r.ends]), [["handed", i, []]]);
-      assert.equal(await merge({}), "queue-red", "handed again");
-    }
-    assert.equal(fake.s.enqueued.length, 0);
-    // The next runs to its end and commits nothing: recorded, and the next read Blocks as no progress.
-    assert.equal((await reviewReads(fake, own, { pass: IDLE })).state, "fixing");
-    assert.deepEqual(records(fake).map((r) => [r.state, r.tries, r.ends]), [["handed", 2, ["idle"]]]);
-    const blocked = await reviewReads(fake, own);
-    assert.equal(blocked.state, "blocked");
-  });
+  const at = ago(18 * MIN);
+  const COMMITTED = { before: "a".repeat(40), after: "b".repeat(40), pushed: true, rec: { ok: true } };
+  const IDLE = { before: "a".repeat(40), after: "a".repeat(40), pushed: true, rec: { ok: true } };
+  const NEVER_RAN = { before: "a".repeat(40), after: "a".repeat(40), pushed: true, rec: null };
+  assert.deepEqual([COMMITTED, IDLE, NEVER_RAN].map(queueTryEnd), ["committed", "idle", null]);
+  // A stage ended before its pass ran: its record stays handed with the try counted and no end; taken up again.
+  const first = await reviewReads([handedAt(at)], ownRed(1));
+  assert.deepEqual([first.value.record.tries, first.value.record.ends], [1, []]);
+  const second = await reviewReads([redComment(first.value.record)], ownRed(1));
+  assert.equal(second.value.state, "fixing", "an early end never counts");
+  // That one ran and committed nothing (recordQueueIdle): the next read Blocks as no progress.
+  const idle = redComment({ ...second.value.record, state: "handed", ends: ["idle"] });
+  assert.deepEqual(queueRedRecords([idle], ISSUE).map((r) => [r.state, r.tries, r.ends]), [["handed", 2, ["idle"]]]);
+  const blocked = await reviewReads([idle], ownRed(1));
+  assert.equal(blocked.value.state, "blocked");
+  assert.match(blocked.value.reason, /fix pass that ran and committed nothing for it/);
 });
-
 
 test("queue red: a record another trusted writer wrote is read (the merge pass and the review can run under different logins)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    queueRed(fake, { id: 680 });
-    fake.s.removals = [queueDrop(ago(5 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    // #605: a MEMBER is a writer once its permission read says write (github.mjs verifyAuthors); a read-only one is not.
-    for (const c of fake.s.comments[ISSUE]) if (c.body.includes("queue-red")) Object.assign(c, { user: { login: "viewer" }, author_association: "MEMBER" });
-    assert.equal(records(fake).length, 0, "a read-only member's record does not count");
-    setVerified(repo.full, "kirk", true);
-    for (const c of fake.s.comments[ISSUE]) if (c.body.includes("queue-red")) Object.assign(c, { user: { login: "kirk" }, author_association: "MEMBER" });
-    assert.equal(records(fake).length, 1, "a writer's record counts");
-    assert.equal((await reviewReads(fake, own)).state, "fixing");
-    for (const c of fake.s.comments[ISSUE]) if (c.body.includes("queue-red")) Object.assign(c, { user: { login: "stranger" }, author_association: "NONE" });
-    assert.equal(records(fake).length, 0, "a stranger's pasted record does not");
-  });
+  const rec = { at: ago(5 * MIN), state: "handed", head: HEAD };
+  // #605: a MEMBER is a writer once its permission read says write (github.mjs verifyAuthors); a read-only one is not.
+  assert.equal(queueRedRecords([{ ...redComment(rec, "viewer"), author_association: "MEMBER" }], ISSUE).length, 0, "a read-only member's record does not count");
+  setVerified("o/r", "kirk", true);
+  const kirk = { ...redComment(rec, "kirk"), author_association: "MEMBER" };
+  assert.equal(queueRedRecords([kirk], ISSUE).length, 1, "a writer's record counts");
+  assert.equal((await reviewReads([kirk], ownRed(1))).value.state, "fixing");
+  assert.equal(queueRedRecords([{ ...redComment(rec, "stranger"), author_association: "NONE" }], ISSUE).length, 0, "a stranger's pasted record does not");
 });
 
-test("#413: queue red: a failure the default branch may share in the same step, whose same-failure judgement got no answer, is enqueued again as unjudged, with the outage's cause; judged the same, it is the base's; read as the change's, the signature alone decides", async () => {
-  const otherWay = ["##[group]Run npm test", "not ok 1 - adds", "  TypeError: add is not a function", "##[error]Process completed with exit code 1."].join("\n");
-  const onMain = (fake) => {
-    fake.s.mainCommits = ["e".repeat(40), "f".repeat(40)];
-    fake.s.mainCommits.forEach((sha, i) => {
-      const id = 690 + i;
-      fake.s.runs[sha] = [{ id, name: "Quality", status: "completed", conclusion: "failure", app: ACTIONS, check_suite: { id: 801 + i }, completed_at: ago((30 + i) * MIN) }];
-      fake.s.jobs[id] = { id, run_id: 990 + i, name: "Quality", status: "completed", conclusion: "failure", steps: [{ name: "Run npm test", conclusion: "failure", number: 3 }], runner_id: 5, runner_name: "r" };
-      fake.s.logs[id] = otherWay;
-    });
-  };
-  const read = async (answers) => {
-    const fake = fakeGitHub();
-    const asked = [];
-    let step;
-    await withGitHub(fake, async () => {
-      queueRed(fake, { at: ago(20 * MIN) });
-      onMain(fake);
-      fake.s.removals = [queueDrop(ago(18 * MIN))];
-      assert.equal(await merge({}), "queue-red");
-      const home = mkdtempSync(join(tmpdir(), "nokey-"));
-      try {
-        const decider = { decide: async (input, q) => (asked.push(q.name), answers[q.name]) };
-        const triage = openTriage({ inputs: {}, env: {}, home, repo, issue: ISSUE, prNumber: PR, token: "t", actionsToken: "job", decider });
-        step = await readQueueRed({ repo, issue: ISSUE, prNumber: PR, base: "main", head: HEAD, names: async () => ["Quality"], triage, token: "t", actionsToken: "job" });
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    });
-    return { step, asked, records: records(fake) };
-  };
-  const unsure = { verdict: "flaky_or_infra", confidence: 0.5 };
-  const out = await read({ red_cause: unsure, same_failure: { verdict: null, confidence: null, error: "unavailable" } });
-  assert.equal(out.step.state, "requeued");
-  assert.match(out.step.line, /could not be judged.+\(unjudged-outage\), enqueued again as any drop$/);
-  assert.deepEqual(out.records.map((r) => [r.state, r.kind]), [["requeued", "unjudged-outage"]]);
-  const timeout = await read({ red_cause: unsure, same_failure: { verdict: null, confidence: null, error: "timeout" } });
-  assert.equal(timeout.records[0].kind, "unjudged");
-  const same = await read({ red_cause: unsure, same_failure: { verdict: "same_failure", confidence: 0.95 } });
-  assert.deepEqual(same.records.map((r) => [r.state, r.kind]), [["requeued", "base"]]);
-  // Triage read it as the change's at the floor: the model is not asked whether the default branch fails the same way.
-  const caused = await read({ red_cause: { verdict: "change_caused", confidence: 0.9 }, same_failure: { verdict: "same_failure", confidence: 0.95 } });
-  assert.equal(caused.step.state, "fixing");
-  assert.ok(!caused.asked.includes("same_failure"), caused.asked.join(","));
+test("queue red: what a red drop is, from its reads: a flake, the base's, unjudged (its outage), unclassified with triage off, the PR's own, and a job past its time limit, own with or without triage but said as the limit (#312, #413, #519)", () => {
+  const sha = "8".repeat(40);
+  const job = (more = {}) => ({ name: "Quality", log: "not ok 1 - adds\n  AssertionError [ERR_ASSERTION]: 2 == 3", sig: { id: "1".repeat(12), folds: "f1" }, ...more });
+  const kind = (jobs, verdict, past = []) => queueRedKind({ sha, detail: { branch: "main", jobs }, verdict, past, names: ["Quality"], passed: ["lint"] });
+  const caused = { flaky: false, off: false, named: false };
+  assert.equal(kind([job({ log: "" })], caused).kind, "none", "no log read: no fix pass spent");
+  assert.equal(kind([job()], { flaky: true }).kind, "flaky");
+  assert.equal(kind([job({ base: { exact: true } })], caused).kind, "base");
+  assert.equal(kind([job({ baseUndecided: { cause: "outage", said: "no answer" } })], caused).kind, "unjudged-outage");
+  assert.equal(kind([job({ baseUndecided: { cause: "pendulum", said: "a timeout" } })], caused).kind, "unjudged");
+  assert.equal(kind([job()], null).kind, "unclassified", "triage off, no failure naming the change");
+  assert.equal(kind([job()], { ...caused, off: true, named: true }).kind, "own", "a failure naming a file the PR changes");
+  const own = kind([job()], caused);
+  assert.deepEqual([own.kind, own.limit, own.sigs, own.jobs, own.passed, own.red.queue], ["own", undefined, [`sig:${"1".repeat(12)}`], [["Quality", "1".repeat(12), "f1"]], ["lint"], true]);
+  const past = [{ atLimit: true, past: "the test (windows-2025, 1/1) job ran past its 20-minute limit" }];
+  for (const verdict of [null, caused, { ...caused, unsure: { text: "unsure" } }]) {
+    const limit = kind([job()], verdict, past);
+    assert.deepEqual([limit.kind, limit.limit, limit.unsure], ["own", true, undefined], "never a re-enqueue as a flake, never unsure");
+    assert.equal(limit.reason, "the test (windows-2025, 1/1) job ran past its 20-minute limit on the queue's commit 8888888");
+  }
+  assert.equal(kind([job()], { ...caused, unsure: { text: "base_failure 0.64, under the 0.7 floor" } }).unsure, "base_failure 0.64, under the 0.7 floor");
 });
 
-test("queue red: a red that is the change's only because no verdict reached the floor says so, with the verdict, its score and the floor, never as the PR's own change, and so does its Block (#637)", async () => {
-  const fake = fakeGitHub();
-  await withGitHub(fake, async () => {
-    const silent = ["##[group]Run test -n \"$exe\"", "test -n \"$exe\"", "shell: bash -e {0}", "##[endgroup]", "##[error]Process completed with exit code 1."].join("\n");
-    const unsure = { verdict: "base_failure", confidence: 0.64 };
-    // Job ids of its own: a job's log is read once per process.
-    queueRed(fake, { id: 637, at: ago(20 * MIN), log: silent });
-    fake.s.removals = [queueDrop(ago(18 * MIN))];
-    assert.equal(await merge({}), "queue-red");
-    const step = await reviewReads(fake, unsure);
-    assert.equal(step.state, "fixing");
-    queueRed(fake, { sha: "d".repeat(40), id: 638, at: ago(12 * MIN), log: silent });
-    fake.s.removals.push(queueDrop(ago(10 * MIN)));
-    assert.equal(await merge({}), "queue-red");
-    const blocked = await reviewReads(fake, unsure);
-    assert.equal(blocked.state, "blocked");
-    for (const said of [step.line, blocked.line, blocked.reason]) {
-      assert.doesNotMatch(said, /own change/);
-      assert.match(said, /base_failure 0\.64, under the 0\.7 floor; no failure line in the log/);
-    }
-  });
+test("#413: queue red: a red not known to be the change's (unjudged, its outage, the base's) is enqueued again with its kind, which the merge pass reads as an outage or a try", async () => {
+  for (const kind of ["unjudged-outage", "unjudged", "base"]) {
+    const r = await reviewReads([handedAt(ago(18 * MIN))], { kind, sha: "c".repeat(40), reason: "why" });
+    assert.equal(r.value.state, "requeued");
+    assert.match(r.value.line, new RegExp(`not known to be the PR's change \\(${kind}\\), enqueued again as any drop$`));
+    assert.deepEqual(r.records.map((x) => [x.state, x.kind]), [["requeued", kind]]);
+  }
+  // A red drop the review stage read as GitHub's side counts toward no try: three such drops are enqueued again.
+  const drops = [queueDrop(ago(30 * MIN)), queueDrop(ago(20 * MIN)), queueDrop(ago(10 * MIN))];
+  const outage = await mergeOf({}, dropped(drops, { comments: [drops.map((d) => redComment({ at: d.at, state: "requeued", kind: "infra" }))] }));
+  assert.equal(outage.value, "queued");
+});
+
+test("queue red: a red that is the change's only because no verdict reached the floor says so, never as the PR's own change, and so does its Block (#637)", async () => {
+  const unsure = "base_failure 0.64, under the 0.7 floor; no failure line in the log";
+  const red = (sha) => ownRed(1, { sha, unsure, red: { sha, lead: "", queue: true, unsure } });
+  const step = await reviewReads([handedAt(ago(18 * MIN))], red("c".repeat(40)));
+  assert.equal(step.value.state, "fixing");
+  const blocked = await reviewReads([fixedOf(step.value.record), handedAt(ago(10 * MIN))], red("d".repeat(40)));
+  assert.equal(blocked.value.state, "blocked");
+  for (const said of [step.value.line, blocked.value.line, blocked.value.reason]) {
+    assert.doesNotMatch(said, /own change/);
+    assert.ok(said.includes(unsure), said);
+  }
   // Only when every verdict is under the floor: one above it keeps the red as the change's in today's words.
   assert.equal(unsureRed([{ name: "a", verdict: "base_failure", confidence: 0.92 }, { name: "b", verdict: "flaky_or_infra", confidence: 0.55 }]), null);
+  assert.match(unsureRed([{ name: "a", verdict: "base_failure", confidence: 0.64 }])?.text ?? "", /base_failure 0\.64, under the 0\.7 floor/);
 });

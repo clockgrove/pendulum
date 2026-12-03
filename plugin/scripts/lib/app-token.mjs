@@ -143,6 +143,22 @@ export function permissionGaps(perms = {}, { userAccount = false } = {}) {
 }
 
 /**
+ * The permissions a token narrowed to `narrowTo` holds, given the installation's `granted`: each wanted one no higher than
+ * its grant, and none it lacks. Throws when none is granted: GitHub reads an empty set as "all the installation's", so
+ * no token is asked for.
+ */
+export function narrowPermissions(narrowTo, granted) {
+  const rank = { read: 1, write: 2, admin: 3 };
+  const permissions = Object.fromEntries(
+    Object.entries(narrowTo)
+      .filter(([k]) => granted[k] && granted[k] !== "none")
+      .map(([k, v]) => [k, (rank[v] ?? 0) > (rank[granted[k]] ?? 0) ? granted[k] : v]),
+  );
+  if (!Object.keys(permissions).length) throw new Error(`the App's installation grants none of ${Object.keys(narrowTo).join(", ")}, so no narrowed token is minted`);
+  return permissions;
+}
+
+/**
  * Mint an installation token scoped to one repository. Returns
  * {token, expiresAt, permissions, installationId, appSlug, extra}, where `extra`
  * lists granted permissions beyond APP_PERMISSIONS (permissionGaps), which doctor warns on, and `missing` what it lacks
@@ -154,17 +170,7 @@ export async function mintInstallationToken({ appId, privateKey, owner, repo, pe
   const app = await api("app", { token: jwt });
   const inst = await api(`repos/${owner}/${repo}/installation`, { token: jwt });
   const granted = inst.permissions || {};
-  // `narrowTo`: the permissions wanted, each no higher than the installation's grant, and none it lacks.
-  if (narrowTo) {
-    const rank = { read: 1, write: 2, admin: 3 };
-    permissions = Object.fromEntries(
-      Object.entries(narrowTo)
-        .filter(([k]) => granted[k] && granted[k] !== "none")
-        .map(([k, v]) => [k, (rank[v] ?? 0) > (rank[granted[k]] ?? 0) ? granted[k] : v]),
-    );
-    // None of them granted: GitHub reads an empty set as "all the installation's", so no token is asked for.
-    if (!Object.keys(permissions).length) throw new Error(`the App's installation grants none of ${Object.keys(narrowTo).join(", ")}, so no narrowed token is minted`);
-  }
+  if (narrowTo) permissions = narrowPermissions(narrowTo, granted);
   // `permissions`: a subset of the installation's, for a narrower token (the agent's read-only one, token-keeper.mjs).
   const tok = await api(`app/installations/${inst.id}/access_tokens`, { token: jwt, method: "POST", body: { repositories: [repo], ...(permissions ? { permissions } : {}) } });
   if (permissions) return { token: tok.token, expiresAt: tok.expires_at, permissions: tok.permissions || {}, repositories: (tok.repositories || []).map((r) => r.full_name), installationPermissions: granted, installationId: inst.id, appSlug: app.slug, appName: app.name, extra: [], missing: [] };

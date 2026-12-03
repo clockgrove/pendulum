@@ -318,9 +318,11 @@ export function quotaHold(picked, spentAt) {
 /** Whether a dispatcher run on this event may build an owed image: never a pull request's or a review's (pull_request*), whose run reads the workflow from the PR. */
 export const imageTickEvent = (eventName) => !String(eventName || "").startsWith("pull_request");
 
-/** A tick that named one issue it does not dispatch (a draft, no Objective): every list main() reports, empty. */
+/** Whether two account labels (`labels`) hold an Objective Queued: only off local mode, with `accounts` (PENDULUM_ACCOUNTS) declared (#267). */
+export const twoAccountsHold = (labels, { accounts, local }) => !local && routeAccounts(accounts).declared && !!accountPin(labels).two;
 /** Whether an Objective carries two account labels on GitHub Actions or the cloud sandbox with accounts declared (#267). */
-const twoAccounts = (issue) => backend().name !== "local" && routeAccounts(process.env.PENDULUM_ACCOUNTS).declared && !!accountPin(issue.labels).two;
+const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process.env.PENDULUM_ACCOUNTS, local: backend().name === "local" });
+/** A tick that named one issue it does not dispatch (a draft, no Objective): every list main() reports, empty. */
 const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], reviewHeld: [], reviewResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
@@ -2122,6 +2124,13 @@ export const WATCH_MAX_MS = 12 * 60_000;
 export const watchOutput = (list) => (list?.length ? JSON.stringify([...new Set(list)]) : "");
 
 /**
+ * What the queue watch does with one PR's entry as read (session.mjs queueEntryState, `{unread: true}` for a failed
+ * read): "left" (null: out of the queue, merged or dropped, whatever its checks did: a tick), "stalled" (a tick),
+ * "unread" (watched again) or "watch" (still in the queue, watched until it leaves).
+ */
+export const watchStep = (st) => (st?.unread ? "unread" : !st ? "left" : st.stalled ? "stalled" : "watch");
+
+/**
  * The queue watch (workflow-template.yml queue-watch): the PRs the dispatcher left in the merge queue (`prs`), read every
  * WATCH_POLL_MS for as long as each stays there. Returns `{tick: true, pr, left: true}` as soon as one leaves the queue,
  * merged or dropped (the dispatcher's merge pass then re-enqueues a drop once, or Blocks, #2683), and
@@ -2151,12 +2160,13 @@ export async function watchQueue(repo, prs, opts, { now = () => Date.now(), slee
         log(`queue watch: PR #${pr}: unreadable (${Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : "error"}); read again`);
         return { unread: true };
       });
-      if (st?.unread) continue;
-      if (!st) {
+      const step = watchStep(st);
+      if (step === "unread") continue;
+      if (step === "left") {
         log(`queue watch: PR #${pr}: out of the merge queue; the dispatcher's merge pass runs`);
         return { tick: true, pr, left: true };
       }
-      if (st.stalled) {
+      if (step === "stalled") {
         log(`queue watch: PR #${pr}: its queue commit ${String(st.head).slice(0, 7)} ${st.hung ? `has ${hungChecks(st.hung)}, with no progress` : "started no check run"}; the dispatcher's merge pass runs`);
         return { tick: true, pr, stalled: true };
       }

@@ -36,17 +36,30 @@ export async function waitOnAccounts({ repo, issue, stage, pr = null, two = null
     return limit ? `${line}; the review goes on on another account` : `${line}; the review waits for one to be left`;
   }
   const open = typeof pr === "object" && pr ? pr : await findPr(repo, `pendulum/${issue}`, opts).catch(() => null);
-  const back = open && open.state !== "closed" && !open.draft ? "In review" : "Queued";
+  const back = waitBack(open);
   await setStateLabel(repo, issue, back === "In review" ? "in-review" : null, opts);
   await moveCard(await findProject(repo, opts).catch(() => null), repo, issue, back, opts).catch(() => {});
   return limit ? `${line}; back to ${back}, to go on on another account` : `${line}; back to ${back} until one is left`;
 }
+
+/** Where a waiting work stage's Objective goes back to: In review with an `open` PR that is no draft, else Queued. */
+export const waitBack = (open) => (open && open.state !== "closed" && !open.draft ? "In review" : "Queued");
 
 /** The PR's account-wait record (accountWaitMark, Pendulum's own comment): {id, at} (its last write), or null. */
 export const accountWaitOf = (comments, issue) => {
   const c = [...(comments || [])].reverse().find((x) => isSelf(x) && String(x.body || "").startsWith(accountWaitMark(issue)));
   return c ? { id: c.id, at: c.updated_at || c.created_at || null } : null;
 };
+
+/**
+ * accountWaitResume's decision, with no write: "waiting" (no record, or two account labels still on `labels`), "stale"
+ * (the record is older than the PR's latest review label, `labelledAt`) or "resume".
+ */
+export function accountWaitVerdict({ wait, labels, labelledAt = null }) {
+  if (!wait) return "waiting";
+  if (labelledAt && wait.at && Date.parse(labelledAt) > Date.parse(wait.at)) return "stale";
+  return accountPin(labels).two ? "waiting" : "resume";
+}
 
 /**
  * The dispatcher's half: a PR whose review waits on account labels (`wait`, accountWaitOf) gets its review label back
@@ -56,13 +69,13 @@ export const accountWaitOf = (comments, issue) => {
  * throws (the next tick tries again).
  */
 export async function accountWaitResume({ repo, pr, wait, labels, labelledAt = null, opts }) {
-  if (!wait) return "waiting";
+  const verdict = accountWaitVerdict({ wait, labels, labelledAt });
+  if (verdict === "waiting") return "waiting";
   const drop = () => rest(`repos/${repo.full}/issues/comments/${wait.id}`, { ...opts, method: "DELETE" });
-  if (labelledAt && wait.at && Date.parse(labelledAt) > Date.parse(wait.at)) {
+  if (verdict === "stale") {
     await drop();
     return "stale";
   }
-  if (accountPin(labels).two) return "waiting";
   await addLabels(repo, pr, [REVIEW_LABEL], opts);
   // The record goes after the label is back; one left behind is stale from then on (the label's time is later).
   await drop();

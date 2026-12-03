@@ -3709,11 +3709,21 @@ export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hung
  * Decided on the jobs' recorded ids, step names and numbers, statuses, conclusions and times only.
  */
 export async function clearSlowHangs(repo, { issue, prNumber, removals, since, names = [], actionsToken = null, now = Date.now() }, opts) {
+  const aopts = { ...opts, token: actionsToken };
+  return drive(slowHangSteps({ issue, prNumber, removals, since, names, actions: !!actionsToken, now }), (s) => (s.read === "job" ? rest(`repos/${repo.full}/actions/jobs/${s.id}`, aopts) : queueCommitChecks(repo, s.sha, opts)));
+}
+
+/**
+ * clearSlowHangs' reads as steps (steps.mjs), its whole decision: "job" (an Actions job by `id`, read only with
+ * `actions`, the Actions token) and "checks" (queueCommitChecks of the queue commit `sha`), each at most once, oldest
+ * removal first, none past QUEUE_CLEARED_MAX cleared or the first undecided one. Marks each removal cleared and returns
+ * clearSlowHangs' answer.
+ */
+export function* slowHangSteps({ issue, prNumber, removals, since, names = [], actions = false, now = Date.now() }) {
   const from = Date.parse(since);
   const judged = (removals || []).filter((r) => r.code === HUNG_CODE && Array.isArray(r.hung) && r.hung.length && !(Date.parse(r.at) <= from)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const out = { cleared: false, pending: null, unread: false };
-  if (!actionsToken || !judged.length) return out;
-  const aopts = { ...opts, token: actionsToken };
+  if (!actions || !judged.length) return out;
   const jobs = new Map();
   const checks = new Map();
   let clears = 0;
@@ -3721,12 +3731,22 @@ export async function clearSlowHangs(repo, { issue, prNumber, removals, since, n
     if (clears >= QUEUE_CLEARED_MAX) break;
     for (const id of new Set(r.hung.map((h) => h.job).filter(Number.isInteger))) {
       if (jobs.has(id)) continue;
-      const job = await rest(`repos/${repo.full}/actions/jobs/${id}`, aopts).catch(() => ((out.unread = true), null));
+      let job = null;
+      try {
+        job = yield { read: "job", id };
+      } catch {
+        out.unread = true;
+      }
       if (job) jobs.set(id, job);
     }
     for (const sha of new Set(r.hung.map((h) => h.head).filter(Boolean))) {
       if (checks.has(sha)) continue;
-      const list = await queueCommitChecks(repo, sha, opts).catch(() => ((out.unread = true), null));
+      let list = null;
+      try {
+        list = yield { read: "checks", sha };
+      } catch {
+        out.unread = true;
+      }
       if (list) checks.set(sha, list);
     }
     const what = hungOutcome(r.hung, { jobs, checks, names }, now);
@@ -4059,6 +4079,15 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
     log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
     return null;
   });
+  return queueRedKind({ sha, detail, verdict, past, names, passed });
+}
+
+/**
+ * queueRedOf's decision once its reads are made, from them as plain values: `detail` (redDetail, null when unread),
+ * triage's `verdict` (null: triage off), the failed jobs cancelled at their time limit (`past`, redCancels' `atLimit`),
+ * the required checks `names` and the check runs that `passed` on the queue's commit `sha`. Returns queueRedOf's answer.
+ */
+export function queueRedKind({ sha, detail, verdict, past = [], names = [], passed = [] }) {
   // No failed job's log could be read: nothing says what failed, so no fix pass is spent on it.
   if (!detail?.jobs?.some((j) => String(j.log || "").trim())) return { kind: "none", sha, reason: `the failed jobs' logs on the queue's commit ${sha.slice(0, 7)} could not be read` };
   if (verdict?.flaky) return { kind: "flaky", sha, reason: "triage reads every failing job as a flake" };
@@ -4097,21 +4126,47 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
  * read only then.
  */
 export async function readQueueRed({ repo, issue, prNumber, base, head, names = async () => [], triage = null, progressCheck = null, diffStat = null, token, actionsToken = token, objectiveLabel = "pendulum:objective" }) {
-  const records = queueRedRecords(await listComments(repo, issue, { token }), issue);
+  const perform = async (s) => {
+    switch (s.read ?? s.write) {
+      case "comments":
+        return listComments(repo, issue, { token });
+      case "queue-red":
+        return writeQueueRed(repo, issue, prNumber, s.rec, { token });
+      case "names":
+        return names();
+      case "red":
+        return queueRedOf({ repo, issue, prNumber, base, at: s.at, after: s.after, names: s.names, triage, token, actionsToken });
+      case "epoch":
+        return readRecoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart", "pendulum:blocked"] });
+      default:
+        throw new Error(`no such queue-red step: ${JSON.stringify(s)}`);
+    }
+  };
+  return drive(queueRedSteps({ issue, head, progressCheck, diffStat }), perform);
+}
+
+/**
+ * readQueueRed's reads and writes as steps (steps.mjs), its whole decision: "comments" (the issue's), "queue-red"
+ * (writeQueueRed of `rec`), "names" (the required checks), "red" (queueRedOf of the drop at `at`, `after`, `names`)
+ * and "epoch" (stop.mjs recoveryEpoch since `pendulum:restart` or a Block); the progress judge (`progressCheck`, else
+ * exactJudge) and `diffStat` are awaited as the reader's own. Returns what readQueueRed says.
+ */
+export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = null }) {
+  const records = queueRedRecords(yield { read: "comments" }, issue);
   const pending = records.at(-1);
   if (pending?.state !== "handed") return null;
   if (pending.head && head && pending.head !== head) {
-    await writeQueueRed(repo, issue, prNumber, { ...pending, state: "superseded" }, { token });
+    yield { write: "queue-red", rec: { ...pending, state: "superseded" } };
     return { state: "superseded", line: `merge queue run red at ${logTime(pending.at)}: the PR's head moved on since (${pending.head.slice(0, 7)} → ${head.slice(0, 7)}); not read` };
   }
-  const q = await queueRedOf({ repo, issue, prNumber, base, at: pending.at, after: pending.after, names: await names(), triage, token, actionsToken });
+  const q = yield { read: "red", at: pending.at, after: pending.after, names: yield { read: "names" } };
   const where = q.sha ? ` on ${q.sha.slice(0, 7)}` : "";
   // The drop's run is not there to read yet: left handed for the next stage, which the merge pass hands it to; past
   // QUEUE_RED_READS such stages (a failing check no Actions run carries) it is not known to be the PR's, as any drop.
   if (q.kind === "unread") {
     const reads = pending.reads + 1;
     if (reads < QUEUE_RED_READS) {
-      await writeQueueRed(repo, issue, prNumber, { ...pending, reads }, { token });
+      yield { write: "queue-red", rec: { ...pending, reads } };
       return { state: "pending", line: `merge queue run red at ${logTime(pending.at)}: ${q.reason}; read again by the next review stage` };
     }
     q.kind = "none";
@@ -4119,15 +4174,20 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
   // A job cancelled neither at its time limit nor by fail-fast (queueRedOf `cancelled`): no fix pass and no re-enqueue;
   // the stage Blocks saying so.
   if (q.kind === "cancelled") {
-    await writeQueueRed(repo, issue, prNumber, { ...pending, state: "blocked", kind: q.kind }, { token });
+    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: q.kind } };
     return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}`, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)}: ${q.reason}` };
   }
   if (q.kind !== "own") {
-    await writeQueueRed(repo, issue, prNumber, { ...pending, state: "requeued", kind: q.kind }, { token });
+    yield { write: "queue-red", rec: { ...pending, state: "requeued", kind: q.kind } };
     return { state: "requeued", line: `merge queue run red${where}: ${q.reason}; not known to be the PR's change (${q.kind}), enqueued again as any drop` };
   }
   // The fix passes since the Objective's last re-entry (an unread timeline counts every one).
-  const entered = await readRecoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart", "pendulum:blocked"] }).catch(() => null);
+  let entered = null;
+  try {
+    entered = yield { read: "epoch" };
+  } catch {
+    entered = null;
+  }
   const fixes = records.filter((r) => r.state === "fixed" && !(Date.parse(entered) > Date.parse(r.at)));
   // The red the last fix pass was handed, and every one fixed since the re-entry, against this one (fix-progress.mjs),
   // with what passed on the queue's commit, and for a decision call the before-red's failure lines and the fix pass's own
@@ -4136,8 +4196,8 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
   const shape = (r, jobs, more = {}) => ({ head: "", at: `the merge queue's run red at ${r.at}`, jobs: jobs.map(([name, id, folds]) => ({ name, sig: id ? { id, folds } : null })), lead: r.lead || "", ...more });
   const last = fixes.at(-1);
   const judge = progressCheck?.judge ?? exactJudge;
-  const diff = last?.jobs?.length && diffStat && last.head && pending.head ? await Promise.resolve(diffStat(last.head, pending.head)).catch(() => null) : null;
-  const p = last?.jobs?.length ? await judge({ before: shape(last, last.jobs), after: shape(pending, q.jobs, { lead: q.red.lead || "", passed: q.passed }), seen: fixes.slice(0, -1).filter((r) => r.jobs?.length).map((r) => shape(r, r.jobs)), diff }) : null;
+  const diff = last?.jobs?.length && diffStat && last.head && pending.head ? yield { await: Promise.resolve(diffStat(last.head, pending.head)).catch(() => null) } : null;
+  const p = last?.jobs?.length ? yield { await: judge({ before: shape(last, last.jobs), after: shape(pending, q.jobs, { lead: q.red.lead || "", passed: q.passed }), seen: fixes.slice(0, -1).filter((r) => r.jobs?.length).map((r) => shape(r, r.jobs)), diff }) } : null;
   // The stage harness's usage limit stopped the question: the drop stays handed, and the stage ends on the limit.
   if (p?.limited) throw new UsageLimitReached(p.limited, { since: Date.now(), label: "fix-progress check" });
   // A try that ran and committed nothing is no progress; one that ended early is not counted (the stage's own bounds,
@@ -4145,7 +4205,7 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
   const idle = Array.isArray(pending.ends) ? pending.ends.includes("idle") : pending.tries >= 2;
   const over = p && !p.progress ? `fix pass, which ${p.undecided ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
   if (over) {
-    await writeQueueRed(repo, issue, prNumber, { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) }, { token });
+    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
     // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.
     // A job past its time limit (`limit`) is said as that, never as the PR's own change.
     // One the change's only by default (`unsure`, queueRedOf) is said as that too.
@@ -4155,7 +4215,7 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
   }
   // Started: counted on the record, so a pass that keeps committing nothing reaches the bound above.
   const record = { ...pending, kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, tries: pending.tries + 1, ends: pending.ends ?? [], ...(q.unsure ? { unsure: q.unsure } : {}) };
-  await writeQueueRed(repo, issue, prNumber, record, { token });
+  yield { write: "queue-red", rec: record };
   return { state: "fixing", line: `merge queue run red${where}: ${q.reason}; ${q.limit ? "" : q.unsure ? `${q.unsure}: ` : "the PR's own change, "}one fix pass (the answer pass)`, red: q.red, record };
 }
 
