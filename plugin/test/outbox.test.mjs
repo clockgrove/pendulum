@@ -507,27 +507,23 @@ test("gitError: git's first error lines with the paths they list, never its clos
 test("#318: a failed git command Blocks with git's cause, every absolute path on this machine replaced; the log has it all", async () => {
   const { commandFailed, logName, logTo, withoutLocalPaths } = await import("../scripts/lib/inputs.mjs");
   const { exec } = await import("../scripts/lib/proc.mjs");
-  const { createServer } = await import("node:http");
   const r = repos();
   const env = { ...process.env, ...quiet, GIT_TERMINAL_PROMPT: "0" };
   const lines = [];
   logTo({ write: (l) => lines.push(l) });
-  // A server that refuses every credential, as GitHub does a revoked token.
-  const server = createServer((_, res) => res.writeHead(401, { "WWW-Authenticate": 'Basic realm="x"' }).end());
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
   const outside = join(mkdtempSync(join(tmpdir(), "srv-")), "checkout");
   let missing, denied, gone;
   try {
     missing = commandFailed("git fetch in Pendulum's mirror failed", await exec("git", ["-C", r.work, "fetch", "-q", "origin", "refs/heads/nope"], { env })).message;
-    denied = commandFailed("the branch on GitHub could not be read", await exec("git", ["-c", "credential.helper=", "ls-remote", `http://x-access-token:not-a-real-token@127.0.0.1:${server.address().port}/acme/app.git`], { env })).message;
+    // git's answer to a revoked token, as plain stderr.
+    denied = commandFailed("the branch on GitHub could not be read", { code: 128, stderr: "fatal: Authentication failed for 'https://x-access-token:not-a-real-token@github.com/acme/app.git/'\n" }).message;
     gone = commandFailed("git status in the checkout failed", await exec("git", ["-C", outside, "status"], { env })).message;
   } finally {
     logTo(null);
-    server.close();
   }
   const pointer = "; (this machine's|the job) log has its output$";
   assert.match(missing, new RegExp(`^git fetch in Pendulum's mirror failed \\(exit 128\\): fatal: couldn't find remote ref refs/heads/nope${pointer}`), "a missing ref keeps its cause");
-  assert.match(denied, new RegExp(`^the branch on GitHub could not be read \\(exit 128\\): fatal: Authentication failed for 'http://127\\.0\\.0\\.1:\\d+/acme/app\\.git/'${pointer}`), "an auth failure keeps its cause");
+  assert.match(denied, new RegExp(`^the branch on GitHub could not be read \\(exit 128\\): fatal: Authentication failed for 'https://\\*\\*\\*@github\\.com/acme/app\\.git/'${pointer}`), "an auth failure keeps its cause");
   assert.doesNotMatch(denied, /not-a-real-token/);
   assert.match(gone, new RegExp(`fatal: cannot change to '<path>': No such file or directory${pointer}`), "a path outside the home is replaced");
   assert.ok(!gone.includes(outside));

@@ -212,6 +212,15 @@ test("edit check: every stage hands the edit check only text the trust check rea
   assert.ok(merge.indexOf("objectiveTrusted(") < merge.indexOf("judgedEdit("), "the merge pass judges only after its own trust check");
 });
 
+test("edit check: the work stage's passes read their own credential as they start, never the edit check's", () => {
+  // The edit check reads a credential of its own before setup and install (a federated key has no expiry to wait on);
+  // the passes' read is after the checkout's setup and install, just before the hand-off opens.
+  const src = readFileSync(join(SCRIPTS, "worker.mjs"), "utf8");
+  const passes = src.indexOf("  cred = await credentialEnv(");
+  assert.ok(passes > src.indexOf("await installDeps(") && passes < src.indexOf("await openHandoff("), "the passes' credential is read as they start");
+  assert.equal((src.match(/credentialEnv\(/g) || []).length, 2, "the passes' read and the edit check's own, nothing shared");
+});
+
 /** The merge pass's read of issue 7: its text and who wrote it, the plan comment, and GitHub's writes. */
 async function merged(list, { now = TYPO, editor = "kirk", renamer = null, check = null }) {
   const writes = [];
