@@ -163,6 +163,8 @@ test("launcher: a second launcher of one stage start, hand-over or end loses the
   assert.equal((await withLock(run, ask, act("token", true))).exit, "done");
   assert.match((await withLock(run, ask, act("token again"))).reason, /another launcher holds/);
   assert.notEqual(stageLock(9, { kind: "stage", want: "token", claim: "a1b2c3d4e5f6", ask: 1794177600 }, { stage: "work" }), ask, "the stage's next request is its own cue");
+  const cross = stageLock(4, { want: "cross-os", claim: "a1b2c3d4e5f6", ask: 1 }, { stage: "work" });
+  assert.equal(cross, "refs/pendulum-launch/4/work-cross-os-a1b2c3d4e5f6-1", "a cross-OS request is its own cue, apart from the token's and the end's");
   assert.equal(stageLock(9, { kind: "stage", want: "ended", claim: "../x" }, { stage: "work" }), null, "a claim not of Pendulum's form locks nothing");
   // The work's end starting the review and the PR's labeled event (two Action runs) meet at one cue.
   const review = { pr: 40, labelled: true, since: "2026-11-08T22:00:05Z" };
