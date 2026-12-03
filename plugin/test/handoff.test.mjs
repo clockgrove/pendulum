@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FILE_CAP, MAX_PARTS, checkFile, handoffDirs, inFiles, isSplitPart, parsePrText, parseReplies, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
+import { FILE_CAP, MAX_PARTS, checkFile, closingToAdd, exitFromOut, handoffDirs, inFiles, isSplitPart, parsePrText, parseReplies, partOnExit, partRecordOf, prFooter, readOut, reviewerIn, sanitize, writeIn } from "../scripts/lib/handoff.mjs";
 import { reviewerCall } from "../scripts/review.mjs";
 
 test("sanitize: harness text opens no HTML comment, closes no issue, mentions no one and starts no bot command; idempotent", () => {
@@ -42,6 +42,25 @@ test("pr.md: the first line is the title, prefixed with the issue; the body is s
   assert.equal(isSplitPart({ prs: [10, 12], remaining: 2 }, 10), false);
   assert.equal(isSplitPart(null, 12), false);
   assert.equal(MAX_PARTS, 6);
+});
+
+test("#798: a split part whose work stage ends on a Question records its part, so the review keeps `Refs #N` and adds no `Closes #N`; the last part closes", () => {
+  // assetgrove#755: part 1 (PR #756) asked a Question with sounds left for part 2; no record had been written yet.
+  const asked = exitFromOut({ "exit.json": JSON.stringify({ exit: "question", questions: ["Move the credits report to /3?"], part: { remaining: ["sounds", "batch into an atlas-pack target"] } }) });
+  const part = partOnExit({ exit: "question", prNumber: 756, records: [asked], prior: null });
+  assert.deepEqual(part, { prNumber: 756, remaining: 2 });
+  const record = partRecordOf(null, part.prNumber, part.remaining);
+  // The review stage on PR #756 reads that record: its publish keeps `Refs #755`, and its merge path adds no closing line.
+  const splitPart = isSplitPart(record, 756);
+  assert.equal(prFooter(755, splitPart), "Refs #755");
+  assert.equal(closingToAdd({ issue: 755, splitPart, closes: [] }), null);
+  // Part 2 (PR #760), the last, asks a Question too: the record says nothing is left, so its PR closes #755.
+  const lastAsked = exitFromOut({ "exit.json": JSON.stringify({ exit: "question", questions: ["?"], part: { remaining: [] } }) });
+  const last = partOnExit({ exit: "question", prNumber: 760, records: [lastAsked], prior: record });
+  const lastRecord = partRecordOf(record, last.prNumber, last.remaining);
+  assert.deepEqual(lastRecord, { prs: [756, 760], remaining: 0 });
+  assert.equal(prFooter(755, isSplitPart(lastRecord, 760)), "Closes #755");
+  assert.equal(closingToAdd({ issue: 755, splitPart: isSplitPart(lastRecord, 760), closes: [] }), "Closes #755");
 });
 
 test("replies.json: only the comments the pass was given, one reply each, bodies sanitised; anything else is dropped", () => {

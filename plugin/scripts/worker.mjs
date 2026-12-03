@@ -41,7 +41,7 @@ import { SRT_GONE, agentUser, exec } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
-import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, isSplitPart, openHandoff, reviewsCover, partsRecord, postNote, publishPr, recordPart } from "./lib/handoff.mjs";
+import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, isSplitPart, openHandoff, reviewsCover, partLeft, partOnExit, partsRecord, postNote, publishPr, recordPart } from "./lib/handoff.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1175,8 +1175,7 @@ async function main() {
   // A split part's PR says `Refs #N`, every other one `Closes #N`. The exit record's `part` decides when the pass wrote
   // one; a pass that wrote none (a clean rebase, a conflict or fix pass) keeps the part Pendulum recorded.
   const priorParts = await partsRecord(repo, issue, token).catch(() => null);
-  const partLeft = (record) => (record?.part ? record.part.remaining.length : (pr || found) && isSplitPart(priorParts, (pr || found).number) ? priorParts.remaining : 0);
-  const splitNow = () => partLeft(exitFromOut(io.files())) > 0;
+  const splitNow = () => partLeft([exitFromOut(io.files())], priorParts, (pr || found)?.number) > 0;
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
   const handover = handoverChecker(() => io.files(), outbox);
   const handoverNow = handover.now;
@@ -1301,17 +1300,22 @@ async function main() {
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
   if (decision.handoverOnly) await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
-  // A base failure's wait (#727) is a delivery held for the default branch: its part goes on the record now too, so the
-  // review it resumes reads it as the split part it is.
-  if ((decision.exit === "delivered" || decision.exit === "waiting") && pr) {
-    // A split Objective: this part's PR joins the record, with the items left for the next part (none for the last).
-    const remaining = partLeft(asked.record);
-    // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst).
-    await exitStep(decision, "the split record could not be written", async () => {
+  // A split Objective: every exit that leaves a PR (a delivery, a base failure's wait, a Question, a Block) puts its part
+  // on the record, with the items left for the next part (none for the last), so the stage that goes on with the PR
+  // reads it as the split part it is (handoff.mjs partOnExit). Its items are the exit record's, else those of the
+  // exit.json this stage's publishes read, so the record says what the PR body says.
+  const part = partOnExit({ exit: decision.exit, prNumber: pr?.number, records: [asked.record, exitFromOut(io.files())], prior: priorParts });
+  if (part) {
+    const { remaining } = part;
+    const writePart = async () => {
       const rec = await recordPart(repo, issue, pr.number, remaining, token);
       pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: isSplitPart(rec, pr.number), pr }, token);
       if (rec) log(remaining ? `split: PR #${pr.number} is part ${rec.prs.length}; ${remaining} item(s) remain for the next part` : `split: PR #${pr.number} is the last of ${rec.prs.length} part(s)`);
-    });
+    };
+    // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst);
+    // a Block already keeps its own reason, and its resume writes the record again.
+    if (decision.exit === "blocked") await writePart().catch((e) => log(`the split record could not be written: ${String(e?.message || e).slice(0, 160)}`));
+    else await exitStep(decision, "the split record could not be written", writePart);
   }
   if (decision.exit === "delivered" && pr && conflict) {
     // Ready, unvalidated and unlabelled: the dispatcher sends a ready In-review PR that conflicts back to a worker.
