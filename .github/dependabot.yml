@@ -6,7 +6,7 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directory: /plugin
+    directory: /plugin/scripts/lib/adapters/vercel
     schedule:
       interval: weekly
     cooldown:

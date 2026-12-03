@@ -11,8 +11,9 @@
  * shows ready, and the project's storage counts), creates from it, stops, resumes and stops that one and creates again (the image stays), destroys a
  * sandbox made from it (the image stays), destroys the source and resumes a stopped sandbox made from the image.
  * Whatever it created is destroyed, on failure too. Prints a pass/fail table and never a credential (values are only
- * read from env and handed to the adapter). Needs `npm ci --ignore-scripts` in plugin/ and the vendor's credentials
- * (Vercel: VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID). Exit 1 on any failed row, 2 when it could not start.
+ * read from env and handed to the adapter). Needs the vendor's credentials (Vercel: VERCEL_TOKEN, VERCEL_TEAM_ID,
+ * VERCEL_PROJECT_ID); the adapter's open installs its SDK into Pendulum's cache when it is not there. Exit 1 on any
+ * failed row, 2 when it could not start.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";

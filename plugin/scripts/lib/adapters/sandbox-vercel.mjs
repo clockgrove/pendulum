@@ -1,10 +1,11 @@
 // Vercel Sandbox behind the cloud-sandbox contract (sandbox.mjs, docs/ADAPTERS.md), on the @vercel/sandbox SDK pinned
-// in plugin/package.json. A sandbox id is the Vercel sandbox's name (unique in the project). The SDK is loaded on
-// open only, so Pendulum's other scripts run without an install. Credentials: VERCEL_TOKEN, VERCEL_TEAM_ID and
+// in vercel/package-lock.json. A sandbox id is the Vercel sandbox's name (unique in the project). The SDK is loaded on
+// open only, installed into Pendulum's cache on first use (vercel-sdk.mjs), so Pendulum's other scripts run without it. Credentials: VERCEL_TOKEN, VERCEL_TEAM_ID and
 // VERCEL_PROJECT_ID, passed to every call; nothing is read from a CLI login on the machine.
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_TAGS, SNAPSHOT_TAG, SandboxError, checkCreateSpec, checkPath, checkRunSpec, checkUser } from "./sandbox.mjs";
+import { loadVercelSdk } from "./vercel-sdk.mjs";
 
 const VENDOR = "vercel";
 
@@ -122,13 +123,8 @@ export async function open(env = process.env) {
   const missing = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"].filter((k) => !env[k]);
   if (missing.length) throw new SandboxError("auth", `vercel: ${missing.join(", ")} not set`, { vendor: VENDOR });
   const creds = { token: env.VERCEL_TOKEN, teamId: env.VERCEL_TEAM_ID, projectId: env.VERCEL_PROJECT_ID };
-  let Sandbox;
-  let Snapshot;
-  try {
-    ({ Sandbox, Snapshot } = await import("@vercel/sandbox"));
-  } catch (e) {
-    throw new SandboxError("unavailable", "vercel: the @vercel/sandbox package is not installed (run `npm ci --ignore-scripts` in plugin/)", { vendor: VENDOR, cause: e });
-  }
+  // Installed first when this lockfile's install is not in the cache; a failed install is SandboxError("unavailable").
+  const { Sandbox, Snapshot } = await loadVercelSdk();
 
   // One SDK handle per sandbox in this process; it resumes a stopped sandbox on the next call that needs the VM.
   const boxes = new Map();
