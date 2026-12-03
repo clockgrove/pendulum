@@ -5,8 +5,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { REFUSED_PROBE, after401, tokenStep } from "../scripts/local.mjs";
-import { RETRY, answerError, createAgain, goneOnRetry, graphqlError, isMutation, landedComment, repeatable, transientError, transportError, withRetry } from "../scripts/lib/github.mjs";
+import { REFUSED_PROBE, after401, tokenMiss, tokenStep } from "../scripts/local.mjs";
+import { RETRY, againFor, answerError, commentCreate, createAgain, goneOnRetry, graphqlError, isMutation, landedComment, repeatable, transientError, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { gitTransport, openOutbox } from "../scripts/lib/outbox.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 
@@ -71,7 +71,9 @@ async function retried(what, tries, again = async () => true) {
 
 test("rest: a read that fails twice (a 502, a dropped connection) is answered on the third try, each retry logged once", async () => {
   const what = "GET repos/o/r/issues/7";
-  const r = await retried(what, [answer(what, 502, { message: "Bad Gateway" }), fetchFailed(what, "ECONNRESET"), { number: 7 }]);
+  // What GitHub and the connection said carries a token here: no log line repeats it.
+  const dropped = transportError(what, Object.assign(new TypeError("fetch failed: Bearer ghs_secretvalue123"), { cause: { code: "ECONNRESET" } }));
+  const r = await retried(what, [answer(what, 502, { message: "Bad Gateway for ghs_secretvalue123" }), dropped, { number: 7 }]);
   assert.deepEqual(r.value, { number: 7 });
   assert.equal(r.sent, 3);
   assert.deepEqual(r.waits, [2000, 4000]);
@@ -79,6 +81,7 @@ test("rest: a read that fails twice (a 502, a dropped connection) is answered on
   assert.equal(lines.length, 2);
   assert.match(lines[0], /GET repos\/o\/r\/issues\/7: HTTP 502; try 2 of 4/);
   assert.match(lines[1], /network \(ECONNRESET\); try 3 of 4/);
+  assert.ok(!r.log.includes("ghs_secretvalue123"), "no token in any line");
 });
 
 test("rest: an idempotent write (PATCH, DELETE) is retried; a DELETE whose retry finds nothing is done; a refusal is not retried", async () => {
@@ -150,6 +153,17 @@ test("#353: a comment GitHub answers 500 is looked for before it is sent again: 
   assert.deepEqual(Object.getOwnPropertySymbols(found.value).map((k) => found.value[k]), [made[0]], "the found comment is the answer");
   const absent = await retried(what, [answer(what, 500, { message: "Server Error" }), { id: 102 }], createAgain(async () => landedComment([], "handed to review")));
   assert.deepEqual([absent.value, absent.sent], [{ id: 102 }, 2], "posted once more");
+  // Which calls are a comment's create, which rest looks for (commentLanded, landedComment) before it sends one again.
+  const api = "https://api.github.test/repos/o/r";
+  assert.equal(commentCreate("POST", `${api}/issues/1/comments`, { body: "x" }), true, "an issue's or a PR's comments");
+  assert.equal(commentCreate("post", `${api}/issues/12/comments`, { body: "" }), true);
+  for (const [method, path, body] of [["PATCH", "issues/1/comments", { body: "x" }], ["POST", "issues/comments/1", { body: "x" }], ["POST", "pulls/1/comments", { body: "x" }], ["POST", "pulls/1/reviews", { body: "x" }], ["POST", "issues/1/labels", { labels: [] }], ["POST", "issues/1/comments", {}]]) {
+    assert.equal(commentCreate(method, `${api}/${path}`, body), false, `${method} ${path}`);
+  }
+  const e500 = answer(what, 500, { message: "Server Error" });
+  assert.equal(againFor("POST", "repos/o/r/issues/1/comments", `${api}/issues/1/comments`, { body: "x" }, null, {}).possible(e500), true, "a comment is looked for, then sent again");
+  assert.equal(againFor("POST", "repos/o/r/pulls/1/reviews", `${api}/pulls/1/reviews`, { body: "x" }, null, {}).possible(e500), false, "any other create with no check is not");
+  assert.deepEqual(await againFor("POST", "repos/o/r/pulls/1/reviews", `${api}/pulls/1/reviews`, { body: "x" }, async () => "found", {})(e500), { value: "found" }, "the caller's own check");
 });
 
 // ------------------------------------------------------------------ git
@@ -312,12 +326,19 @@ test("#659: serve: a 401 GitHub takes back on the re-check runs the tick's dispa
 });
 
 test("#421: serve: a new token whose write check GitHub's rate limit turned away is checked again a minute later, and taken once it passes", () => {
-  // Its check could not tell (checkToken's `again`): checked again a minute after.
-  const unclear = { refused: "github_pat_old", now: "github_pat_new", tried: "github_pat_new", againAt: AT + REFUSED_PROBE.ms, probeAt: PROBE_AT };
+  const before = { refused: "github_pat_old", now: "github_pat_new", tried: null, againAt: Infinity, probeAt: PROBE_AT };
+  assert.equal(tokenStep({ ...before, at: AT }), "check");
+  // Its check could not tell (checkToken's `again`): tried, and checked again a minute after, not before.
+  const unclear = { ...before, ...tokenMiss(before, { again: true }, AT) };
+  assert.deepEqual([unclear.tried, unclear.againAt], ["github_pat_new", AT + REFUSED_PROBE.ms]);
   assert.equal(tokenStep({ ...unclear, at: AT + 30_000 }), "wait");
   assert.equal(tokenStep({ ...unclear, at: AT + REFUSED_PROBE.ms }), "check");
   // One its check refused is not checked again until its source gives another.
-  const refused = { ...unclear, againAt: Infinity };
+  const refused = { ...before, ...tokenMiss(before, { again: false }, AT) };
+  assert.equal(refused.againAt, Infinity);
   assert.equal(tokenStep({ ...refused, at: AT + 60 * 60_000 }), "wait");
   assert.equal(tokenStep({ ...refused, now: "github_pat_newer", at: AT }), "check");
+  // A tick that only probed the refused token changes neither.
+  const probed = { ...before, now: "github_pat_old", tried: "github_pat_new", againAt: AT };
+  assert.deepEqual(tokenMiss(probed, null, AT + 1), { tried: "github_pat_new", againAt: AT });
 });

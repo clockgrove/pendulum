@@ -256,21 +256,35 @@ export const rateLimitOf = (status, headers, message) => status === 429 || (stat
  * reset or later (the same spent window): the answer's own reset stands, the latest answer's as always.
  */
 async function markSpent(err, quota, url, token, headers, signal = null) {
-  if (!err.rateLimited || !spentCandidate(headers)) return;
   const now = RETRY.now();
   const held = spentUntil(quota);
+  let mark = spentMark(err, headers, { held, url, now });
+  if (mark?.read) {
+    const count = await call(`${API()}/rate_limit`, { token, signal }).then(({ r, text }) => (r.ok ? quotaNow(JSON.parse(text), mark.read, r.headers.get("date")) : null)).catch(() => null);
+    // The count's reset goes through the count's own Date, so this machine's time is read once that answer is here.
+    mark = spentMark(err, headers, { held, url, now: count ? RETRY.now() : now, count });
+  }
+  if (!mark) return;
+  Object.assign(err, mark);
+  noteSpent(quota, mark.resetAt);
+}
+
+/**
+ * markSpent's decision for a GitHubError `err`, GitHub's answer to `url` with `headers`, `held` the process's record of
+ * its quota (spentUntil) and `now` this machine's time: null when it is no primary limit spent; {code RATE_LIMIT_SPENT,
+ * resetAt} when it is; or {read}, the quota whose count (GET /rate_limit) decides, when `count` (quotaNow, null for a
+ * read that failed) is not given yet. The record held at or after the answer's own reset is the same spent window: the
+ * answer's reset stands with no read.
+ */
+export function spentMark(err, headers, { held = null, url, now, count = undefined }) {
+  if (!err?.rateLimited || !spentCandidate(headers)) return null;
   const stated = spentResetOf(headers, null, now);
   let resetAt = held !== null && stated !== null && held >= stated ? stated : null;
   if (resetAt === null) {
-    const resource = headers.get("x-ratelimit-resource") || quotaResource(url);
-    const count = await call(`${API()}/rate_limit`, { token, signal }).then(({ r, text }) => (r.ok ? quotaNow(JSON.parse(text), resource, r.headers.get("date")) : null)).catch(() => null);
-    // The count's reset goes through the count's own Date, so this machine's time is read once that answer is here.
-    resetAt = spentResetOf(headers, count, count ? RETRY.now() : now);
+    if (count === undefined) return { read: headers.get("x-ratelimit-resource") || quotaResource(url) };
+    resetAt = spentResetOf(headers, count, now);
   }
-  if (resetAt === null) return;
-  err.code = RATE_LIMIT_SPENT;
-  err.resetAt = resetAt;
-  noteSpent(quota, resetAt);
+  return resetAt === null ? null : { code: RATE_LIMIT_SPENT, resetAt };
 }
 
 /** The wait GitHub asks for, in ms, or null: Retry-After (seconds or an HTTP date), else a spent quota's x-ratelimit-reset. */
@@ -514,6 +528,15 @@ export const createAgain = (landed) => {
   return again;
 };
 
+/** Whether a REST call is a new comment on an issue or PR: a POST to …/issues/N/comments with a string `body`. */
+export const commentCreate = (method, url, body) => String(method).toUpperCase() === "POST" && /\/issues\/\d+\/comments$/.test(new URL(url).pathname) && typeof body?.body === "string";
+
+/**
+ * rest's `again` for a call: a call that means the same when sent twice (repeatable) goes again; a create as createAgain
+ * allows, with the caller's `landed`, else for a new comment commentLanded (`read` its options), else none.
+ */
+export const againFor = (method, path, url, body, landed, read) => (repeatable(method, path) ? async () => true : createAgain(landed ?? commentLanded(method, url, body, read)));
+
 /** A comment's body as compared for commentLanded: line ends as \n, no trailing blanks on a line or at the end. */
 const sameText = (b) => String(b ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trimEnd();
 
@@ -525,8 +548,8 @@ const sameText = (b) => String(b ?? "").replace(/\r\n?/g, "\n").replace(/[ \t]+$
  * (a 5xx, a dropped answer) is found, not posted twice. Its reads keep the call's `deadlineAt`. Null for any other call.
  */
 function commentLanded(method, url, body, { token, signal, deadlineAt }) {
+  if (!commentCreate(method, url, body)) return null;
   const route = new URL(url);
-  if (String(method).toUpperCase() !== "POST" || !/\/issues\/\d+\/comments$/.test(route.pathname) || typeof body?.body !== "string") return null;
   const from = new Date(githubNow() - CLOCK_SKEW_MS).toISOString();
   return async () => landedComment(await rest(`${route.origin}${route.pathname}?since=${encodeURIComponent(from)}&per_page=100`, { token, paginate: true, signal, deadlineAt }), body.body);
 }
@@ -591,7 +614,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
   let url = /^https?:/.test(path) ? path : `${API()}/${path.replace(/^\//, "")}`;
   const accept = raw ? raw.replace(/^Accept:\s*/i, "") : "application/vnd.github+json";
-  const again = repeatable(method, path) ? async () => true : createAgain(landed ?? commentLanded(method, url, body, { token, signal, deadlineAt }));
+  const again = againFor(method, path, url, body, landed, { token, signal, deadlineAt });
   const quota = quotaKey(url, tokenOf(token));
   const conditional = cache && method === "GET" && !raw;
   // The token each try carried and when it went: the getter is read per try, so a refresh between tries is the next try's.

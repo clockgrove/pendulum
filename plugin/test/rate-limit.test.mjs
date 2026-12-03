@@ -5,12 +5,12 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { quotaHold } from "../scripts/dispatch.mjs";
-import { RETRY, answerError, createAgain, rateLimitOf, withRetry } from "../scripts/lib/github.mjs";
-import { OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, spentCandidate, spentResetOf, spentUntil, waitOutages } from "../scripts/lib/network.mjs";
+import { quotaHold, restQuota } from "../scripts/dispatch.mjs";
+import { RETRY, answerError, createAgain, rateLimitOf, spentMark, withRetry } from "../scripts/lib/github.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, noteSpent, quotaKey, quotaNow, quotaResource, resetNetwork, spentCandidate, spentResetOf, spentUntil, waitOutages } from "../scripts/lib/network.mjs";
 
 const ORIGIN = "https://api.github.test";
-const CORE = quotaKey(`${ORIGIN}/repos`, "t");
+const CORE = restQuota("t", ORIGIN);
 const START = Date.parse("2026-11-14T08:47:00Z");
 /** GitHub's headers for a spent primary limit, reset at `resetMs`. */
 const spentHeaders = (resetMs) => ({ "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(resetMs / 1000)) });
@@ -104,6 +104,21 @@ test("a waiting process: a spent primary limit waits to its reset for all caller
   });
 });
 
+test("a stage: a spent limit whose reset is past its wait ends at once on that limit, with no sleep", async () => {
+  await clocks(async ({ lines, held, now }) => {
+    waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+    const reset = now() + 20 * 60_000;
+    const e = await withRetry("GET repos/o/r/issues/7", async () => {
+      throw spentError("GET repos/o/r/issues/7", reset);
+    }, async () => true, { origin: ORIGIN, quota: CORE }).then(() => null, (x) => x);
+    assert.ok(e instanceof NetworkDown, String(e));
+    assert.deepEqual({ code: e.code, resetAt: e.resetAt, origin: e.origin }, { code: RATE_LIMIT_SPENT, resetAt: reset, origin: ORIGIN });
+    assert.equal(held.length, 0, "no sleep");
+    assert.equal(now(), START, "no time waited");
+    assert.match(limitLines(lines).join(""), /spent until Nov 14, 9:07:00 AM UTC, past this process's wait \(until .*\); no longer waiting for it/);
+  });
+});
+
 test("a process that does not wait (dispatcher, doctor, setup, launcher) fails fast on a spent limit, with the code and the reset; a near reset keeps the client's retry", async () => {
   await clocks(async ({ lines, held, release }) => {
     let sent = 0;
@@ -134,9 +149,15 @@ test("a process that does not wait (dispatcher, doctor, setup, launcher) fails f
 test("dispatch: a tick that met its token's REST quota spent in a read it went on without starts nothing; a GraphQL-only limit holds nothing", async () => {
   const reset = START + 20 * 60_000;
   await clocks(async () => {
-    // The tick reads the core quota's record (dispatch.mjs): a spent GraphQL quota is a key of its own.
+    // The tick reads the core quota's record (restQuota): a spent GraphQL quota is a key of its own, either way round.
+    const graphqlKey = quotaKey(`${ORIGIN}/graphql`, "t");
     assert.equal(quotaResource(`${ORIGIN}/graphql`), "graphql");
-    noteSpent(quotaKey(`${ORIGIN}/graphql`, "t"), reset);
+    assert.notEqual(restQuota("t", ORIGIN), graphqlKey);
+    assert.notEqual(restQuota("t", ORIGIN), restQuota("u", ORIGIN), "each token's own");
+    noteSpent(CORE, reset);
+    assert.equal(spentUntil(graphqlKey), null, "a REST-only limit holds no GraphQL call");
+    resetNetwork();
+    noteSpent(graphqlKey, reset);
     assert.equal(spentUntil(CORE), null);
     const graphqlOnly = { ready: [5], skipped: [], reason: "" };
     assert.equal(quotaHold(graphqlOnly, spentUntil(CORE)), null);
@@ -174,4 +195,22 @@ test("#420: GitHub's count of the quota (GET /rate_limit), not the answer's word
   // No count to read (GET /rate_limit refused): the answer's own headers stand, as GitHub documents them.
   assert.equal(quotaNow({ message: "Not Found" }, "core"), null);
   assert.equal(spentResetOf(headers, null, START), reset * 1000);
+
+  // markSpent's decision (spentMark): the count of the quota the answer names, then the mark.
+  const limited = { rateLimited: true };
+  const url = `${ORIGIN}/repos/o/r/issues/7`;
+  assert.deepEqual(spentMark(limited, headers, { url, now: START }), { read: "core" }, "read GitHub's count first");
+  assert.deepEqual(spentMark(limited, new Headers({ ...spentHeaders(START + 20 * 60_000), "x-ratelimit-resource": "search" }), { url, now: START }), { read: "search" }, "the quota the answer names");
+  assert.deepEqual(spentMark(limited, headers, { url: `${ORIGIN}/graphql`, now: START }), { read: "graphql" });
+  // The mark carries the code: a spent limit, which a waiting process waits out to its reset, never a secondary limit's retry.
+  assert.deepEqual(spentMark(limited, headers, { url, now: START, count: left(0) }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
+  assert.deepEqual(spentMark(limited, headers, { url, now: START, count: null }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 }, "no count: the headers");
+  assert.equal(spentMark(limited, headers, { url, now: START, count: left(4999) }), null);
+  // Already held at or after this answer's reset: the same spent window, the answer's reset, with no read.
+  assert.deepEqual(spentMark(limited, headers, { held: reset * 1000, url, now: START }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
+  assert.deepEqual(spentMark(limited, headers, { held: reset * 1000 + 60_000, url, now: START }), { code: RATE_LIMIT_SPENT, resetAt: reset * 1000 });
+  assert.deepEqual(spentMark(limited, headers, { held: reset * 1000 - 1000, url, now: START }), { read: "core" }, "an earlier window is read again");
+  // No candidate: not rate limited, or a secondary limit's Retry-After.
+  assert.equal(spentMark({ rateLimited: false }, headers, { url, now: START }), null);
+  assert.equal(spentMark(limited, new Headers({ ...spentHeaders(START + 20 * 60_000), "retry-after": "60" }), { url, now: START }), null);
 });

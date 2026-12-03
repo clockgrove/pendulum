@@ -571,6 +571,13 @@ export function tokenStep({ refused, now, tried, againAt, probeAt, at }) {
  * renewed); "rerun" the tick's dispatch, once (`again`), when GitHub took it (a 401 for a moment) and serve is not
  * stopping; else "failed".
  */
+/**
+ * serve's record after a tick that took no token (Local.serve): a token from the source other than the refused one is
+ * `tried`; a check that failed (`failed`, checkToken's error) is tried again at `againAt`, a minute on when it could not
+ * tell (`again`), else not until the source gives another (Infinity).
+ */
+export const tokenMiss = ({ refused, now, tried, againAt }, failed = null, at = Date.now()) => ({ tried: now !== refused ? now : tried, againAt: failed ? (failed.again ? at + REFUSED_PROBE.ms : Infinity) : againAt });
+
 export const after401 = (taken, again, stopping = false) => (taken === false ? "refused" : taken && again && !stopping ? "rerun" : "failed");
 
 /** Where the local token comes from, to name in a log line: the variable or the file, never the value. */
@@ -4199,22 +4206,22 @@ export class Local {
         const now = this.tokenNow();
         const check = () =>
           checkToken(this.repoFull, now, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") }).then(
-            () => true,
+            () => null,
             (e) => {
-              againAt = e.again ? Date.now() + REFUSED_PROBE.ms : Infinity;
               log(`the new token in ${tokenSource(this.repoFull)} is not taken: ${e.message.slice(0, 200)}${e.again ? "; it is checked again in a minute" : ""}`);
-              return false;
+              return e;
             },
           );
         const step = tokenStep({ refused, now, tried, againAt, probeAt, at: Date.now() });
-        let fresh = step === "check" ? await check() : false;
+        const missed = step === "check" ? await check() : null;
+        let fresh = step === "check" && !missed;
         if (step === "probe") {
           probeAt = Date.now() + REFUSED_PROBE.ms;
           fresh = await rest(`repos/${this.repo.full}`, { token: refused, noRateWait: true }).then(() => true, () => false);
           if (fresh) log("GitHub takes the local token again: taking work again");
         }
         if (!fresh) {
-          if (now !== refused) tried = now;
+          ({ tried, againAt } = tokenMiss({ refused, now, tried, againAt }, missed, Date.now()));
           if (once) return void (await Promise.all(running.values()));
           await new Promise((r) => setTimeout(r, intervalMs));
           continue;

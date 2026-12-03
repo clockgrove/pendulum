@@ -108,6 +108,9 @@ export async function todaysSpend(repo, inputs, { token, now = new Date(), cache
 /** Why a tick starts nothing while GitHub's primary rate limit is spent (reset at `resetAt`, ms). */
 const rateLimitLine = (resetAt) => `GitHub's API rate limit is spent until ${whenText(resetAt)}; no new stage starts until then`;
 
+/** The quota a tick's REST reads go against (network.mjs quotaKey): REST's core for `token`, never GraphQL's. */
+export const restQuota = (token, origin = githubOrigin()) => quotaKey(`${origin}/repos`, token);
+
 /**
  * A tick's picks while its token's REST quota is spent until `spentAt` (ms; null when it is not): every pick is skipped
  * with rateLimitLine, since the new stages' first reads would meet it too. Changes `picked` in place; returns the reason,
@@ -1602,7 +1605,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     });
   let picked = pick();
   // GitHub's REST quota spent, read once for this tick: nothing starts (below), so no start is read.
-  const spent = spentUntil(quotaKey(`${githubOrigin()}/repos`, token));
+  const spent = spentUntil(restQuota(token));
   if (!spent) for (let unchecked = picked.ready.filter((n) => !startChecked.has(n)); unchecked.length; unchecked = picked.ready.filter((n) => !startChecked.has(n))) {
     let refused = false;
     for (const n of unchecked) {
