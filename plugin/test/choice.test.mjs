@@ -112,40 +112,12 @@ test("the usage record names the models the stage ran on and the labels that cho
   assert.deepEqual(r.ran, stored.ran);
 });
 
-test("local mode, the real path: harnessFor reads the issue's labels and their appliers from GitHub, and refuses a stranger's label", async () => {
-  const { Local } = await import("../scripts/local.mjs");
-  const { mkdtempSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const loop = Object.assign(Object.create(Local.prototype), { dev: "/nonexistent", harness: "claude", repoFull: "acme/app", repo, wf: {}, opts: { token: "t" } });
-  const labels = ["pendulum:objective", "pendulum:model:claude-sonnet-5-5"];
-  const real = globalThis.fetch;
-  const run = async (applier) => {
-    globalThis.fetch = async (url) => {
-      const u = String(url);
-      const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
-      if (/\/user$/.test(u)) return json({ login: "me", type: "User" });
-      if (/\/collaborators\?/.test(u)) return json([{ login: "dev" }]);
-      if (/\/collaborators\/[^/]+\/permission$/.test(u)) return json({ permission: /\/dev\//.test(u) ? "write" : "read" });
-      if (/\/issues\/8\/timeline/.test(u)) return json([{ event: "labeled", label: { name: labels[1] }, created_at: "2026-11-14T10:00:00Z", actor: { login: applier, id: 5, type: "User" } }]);
-      if (/\/issues\/8$/.test(u)) return json({ number: 8, labels: labels.map((name) => ({ name })) });
-      throw new Error(`unexpected ${u}`);
-    };
-    // A home of its own: harnessFor reads this machine's account declaration (lib/accounts.mjs), none here.
-    const home = process.env.HOME;
-    process.env.HOME = mkdtempSync(join(tmpdir(), "choice-home-"));
-    try {
-      return await loop.harnessFor(8);
-    } finally {
-      process.env.HOME = home;
-      globalThis.fetch = real;
-    }
-  };
-  assert.deepEqual(await run("dev"), { ok: true, harness: "claude", hosts: [], account: { name: "claude", harness: "claude", declared: false } }, "nothing declared here: the account named after the harness");
-  const refused = await run("reader");
-  assert.equal(refused.ok, false);
-  assert.match(refused.reason, /`pendulum:model:claude-sonnet-5-5` was applied by `reader`/);
+test("local mode: harnessFor runs on the labels as the trust check takes them, and stops on its refusal before any account", () => {
+  // The trust check itself is choiceTrusted (above), reached through objectiveInputs (objective-hosts.test.mjs).
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "local.mjs"), "utf8");
+  const fn = src.slice(src.indexOf("  async harnessFor("));
+  assert.match(fn, /^ {2}async harnessFor\([^]*?\n {4}const chosen = await objectiveInputs\(\{ repo: this\.repo, issue, args, env, opts: this\.opts \}\);\n {4}if \(!chosen\.ok\) return chosen;\n {4}const harness = chosen\.inputs\.harness;/);
 });
-
 
 test("harness version: each harness's pin, else the newest release at least 3 days old; an unreadable registry Blocks the stage", async () => {
   const now = Date.parse("2026-11-24T12:00:00Z");

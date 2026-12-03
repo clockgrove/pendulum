@@ -8,10 +8,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { EDIT_QUESTION, EDIT_TEXT_CAP, editInput, openEditCheck } from "../scripts/lib/edit-check.mjs";
-import { COMMENT_MAX, planHanded, planOf, planSync, planTextMarker, planTextOf, recordRoom } from "../scripts/lib/handoff.mjs";
+import { COMMENT_MAX, planHanded, planHead, planOf, planTextMarker, planTextOf, recordRoom } from "../scripts/lib/handoff.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { EDITED_REASON, editedSincePlan, objectiveSha, planGate, recordText } from "../scripts/lib/objective-trust.mjs";
+import { EDITED_REASON, mergeEditState, objectiveSha, planGate, recordText, trustVerdict } from "../scripts/lib/objective-trust.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
@@ -30,35 +30,25 @@ function fakeDecider(verdict, confidence = 0.95, error = null) {
   return { asked, check: openEditCheck({ decider: { name: "fake", decide: async (input, question) => (asked.push({ input, question }), error ? { verdict: null, confidence: null, error } : { verdict, confidence }) } }) };
 }
 
+const MARK = "<!-- pendulum:7:plan -->";
 /** Pendulum's plan comment on issue 7 with `record`. */
-const planComment = (record, plan = "## Plan\n- [ ] item") => ({ id: 2, user: { login: SELF }, body: `<!-- pendulum:7:plan -->${planTextMarker(record)}\n${plan}`, created_at: L0 });
+const planComment = (record, plan = "## Plan\n- [ ] item") => ({ id: 2, user: { login: SELF }, body: `${MARK}${planTextMarker(record)}\n${plan}`, created_at: L0 });
 
-/** Permission reads: `kirk` and `dev` can push, anyone else cannot. */
-const permission = async (_r, login) => (["kirk", "dev"].includes(login) ? "write" : "read");
+/** Permissions: `kirk` and `dev` can push, anyone else cannot. */
+const permission = (login) => (["kirk", "dev"].includes(login) ? "write" : "read");
 
-/** planGate against comments `list`, with `now` the issue's text read with its writers, GitHub's writes recorded. */
+/** planGate against comments `list`, with `now` the issue's text read with its writers; each record it stamps is put on `list`'s plan comment. */
 async function gate(list, { now = TYPO, work = false, labeledAt = L0, check = null }) {
   const applied = [];
   const writes = [];
   const said = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } });
-    const body = JSON.parse(init.body);
-    writes.push({ url: String(url), method: init.method, body });
-    // GitHub's comment, as the next read sees it.
-    const id = Number(/comments\/(\d+)$/.exec(String(url))?.[1]);
-    const c = list.find((x) => x.id === id);
-    if (c) c.body = body.body;
-    else list.push({ id: 99, user: { login: SELF }, body: body.body, created_at: L1 });
-    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  const stamp = async (_r, issue, posted, record) => {
+    writes.push(record);
+    const c = list.find((x) => x.id === posted.id);
+    c.body = `${MARK}${planHead(issue, posted.text, record, c.body.split("\n")[0].slice(MARK.length))}\n${posted.text}`;
   };
-  try {
-    const r = await planGate({ repo, issue: 7, sha: objectiveSha(now.title, now.body, now.labels), text: now, work, pr: { number: 9 }, notify: "boss", opts: { token: "t" }, apply: async (_, exit) => applied.push(exit), stage: work ? "work" : "review", check, progress: async (line) => said.push(line), read: { planComment: async () => planOf(list, 7), labeledAt: async () => labeledAt } });
-    return { r, applied, writes, said };
-  } finally {
-    globalThis.fetch = real;
-  }
+  const r = await planGate({ repo, issue: 7, sha: objectiveSha(now.title, now.body, now.labels), text: now, work, pr: { number: 9 }, notify: "boss", opts: { token: "t" }, apply: async (_, exit) => applied.push(exit), stage: work ? "work" : "review", check, progress: async (line) => said.push(line), read: { planComment: async () => planOf(list, 7), labeledAt: async () => labeledAt, stamp } });
+  return { r, applied, writes, said };
 }
 
 test("edit check: one typed question, the texts fenced as data, a held secret never sent", () => {
@@ -118,26 +108,13 @@ test("edit check: the plan's record keeps its text and verdicts, escaped so no t
   assert.deepEqual(planTextOf(`<!-- pendulum:plan-text ${JSON.stringify({ sha256: A, label: null, text: { title: 1, body: "b", labels: [] }, verdicts: { [B]: "maybe", short: "wording" } })} -->`), { sha256: A, label: null });
 });
 
-test("edit check: a write of the plan keeps the verdicts another process stamped on the same text since this one read it", async () => {
-  setSelf(SELF);
+test("edit check: a write of the plan keeps the verdicts another process stamped on the same text since this one read it", () => {
   const other = "c".repeat(64);
-  const list = [planComment({ sha256: A, label: L0, text: recordText(BEFORE), verdicts: { [other]: "wording" } })];
-  const writes = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } });
-    writes.push(JSON.parse(init.body).body);
-    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-  };
-  try {
-    // A stage's record read before the merge pass stamped `other`, and one for another text.
-    await planSync(repo, 7, { token: "t" }, { sha256: A, label: L1, text: recordText(BEFORE), verdicts: { [B]: "requirement" } })("## Plan\n- [x] item");
-    await planSync(repo, 7, { token: "t" }, { sha256: B, label: L1, text: recordText(TYPO) })("## Plan again");
-  } finally {
-    globalThis.fetch = real;
-  }
-  assert.deepEqual(planTextOf(writes[0].split("\n")[0].slice("<!-- pendulum:7:plan -->".length)).verdicts, { [other]: "wording", [B]: "requirement" });
-  assert.equal(planTextOf(writes[1].split("\n")[0].slice("<!-- pendulum:7:plan -->".length)).verdicts, undefined, "another text's verdicts are not its own");
+  // The comment's head now: the merge pass stamped `other` on it.
+  const now = planTextMarker({ sha256: A, label: L0, text: recordText(BEFORE), verdicts: { [other]: "wording" } });
+  // A stage's record read before that, and one for another text.
+  assert.deepEqual(planTextOf(planHead(7, "## Plan\n- [x] item", { sha256: A, label: L1, text: recordText(BEFORE), verdicts: { [B]: "requirement" } }, now)).verdicts, { [other]: "wording", [B]: "requirement" });
+  assert.equal(planTextOf(planHead(7, "## Plan again", { sha256: B, label: L1, text: recordText(TYPO) }, now)).verdicts, undefined, "another text's verdicts are not its own");
 });
 
 for (const work of [true]) {
@@ -209,7 +186,7 @@ test("edit check: every stage hands the edit check only text the trust check rea
   assert.equal([...local.matchAll(/planStateNow\(/g)].length, [...local.matchAll(/planStateNow\((\w+\.repo|repo), issue, (t|trusted),/g)].length, "every call");
   const trust = readFileSync(join(SCRIPTS, "lib", "objective-trust.mjs"), "utf8");
   const merge = trust.slice(trust.indexOf("export async function editedSincePlan("));
-  assert.ok(merge.indexOf("objectiveTrusted(") < merge.indexOf("judgedEdit("), "the merge pass judges only after its own trust check");
+  assert.match(merge, /mergeEditState\(\{ repo, issue, node, posted, editedAt, check, trust: \(\) => objectiveTrusted\(repo, issue, opts\) \}\)/, "the merge pass judges only on its own trust check");
 });
 
 test("edit check: the work stage's passes read their own credential as they start, never the edit check's", () => {
@@ -221,47 +198,39 @@ test("edit check: the work stage's passes read their own credential as they star
   assert.equal((src.match(/credentialEnv\(/g) || []).length, 2, "the passes' read and the edit check's own, nothing shared");
 });
 
-/** The merge pass's read of issue 7: its text and who wrote it, the plan comment, and GitHub's writes. */
-async function merged(list, { now = TYPO, editor = "kirk", renamer = null, check = null }) {
-  const writes = [];
-  const said = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } });
-    writes.push(JSON.parse(init.body));
-    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-  };
+/** The merge pass's check of issue 7 on its read: its text and who wrote it (`trusted`: the text the trust check's own read finds), and the plan comment with `record`. */
+function merged(record, { now = TYPO, trusted = now, editor = "kirk", renamer = null, check = null }) {
   const actor = (login) => ({ __typename: "User", login, databaseId: login.length });
-  const node = { title: now.title, body: now.body, lastEditedAt: L1, author: actor("kirk"), editor: actor(editor), labels: { nodes: now.labels.map((name) => ({ name })) }, renames: { nodes: renamer ? [{ actor: actor(renamer), currentTitle: now.title }] : [] } };
-  try {
-    return { how: await editedSincePlan(repo, 7, { token: "t" }, { gh: { graphql: async () => ({ repository: { issue: node } }), permission }, read: async () => planOf(list, 7), check, progress: async (l) => said.push(l) }), writes, said };
-  } finally {
-    globalThis.fetch = real;
-  }
+  const node = (t) => ({ title: t.title, body: t.body, lastEditedAt: L1, author: actor("kirk"), editor: actor(editor), labels: { nodes: t.labels.map((name) => ({ name })) }, renames: { nodes: renamer ? [{ actor: actor(renamer), currentTitle: t.title }] : [] } });
+  return mergeEditState({ repo, issue: 7, node: node(now), posted: planOf([planComment(record)], 7), trust: async () => trustVerdict(repo, node(trusted), permission), check });
 }
 
 test("edit check: the merge pass judges on the gateway, hands an edit it cannot judge to the review stage, and never judges an untrusted edit", async () => {
   setSelf(SELF);
   const record = { sha256: A, label: L0, text: recordText(BEFORE) };
-  const kept = await merged([planComment(record)], { check: fakeDecider("wording").check });
-  assert.equal(kept.how, "same", "wording only: it merges");
-  assert.equal(kept.writes.length, 1, "its verdict stored");
-  assert.deepEqual(kept.said, ["edit judged wording-only by fake (perplexity/pplx-decider-v1.2) (0.95); plan kept"]);
-  assert.equal((await merged([planComment(record)], { check: fakeDecider("requirement").check })).how, "changed");
+  const kept = await merged(record, { check: fakeDecider("wording").check });
+  assert.equal(kept.state, "same", "wording only: it merges");
+  assert.deepEqual(kept.record.verdicts, { [B]: "wording" }, "its verdict stored");
+  assert.equal(kept.said, "edit judged wording-only by fake (perplexity/pplx-decider-v1.2) (0.95); plan kept");
+  const trust = readFileSync(join(SCRIPTS, "lib", "objective-trust.mjs"), "utf8");
+  const merge = trust.slice(trust.indexOf("export async function editedSincePlan("));
+  assert.match(merge, /if \(m\.record && posted\.text !== null\) await stampPlan\(repo, issue, posted, m\.record, opts\);\n  if \(m\.said && progress\) await progress\(m\.said, \{ step: "edit", kept: m\.kept === true \}\);\n  return m\.state;/, "the verdict written on the plan comment, the kept edit said");
+  assert.equal((await merged(record, { check: fakeDecider("requirement").check })).state, "changed");
   // No AI Gateway key in this process (the dispatcher's job on Actions): a review stage judges it at its start.
-  assert.equal((await merged([planComment(record)], { check: openEditCheck({ inputs: {}, env: { GITHUB_ACTIONS: "true" } }) })).how, "unjudged");
-  assert.equal((await merged([planComment(record)], { check: openEditCheck({ inputs: { decisionRoute: "off" } }) })).how, "changed", "decision_route off: as before");
+  assert.equal((await merged(record, { check: openEditCheck({ inputs: {}, env: { GITHUB_ACTIONS: "true" } }) })).state, "unjudged");
+  assert.equal((await merged(record, { check: openEditCheck({ inputs: { decisionRoute: "off" } }) })).state, "changed", "decision_route off: as before");
   // decision_route gateway: on Actions a stage job may hold the key this one lacks; locally every process reads one key file, so none can judge it.
-  assert.equal((await merged([planComment(record)], { check: openEditCheck({ inputs: { decisionRoute: "gateway" }, env: { GITHUB_ACTIONS: "true" } }) })).how, "unjudged");
-  assert.equal((await merged([planComment(record)], { check: openEditCheck({ inputs: { decisionRoute: "gateway" }, env: {} }) })).how, "changed");
+  assert.equal((await merged(record, { check: openEditCheck({ inputs: { decisionRoute: "gateway" }, env: { GITHUB_ACTIONS: "true" } }) })).state, "unjudged");
+  assert.equal((await merged(record, { check: openEditCheck({ inputs: { decisionRoute: "gateway" }, env: {} }) })).state, "changed");
   // The body's last editor cannot push: never judged, as before.
   const d = fakeDecider("wording");
-  assert.deepEqual([(await merged([planComment(record)], { editor: "triager", check: d.check })).how, d.asked.length], ["changed", 0]);
-  assert.equal((await merged([planComment(record)], { now: BEFORE, check: d.check })).how, "same");
+  assert.deepEqual([(await merged(record, { editor: "triager", check: d.check })).state, d.asked.length], ["changed", 0]);
+  assert.equal((await merged(record, { now: BEFORE, check: d.check })).state, "same");
+  assert.equal((await merged(record, { trusted: BEFORE, check: d.check })).state, "same", "decided on the text the trust check read");
   // A triager's rename since the plan: never judged, a verdict stored for that text by a writer's rename included.
   const renamed = { ...BEFORE, title: "Objective, renamed" };
-  assert.deepEqual([(await merged([planComment(record)], { now: renamed, renamer: "triager", check: d.check })).how, d.asked.length], ["changed", 0]);
+  assert.deepEqual([(await merged(record, { now: renamed, renamer: "triager", check: d.check })).state, d.asked.length], ["changed", 0]);
   const stored = { ...record, verdicts: { [objectiveSha(renamed.title, renamed.body)]: "wording" } };
-  assert.equal((await merged([planComment(stored)], { now: renamed, renamer: "triager", check: d.check })).how, "changed");
-  assert.equal((await merged([planComment(stored)], { now: renamed, renamer: "kirk", check: d.check })).how, "same", "a writer's rename keeps the verdict");
+  assert.equal((await merged(stored, { now: renamed, renamer: "triager", check: d.check })).state, "changed");
+  assert.equal((await merged(stored, { now: renamed, renamer: "kirk", check: d.check })).state, "same", "a writer's rename keeps the verdict");
 });
