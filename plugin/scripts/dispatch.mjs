@@ -145,6 +145,34 @@ export const adoptableBy = (issue, { adopt, named }) => adopt && !named && !hasL
 export const stillQueued = (fresh, objectiveLabel) => !!fresh && !stopCause(fresh, objectiveLabel) && stateOf(fresh, null) === "Queued";
 
 /**
+ * What the dispatch does with a local loop's stop (localStopped: its stage there ended with a Question or a Block),
+ * from the listing: "release" when the issue left the Objectives (`listed` false) or was reset or answered this tick
+ * (`cleared`); "read" when the listing shows it `Queued` (a listing older than the stop's labels: released only when a
+ * fresh read agrees, else held); null in any other state, which keeps it.
+ */
+export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "release" : state === "Queued" ? "read" : null);
+
+/**
+ * Whether serve's sweep weighs a Running Objective as a start that never wrote its claim (#304): pendulum:local
+ * (`local`), no claim held or read (`hold`, `claimed`), Running since `since` for UNCLAIMED_MS on GitHub's clock (`now`),
+ * and not held by the loop (`held`, localHeld). Whether a stage of it runs on this machine is asked after (localLive).
+ */
+export const unclaimedDue = ({ local, hold, claimed, since, now, held }) => local && !hold && !claimed && !!since && now - Date.parse(since) >= UNCLAIMED_MS && !held;
+
+/**
+ * Why serve's sweep leaves an unclaimed Running Objective alone, from a fresh read of it (`fresh`; null when unread or
+ * not read: the timeline no longer shows the stint the listing did), or null to put it back to Queued: open, labelled
+ * Running and in no other state. `others`: the other state labels it carries beside Running (said once per such state).
+ */
+export function unclaimedLeft(fresh) {
+  const shown = (fresh?.labels || []).map((l) => (typeof l === "string" ? l : l.name));
+  const others = shown.filter((l) => /^pendulum:(blocked|question|in-review)$/.test(l));
+  if (fresh?.state === "open" && shown.includes("pendulum:running") && !others.length) return null;
+  const why = others.length && shown.includes("pendulum:running") ? `labelled pendulum:running and ${others.join(", ")} at once with no claim; left alone` : "Running with no claim in the listing, but GitHub no longer shows that stint; left alone this tick";
+  return { why, others };
+}
+
+/**
  * Today's spend (UTC day) against daily_usd: the spend lines every stage writes in its progress comment (backend.mjs
  * spendInProgress), plus the usage artifacts of Actions runs whose record is not marked as counted there. `spentToday` is the known dollars, which daily_usd compares;
  * `unknownToday` the runs of unknown cost among them (usage.mjs UNKNOWN_WHY), shown beside it and never counted as
@@ -1043,15 +1071,14 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // again: the timeline with no removal of the label since that stint began, and a fresh read of the issue open,
         // Running and in no other state. Only pendulum:running comes off; a label that cannot be removed is tried again
         // next tick.
-        if (localLive && local && !hold && !claimed.has(issue.number) && since && githubNow() - Date.parse(since) >= UNCLAIMED_MS && !localHeld?.[issue.number] && !localLive(issue.number)) {
+        if (localLive && unclaimedDue({ local, hold, claimed: claimed.has(issue.number), since, now: githubNow(), held: !!localHeld?.[issue.number] }) && !localLive(issue.number)) {
           const n = issue.number;
           const stint = runningStint(events);
           const fresh = stint.running && stint.at === since ? await getIssue(repo, n, opts).catch(() => null) : null;
-          const shown = (fresh?.labels || []).map((l) => (typeof l === "string" ? l : l.name));
-          const others = shown.filter((l) => /^pendulum:(blocked|question|in-review)$/.test(l));
-          if (fresh?.state !== "open" || !shown.includes("pendulum:running") || others.length) {
+          const left = unclaimedLeft(fresh);
+          if (left) {
+            const { why, others } = left;
             // Running beside another state stays so until someone changes it: said once per such state, not every tick.
-            const why = others.length && shown.includes("pendulum:running") ? `labelled pendulum:running and ${others.join(", ")} at once with no claim; left alone` : "Running with no claim in the listing, but GitHub no longer shows that stint; left alone this tick";
             if (!others.length || UNCLAIMED_SAID.get(n) !== why) log(`  #${n}: ${why}`);
             if (others.length) UNCLAIMED_SAID.set(n, why);
             continue;
@@ -1604,8 +1631,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   for (const [key, reason] of Object.entries(localStopped || {})) {
     const n = Number(key);
     const issue = wanted.find((i) => i.number === n);
-    if (!issue || reset.includes(n) || answered.includes(n)) released.push(n);
-    else if (stateOf(issue, statuses[n] ?? null) === "Queued") {
+    const step = stopStep({ listed: !!issue, cleared: reset.includes(n) || answered.includes(n), state: issue && stateOf(issue, statuses[n] ?? null) });
+    if (step === "release") released.push(n);
+    else if (step === "read") {
       const fresh = await getIssue(repo, n, opts).catch(() => null);
       if (fresh && stateOf(fresh, statuses[n] ?? null) === "Queued") {
         released.push(n);

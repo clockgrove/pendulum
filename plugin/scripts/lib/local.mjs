@@ -77,10 +77,9 @@ export async function markLocalRoute(repo, n, opts, { check = false, timeline = 
   if (!selfLogin()) return { id: null, marked: false, why: "Pendulum's own login could not be read" };
   const events = await timeline(repo, n, opts).catch((e) => ({ failed: e }));
   if (events?.failed) return { id: null, marked: false, why: `the timeline could not be read (${String(events.failed?.message || events.failed).slice(0, 120)})` };
-  const ev = localRouteEvent(events);
-  if (ev && !ev.mine) return { id: null, marked: false, why: "a person put the pendulum:local label on", person: true };
-  if (!ev?.id) return { id: null, marked: false, why: "the timeline does not show this login's pendulum:local label event yet" };
-  const id = ev.id;
+  const to = routeMarkOf(events);
+  if (!to.id) return to;
+  const id = to.id;
   const mark = localRouteMarker(n, id);
   if (check) {
     const comments = await listComments(repo, n, opts).catch(() => null);
@@ -91,6 +90,17 @@ export async function markLocalRoute(repo, n, opts, { check = false, timeline = 
     () => ({ id, marked: true, why: null }),
     (e) => ({ id, marked: false, why: `the mark could not be posted (${String(e?.message || e).slice(0, 120)})` }),
   );
+}
+
+/**
+ * Which label event Pendulum's mark names (markLocalRoute), from the issue's timeline `events`: {id} of this login's
+ * pendulum:local label on now; else no mark, {why}, with `person` when the label on now is another login's.
+ */
+export function routeMarkOf(events) {
+  const ev = localRouteEvent(events);
+  if (ev && !ev.mine) return { id: null, marked: false, why: "a person put the pendulum:local label on", person: true };
+  if (!ev?.id) return { id: null, marked: false, why: "the timeline does not show this login's pendulum:local label event yet" };
+  return { id: ev.id };
 }
 
 /**

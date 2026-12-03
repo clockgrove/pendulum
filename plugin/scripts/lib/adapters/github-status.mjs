@@ -1,7 +1,7 @@
 // GitHub's status adapter (docs/ADAPTERS.md): whether GitHub reports an incident on the parts of it Pendulum's requests
 // use, from its public status page (githubstatus.com, an Atlassian Statuspage: its v2 JSON API, no key, no SDK). Asked
 // by `pendulum serve` for an Objective paused on GitHub answering 5xx past the client's retries (local.mjs resume).
-// `GITHUB_STATUS_URL` sets the page's base URL, as `GITHUB_API_URL` does GitHub's API, so a test points it at a fake.
+// `GITHUB_STATUS_URL` sets the page's base URL, as `GITHUB_API_URL` does GitHub's API.
 import { causeCode, githubOrigin } from "../network.mjs";
 
 /** The status page's components Pendulum's requests go through: its REST and GraphQL calls on issues and pull requests. */
@@ -32,7 +32,6 @@ export const statusBase = (env = process.env) => {
  * with the page broke). Never throws.
  */
 export async function githubStatus({ env = process.env, timeoutMs = 10_000 } = {}) {
-  const none = (error, components = []) => ({ state: null, components, incidents: [], maintenances: [], error });
   const base = statusBase(env);
   if (!base) return none("no page");
   let body;
@@ -46,6 +45,14 @@ export async function githubStatus({ env = process.env, timeoutMs = 10_000 } = {
   } catch (e) {
     return none(e instanceof SyntaxError ? "invalid" : causeCode(e) || "no answer");
   }
+  return statusOf(body);
+}
+
+/** The page could not say: `error`, its reason as a code (githubStatus). */
+const none = (error, components = []) => ({ state: null, components, incidents: [], maintenances: [], error });
+
+/** GitHub's status (githubStatus) from the page's `summary.json` as it answered (`body`, parsed). */
+export function statusOf(body) {
   const all = Array.isArray(body?.components) ? body.components : null;
   if (!all) return none("invalid");
   const components = [];
