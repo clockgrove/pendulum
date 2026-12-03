@@ -274,9 +274,9 @@ const HOUR = 3600_000;
 const claimed = (login, at, holder = "box-a:1:abc:m:b") => ({ id: 70, user: { login, type: "User" }, body: `<!-- pendulum:7:local -->\n${claimBody(holder, new Date(at))}`, updated_at: new Date(at).toISOString() });
 
 test("local claim read: a failed read, or an author that cannot be checked (the writer list unread), is unread, never 'no claim'; a stranger's marker never holds (#167)", async () => {
-  const { ClaimUnread, claimOf } = await import("../scripts/lib/local.mjs");
+  const { CLAIM_PAUSE_MS, ClaimUnread, claimOf } = await import("../scripts/lib/local.mjs");
   const { holdOf } = await import("../scripts/lib/backend.mjs");
-  const { localHoldVerdict } = await import("../scripts/dispatch.mjs");
+  const { localHoldVerdict, waitBlock } = await import("../scripts/dispatch.mjs");
   const { setSelf, setWriters } = await import("../scripts/lib/logic.mjs");
   const now = Date.now();
   const read = { at: new Date(now - 40 * 60_000).toISOString() };
@@ -290,10 +290,20 @@ test("local claim read: a failed read, or an author that cannot be checked (the 
     assert.equal(localHoldVerdict({ read: null, hold: null, tends: true }), "retry", "nor on a Running time unread");
     assert.equal(localHoldVerdict({ read, hold: unread, tends: true, lapsed: true }), "block", "past its bound, with no sign of Pendulum on the issue");
     assert.equal(localHoldVerdict({ read, hold: unread, tends: false, lapsed: true }), "retry", "only on an Objective this process tends");
+    for (const what of ["Running", "In review"]) {
+      const end = waitBlock({ what, hold: unread, pauseText: "a day" });
+      assert.deepEqual([end.hold, end.cause], [null, "pendulum"], `${what}: the Block names the read, and deletes no claim`);
+    }
     // The next tick reads it: alive, the heartbeat fresh.
     const alive = holdOf({ claim: claimOf([claimed("maintainer", now - 30_000)], 7, { writersKnown: true, now }) }, now);
     assert.equal(alive.state, "alive");
     assert.equal(localHoldVerdict({ read, hold: alive, tends: true }), "skip");
+    // A stale heartbeat inside the claim pause: the machine sleeps or its serve stopped, and the claim keeps the Objective
+    // paused for that serve to resume, never Blocked or its claim deleted.
+    const asleep = holdOf({ claim: claimOf([claimed("maintainer", now - HOUR)], 7, { writersKnown: true, now }) }, now, CLAIM_PAUSE_MS);
+    assert.equal(asleep.state, "paused");
+    assert.equal(localHoldVerdict({ read, hold: asleep, tends: true }), "paused");
+    assert.match(source("dispatch.mjs"), /if \(verdict === "paused"\) \{\n\s+paused\.push\(issue\.number\);\n\s+due\(issue\.number, "local-pause", Date\.parse\(hold\.heartbeat\) \+ claimPause\);\n\s+continue;/);
     // The writer list unread: the developer's marked claim cannot be checked, so it is unread too.
     assert.throws(() => claimOf([claimed("dev", now)], 7, { writersKnown: false, now }), (e) => e instanceof ClaimUnread && e.marked === true);
     // With the writers read, a marker by someone who cannot push is no claim (nor a comment Pendulum deletes): the
@@ -327,6 +337,9 @@ test("local deadlines: a pendulum:local Objective with no claim waits the claim 
   assert.equal(reviewOwedSince({ entered: at(72 * HOUR), waited: null, owed: at(2 * HOUR) }), at(2 * HOUR));
   assert.equal(reviewOwedSince({ entered: at(25 * HOUR), waited: null, owed: at(26 * HOUR) }), at(25 * HOUR), "a label older than its In-review entry");
   assert.equal(reviewOwedSince({ entered: at(72 * HOUR), waited: { updatedAt: now - 3 * HOUR }, owed: at(HOUR) }), null, "a review label since the wait record's last write took it up");
+  assert.equal(reviewOwedSince({ entered: at(72 * HOUR), waited: { updatedAt: now - 3 * HOUR }, owed: null }), at(3 * HOUR), "a third-party wait with no review label since: owed from its last write");
+  // Reviewed and waiting on a person (no review label, no wait record): no review is owed, so no deadline.
+  assert.match(source("dispatch.mjs"), /waited = waitOf\(comments, n\);\n\s+if \(!waited\) return false;/);
 });
 
 test("serve on a repository with a cloud sandbox: an unread sandbox record is no absent lease, and a live lease holds the Objective, from a restart too, until it ends; serve writes no record (#235, #430)", async () => {
@@ -416,6 +429,9 @@ test("claimedLocally: a runner job steps aside only for a fresh claim, or a mark
   assert.equal(claimedVerdict({ error: new ClaimUnread("#7's comments could not be read (502)") }), false, "an unlabelled Objective's runner job works it, never skips");
   assert.equal(claimedVerdict({ error: new ClaimUnread("#7's claim author could not be checked", { marked: true }) }), true, "may be a live loop's");
   assert.equal(claimedVerdict({ claim: null }), false);
+  const backend = source("lib/backend.mjs");
+  assert.match(backend, /return claimedVerdict\(\{ claim: await localClaim\(repo, issue, opts\) \}\);/);
+  assert.match(backend, /return claimedVerdict\(\{ error: e \}\);/);
   setSelf("pendulum-app[bot]");
   setWriters("acme/app", ["maintainer"]);
   try {
