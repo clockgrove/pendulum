@@ -590,7 +590,8 @@ export const SCENARIOS = [
     async run(c) {
       const [o] = this.objectives(c.names);
       const path = `.github/workflows/${WORKFLOW}`;
-      const before = await c.raw(path);
+      const before = await c.exact(path);
+      if (before === null) return c.fail(`cannot run: no ${path} on main`);
       const policy = String(workflowSetting(parseYaml(before), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" }) ?? "").trim().toLowerCase();
       if (policy !== "safety-only") {
         try {
@@ -853,6 +854,11 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
       if (dir) rmSync(dir, { recursive: true, force: true });
     }
   };
+  /** A file's exact text on `ref` (default: the default branch) through the contents API, decoded whole (c.raw trims); null when there is none. */
+  c.exact = async (path, ref) => {
+    const cur = await ghApi(`repos/${repo}/contents/${path}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+    return cur ? Buffer.from(cur.content, "base64").toString("utf8") : null;
+  };
   c.raw = async (path, ref) => ghRun("api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${path}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
   c.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   c.pass = (what) => ({ ok: true, what });
@@ -1065,6 +1071,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
   c.restoreOnMain = (path, previous) => {
     restores.push({
       what: previous === null ? `${path} off main` : `${path} back on main as it was`,
+      // Its longest run: the check's wait and the merge's (mergeQueued's cleanup waits, 8 minutes each) and the calls.
+      ms: 20 * 60_000,
       undo: async () => {
         const base = (await ghApi(`repos/${repo}`)).default_branch;
         const cur = await ghApi(`repos/${repo}/contents/${path}?ref=${encodeURIComponent(base)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
@@ -1261,20 +1269,35 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
       // restores below are complete and come after every change they undo.
       c.stopped = verdict.what || "stopping";
       await Promise.allSettled([...c.inflight]);
-      const watchdog = setTimeout(() => {
-        process.stdout.write(`FAIL ${s.name}: the cleanup hung past 10 minutes; restore by hand: ${[...c.restores, ...failed].map((r) => r.manual).join(" && ") || "nothing to restore"}\n`);
-        process.exit(EXIT.fail);
-      }, 10 * 60_000);
+      // The cleanup's cap: 10 minutes for the sweep and quick restores, plus each restore's own longest run (`ms`, a
+      // restore that merges a PR), counted once, so the cap never cuts a restore short.
       const failed = [];
+      const counted = new Set();
+      let capMs = 10 * 60_000;
+      let watchdog = null;
+      const arm = () => {
+        for (const r of c.restores) if (!counted.has(r)) counted.add(r) && (capMs += r.ms ?? 0);
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => {
+          process.stdout.write(`FAIL ${s.name}: the cleanup hung past ${Math.round(capMs / 60_000)} minutes; restore by hand: ${[...c.restores, ...failed].map((r) => r.manual).join(" && ") || "nothing to restore"}\n`);
+          process.exit(EXIT.fail);
+        }, Math.max(0, cleanupStart + capMs - Date.now()));
+      };
+      const cleanupStart = Date.now();
+      arm();
       // Drained, not iterated: a restore pushed while one is undone (a mutator mid-read when the stop came) is undone too.
+      // A restore stays in c.restores until it has succeeded or is in `failed`, so the watchdog's line always names it.
       const drain = async () => {
         await Promise.allSettled([...c.inflight]);
         while (c.restores.length) {
-          const r = c.restores.pop();
+          arm();
+          const r = c.restores.at(-1);
           try {
             await r.undo();
+            c.restores.splice(c.restores.lastIndexOf(r), 1);
             log(`restored: ${r.what}`);
           } catch (e) {
+            c.restores.splice(c.restores.lastIndexOf(r), 1);
             failed.push(r);
             log(`RESTORE FAILED: ${r.what} (${String(e.message).slice(0, 160)}); by hand: ${r.manual}`);
           }
