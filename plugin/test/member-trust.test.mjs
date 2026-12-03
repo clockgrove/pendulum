@@ -118,6 +118,7 @@ test("#605: a writer list another repository's reads started over is read again,
     assert.equal(trustedAuthor(c), true);
     assert.equal(writersFresh(REPO.full, at), true, "fresh: no read");
     assert.equal(writersFresh(REPO.full, at, at + 10 * 60_000), false, "read again once old");
+    assert.equal(writersFresh("acme/other", at), false, "another repository's list is read for it");
     setVerified("acme/other", "someone", false);
     setVerified(REPO.full, "someone", false);
     assert.equal(writersListed(), false);

@@ -434,6 +434,7 @@ test("#601: in local mode no stranger's comment counts as Pendulum's reviewer's,
     assert.deepEqual([...ids], [1]);
     assert.deepEqual((await findingsOf(pr, null, { reviewIds: ids })).result.map((c) => c.id), [11]);
     assert.deepEqual([...ownReviewIdsOf(pr.reviews, 8)], [], "another Objective's");
+    assert.deepEqual([...ownReviewIdsOf([...pr.reviews, { ...strangerReview, id: 3, body: ourReview.body }], 7)], [1], "a stranger's copy of the marker is not Pendulum's");
   }, "kirk"));
 
 test("#311: run and review, which may have no serve behind them, never leave the label off: they wait in place; serve's own reviews do not", async () => {

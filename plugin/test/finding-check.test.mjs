@@ -12,7 +12,7 @@ import { BODY_FINDING_QUESTION, FINDING_QUESTION, FOLLOW_UP_LABEL, answerFedStep
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { classLine, decideExit, findingAsks, findingClass, findingDecision, findingPath, findingsOf, handledReply, maintainerDecisions, marker, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { classLine, decideExit, findingAsks, findingClass, findingDecision, findingPath, findingsOf, handledReply, maintainerDecisions, marker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -139,6 +139,7 @@ test("#368: only the finding check's yes resolves a finding's thread; a no keeps
     assert.match(prompt, /\(comment id 200\): AGENTS\.md rule 3: FINDING-B, no test for the new branch\n {2}Still open: Pendulum's check read your earlier answer as not resolving it: "Acceptance 3 does not require this\."/);
     // No answer to judge: nothing read or written. The check off: a reply answers its finding, unjudged.
     assert.deepEqual((await checked(answered, { findings: toAnswer, repliesText: "[]", check: openFindingCheck({ decider: fake }) })).names, []);
+    assert.deepEqual((await checked(answered, { findings: toAnswer, repliesText: "[]", check: openFindingCheck({ decider: fake }), progress: Object.assign(async () => {}, { findings: () => {} }) })).names, [], "not even an empty findings record");
     // A finding in the review body has no thread: a PR comment under the resolved marker is what resolves it.
     const inBody = { id: "r1-1", path: "src/c.ts", line: 4, body: "FINDING-D", inBody: true };
     const offReplies = JSON.stringify([{ id: 100, body: "Fixed." }, { id: "r1-1", body: "Fixed too." }]);
@@ -308,6 +309,8 @@ test("#368: findings still open after the answer pass get another answer round w
     assert.equal((await exitOn(record, { open }, { since: await since() })).result.rerun, true, "trusted Draft removal starts the answer round count over");
     // A writer whose permission could not be checked: the count cannot be told, and the exit Blocks on the read.
     await assert.rejects(recoveryEpoch(events, 7, "pendulum:objective", async () => "unread"), /permission could not be checked/);
+    // The stages read the timeline and each actor's write access (stop.mjs readRecoveryEpoch: labelTrust).
+    assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "stop.mjs"), "utf8"), /return recoveryEpoch\(events === undefined \? await listTimeline\(repo, n, opts\) : events, n, label, labelTrust\(repo, opts\), \{ states \}\);/);
     const unread = await runSteps(findingsExitSteps(exitFor(2), { issue: 7, prNumber: 12, open }), { rounds: refusal(502) });
     assert.deepEqual([unread.result.exit, unread.result.cause, unread.names], ["blocked", "pendulum", ["rounds"]]);
     assert.match(unread.result.reason, /^the answer rounds on PR #12 could not be read: HTTP 502/);
@@ -526,6 +529,18 @@ test("#474: a recorded owner decision settles a finding re-raised past the answe
   assert.equal(exit.rerun, undefined);
 });
 
+test("#474: in local mode, where Pendulum posts as the developer, the developer's own decision settles the finding; Pendulum's review, replies and progress are not decisions", async () => {
+  const dev = { login: "kirk", type: "User", id: 9 };
+  const reviews = [{ id: 1, user: dev, author_association: "OWNER", body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass.", submitted_at: "2026-11-16T21:57:00Z", state: "COMMENTED" }];
+  const finding = { ...root(100, "docs/review.md", 88, "acceptance 2: #347's five items are not ticked. FINDING-TICK"), user: dev, author_association: "OWNER", created_at: "2026-11-16T21:57:33Z" };
+  const progressComment = { id: 899, user: dev, author_association: "OWNER", body: "<!-- pendulum:7:progress:review:1 -->\nPendulum review run 1: started.", created_at: "2026-11-16T21:50:00Z" };
+  const { lineComments, decisions, out, exit } = await decisionAfterRounds(dev, { finding, self: "kirk", me: dev, writers: ["kirk", "owner-kim"], reviews, issueComments: [progressComment] });
+  assert.ok(lineComments.some((c) => c.in_reply_to_id === 100 && c.user.login === "kirk" && c.body.startsWith("<!-- pendulum:7:reply:100 -->")), "Pendulum's reply is posted as the developer");
+  assert.deepEqual(decisions.map((d) => d.key), ["comment:900", "comment:901"], "only the people's plain comments: no review, finding, reply or progress comment");
+  assert.deepEqual(out.resolved, [100]);
+  assert.equal(exit.exit, "delivered");
+});
+
 test("#474: the same decision text from a commenter without write access settles nothing: it never reaches the check's decisions, and the stage Blocks past the answer rounds", async () => {
   const { steps, decisions, input, out, open, exit } = await decisionAfterRounds({ login: "drive-by", type: "User", id: 77 });
   assert.deepEqual(decisions.map((d) => [d.author, d.key]), [["owner-kim", "comment:900"]], "only the writer's comment is a decision");
@@ -548,6 +563,10 @@ test("#474: the same decision text from a commenter without write access settles
   assert.equal(decisionWriter("dana", said), true);
   setWriters(REPO.full, ["kirk"]);
   assert.equal(decisionWriter("kirk", said), true);
+  // A maintainer pinned by id (login#id) counts by a decision's author id, never by the login alone.
+  setMaintainers(REPO.full, ["pat#6"]);
+  assert.equal(decisionWriter("pat", [{ author: "pat", authorId: 6 }]), true);
+  assert.equal(decisionWriter("pat", [{ author: "pat", authorId: 7 }]), null);
   setWriters(null, []);
 });
 
