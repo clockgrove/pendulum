@@ -1,7 +1,9 @@
 // The finding check (#368): after a review stage's answer pass, each finding Pendulum answered (its own reviewer's, a named
 // reviewer's, code scanning's) is checked before any answer round is spent on it. An answer that says fixed and names a
 // test has that test run by the repository's validation command without the fix and with it (#516): failing without and
-// passing with is the exact check. Any other answer, and one whose test is no evidence, is judged by the decision model:
+// passing with is the exact check. A finding whose only ask is a test (its class line's `asks: test`, #776) is answered
+// exactly by a named test that was not there on the commit it was raised on and passes on the head: such a guard, added
+// to code that was right, passes without the fix too. Any other answer, and one whose test is no evidence, is judged by the decision model:
 // does it resolve the finding, fixed in the code (or in the hand-over patch, the change under .github/ the PR leaves for
 // a person, which the model sees beside the code's when there is one, #705; or, for a reply that says so, in the PR body,
 // whose change since the finding was raised the model then sees beside the code's, #584), rebutted with an acceptance entry or repository rule that
@@ -26,7 +28,7 @@ import { openDecider } from "./decider.mjs";
 import { ensureLabel, listComments, postReply, rest, resolveThread, reviewThreads, upsertComment } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { scrubbedEnv } from "./harness.mjs";
@@ -372,6 +374,35 @@ export const failedTail = (output) =>
 
 
 /**
+ * Whether the test a reply names was there on the commit a finding was raised on (#776), from plain facts: `files`, each
+ * file its arguments name that is a file at the head, `{head, before}`, its text at the head and at that commit (null: no
+ * such file there); `name`, the test's title as the reply gives it (handoff.mjs namedTest), or null. With a name: true
+ * when a file holds it at that commit, false when none does and one holds it at the head. Without one: true when a file
+ * it names was there, false when none was. Null (not known) when it names no file, or a name no file holds at the head.
+ */
+export function testExisted({ files = [], name = null } = {}) {
+  if (!files.length) return null;
+  if (!name) return files.some((f) => f.before !== null && f.before !== undefined);
+  if (!files.some((f) => String(f.head ?? "").includes(name))) return null;
+  return files.some((f) => f.before !== null && f.before !== undefined && String(f.before).includes(name));
+}
+
+/**
+ * The way the finding check takes a finding whose answer names a test (#516, #776), from plain facts: `asks`, what the
+ * finding asks for alone (logic.mjs findingAsks); `run`, the named test's run as namedTestRunner gives it. `fixed-test`:
+ * it fails without the fix and passes with it. `added-test`: the finding asks only for a test, and the test was not there
+ * on the commit the finding was raised on (`existed` false, testExisted) and passes on the head (`green`): resolved, with
+ * no decision call. `test-failed`: it fails on the head. `decider`: anything else (a test that existed and passes both
+ * ways, one not checkable), which the decision model judges as any other reply.
+ */
+export function testRoute(asks, run) {
+  if (run?.fixed) return "fixed-test";
+  if (run?.failed) return "test-failed";
+  if (asks === "test" && run?.green === true && run.existed === false) return "added-test";
+  return "decider";
+}
+
+/**
  * The runner of the test a reply names (#516) for checkAnswers. The exact check is that the test fails without the fix
  * and passes with it: `runTest(test, {before})` runs the reply's test (handoff.mjs namedTest) by the repository's own
  * validation command, through the stage's validation path (checkout.mjs runValidation: the stage's sandbox and env), in
@@ -386,7 +417,11 @@ export const failedTail = (output) =>
  *   marker on it and no held red there), since a command that runs more than the test fails on a red `before` anyway.
  * Returns `{fixed: true, head, before, run}` (fails without the fix, passes with it), `{failed: true, head, run, code,
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
- * (the reply then goes to the decision model, checkAnswers):
+ * (the reply then goes to the decision model, checkAnswers).
+ * With `asks` (the finding's only ask, logic.mjs findingAsks, #776), a test green on the head that testRoute takes as
+ * `added-test` returns `{green: true, existed: false, head, before, run}` there, with no run without the fix: whether it
+ * was there on `before` is testExisted's, from the files its arguments name at the head and on `before` (`git cat-file`),
+ * and its `name`. Any other such test goes on as above. The reasons for `unchecked`:
  * not a validation command, no test argument, a `before` not known green, a dependency manifest or lockfile changed
  * since `before` (dependencyFile),
  * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
@@ -423,7 +458,20 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
     return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
   };
-  return async (test, { before = null } = {}) => {
+  // The facts testExisted reads: each argument that is a file at the head, its text there and on `before` (null: none).
+  const existedAt = async (test, before) => {
+    if ((await git(["cat-file", "-e", `${before}^{commit}`])).code !== 0) return null;
+    const files = [];
+    for (const a of new Set(test.args.map((x) => x.replace(/^\.\//, "")))) {
+      if (!a || a.startsWith("-")) continue;
+      const now = await git(["cat-file", "blob", `${head}:${a}`]);
+      if (now.code !== 0) continue;
+      const then = await git(["cat-file", "blob", `${before}:${a}`]);
+      files.push({ head: now.stdout, before: then.code === 0 ? then.stdout : null });
+    }
+    return testExisted({ files, name: test.name ?? null });
+  };
+  return async (test, { before = null, asks = null } = {}) => {
     if (broken) return { unchecked: broken };
     if (!known.has(test.command)) return { unchecked: `it names \`${test.command}\`, which is not one of the repository's validation commands` };
     if (!simpleCommand(test.command)) return { unchecked: `\`${test.command}\` is not one simple command, so a test's arguments would not be its own` };
@@ -437,6 +485,11 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     const after = await run(line);
     if (!after.unchecked && !(await atHead())) {
       if (!after.green) return { failed: true, head, run: line, code: after.code, output: after.output };
+      // A finding whose only ask is a test, answered by one that was not there when it was raised (#776).
+      if (asks) {
+        const facts = { green: true, existed: await existedAt(test, before), head, before, run: line };
+        if (testRoute(asks, facts) === "added-test") return facts;
+      }
     } else {
       const left = await back();
       return { unchecked: after.unchecked || left || "the test changed tracked files" };
@@ -483,6 +536,8 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  *   and passing with it resolves the finding; failing on the head leaves it open (`test-failed`) with no decision call.
  *   A test that passes without the fix too, or cannot be checked (no `runTest`, or namedTestRunner's `unchecked`), is no
  *   evidence: the reply goes to the decision model as below, and the Block's note says so too (`not-checkable`).
+ *   A finding whose only ask is a test (logic.mjs findingAsks, #776) is resolved, with no decision call, by a named test
+ *   that was not there on that commit and passes on the head (testRoute `added-test`); one that was there goes as above.
  * - Every other reply goes to the decision model (`check`, openFindingCheck): a verdict that `resolves` at the check's
  *   floor resolves the finding; any other verdict leaves it open (`not-fixed`); no verdict leaves it to be judged again
  *   (`unjudged`). A `decided` verdict never resolves code scanning's finding, nor any finding when a decision newer than
@@ -542,18 +597,22 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
   const pre = new Map();
   for (const f of tested) {
     const test = replies.get(String(f.id)).test;
-    const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
+    const asks = findingAsks(f);
+    const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since, asks })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
     const id = String(f.id);
-    if (r.fixed) how.set(id, "fixed-test");
-    if (r.fixed) yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
-    else if (r.failed) found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
+    const route = testRoute(asks, r);
+    if (route === "fixed-test" || route === "added-test") how.set(id, route);
+    if (route === "fixed-test") yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
+    else if (route === "added-test") yes.set(id, `this finding asks only for a test, and the test this answer names was not there on ${short(r.before)}, where the finding was raised, and passes on ${short(r.head)}: \`${r.run}\`, by the repository's validation command \`${test.command}\`.`);
+    else if (route === "test-failed") found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
     else pre.set(id, r.passes ? `not evidence: \`${r.run}\` passes without the fix too, on the tree of ${short(r.before)}` : `not checkable: ${r.unchecked}`);
-    log(`finding check: ${findingPlace(f)} (comment ${f.id}): ${r.fixed ? `the named test fails without the fix and passes with it: ${r.run}` : r.failed ? found.at(-1).note : `${pre.get(id)}; the decision model judges the reply`}`);
+    log(`finding check: ${findingPlace(f)} (comment ${f.id}): ${route === "fixed-test" ? `the named test fails without the fix and passes with it: ${r.run}` : route === "added-test" ? `the finding asks only for a test, and the named test is new and passes on the head: ${r.run}` : route === "test-failed" ? found.at(-1).note : `${pre.get(id)}; the decision model judges the reply`}`);
   }
   if (tested.length) {
     const failed = found.filter((x) => x.kind === FOUND.testFailed);
     const at = (x) => findingPlace(tested.find((f) => String(f.id) === String(x.id)));
-    await say(`finding check: ${tested.length - failed.length - pre.size} of ${tested.length} named test(s) fail without the fix and pass with it${failed.length ? `; failed on the head: ${failed.slice(0, 5).map(at).join(", ")}${failed.length > 5 ? ` and ${failed.length - 5} more` : ""}` : ""}${pre.size ? `; no evidence from ${pre.size}, judged by the decision model` : ""}`, { step: "check", tests: { proven: tested.length - failed.length - pre.size, of: tested.length, failed: failed.length } });
+    const added = tested.filter((f) => how.get(String(f.id)) === "added-test").length;
+    await say(`finding check: ${tested.length - failed.length - pre.size - added} of ${tested.length} named test(s) fail without the fix and pass with it${added ? `; ${added} new test(s) a test-only finding asked for pass on the head` : ""}${failed.length ? `; failed on the head: ${failed.slice(0, 5).map(at).join(", ")}${failed.length > 5 ? ` and ${failed.length - 5} more` : ""}` : ""}${pre.size ? `; no evidence from ${pre.size}, judged by the decision model` : ""}`, { step: "check", tests: { proven: tested.length - failed.length - pre.size, of: tested.length, failed: failed.length } });
   }
   const judged = answered.filter((f) => !replies.get(String(f.id)).test || pre.has(String(f.id)));
   if (judged.length && !check?.judge) {

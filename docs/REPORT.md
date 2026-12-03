@@ -139,6 +139,7 @@ Each review stage records how every finding it handled ended, in its own progres
 | Outcome | When |
 | --- | --- |
 | `fixed-test` | The test the answer named fails without the fix and passes with it, and the finding is resolved |
+| `added-test` | The finding asks only for a test (its class line's `asks: test`), the test the answer named was not there on the commit the finding was raised on and passes on the head, and the finding is resolved |
 | `fixed-verdict` | The decision model judged it `fixed` at the confidence floor, and the finding is resolved |
 | `answered` | The decision model judged it `rebutted` or `decided` at the floor (resolved without a change), and the finding is resolved |
 | `not-fixed` | The named test failed on the head, or any other verdict (below the floor, `unresolved`, `decided` where a decision does not settle it) |

@@ -2621,12 +2621,16 @@ export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 export const SAFETY_ONLY = "safety-only";
 /** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */
 export const FINDING_CLASSES = Object.freeze(["blocking", "follow-up"]);
+/** What a finding may say it asks for alone, beside its class (#776): `test`, a missing test and nothing else. */
+export const FINDING_ASKS = Object.freeze(["test"]);
 /**
  * The class line Pendulum writes into each of its reviewer's findings under SAFETY_ONLY (handoff.mjs reviewPost), before
- * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`. findingClass reads the first one.
+ * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`, and for a finding whose only
+ * ask is a test (`asks`, FINDING_ASKS), `**Class: follow-up · asks: test.** <reason>`. findingClass and findingAsks read
+ * the first one.
  */
-export const classLine = (cls, reason = "") => `**Class: ${cls}.**${reason ? ` ${reason}` : ""}`;
-const CLASS_LINE = /^\*\*Class: (blocking|follow-up)\.\*\*/m;
+export const classLine = (cls, reason = "", { asks = null } = {}) => `**Class: ${cls}${FINDING_ASKS.includes(asks) ? ` · asks: ${asks}` : ""}.**${reason ? ` ${reason}` : ""}`;
+const CLASS_LINE = /^\*\*Class: (blocking|follow-up)(?: · asks: (test))?\.\*\*/m;
 
 /**
  * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
@@ -2642,6 +2646,13 @@ export function findingClass(c, { thirdParty = [] } = {}) {
   if (from) return thirdParty.map(loginKey).includes(from) || from.endsWith("[bot]") ? "follow-up" : "blocking";
   return CLASS_LINE.exec(String(c?.body ?? ""))?.[1] ?? "blocking";
 }
+
+/**
+ * What a finding asks for alone (#776): `test` when its first class line (classLine) says `asks: test`, else null. Only
+ * Pendulum's own reviewer's finding carries one: code scanning's, a person's and a reviewer's outside Pendulum (`from`,
+ * `writer`) never do, whatever their text says.
+ */
+export const findingAsks = (c) => (c?.from || c?.writer ? null : (CLASS_LINE.exec(String(c?.body ?? ""))?.[2] ?? null));
 
 /**
  * Whether the answer pass may take a review thread `item` (its root comment) opened, from a reviewer nobody named, when
@@ -3105,12 +3116,13 @@ export function spendParts(body) {
 
 /**
  * How a review finding ended (#546), from exact fields only, never from prose: `fixed-test` (a test the answer named
- * fails without the fix and passes with it), `fixed-verdict` (the finding check's `fixed` at the confidence floor),
+ * fails without the fix and passes with it), `added-test` (a finding whose only ask is a test, #776, answered by a named
+ * test that was not there on the commit it was raised on and passes on the head), `fixed-verdict` (the finding check's `fixed` at the confidence floor),
  * `answered` (its `rebutted` or `decided` there: resolved without a change), `not-fixed` (the named test failed on the
  * head, or any other verdict), `not-checkable` (no verdict, or no decision model and no test that decides: the answer
  * stands unjudged) and `open` (no answer of Pendulum's, or its resolution could not be posted).
  */
-export const FINDING_OUTCOMES = Object.freeze(["fixed-test", "fixed-verdict", "answered", "not-fixed", "not-checkable", "open"]);
+export const FINDING_OUTCOMES = Object.freeze(["fixed-test", "added-test", "fixed-verdict", "answered", "not-fixed", "not-checkable", "open"]);
 /**
  * The largest findings line a progress comment carries (findingsMarker), in characters: the findings that fit are
  * named in order, the rest counted (`more`), never named.
