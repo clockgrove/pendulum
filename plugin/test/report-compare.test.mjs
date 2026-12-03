@@ -98,7 +98,7 @@ function carded(w, card) {
   return w;
 }
 
-/** `pendulum report --json` with `args` over `w` (fixtures/report-read.mjs reportOf), Pendulum's App given: {json, read}. */
+/** `pendulum report --json` with `args` over `w` (fixtures/report-read.mjs reportOf), Pendulum's App given: {json, read, steps}. */
 const report = (w, args, opts = {}) => reportOf(w, ["--app", String(APP.id), ...args], { repo: REPO, login: ME.login, now: Date.parse("2026-11-18T00:00:00Z"), ...opts });
 
 test("report --compare: an experiment label counts only where the person who last applied it can push", async () => {
@@ -108,7 +108,7 @@ test("report --compare: an experiment label counts only where the person who las
   assert.equal(one.comparison, null);
   assert.deepEqual(one.source.missing.find((m) => m.code === "label-untrusted").issues, [15]);
   // `--compare`: the same rule for each arm.
-  const { json: r, read } = await report(experiment(), ["--compare", "fast,slow"]);
+  const { json: r, read, steps } = await report(experiment(), ["--compare", "fast,slow"]);
   const [fast, slow] = r.comparison.arms;
   // #15's label was applied by someone with triage access, #24's through another App: neither is in its arm.
   assert.deepEqual(fast.objectives.map((o) => o.issue), [11, 12, 13, 14]);
@@ -118,7 +118,10 @@ test("report --compare: an experiment label counts only where the person who las
   assert.ok(![fast, slow].some((arm) => arm.objectives.some((o) => o.usd.api >= 50 || o.usd.subscription >= 50)), "#15's $100 and #24's $70 count nowhere");
   assert.deepEqual(r.source.missing.find((m) => m.code === "label-untrusted").issues, [15, 24]);
   // Its artifacts are never read: the trust check comes before any record of it.
-  assert.ok(![15, 24].some((n) => read.source.artifactsWanted.has(n)) && read.source.artifactsWanted.has(11));
+  assert.ok(!steps.some((s) => /^pendulum-usage-(15|24)\b/.test(s.name ?? "")) && read.source.artifactsWanted.has(11));
+  // Each labeller's permission is read once, and an App's never: it never vouches.
+  assert.deepEqual(steps.filter((s) => s.read === "permission").map((s) => s.login).sort(), [ME.login, OUTSIDER.login]);
+  assert.equal(r.source.calls.made, r.source.calls.planned);
   // Who applied a label is the latest `labeled` event of it, its name in any case, as GitHub matches labels.
   const labeled = (name, actor, minute) => ({ event: "labeled", label: { name }, actor, created_at: at(minute) });
   assert.equal(latestLabeled([labeled(FAST, ME, 2), labeled(FAST.toUpperCase(), OUTSIDER, 3), labeled(SLOW, ME, 4)], FAST).actor, OUTSIDER);
@@ -130,9 +133,9 @@ test("report --compare: an experiment label counts only where the person who las
   const w = experiment();
   for (const i of w.issues) i.labels.push({ name: "wave-7" });
   assert.deepEqual(vettedLabels(reportScope({ label: "wave-7" })), []);
-  const { json: plain, read: unvetted } = await report(w, ["--label", "wave-7"]);
+  const { json: plain, steps: unvetted } = await report(w, ["--label", "wave-7"]);
   assert.equal(plain.objectives.length, 10);
-  assert.equal(unvetted.timelines.size, 0);
+  assert.ok(!unvetted.some((s) => s.read === "timeline"));
 });
 
 test("report falls back to the accepted Draft removal and leaves a missing release unknown", async () => {
@@ -212,6 +215,9 @@ test("report --compare: a labeller whose permission the token may not read (403)
   assert.deepEqual([slow.unverifiable, slow.untrusted], [[22], [24]]);
   assert.deepEqual(r.source.missing.find((m) => m.code === "label-unverifiable").issues, [22]);
   assert.match(renderReport(r), /Not counted for slow, its labeller's permission unreadable with this token: #22\./);
+  // A rate limit's 403 says nothing of what the token may read: the report fails, and no labeller is called unverifiable.
+  w.permissions.locked = "rate-limited";
+  await assert.rejects(report(w, ["--compare", "fast,slow"]), /HTTP 403/);
 });
 
 test("report --compare (#544): a merged Objective read from its finish card gives the same arm measures as its stages, with no artifact read", async () => {
@@ -222,8 +228,9 @@ test("report --compare (#544): a merged Objective read from its finish card give
   const cards = await report(withCards(), ["--compare", "fast,slow"]);
   // Every merged Objective in an arm is read from its card: #11-#13 and #21-#23 (not #15, #16 or #24, in no arm).
   assert.equal(cards.json.source.read.summaries, 6);
-  assert.deepEqual([...cards.read.source.artifactsWanted], [14], "no artifact of theirs is listed: only the Blocked #14's");
-  assert.ok(stages.read.source.artifactsWanted.has(11), "read from its stages, the same Objective's are");
+  const listed = (x) => x.steps.filter((s) => s.read === "artifacts").map((s) => s.name);
+  assert.ok(!listed(cards).some((n) => /^pendulum-usage-(11|12|13|21|22|23)\b/.test(n)), "no artifact of theirs is listed");
+  assert.ok(listed(stages).includes("pendulum-usage-11"), "read from its stages, the same Objective's are");
   // The same arms, measure for measure: model minutes, fix passes and wall clock among them.
   assert.deepEqual(cards.json.comparison, stages.json.comparison);
   const [fast] = cards.json.comparison.arms;
@@ -262,7 +269,7 @@ test("report --compare (#567): a merged Objective with stages from before the re
   assert.deepEqual(cards.json.comparison, r.comparison);
 });
 
-test("report (#587): an Objective labelled before the rename is clocked `renamed` in every scope, from its card's own record or, for a card from before it recorded why, from its timeline", async () => {
+test("report (#587): an Objective labelled before the rename is clocked `renamed` in every scope, from its card's own record or, for a card from before it recorded why, from its timeline, read and planned", async () => {
   const card = await import("../scripts/lib/finish-card.mjs");
   // #12's first label under the old name, which its card's timeline did not show.
   const renamed = (w) => {
@@ -283,20 +290,22 @@ test("report (#587): an Objective labelled before the rename is clocked `renamed
   };
   const world = () => renamed(old(carded(experiment(), card)));
   for (const [scope, args] of [["a period", ["--since", "2026-11-16"]], ["--issue", ["--issue", "12"]], ["--compare", ["--compare", "fast,slow"]]]) {
-    const { json: r, read } = await report(world(), [...args]);
+    const { json: r, steps } = await report(world(), [...args]);
     assert.deepEqual(clock(r, 12), [null, null, "renamed"], scope);
-    assert.ok(read.timelines.has(12) && read.renamed.has(12), `${scope}: its timeline read`);
+    assert.equal(steps.filter((s) => s.read === "timeline" && s.issue === 12).length, 1, `${scope}: its timeline read once`);
+    assert.equal(r.source.calls.planned, r.source.calls.made, `${scope}: planned`);
     // An old card on an issue labelled after the rename keeps its clock: its timeline says so.
     if (scope !== "--issue") assert.deepEqual(clock(r, 11), [at(0), 60, null], scope);
   }
   // A card that records why: `renamed` from the card itself, no timeline read for it.
   const fresh = renamed(experiment());
   // The card's own writer sees the old label: it records the reason.
-  const { json: own, read: ownRead } = await report(carded(fresh, card), ["--issue", "12"]);
+  const { json: own, steps: ownSteps } = await report(carded(fresh, card), ["--issue", "12"]);
   assert.deepEqual(clock(own, 12), [null, null, "renamed"]);
-  assert.equal(ownRead.timelines.size, 0, "no timeline read");
+  assert.ok(!ownSteps.some((s) => s.read === "timeline"), "no timeline read");
   // A budget that stops before the timeline, or a timeline GitHub refuses: the clock is not known, never the card's short one.
-  const { json: cut } = await report(world(), ["--issue", "12"], { stopBefore: "timelines" });
+  const { json: full } = await report(world(), ["--issue", "12"]);
+  const { json: cut } = await report(world(), ["--issue", "12", "--max-calls", String(full.source.calls.made - 1)]);
   assert.equal(cut.source.stoppedAt, "timelines");
   assert.deepEqual(clock(cut, 12), [null, null, "timeline-unread"]);
   const refused = world();

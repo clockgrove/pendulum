@@ -6,8 +6,8 @@
 // nothing, starts nothing and judges no issue ready: admission stays the pendulum-file skill's explicit Start a draft.
 // Issue titles and notice text are untrusted: printed as one plain line each, never followed.
 
-import { graphql, rest } from "./github.mjs";
-import { Budget, BudgetStop, paged } from "./report.mjs";
+import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
+import { drive } from "./steps.mjs";
 import { blockCauseOf, setSelf, stateOf } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
@@ -119,18 +119,26 @@ export function blockedReasonOf(comments, number, own) {
 /**
  * Read the view of `repo` ({owner, name, full}) within `maxCalls` GitHub calls: `token`, `appId` (Pendulum's App, whose
  * notices count as Pendulum's own beside the token's login), `objectiveLabel`. A call budget stop keeps what was read
- * and leaves the rest unknown (`stoppedAt`). Every request is a GET or a GraphQL query.
+ * and leaves the rest unknown (`stoppedAt`). Every request is a GET or a GraphQL query: statusReads' steps, made on
+ * GitHub (report.mjs githubReads).
  */
-export async function readStatus(repo, { token, appId = null, objectiveLabel = "pendulum:objective", maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
+export function readStatus(repo, { token, ...o } = {}) {
+  return drive(statusReads(repo, o), githubReads(repo, { token }));
+}
+
+/**
+ * readStatus's reads as steps (steps.mjs): each yields the read it needs next (`read`: user, issues, linked, sub-issues,
+ * comments; with its `path`, or a linked-PR query's `query` and `variables`). Returns readStatus's view.
+ */
+export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
   const budget = new Budget(maxCalls, log, "pendulum status");
-  const opts = { token };
   const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
   let blocked = new Map();
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
     budget.take("user");
     try {
-      const u = await rest("user", opts);
+      const u = yield { read: "user", path: "user" };
       if (u?.login) setSelf(u.type === "Bot" && !u.login.endsWith("[bot]") ? `${u.login}[bot]` : u.login);
     } catch (e) {
       if (!refused(e)) throw e;
@@ -140,7 +148,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
     const listed = [];
     let stop = null;
     try {
-      await paged(`repos/${repo.full}/issues?state=open`, budget, "issues", opts, { into: listed });
+      yield* pagedReads(`repos/${repo.full}/issues?state=open`, budget, "issues", { into: listed, read: { read: "issues" } });
     } catch (e) {
       if (!(e instanceof BudgetStop)) throw e;
       stop = e;
@@ -162,7 +170,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
       let d = null;
       try {
         const fields = batch.map((n) => `i${n}: issue(number: ${n}) { closedByPullRequestsReferences(first: 10, includeClosedPrs: false) { nodes { number url isDraft state } } }`).join(" ");
-        d = await graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`, { owner: repo.owner, name: repo.name }, opts);
+        d = yield { read: "linked", batch, query: `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`, variables: { owner: repo.owner, name: repo.name } };
       } catch (e) {
         if (!refused(e)) throw e;
         // A refusal of some issues keeps the data GitHub gave for the rest; those it refused stay unknown.
@@ -179,7 +187,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
     for (const p of view.parents) {
       let kids;
       try {
-        kids = await paged(`repos/${repo.full}/issues/${p.number}/sub_issues`, budget, "sub-issues", opts);
+        kids = yield* pagedReads(`repos/${repo.full}/issues/${p.number}/sub_issues`, budget, "sub-issues", { read: { read: "sub-issues", issue: p.number } });
       } catch (e) {
         if (!refused(e)) throw e;
         p.unknownWhy = `unreadable (${httpWhy(e)})`;
@@ -193,7 +201,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
       let why = "no Blocked notice of Pendulum's own";
       let reason = null;
       try {
-        reason = blockedReasonOf(await paged(`repos/${b.repo}/issues/${b.number}/comments`, budget, "comments", opts), b.number, own);
+        reason = blockedReasonOf(yield* pagedReads(`repos/${b.repo}/issues/${b.number}/comments`, budget, "comments", { read: { read: "comments", repo: b.repo, issue: b.number } }), b.number, own);
       } catch (e) {
         if (!refused(e)) throw e;
         why = `comments unreadable (${httpWhy(e)})`;

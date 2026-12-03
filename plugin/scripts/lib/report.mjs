@@ -23,9 +23,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFile
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import { costOf, coversLine, decisionSpendRecords, loadPrices, stageHarnessOf, stageOf, stageSpendRecords, withLines, ACCOUNT } from "./cost-join.mjs";
-import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, ownRunArtifact, rest } from "./github.mjs";
+import { WRITE_PERMISSIONS, collaboratorPermission, downloadArtifactResult, graphql, ownRunArtifact, rest } from "./github.mjs";
+import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
-import { appIdSetLine, appIdWhyText, readAppIdVariable } from "./app-id.mjs";
+import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
 import { PREVIOUS_NAME } from "./local.mjs";
 import { FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
 import { ASKED, CHURN, clockRenamed, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
@@ -233,13 +234,13 @@ class NothingToRead extends Error {}
  * at least). The read ends at the page whose Link header names no next page (GitHub's `rel="next"`), or at one short of
  * 100, or when `stop(items)` ends it early. Each page past the planned ones is planned before it is read: the rest at
  * once from a Link header's last page (GitHub's `rel="last"`), else one at a time, said as "at least"; with `stop`, one
- * at a time, so no page is planned that an early stop leaves unread. Returns `into`.
+ * at a time, so no page is planned that an early stop leaves unread. Returns `into`. As steps (steps.mjs): each page
+ * yields {...read, what, path, page}, `read` saying what it reads, and takes GitHub's answer, {data, link} (its Link header).
  */
-export async function paged(path, budget, what, opts, { stop = null, into = [], planned = 1 } = {}) {
+export function* pagedReads(path, budget, what, { stop = null, into = [], planned = 1, read = {} } = {}) {
   for (let page = 1; ; page += 1) {
     budget.take(what);
-    let link = null;
-    const data = await rest(`${path}${path.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`, { ...opts, onLink: (l) => (link = l) });
+    const { data, link } = yield { ...read, what, path: `${path}${path.includes("?") ? "&" : "?"}per_page=${PER_PAGE}&page=${page}`, page };
     const items = Array.isArray(data) ? data : (data && typeof data === "object" ? Object.values(data).find(Array.isArray) : null) || [];
     into.push(...items);
     // A full first page whose answer carries no Link header at all: exactly one page, or a server that names no pages.
@@ -257,6 +258,22 @@ export async function paged(path, budget, what, opts, { stop = null, into = [], 
     }
   }
 }
+
+/**
+ * The reads a report's or the status view's steps yield, made on GitHub for `repo` with `opts` ({token}): a page
+ * (pagedReads) answers {data, link}; a permission, github.mjs collaboratorPermission's; a download, `download(repo,
+ * artifact, token)`'s record; a step with its own `token` is read with it; any other, rest's answer.
+ */
+export const githubReads = (repo, opts, { download = downloadArtifactResult } = {}) => async (step) => {
+  if (step.read === "download") return download(repo, step.artifact, opts.token);
+  if (step.read === "permission") return collaboratorPermission(repo, step.login, opts);
+  if (step.read === "linked") return graphql(step.query, step.variables, opts);
+  const o = step.token !== undefined ? { ...opts, token: step.token } : opts;
+  if (!step.page) return rest(step.path, o);
+  let link = null;
+  const data = await rest(step.path, { ...o, onLink: (l) => (link = l) });
+  return { data, link };
+};
 
 /** The URL a Link header names for `rel` (GitHub's `next`, `last`), or null. */
 const linkTo = (link, rel) => [...String(link || "").matchAll(/<([^>]*)>\s*;\s*rel="([^"]*)"/g)].find((m) => m[2].split(/\s+/).includes(rel))?.[1] ?? null;
@@ -599,10 +616,18 @@ export function cutOf(comments, { reading = null, floor = null, threadsLeft = nu
  * a merged Objective read from its finish card's summary has no usage artifact read); `stages`: read every Objective's
  * stages, none from its summary (`--rates`). `download(repo, artifact, token)` reads
  * an artifact's result.json (github.mjs downloadArtifactResult). A BudgetStop ends the reads early, with what was read
- * kept and `source.stopped` set.
+ * kept and `source.stopped` set. Its reads are reportReads' steps, made on GitHub (githubReads).
  */
-export async function readReport(repo, scope, { token, fallback = null, maxCalls = DEFAULT_MAX_CALLS, appId = null, localCopy = null, envAppId = null, self = [], by = [], stages = false, download = downloadArtifactResult, checkout = null, cacheDir = reportCacheDir(repo.full), log = () => {} } = {}) {
-  const opts = { token };
+export function readReport(repo, scope, { download = downloadArtifactResult, ...o } = {}) {
+  return drive(reportReads(repo, scope, o), githubReads(repo, { token: o.token }, { download }));
+}
+
+/**
+ * readReport's reads as steps (steps.mjs): each yields the read it needs next (`read`: user, variable, issue, issues,
+ * sub-issues, comments, pulls, permission, timeline, artifacts, download; with its `path` or item), and the report's
+ * whole control flow, its plans, stops and skips, is here. Returns readReport's value.
+ */
+export function* reportReads(repo, scope, { token, fallback = null, maxCalls = DEFAULT_MAX_CALLS, appId = null, localCopy = null, envAppId = null, self = [], by = [], stages = false, checkout = null, cacheDir = reportCacheDir(repo.full), log = () => {} } = {}) {
   const budget = new Budget(maxCalls, log);
   const source = { stopped: null, comments: 0, pullsRead: false, artifactsRead: new Set(), artifacts: { listed: 0, downloaded: 0, cached: 0, expired: 0, noResult: 0, failed: 0, unreadable: 0, foreign: 0 }, foreignIssues: new Set(), cut: new Map(), threadsWhole: new Set(), localRecords: 0, selfKnown: false, login: null, appFrom: appId !== null ? "flag" : null };
   const issues = new Map();
@@ -641,11 +666,11 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
   let threadsLeft = null;
   // One Objective's thread from its start up to the floor, its comments the repository-wide read lacks each kept once;
   // read in full, it is in source.threadsWhole. A BudgetStop keeps the pages read (source.cut, below).
-  const readThread = async (n) => {
+  const readThread = function* (n) {
     const seen = new Set(comments.map((c) => c.id));
     const theirs = [];
     try {
-      await paged(`repos/${repo.full}/issues/${n}/comments`, budget, "comments", opts, { into: theirs, stop: (items) => !(ms(items.at(-1)?.created_at) < ms(floor)) });
+      yield* pagedReads(`repos/${repo.full}/issues/${n}/comments`, budget, "comments", { into: theirs, stop: (items) => !(ms(items.at(-1)?.created_at) < ms(floor)), read: { read: "comments", issue: n } });
     } finally {
       for (const c of theirs) {
         if (seen.has(c.id)) continue;
@@ -667,12 +692,12 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
   const permissions = new Map();
   const forbidden = new Set();
   const unread = () => authorsToRead(comments, { app, setMode, issues, authors });
-  const vouch = async () => {
+  const vouch = function* () {
     const want = unread();
     const toRead = want.filter((l) => !permissions.has(l));
     if (toRead.length) budget.plan(toRead.length, `the permission of ${toRead.length} comment author(s) with a marker whose association says only that they belong to the organization or were added to the repository`);
     for (const login of want) {
-      if (!permissions.has(login)) await readPermission(repo, login, { budget, opts, permissions, forbidden });
+      if (!permissions.has(login)) yield* readPermission(login, { budget, permissions, forbidden });
       authors.set(login, authorVerdict(login, { permissions, forbidden }));
     }
   };
@@ -682,7 +707,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
     budget.plan(first, `the login${app === null ? ", the App id variable" : ""}, ${setMode ? "the Objective set" : "the period's Objectives"}, their comments and their PRs (a paged read's first page; each further page is planned when the first says how many)`, { atLeast: true });
     budget.take("user");
     try {
-      const u = await rest("user", opts);
+      const u = yield { read: "user", path: "user" };
       if (u?.login) setSelf(u.type === "Bot" && !u.login.endsWith("[bot]") ? `${u.login}[bot]` : u.login);
     } catch (e) {
       if (e instanceof BudgetStop) throw e;
@@ -696,7 +721,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
       let v;
       let stop = null;
       try {
-        v = await readAppIdVariable(repo, { token, fallback, take: () => budget.take("app id"), plan: () => budget.plan(1, "the App id variable again, with the gh login's token (the token got HTTP 403 or 404)"), isStop: (e) => e instanceof BudgetStop, log: (line) => log(`pendulum report: ${line}`) });
+        v = yield* appIdReads(repo, { token, fallback, take: () => budget.take("app id"), plan: () => budget.plan(1, "the App id variable again, with the gh login's token (the token got HTTP 403 or 404)"), isStop: (e) => e instanceof BudgetStop, log: (line) => log(`pendulum report: ${line}`) });
       } catch (e) {
         if (!(e instanceof BudgetStop) || !e.appFirst) throw e;
         stop = e;
@@ -717,7 +742,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
         budget.take("issues");
         let i = null;
         try {
-          i = await rest(`${base}/issues/${n}`, opts);
+          i = yield { read: "issue", issue: n, path: `${base}/issues/${n}` };
         } catch (e) {
           if (e?.status !== 404) throw e;
         }
@@ -726,47 +751,49 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
         const pages = Math.max(1, Math.ceil((Number(i.comments) || 0) / PER_PAGE));
         if (pages > 1) budget.plan(pages - 1, `the other comment pages of #${n} (${i.comments} comments)`);
         reading = { n };
-        await paged(`${base}/issues/${n}/comments`, budget, "comments", opts, { into: comments, planned: pages });
+        yield* pagedReads(`${base}/issues/${n}/comments`, budget, "comments", { into: comments, planned: pages, read: { read: "comments", issue: n } });
         reading = null;
         source.threadsWhole.add(n);
       }
-      await vouch();
-      for (const n of issues.keys()) pulls.push(...(await paged(`${base}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, budget, "pulls", opts)));
+      yield* vouch();
+      for (const n of issues.keys()) pulls.push(...(yield* pagedReads(`${base}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, budget, "pulls", { read: { read: "pulls", issue: n } })));
       source.pullsRead = true;
     } else {
-      const listed = async (label) => (await paged(`${base}/issues?labels=${encodeURIComponent(label)}&state=all${scope.since ? `&since=${encodeURIComponent(scope.since)}` : ""}`, budget, "issues", opts)).filter(isIssue);
-      if (scope.label) for (const i of await listed(scope.label)) issues.set(i.number, i);
+      const listed = function* (label) {
+        return (yield* pagedReads(`${base}/issues?labels=${encodeURIComponent(label)}&state=all${scope.since ? `&since=${encodeURIComponent(scope.since)}` : ""}`, budget, "issues", { read: { read: "issues", label, since: scope.since } })).filter(isIssue);
+      };
+      if (scope.label) for (const i of yield* listed(scope.label)) issues.set(i.number, i);
       for (const label of scope.compare ?? []) {
-        for (const i of await listed(label)) {
+        for (const i of yield* listed(label)) {
           issues.set(i.number, i);
           arms.find((a) => a.label === label).listed.push(i.number);
         }
       }
       if (arms.length) {
         if (scope.label) arms[0].listed = [...issues.keys()];
-        await vetArms(repo, arms, { budget, opts, issues, started, renamed, timelines, objectiveLabel, permissions, forbidden, mine });
+        yield* vetArms(repo, arms, { budget, opts: { token }, issues, started, renamed, timelines, objectiveLabel, permissions, forbidden, mine });
         // Only the Objectives a vetted label counts for are read on, and one both arms count for is in neither.
         for (const n of [...issues.keys()]) if (!armCounted(arms, n)) issues.delete(n);
       }
-      if (scope.parent) for (const i of await paged(`${base}/issues/${scope.parent}/sub_issues`, budget, "issues", opts)) if (isIssue(i)) issues.set(i.number, i);
+      if (scope.parent) for (const i of yield* pagedReads(`${base}/issues/${scope.parent}/sub_issues`, budget, "issues", { read: { read: "sub-issues", issue: scope.parent } })) if (isIssue(i)) issues.set(i.number, i);
       // The comments: one paged read of the repository's, since the period's start or the set's oldest issue.
       floor = scope.since ?? (setMode ? [...issues.values()].map((i) => i.created_at).filter(Boolean).sort()[0] ?? null : null);
       if (setMode && !issues.size) throw new NothingToRead();
       // GitHub filters it by when each comment was last updated: an Objective's comments last updated before the floor are
       // not in it (read from its own thread, below). A BudgetStop keeps the pages read.
       reading = { n: null };
-      await paged(`${base}/issues/comments${floor ? `?since=${encodeURIComponent(floor)}` : ""}`, budget, "comments", opts, { into: comments });
+      yield* pagedReads(`${base}/issues/comments${floor ? `?since=${encodeURIComponent(floor)}` : ""}`, budget, "comments", { into: comments, read: { read: "comments", issue: null, since: floor } });
       reading = null;
-      await vouch();
+      yield* vouch();
       // The period's Objectives: the labelled ones touched since its start, and each other issue with a stage of Pendulum's in it.
       if (!setMode) {
-        for (const i of await paged(`${base}/issues?labels=${encodeURIComponent(objectiveLabel)}&state=all${floor ? `&since=${encodeURIComponent(floor)}` : ""}`, budget, "issues", opts)) if (isIssue(i)) issues.set(i.number, i);
+        for (const i of yield* pagedReads(`${base}/issues?labels=${encodeURIComponent(objectiveLabel)}&state=all${floor ? `&since=${encodeURIComponent(floor)}` : ""}`, budget, "issues", { read: { read: "issues", label: objectiveLabel, since: floor } })) if (isIssue(i)) issues.set(i.number, i);
         const marked = [...new Set(comments.map(markerIssue).filter((n) => n !== null && !issues.has(n)))];
         if (marked.length) budget.plan(marked.length, "the other issues Pendulum's markers are on");
         for (const n of marked) {
           budget.take("issues");
           try {
-            const i = await rest(`${base}/issues/${n}`, opts);
+            const i = yield { read: "issue", issue: n, path: `${base}/issues/${n}` };
             if (isIssue(i)) issues.set(n, i);
           } catch (e) {
             if (e?.status !== 404) throw e;
@@ -782,14 +809,14 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
         const begun = threadsToRead(issues, comments, { floor, mine, pushed: pushedBy(authors) });
         threadsLeft = new Set(begun);
         if (begun.length) budget.plan(begun.length, `the comments from before ${floor} of ${begun.length} Objective(s) with a record since (a thread's first page each, each further page planned as it is reached)`, { atLeast: true });
-        for (const n of begun) await readThread(n);
-        await vouch();
+        for (const n of begun) yield* readThread(n);
+        yield* vouch();
       }
       // The PRs on pendulum/<n> branches, newest first, until they are older than the comments read.
       let early = false;
-      pulls.push(...(await paged(`${base}/pulls?state=all&sort=updated&direction=desc`, budget, "pulls", opts, { stop: (items) => (early = pullsStopEarly(items, floor)) })));
+      pulls.push(...(yield* pagedReads(`${base}/pulls?state=all&sort=updated&direction=desc`, budget, "pulls", { stop: (items) => (early = pullsStopEarly(items, floor)), read: { read: "pulls", issue: null } })));
       source.pullsRead = true;
-      if (early) await olderPulls({ base, repo, floor, issues, pulls, comments, mine, pushed: pushedBy(authors), setMode, budget, opts, source });
+      if (early) yield* olderPulls({ base, repo, floor, issues, pulls, comments, mine, pushed: pushedBy(authors), setMode, budget, source });
       // Each Objective merged in the period whose thread from before the floor is still unread (#570 V5: the per-merged
       // figures count every stage of it): read as above, planned the same way, so no merged Objective counts as $0.
       if (floor) {
@@ -797,8 +824,8 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
         const merged = mergedThreads(issues, pulls, comments, { scope, mine, threadsWhole: source.threadsWhole, pullsUnread: source.pullsUnread });
         for (const n of merged) threadsLeft.add(n);
         if (merged.length) budget.plan(merged.length, `the comments from before ${floor} of ${merged.length} Objective(s) merged in the period (a thread's first page each, each further page planned as it is reached)`, { atLeast: true });
-        for (const n of merged) await readThread(n);
-        await vouch();
+        for (const n of merged) yield* readThread(n);
+        yield* vouch();
       } else for (const n of issues.keys()) source.threadsWhole.add(n);
     }
     source.comments = comments.length;
@@ -815,7 +842,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
       const found = [];
       for (const name of [`pendulum-usage-${n}`, `pendulum-usage-${n}-review`]) {
         try {
-          found.push(...(await paged(`${base}/actions/artifacts?name=${encodeURIComponent(name)}`, budget, "artifact lists", opts)));
+          found.push(...(yield* pagedReads(`${base}/actions/artifacts?name=${encodeURIComponent(name)}`, budget, "artifact lists", { read: { read: "artifacts", name } })));
         } catch (e) {
           if (e?.status !== 403 && e?.status !== 404) throw e;
           source.artifacts.unreadable += 1;
@@ -851,7 +878,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
           budget.take("artifact downloads");
           budget.take("artifact downloads");
           try {
-            result = recordFields(await download(repo, a, token));
+            result = recordFields(yield { read: "download", artifact: a });
           } catch {
             source.artifacts.failed += 1;
             continue;
@@ -869,7 +896,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
     // Last, after the dollars (the usage artifacts above), so a call budget that runs out costs a wall clock before a
     // dollar figure: the issues whose clock a finish card from before it recorded why a clock is not known would give
     // (#587), each one's timeline read once, so one labelled before the rename has no clock rather than a short one.
-    await clockTimelines(repo, { issues, comments, mine, budget, opts, renamed, timelines });
+    yield* clockTimelines(repo, { issues, comments, mine, budget, renamed, timelines });
   } catch (e) {
     if (e instanceof BudgetStop) source.stopped = e.what;
     else if (!(e instanceof NothingToRead)) throw e;
@@ -913,14 +940,14 @@ export function oldCardsWanted(issues, comments, { mine, timelines }) {
  * a BudgetStop, or a timeline GitHub refuses (403, 404), leaves its clock unknown (buildReport: `clockWhy`
  * `timeline-unread`).
  */
-async function clockTimelines(repo, { issues, comments, mine, budget, opts, renamed, timelines }) {
+function* clockTimelines(repo, { issues, comments, mine, budget, renamed, timelines }) {
   const want = oldCardsWanted(issues, comments, { mine, timelines });
   if (!want.length) return;
   budget.plan(want.length, `the timelines of ${want.length} Objective(s) whose finish card does not record why a clock is not known: whether each was labelled before the rename (a paged read's first page each)`);
   for (const n of want) {
     let events;
     try {
-      events = await paged(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", opts);
+      events = yield* pagedReads(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", { read: { read: "timeline", issue: n } });
     } catch (e) {
       // A timeline the token may not read, or gone: its clock is not known (buildReport `timeline-unread`).
       if (e?.status === 403 || e?.status === 404) continue;
@@ -941,14 +968,14 @@ async function clockTimelines(repo, { issues, comments, mine, budget, opts, rena
  * push or through another App, which counts as unknown cost); a stranger's paste reads no PR. `source.pullsUnread` keeps those whose read
  * the call budget stopped (their outcome is then null).
  */
-async function olderPulls({ base, repo, floor, issues, pulls, comments, mine, pushed, setMode, budget, opts, source }) {
+function* olderPulls({ base, repo, floor, issues, pulls, comments, mine, pushed, setMode, budget, source }) {
   const want = olderPullsWanted(issues, pulls, comments, { floor, mine, pushed, setMode });
   if (!want.length) return;
   source.pullsUnread = new Set(want);
   budget.plan(want.length, `the PRs of ${want.length} closed Objective(s) created before the PR list's stop, on their own branches (a paged read's first page each)`);
   const seen = new Set(pulls.map((p) => p?.number));
   for (const n of want) {
-    for (const p of await paged(`${base}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, budget, "pulls", opts)) {
+    for (const p of yield* pagedReads(`${base}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, budget, "pulls", { read: { read: "pulls", issue: n } })) {
       if (seen.has(p?.number)) continue;
       seen.add(p?.number);
       pulls.push(p);
@@ -990,20 +1017,20 @@ export const latestLabeled = (events, label) => {
  * `started` with when each issue's Objective started (finish-card.mjs labelTime, the scorer's start of its wall clock).
  * A BudgetStop leaves the rest unchecked.
  */
-async function vetArms(repo, arms, { budget, opts, issues, started, renamed = new Set(), timelines = new Set(), objectiveLabel, permissions = new Map(), forbidden: unreadable = new Set(), mine }) {
+function* vetArms(repo, arms, { budget, opts, issues, started, renamed = new Set(), timelines = new Set(), objectiveLabel, permissions = new Map(), forbidden: unreadable = new Set(), mine }) {
   const all = [...new Set(arms.flatMap((a) => a.listed))].sort((a, b) => a - b);
   if (!all.length) return;
   budget.plan(all.length, `the timelines of the ${all.length} Objective(s) labelled ${arms.map((a) => a.label).join(" or ")}: who applied the label (a paged read's first page each)`);
-  const permission = async (r, login, o) => {
+  // labelsVouched asks for a labeller's permission only when it needs one: one not read yet ends that call (`need`), the
+  // permission is read as a step, and the call is made again with it.
+  const need = { login: null };
+  const permission = async (_r, login) => {
     const key = loginKey(login);
-    if (!permissions.has(key)) {
-      budget.plan(1, "a labeller's permission on the repository");
-      await readPermission(r, key, { budget, opts: o, permissions, forbidden: unreadable });
-    }
+    if (!permissions.has(key)) throw Object.assign(need, { login: key });
     return permissions.get(key);
   };
   for (const n of all) {
-    const events = await paged(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", opts);
+    const events = yield* pagedReads(`repos/${repo.full}/issues/${n}/timeline`, budget, "timelines", { read: { read: "timeline", issue: n } });
     // Labelled before the rename to Pendulum (finish-card.mjs clockRenamed): no start, so no wall clock, as on its card.
     if (clockRenamed(events)) renamed.add(n);
     timelines.add(n);
@@ -1011,7 +1038,16 @@ async function vetArms(repo, arms, { budget, opts, issues, started, renamed = ne
     if (start) started.set(n, start);
     for (const arm of arms.filter((a) => a.listed.includes(n))) {
       const last = latestLabeled(events, arm.label);
-      const refused = await labelsVouched(repo, n, [arm.label], opts, { labelers: async () => ({ [arm.label]: last }), permission });
+      let refused;
+      for (;;) {
+        const vouched = yield { await: labelsVouched(repo, n, [arm.label], opts, { labelers: async () => ({ [arm.label]: last }), permission }).then((r) => ({ r }), (e) => (e === need ? { need: need.login } : Promise.reject(e))) };
+        if (!vouched.need) {
+          refused = vouched.r;
+          break;
+        }
+        budget.plan(1, "a labeller's permission on the repository");
+        yield* readPermission(vouched.need, { budget, permissions, forbidden: unreadable });
+      }
       arm[armVerdict(refused, last, unreadable)].push(n);
     }
   }
@@ -1033,10 +1069,10 @@ export const permissionRefused = (e) => e?.status === 403 && !e?.rateLimited;
  * not read collaborators' permissions) keeps null and puts the login in `forbidden`: never vouched for, and that is
  * said. A rate limit, or any other failure, throws.
  */
-async function readPermission(repo, login, { budget, opts, permissions, forbidden }) {
+function* readPermission(login, { budget, permissions, forbidden }) {
   budget.take("permissions");
   try {
-    permissions.set(login, await collaboratorPermission(repo, login, opts));
+    permissions.set(login, yield { read: "permission", login });
   } catch (e) {
     if (!permissionRefused(e)) throw e;
     permissions.set(login, null);

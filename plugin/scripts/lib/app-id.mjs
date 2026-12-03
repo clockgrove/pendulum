@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ghLoginToken, rest } from "./github.mjs";
 import { APP_ID_VARIABLE } from "./inputs.mjs";
+import { drive } from "./steps.mjs";
 
 /** A GitHub App's id as a number, from the variable's text or the copy's JSON number; null for anything else. */
 export function appIdOf(value) {
@@ -182,24 +183,32 @@ export const appIdSecond = (second) => (second.id !== null ? { id: second.id, fr
  * unless `isStop(e)` (the call budget's stop), which is thrown with `appFirst`, the first read's reason. `read`: options
  * for each read (github.mjs rest: `noRateWait`, `deadlineAt`, `signal`), for a caller that must not wait on GitHub.
  */
-export async function readAppIdVariable(repo, { token, fallback = null, take = () => {}, plan = () => {}, isStop = () => false, log = () => {}, read = {} } = {}) {
-  const once = async (t) => {
+export function readAppIdVariable(repo, { read = {}, ...o } = {}) {
+  return drive(appIdReads(repo, o), (step) => rest(step.path, { ...read, token: step.token }));
+}
+
+/**
+ * readAppIdVariable's reads as steps (report.mjs drive): each yields {read: "variable", path, token}, the read to make
+ * next, and takes GitHub's answer (the variable) or its failure thrown in; returns readAppIdVariable's answer.
+ */
+export function* appIdReads(repo, { token, fallback = null, take = () => {}, plan = () => {}, isStop = () => false, log = () => {} } = {}) {
+  const once = function* (t) {
     take();
     let v;
     try {
-      v = await rest(`repos/${repo.full}/actions/variables/${APP_ID_VARIABLE}`, { ...read, token: t });
+      v = yield { read: "variable", path: `repos/${repo.full}/actions/variables/${APP_ID_VARIABLE}`, token: t };
     } catch (e) {
       return appIdAnswer(null, e);
     }
     return appIdAnswer(v);
   };
-  const first = await once(token);
+  const first = yield* once(token);
   if (!appIdAgain(first)) return first;
   const other = fallback ? fallback() : null;
   if (!other || other === token) return first;
   try {
     plan();
-    return appIdSecond(await once(other));
+    return appIdSecond(yield* once(other));
   } catch (e) {
     if (isStop(e)) throw Object.assign(e, { appFirst: first.from });
     log(`the gh login's read of the repository variable ${APP_ID_VARIABLE} failed (${e?.status ? `HTTP ${e.status}${e.rateLimited ? ", rate limited" : ""}` : String(e?.message || e).slice(0, 80)}); the first read's answer stands`);
