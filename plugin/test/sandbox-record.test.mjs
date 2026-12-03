@@ -1,5 +1,6 @@
 // The sandbox record keeps every start: it is read merged from single-writer parts (logic.mjs sandboxRecord), the
-// launcher's claim comment and the stage's own comment, so neither write can land over the other. Shapes from the
+// launcher's claim comment and the stage's own comment, so neither write can land over the other: the two writers over
+// the comments as plain values, in either order. Shapes from the
 // wave-5 drill's #293 and #294, both started from one dispatcher run (42593022322), where #294's work launch and image
 // were lost to a beat landing over the launcher's write when both wrote one comment.
 import "./temp.mjs";
@@ -7,9 +8,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { VERCEL_RATES } from "../scripts/lib/adapters/sandbox-vercel.mjs";
 import { marker, sandboxMarkerLine, sandboxRecord, setSelf } from "../scripts/lib/logic.mjs";
-import { recordBody, stageProgressKey, startEntry, startInSandbox, startedRecord, writeSandboxRecord } from "../scripts/launch.mjs";
+import { recordBody, recordWrite, stageProgressKey, startEntry, startInSandbox, startedRecord } from "../scripts/launch.mjs";
 import { stageWriter, startedFields, startedLaunch } from "../scripts/stage.mjs";
-import { BASE, BOT, REPO, githubStore } from "./fixtures/github-records.mjs";
 
 const RUN = "42593022322";
 const IMAGE = { snapshot: "snap_famw7CHNm6PKr7p8K7DiwB2RmaGJ", sha: "a6fcd9f08a0eff2a7b93df6d622d1e8f0204fd30" };
@@ -18,6 +18,7 @@ const OBJECTIVES = [
   { n: 293, claim: "a5e441c92cdf", sandbox: "pendulum-0d2c41aa7b10", cue: "stint-1794216209", commandMs: Date.parse("2026-11-09T09:23:58.230Z") },
   { n: 294, claim: "76991fcd4388", sandbox: "pendulum-cfecde49e990", cue: "stint-1794216211", commandMs: Date.parse("2026-11-09T09:23:59.441Z") },
 ];
+const BOT = { login: "pendulum-app[bot]", type: "Bot" };
 setSelf(BOT.login);
 
 /** A work stage started from one dispatcher run: the real start against a vendor that creates from the image. */
@@ -61,34 +62,36 @@ const claimRecord = (o) => ({ vendor: "vercel", stage: "work", event: "pull_requ
 const MS = { "start.create": 2000, "start.command": 1200 };
 
 /**
- * One Objective's two writers, as launch.mjs and stage.mjs make them: the launcher's post-start write (startedRecord
- * over the record as it is, under the record lock) and the stage's beats (its own comment), on the in-memory GitHub.
- * `order`: at once (the store's seed picks the interleaving), or one after the other. Returns the record as read.
+ * One Objective's two writers, as launch.mjs and stage.mjs make them, over its comments as plain values: the launcher's
+ * post-start write (startedRecord over the record read under the record lock, recordWrite) and the stage's beats (its
+ * own comment, stageWriter). They write different comments, so "at once" is one of two orders. Returns the record as
+ * read.
  */
-async function race(store, o, s, order, { stageFields = s.fields, stageLaunch = s.stageLaunch } = {}) {
-  store.put(o.n, `${marker(o.n, "sandbox")}\n${recordBody(claimRecord(o))}`);
+async function twoWriters(o, s, order, { stageFields = s.fields, stageLaunch = s.stageLaunch } = {}) {
+  let comments = [{ id: 1, user: BOT, body: `${marker(o.n, "sandbox")}\n${recordBody(claimRecord(o))}` }];
+  const at = "2026-11-09T09:24:00.900Z";
   const launcher = () => {
-    const at = "2026-11-09T09:24:00.900Z";
     const entry = { ...s.launch, latencyMs: Date.parse(s.result.commandAt) - Date.parse(EVENT_AT), found: s.result.found, at, ms: MS };
-    return writeSandboxRecord(REPO, o.n, {}, (cur) => (cur?.claim === o.claim ? startedRecord(cur, { base: { vendor: "vercel", stage: "work", event: "pull_request", eventAt: EVENT_AT, run: RUN, budgetUsd: 20, home: null }, result: s.result, claim: o.claim, progress: stageProgressKey(RUN, o.claim), latencyMs: entry.latencyMs, at, leaseUntil: "2026-11-09T09:34:00.900Z", entry }) : null), { api: store.api, base: BASE, tries: 400, pauseMs: 0, readBackPauseMs: 0, now: () => Date.parse(at) });
+    const w = recordWrite(comments, o.n, (cur) => (cur?.claim === o.claim ? startedRecord(cur, { base: { vendor: "vercel", stage: "work", event: "pull_request", eventAt: EVENT_AT, run: RUN, budgetUsd: 20, home: null }, result: s.result, claim: o.claim, progress: stageProgressKey(RUN, o.claim), latencyMs: entry.latencyMs, at, leaseUntil: "2026-11-09T09:34:00.900Z", entry }) : null), Date.parse(at));
+    comments = comments.map((c) => (c.id === w.write.id ? { ...c, body: w.write.body } : c));
+    return w.result;
   };
-  const write = stageWriter({
-    issue: o.n,
-    claim: o.claim,
-    launch: stageLaunch,
-    list: () => store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments?per_page=100`),
-    put: (id, body) => (id ? store.api.rest(`repos/${REPO.full}/issues/comments/${id}`, { method: "PATCH", body: { body } }) : store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments`, { method: "POST", body: { body } })),
-  });
-  const beat = () => write({ ...stageFields, state: "running", leaseUntil: "2026-11-09T09:34:01.000Z" });
-  // The stage's beats run one at a time (stage.mjs heartbeat), beside the launcher's write.
-  const beats = async () => [await beat(), await beat()];
-  const [l, [b, b2]] = order === "together" ? await Promise.all([launcher(), beats()]) : order === "launcher, then beat" ? [await launcher(), await beats()] : (([x, y]) => [y, x])([await beats(), await launcher()]);
+  const write = stageWriter({ issue: o.n, claim: o.claim, launch: stageLaunch, list: async () => comments, put: putTo(() => comments, (c) => (comments = c)) });
+  const beats = async () => [await write({ ...stageFields, state: "running", leaseUntil: "2026-11-09T09:34:01.000Z" }), await write({ ...stageFields, state: "running", leaseUntil: "2026-11-09T09:34:02.000Z" })];
+  const [l, [b, b2]] = order === "launcher, then beat" ? [launcher(), await beats()] : (([x, y]) => [y, x])([await beats(), launcher()]);
   assert.equal(l.ok, true, `#${o.n} (${order}): the launcher's write went in`);
   assert.deepEqual([b, b2], [{ ok: true }, { ok: true }], `#${o.n} (${order}): the beats went in`);
-  return sandboxRecord(await store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments?per_page=100`), o.n);
+  return sandboxRecord(comments, o.n);
 }
 
-const ORDERS = ["together", "launcher, then beat", "beat, then launcher"];
+/** The stage's `put(id, body)` over plain comments: its own comment written again by id, else a new one (its id answered). */
+const putTo = (get, set) => async (id, body) => {
+  if (id) set(get().map((c) => (c.id === id ? { ...c, body } : c)));
+  else set([...get(), { id: (id = 100 + get().length), user: BOT, body }]);
+  return { id };
+};
+
+const ORDERS = ["launcher, then beat", "beat, then launcher"];
 
 test("two Objectives started from one dispatcher run: each record keeps its work launch and its image, whichever write lands last", async () => {
   const starts = await Promise.all(OBJECTIVES.map(started));
@@ -102,12 +105,9 @@ test("two Objectives started from one dispatcher run: each record keeps its work
     assert.equal(fields.progress, `${RUN}-${o.claim}`);
     assert.deepEqual([stageLaunch.stage, stageLaunch.cue, stageLaunch.run, stageLaunch.found, stageLaunch.ok], ["work", o.cue, RUN, false, true]);
   }
-  for (const [order, seed] of [...ORDERS.map((x) => [x, 1]), ...Array.from({ length: 30 }, (_, i) => ["together", i + 2])]) {
-    const store = githubStore({ seed });
-    // Both Objectives' writes run at once in one repository, as the two launch jobs and their two stages did.
-    const records = await Promise.all(OBJECTIVES.map((o, i) => race(store, o, starts[i], order)));
+  for (const order of ORDERS) {
     for (const [i, o] of OBJECTIVES.entries()) {
-      const rec = records[i];
+      const rec = await twoWriters(o, starts[i], order);
       const work = rec.launches.filter((l) => l.ok === true && l.stage === "work");
       assert.equal(work.length, 1, `#${o.n} (${order}): one work launch, not lost or doubled`);
       assert.deepEqual([work[0].cue, work[0].run, work[0].latencyMs], [o.cue, RUN, o.commandMs - Date.parse(EVENT_AT)], `#${o.n} (${order})`);
@@ -124,50 +124,43 @@ test("the drill's loss cannot recur: a beat that carries only the sandbox, home 
   const [o] = OBJECTIVES.slice(1);
   const s = await started(o);
   const old = startedFields(JSON.stringify({ id: s.result.id, home: s.result.home, meter: s.result.meter }));
-  for (let seed = 1; seed <= 20; seed += 1) {
-    const rec = await race(githubStore({ seed }), o, s, "together", { stageFields: old, stageLaunch: null });
-    assert.deepEqual([rec.launches.length, rec.image, rec.launches[0].ms], [1, IMAGE, MS], `seed ${seed}: what #294's record lost is kept`);
+  for (const order of ORDERS) {
+    const rec = await twoWriters(o, s, order, { stageFields: old, stageLaunch: null });
+    assert.deepEqual([rec.launches.length, rec.image, rec.launches[0].ms], [1, IMAGE, MS], `${order}: what #294's record lost is kept`);
   }
 });
 
-test("the stage's part: written by that stage alone, in two calls, and read only while the claim comment carries its claim", async () => {
+test("the stage's part: written by that stage alone, and read only while the claim comment carries its claim", async () => {
   const [o] = OBJECTIVES;
-  const store = githubStore();
-  store.put(o.n, `${marker(o.n, "sandbox")}\n${recordBody(claimRecord(o))}`);
-  const list = () => store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments?per_page=100`);
-  const put = (id, body) => (id ? store.api.rest(`repos/${REPO.full}/issues/comments/${id}`, { method: "PATCH", body: { body } }) : store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments`, { method: "POST", body: { body } }));
-  const writers = { [o.claim]: stageWriter({ issue: o.n, claim: o.claim, list, put }), ffffffffffff: stageWriter({ issue: o.n, claim: "ffffffffffff", list, put }) };
+  let comments = [{ id: 1, user: BOT, body: `${marker(o.n, "sandbox")}\n${recordBody(claimRecord(o))}` }];
+  const puts = [];
+  const put = putTo(() => comments, (c) => (comments = c));
+  const writers = Object.fromEntries([o.claim, "ffffffffffff"].map((claim) => [claim, stageWriter({ issue: o.n, claim, list: async () => comments, put: (id, body) => (puts.push([claim, id]), put(id, body)) })]));
   const beat = (claim, state) => writers[claim]({ state, leaseUntil: "2026-11-09T09:40:00.000Z" });
   assert.deepEqual(await beat(o.claim, "running"), { ok: true });
-  const before = store.calls.length;
   assert.deepEqual(await beat(o.claim, "running"), { ok: true });
-  assert.deepEqual(store.calls.slice(before).map((c) => c.split(" ")[0]), ["GET", "PATCH"], "a beat: one list read and one write");
-  let rec = sandboxRecord(await list(), o.n);
+  assert.deepEqual(puts, [[o.claim, null], [o.claim, 101]], "posted once, then written again by its id");
+  let rec = sandboxRecord(comments, o.n);
   assert.deepEqual([rec.leaseUntil, rec.quota], ["2026-11-09T09:40:00.000Z", undefined], "the stage's lease, the quota streak over");
   assert.deepEqual(await beat("ffffffffffff", "running"), { lost: true }, "another claim: nothing written");
-  assert.equal([...store.comments.values()].filter((c) => c.body.includes("ffffffffffff")).length, 0);
+  assert.equal(puts.length, 2);
   // The launcher's stop folds the stage's part in; the part is read no more.
-  [...store.comments.values()].find((c) => c.body.startsWith(`${marker(o.n, "sandbox")}\n`)).body = `${marker(o.n, "sandbox")}\n${recordBody({ ...claimRecord(o), state: "stopped" })}`;
-  rec = sandboxRecord(await list(), o.n);
+  comments = comments.map((c) => (c.id === 1 ? { ...c, body: `${marker(o.n, "sandbox")}\n${recordBody({ ...claimRecord(o), state: "stopped" })}` } : c));
+  rec = sandboxRecord(comments, o.n);
   assert.deepEqual([rec.state, rec.leaseUntil], ["stopped", claimRecord(o).leaseUntil]);
 });
 
 test("the stage's part: a fresh part missing from the list is written again by its id, not posted twice; the latest part is read", async () => {
   const [o] = OBJECTIVES;
-  const store = githubStore({ hideNew: 2 });
-  store.put(o.n, `${marker(o.n, "sandbox")}\n${recordBody(claimRecord(o))}`);
-  const write = stageWriter({
-    issue: o.n,
-    claim: o.claim,
-    list: () => store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments?per_page=100`),
-    put: (id, body) => (id ? store.api.rest(`repos/${REPO.full}/issues/comments/${id}`, { method: "PATCH", body: { body } }) : store.api.rest(`repos/${REPO.full}/issues/${o.n}/comments`, { method: "POST", body: { body } })),
-  });
+  let comments = [{ id: 1, user: BOT, body: `${marker(o.n, "sandbox")}\n${recordBody(claimRecord(o))}` }];
+  // The list lags: the part just posted is missing from it.
+  const write = stageWriter({ issue: o.n, claim: o.claim, list: async () => comments.filter((c) => c.id === 1), put: putTo(() => comments, (c) => (comments = c)) });
   assert.deepEqual((await write({ state: "running", leaseUntil: "2026-11-09T09:40:00.000Z" })).ok, true);
   // A stage that fails fast: its end comes while its first write is still missing from the list.
   assert.deepEqual((await write({ state: "ended", exitCode: 1, leaseUntil: null })).ok, true);
-  const parts = [...store.comments.values()].filter((c) => c.body.startsWith(`${marker(o.n, "stage", o.claim)}\n`));
+  const parts = comments.filter((c) => c.body.startsWith(`${marker(o.n, "stage", o.claim)}\n`));
   assert.equal(parts.length, 1, "one part, written again by its id");
-  const rec = sandboxRecord([...store.comments.values()], o.n);
+  const rec = sandboxRecord(comments, o.n);
   assert.deepEqual([rec.state, rec.exitCode, rec.leaseUntil], ["ended", 1, null], "the end is read: the Objective is not held until its lease lapses");
   // Two parts of one claim (one made before this fix): the one written last is read, whatever its id.
   const two = [

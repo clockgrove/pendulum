@@ -3,13 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LAUNCH_JOB_MS, START_RETRY_MS, WAKE_KINDS, WAKE_SLACK_MS, failedSince, launchDecision, launchJobName, launchJobState, lostLaunch, pendingMarkers, marker, nextUtcMidnight, nextWake, parseWake, sandboxMarkerLine, sandboxRecordOf, setSelf, settleStale, startBackoffMs, startFailures, startRetryAt, transientHold, refusalStreakAt, vendorEvidence, wakeKinds } from "../scripts/lib/logic.mjs";
-import { recordBody, writeSandboxRecord } from "../scripts/launch.mjs";
-import { BASE, BOT, REPO, githubStore } from "./fixtures/github-records.mjs";
-import { RETRY } from "../scripts/lib/github.mjs";
-
-// The fakes here fail some GitHub reads for good: the client's retries (#168) go at once, not after real backoff waits.
-RETRY.sleep = async () => {};
+import { LAUNCH_JOB_MS, START_RETRY_MS, WAKE_KINDS, WAKE_SLACK_MS, failedSince, launchDecision, launchJobName, launchJobState, lostLaunch, pendingMarkers, marker, nextUtcMidnight, nextWake, parseWake, sandboxRecordOf, setSelf, settleStale, startBackoffMs, startFailures, startRetryAt, transientHold, refusalStreakAt, vendorEvidence, wakeKinds } from "../scripts/lib/logic.mjs";
+import { recordBody, recordWrite } from "../scripts/launch.mjs";
 
 const T = Date.parse("2026-11-10T12:00:00.000Z");
 const iso = (ms) => new Date(ms).toISOString();
@@ -115,22 +110,28 @@ test("every launch attempt ends stored: a marker whose launch job ended and a cu
 });
 
 const N7 = 7;
-const HEAD7 = marker(N7, "sandbox");
-const storeWrite = (s, next, nowMs) => writeSandboxRecord(REPO, N7, {}, next, { api: s.api, base: BASE, tries: 400, pauseMs: 0, readBackPauseMs: 0, now: () => nowMs });
+const BOT = { login: "pendulum-app[bot]", type: "Bot" };
+/**
+ * Writers of Objective #7's record in turn, each over the claim comment as the one before left it (launch.mjs
+ * recordWrite, what each writes under the record lock): `[next, at]` pairs. Returns each write's result and the record.
+ */
+function inTurn(writes, start = null) {
+  let comments = start ? [{ id: 1, user: BOT, body: `${marker(N7, "sandbox")}\n${recordBody(start)}` }] : [];
+  const results = writes.map(([next, m]) => {
+    const w = recordWrite(comments, N7, next, Date.parse(at(m)));
+    if (w.write) comments = [{ id: 1, user: BOT, body: w.write.body }];
+    return w.result;
+  });
+  return { results, record: sandboxRecordOf(comments[0]?.body) };
+}
 
-test("repeated cut-off launches Block after three in a row, and never hold the vendor's route", async () => {
+test("repeated cut-off launches Block after three in a row, and never hold the vendor's route", () => {
   setSelf(BOT.login);
-  const s = githubStore({ seed: 5 });
-  s.put(N7, `${HEAD7}\n${recordBody({ vendor: "vercel", stage: "work", state: "stopped", at: at(0), launches: [] })}`);
-  for (const [k, m] of [[1, 1], [2, 25], [3, 49]]) {
-    // Each launcher claims the record (its write stores the earlier claim's cut-off first), then is cut off.
-    const claim = `${k}`.repeat(12);
-    const w = await storeWrite(s, (cur) => ({ ...cur, stage: "work", state: "running", claim, at: at(m), claimedAt: at(m), leaseUntil: at(m + 10) }), Date.parse(at(m)));
-    assert.ok(w.ok);
-  }
-  // The next writer (the dispatcher's marker) stores the third cut-off before its own change.
-  await storeWrite(s, (cur) => ({ ...cur }), Date.parse(at(61)));
-  const rec = sandboxRecordOf(s.bodyOf(N7, HEAD7));
+  // Each launcher claims the record (its write stores the earlier claim's cut-off first), then is cut off; the next
+  // writer (the dispatcher's marker) stores the third cut-off before its own change.
+  const claims = [[1, 1], [2, 25], [3, 49]].map(([k, m]) => [(cur) => ({ ...cur, stage: "work", state: "running", claim: `${k}`.repeat(12), at: at(m), claimedAt: at(m), leaseUntil: at(m + 10) }), m]);
+  const { results, record: rec } = inTurn([...claims, [(cur) => ({ ...cur }), 61]], { vendor: "vercel", stage: "work", state: "stopped", at: at(0), launches: [] });
+  assert.ok(results.every((r) => r.ok));
   const now = Date.parse(at(62));
   assert.deepEqual(startFailures(rec, SINCE, now).map((f) => f.code), ["timeout", "timeout", "timeout"]);
   assert.match(launchDecision({ ev: { kind: "swept", issue: N7 }, state: "Running", runningSince: SINCE, record: rec, now }).block, /3 sandbox starts in a row ran past the launch job's limit \(timeout\)/);
@@ -139,115 +140,84 @@ test("repeated cut-off launches Block after three in a row, and never hold the v
   setSelf(null);
 });
 
-test("recordFailedStart writes under the record lock: a sweep's destroy in between is kept, never the stale sandbox id", async () => {
-  const { recordFailedStart } = await import("../scripts/launch.mjs");
-  setSelf(BOT.login);
-  const N = 7;
-  const HEAD = marker(N, "sandbox");
-  for (let seed = 1; seed <= 30; seed += 1) {
-    const s = githubStore({ seed });
-    s.put(N, `${HEAD}\n${recordBody({ vendor: "vercel", id: "pendulum-old", stage: "work", state: "stopped", claim: "000000000000", at: at(0), launches: [] })}`);
-    const fast = { api: s.api, base: BASE, tries: 400, pauseMs: 0, readBackPauseMs: 0 };
-    const sweep = writeSandboxRecord(REPO, N, {}, (cur) => ({ ...cur, id: null, destroyedAt: at(1) }), fast);
-    const failure = recordFailedStart({ inputs: { sandbox: "vercel" }, eventName: "workflow_dispatch", runId: "9", repo: REPO, n: N, opts: {}, claim: null, base: BASE }, { stage: "work", error: { code: "unavailable" }, at: at(1), api: s.api, lockOpts: { tries: 400, pauseMs: 0, readBackPauseMs: 0 } });
-    const [a, b] = await Promise.all([sweep, failure]);
-    assert.ok(a.ok && b.ok, `seed ${seed}: both written`);
-    const rec = sandboxRecordOf(s.bodyOf(N, HEAD));
-    assert.equal(rec.id, null, `seed ${seed}: the destroyed sandbox stays destroyed`);
-    assert.equal(rec.launches.at(-1).code, "unavailable", `seed ${seed}: the failed start is in`);
-    assert.equal(s.refs.size, 0);
-  }
-  setSelf(null);
+test("recordFailedStart writes over the record read under the record lock: a sweep's destroy in between is kept, a live claim is left alone", async () => {
+  const { failedStartNext } = await import("../scripts/launch.mjs");
+  const fail = { claim: null, vendor: "vercel", stage: "work", event: "workflow_dispatch", run: "9", at: at(1), code: "unavailable", now: Date.parse(at(1)) };
+  // The sweep destroyed the old sandbox between this launcher's read and its failure's write.
+  const destroyed = { vendor: "vercel", id: null, destroyedAt: at(1), stage: "work", state: "stopped", claim: "000000000000", at: at(0), launches: [] };
+  const rec = failedStartNext(destroyed, fail);
+  assert.deepEqual([rec.id, rec.destroyedAt, rec.state, rec.launches.at(-1).code], [null, at(1), "stopped", "unavailable"], "the destroyed sandbox stays destroyed; the failed start is in");
+  const live = { ...destroyed, state: "running", claim: "eeeeeeeeeeee", leaseUntil: at(11) };
+  assert.equal(failedStartNext(live, fail), null, "another launcher's live claim: its own outcome counts");
+  assert.ok(failedStartNext(live, { ...fail, now: Date.parse(at(12)) }), "its lease past: the failure goes in");
+  const own = failedStartNext(live, { ...fail, claim: "eeeeeeeeeeee" });
+  assert.deepEqual([own.state, own.leaseUntil, own.error, own.claim], ["failed", null, { code: "unavailable", status: null }, "eeeeeeeeeeee"], "its own claim released with the failure");
+  assert.deepEqual(failedStartNext(null, fail).launches.map((l) => l.code), ["unavailable"], "no record yet: one that says only this");
 });
 
 test("dispatch: a starting marker is settled by its launch job as GitHub lists it, never by its age", async () => {
+  const { markerSteps, relaunchAfter } = await import("../scripts/dispatch.mjs");
+  const { inOrder, refusal, stepsOf } = await import("./fixtures/steps.mjs");
   const HOUR = 60 * min;
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const now = Date.now();
-  setSelf(BOT.login);
-  const iss = (number) => ({ number, state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:running" }], body: "", updated_at: iso(now), user: { login: "maintainer" } });
-  // Each Running for two hours, named by a dispatcher an hour ago (its marker far past any fixed window):
-  // #41's launch job still waits for a runner; #42's ran and ended without writing any outcome; #43's run cannot be read
-  // (a 502). #44's dispatch job completed and its run goes on, but GitHub has not listed the launch matrix yet: still to
-  // come. #46's run completed with no launch job for it: the matrix never had it. #47's run was deleted (a 404). #45's
-  // launch job ended and its launcher's failure landed after this tick read the record: GitHub's record decides.
-  const named = (n, run) => `${marker(n, "sandbox")}\n${sandboxMarkerLine({ vendor: "vercel", stage: "work", state: "named", at: iso(now - HOUR), launches: [{ stage: "work", event: "dispatch", ok: null, run, at: iso(now - HOUR) }] })}`;
-  const s = githubStore({ seed: 4 });
-  for (const [n, run] of [[41, "71"], [42, "72"], [43, "73"], [44, "74"], [46, "76"], [47, "77"]]) s.put(n, named(n, run));
-  s.put(45, `${marker(45, "sandbox")}\n${sandboxMarkerLine({ vendor: "vercel", stage: "work", state: "failed", at: iso(now - 30_000), launches: [{ stage: "work", event: "dispatch", ok: false, run: "75", at: iso(now - 30_000), code: "error" }] })}`);
-  const jobs = {
-    71: [{ id: 1, name: "dispatch", status: "completed", completed_at: iso(now - HOUR) }, { id: 2, name: "launch (41)", status: "queued", run_attempt: 1, started_at: null }],
-    72: [{ id: 3, name: "dispatch", status: "completed", completed_at: iso(now - HOUR) }, { id: 4, name: "launch (42)", status: "completed", conclusion: "failure", run_attempt: 1, started_at: iso(now - HOUR + min), completed_at: iso(now - HOUR + 5 * min) }],
-    74: [{ id: 5, name: "dispatch", status: "completed", completed_at: iso(now - HOUR) }],
-    75: [{ id: 6, name: "dispatch", status: "completed", completed_at: iso(now - HOUR) }, { id: 7, name: "launch (45)", status: "completed", conclusion: "failure", run_attempt: 1, started_at: iso(now - HOUR + min), completed_at: iso(now - HOUR + 2 * min) }],
-    76: [{ id: 8, name: "dispatch", status: "completed", completed_at: iso(now - HOUR) }, { id: 9, name: "launch (99)", status: "completed", run_attempt: 1, completed_at: iso(now - HOUR + 3 * min) }],
-  };
-  const runs = { 74: { status: "in_progress", updated_at: iso(now - HOUR) }, 76: { status: "completed", updated_at: iso(now - HOUR + 4 * min) } };
-  const reads = [];
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    const n = Number(/\/issues\/(\d+)\//.exec(u.pathname)?.[1]);
-    const run = /\/actions\/runs\/(\d+)\/jobs$/.exec(u.pathname)?.[1];
-    const runOnly = /\/actions\/runs\/(\d+)$/.exec(u.pathname)?.[1];
-    if (run || runOnly) reads.push(u.pathname);
-    if (method === "GET" && u.pathname === `/repos/${REPO.full}/issues`) return json(u.searchParams.get("state") === "closed" ? [] : [41, 42, 43, 44, 45, 46, 47].map(iss));
-    if (method === "GET" && (run === "77" || runOnly === "77")) return json({ message: "Not Found" }, 404);
-    if (method === "GET" && run) return jobs[run] ? json({ total_count: jobs[run].length, jobs: jobs[run] }) : json({ message: "Server Error" }, 502);
-    if (method === "GET" && runOnly) return runs[runOnly] ? json(runs[runOnly]) : json({ message: "Server Error" }, 502);
-    // #45's read here is older than its record: its marker still pending.
-    if (method === "GET" && n === 45 && /\/comments$/.test(u.pathname)) return json([{ id: 145, user: BOT, updated_at: iso(now), body: named(45, "75") }]);
-    if (method === "GET" && /\/issues\/\d+\/timeline$/.test(u.pathname)) return json([{ event: "labeled", label: { name: "pendulum:running" }, created_at: iso(now - 2 * HOUR) }]);
-    if (method === "GET" && u.pathname.endsWith("/collaborators")) return json([{ login: "maintainer" }]);
-    if (method === "GET" && /\/issues\/\d+\/comments$/.test(u.pathname)) return json([{ id: 100 + n, user: BOT, updated_at: iso(now), body: s.bodyOf(n, marker(n, "sandbox")) }]);
-    if (method !== "GET") return json({}, 200);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    const r = await dispatch({ repo: REPO.full, objectiveLabel: "pendulum:objective", maxConcurrent: 10, dailyUsd: 100, ciChecks: [], timeoutMinutes: 60, sandbox: "vercel" }, { token: "t", now: new Date(now), recordWrites: { api: s.api, base: BASE } });
-    const kinds = (n) => r.deadlines.filter((d) => d.issue === n).map((d) => d.kind);
-    // #41: still in flight an hour on: not named again and no strike; its own end ticks (no wake of its own).
-    assert.ok(!r.relaunch.includes(41), "a launch waiting for a runner is not named again");
-    assert.deepEqual(kinds(41), []);
-    assert.equal(sandboxRecordOf(s.bodyOf(41, marker(41, "sandbox"))).launches.at(-1).ok, null, "no strike for a launch in flight");
-    // #42: its job ended with no outcome written: a lost start, stored at the job's end, and its retry after the pause.
-    const launches42 = sandboxRecordOf(s.bodyOf(42, marker(42, "sandbox"))).launches;
-    const lost = launches42.find((l) => l.run === "72");
-    assert.deepEqual([lost.ok, lost.code, lost.at], [false, "lost", iso(now - HOUR + 5 * min)]);
-    assert.ok(r.relaunch.includes(42), "its pause has passed: named again");
-    assert.equal(launches42.at(-1).ok, null, "and marked as it is named");
-    // #43: its run's jobs could not be read: in flight, and read again on a retry.
-    assert.ok(!r.relaunch.includes(43));
-    assert.equal(sandboxRecordOf(s.bodyOf(43, marker(43, "sandbox"))).launches.at(-1).ok, null);
-    assert.ok(r.deadlines.some((d) => d.kind === "retry"));
-    // #44: no launch job listed while its run goes on: in flight, no strike (GitHub lists the matrix after dispatch ends).
-    assert.ok(!r.relaunch.includes(44), "a launch job still to be listed is not named again");
-    assert.equal(sandboxRecordOf(s.bodyOf(44, marker(44, "sandbox"))).launches.at(-1).ok, null, "no strike while the run goes on");
-    // #46: its run completed with no launch job for it: lost, at the run's end.
-    const lost46 = sandboxRecordOf(s.bodyOf(46, marker(46, "sandbox"))).launches.find((l) => l.run === "76");
-    assert.deepEqual([lost46.ok, lost46.code, lost46.at], [false, "lost", iso(now - HOUR + 4 * min)]);
-    // #47: GitHub holds no such run any more: no launch job can be in flight, so it is lost at its marker's time.
-    const lost47 = sandboxRecordOf(s.bodyOf(47, marker(47, "sandbox"))).launches.find((l) => l.run === "77");
-    assert.deepEqual([lost47.ok, lost47.code, lost47.at], [false, "lost", iso(now - HOUR)]);
-    assert.ok(r.relaunch.includes(47), "its pause has passed: named again");
-    // #45: the record under the lock holds its launcher's failure 30 s ago, not a lost start an hour ago: it waits its pause.
-    assert.ok(!r.relaunch.includes(45), "the launcher's own failure decides its retry");
-    assert.deepEqual(r.deadlines.find((d) => d.issue === 45), { issue: 45, kind: "start-retry", at: iso(now - 30_000 + START_RETRY_MS) });
-    assert.deepEqual(sandboxRecordOf(s.bodyOf(45, marker(45, "sandbox"))).launches.map((l) => l.code), ["error"]);
-    // Each run read once (run 73's 502 aside: its read retries): its run itself only where no launch job is listed.
-    const once = reads.filter((p) => !p.includes("/runs/73/"));
-    assert.equal(once.length, new Set(once).size);
-    assert.deepEqual(reads.filter((p) => !p.endsWith("/jobs")).sort(), [`/repos/${REPO.full}/actions/runs/74`, `/repos/${REPO.full}/actions/runs/76`]);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-    setSelf(null);
-  }
+  const now = Date.parse("2026-11-10T14:00:00.000Z");
+  const since = iso(now - 2 * HOUR);
+  const claimPause = 24 * HOUR;
+  // Each Running for two hours, named by a dispatcher an hour ago (its marker far past any fixed window).
+  const named = (run, m = 60) => ({ vendor: "vercel", stage: "work", state: "named", at: iso(now - m * min), launches: [{ stage: "work", event: "dispatch", ok: null, run, at: iso(now - m * min) }] });
+  const job = (name, status, extra = {}) => ({ id: 2, name, status, run_attempt: 1, ...extra });
+  const dispatchJob = { id: 1, name: "dispatch", status: "completed", completed_at: iso(now - HOUR) };
+  /** markerSteps for issue `n`'s record, the run's jobs and the run itself as GitHub lists them; `write`: the record write's answer. */
+  const settle = (n, record, { jobs, run = null, write = (s) => ({ ok: true, record: s.next(record) }), dryRun = false, at: t = now } = {}) =>
+    stepsOf(markerSteps(n, record, since, { claimPause, dryRun, ownRun: "70", now: () => t }), inOrder({ jobs, run, retry: null, base: { repositoryId: "R_1", tree: "t" }, record: write }, (s) => s.read ?? s.lock ?? ("retry" in s ? "retry" : "record")));
+  const relaunch = (settled, t = now) => relaunchAfter(settled, since, t);
+  // #41's launch job still waits for a runner: in flight, no strike, not named again; its own end ticks (no wake).
+  const r41 = await settle(41, named("71"), { jobs: { value: [dispatchJob, job("launch (41)", "queued", { started_at: null })] } });
+  assert.deepEqual([r41.value.flight, r41.value.record.launches.at(-1).ok], [Infinity, null]);
+  assert.deepEqual(relaunch(r41.value), { at: Infinity }, "a launch waiting for a runner is not named again");
+  assert.ok(!r41.asked.some((s) => s.record), "no strike for a launch in flight");
+  const running = await settle(41, named("71"), { jobs: { value: [dispatchJob, job("launch (41)", "in_progress", { started_at: iso(now - 2 * min) })] } });
+  assert.equal(running.value.flight, now - 2 * min + LAUNCH_JOB_MS + 1000, "a running job: looked at again once its own limit is past");
+  // #42's job ended without writing any outcome: a lost start, stored at the job's end under the lock; named again after its pause.
+  const r42 = await settle(42, named("72"), { jobs: { value: [dispatchJob, job("launch (42)", "completed", { conclusion: "failure", started_at: iso(now - HOUR + min), completed_at: iso(now - HOUR + 5 * min) })] } });
+  const lost = r42.value.record.launches.find((l) => l.run === "72");
+  assert.deepEqual([lost.ok, lost.code, lost.at], [false, "lost", iso(now - HOUR + 5 * min)]);
+  assert.deepEqual(r42.asked.map((s) => s.read ?? s.lock ?? (s.record ? "record" : "retry")), ["jobs", "base", "record"]);
+  assert.deepEqual(r42.asked[2].next(named("72")).launches.map((l) => l.code), ["lost"], "the write stores the lost start over the record read there");
+  assert.deepEqual(relaunch(r42.value), { relaunch: true }, "its pause has passed: named again");
+  assert.deepEqual((await settle(42, named("72"), { jobs: { value: [dispatchJob, job("launch (42)", "completed", { completed_at: iso(now - HOUR + 5 * min) })] }, dryRun: true })).asked.map((s) => s.read), ["jobs"], "a dry run only reads");
+  // #43's run cannot be read (a 502): in flight, read again on a retry; past the unread-claim bound, the read is named.
+  const r43 = await settle(43, named("73"), { jobs: { error: refusal(502) } });
+  assert.deepEqual([r43.value.flight, r43.value.unread, r43.asked.map((s) => s.retry).filter(Boolean)], [Infinity, null, ["#43's launch job"]]);
+  const late = await settle(43, named("73"), { jobs: { error: refusal(502) }, at: now - HOUR + claimPause + 1 });
+  assert.deepEqual(late.value.unread, { run: "73", read: "run 73's jobs", code: "HTTP 502" });
+  assert.equal((await settle(43, named("73"), { jobs: { error: refusal(403, { rateLimited: true }) }, at: now - HOUR + claimPause + 1 })).value.unread, null, "a rate limit is waited out, never a Block");
+  // #44's dispatch job completed and its run goes on, but GitHub has not listed the launch matrix yet: still to come.
+  const r44 = await settle(44, named("74"), { jobs: { value: [{ ...dispatchJob, id: 5 }] }, run: { value: { status: "in_progress", updated_at: iso(now - HOUR) } } });
+  assert.deepEqual([r44.value.flight, r44.asked.map((s) => s.read)], [Infinity, ["jobs", "run"]], "no strike while the run goes on; the run read only where no launch job is listed");
+  // #46's run completed with no launch job for it: the matrix never had it, lost at the run's end.
+  const r46 = await settle(46, named("76"), { jobs: { value: [{ ...dispatchJob, id: 8 }, job("launch (99)", "completed", { completed_at: iso(now - HOUR + 3 * min) })] }, run: { value: { status: "completed", updated_at: iso(now - HOUR + 4 * min) } } });
+  assert.deepEqual(r46.value.record.launches.filter((l) => l.run === "76").map((l) => [l.code, l.at]), [["lost", iso(now - HOUR + 4 * min)]]);
+  // #47's run was deleted (a 404): no launch job can be in flight, so it is lost at its marker's time.
+  const r47 = await settle(47, named("77"), { jobs: { error: refusal(404) } });
+  assert.deepEqual(r47.value.record.launches.filter((l) => l.run === "77").map((l) => [l.code, l.at]), [["lost", iso(now - HOUR)]]);
+  assert.deepEqual(relaunch(r47.value), { relaunch: true });
+  // #45's launch job ended and its launcher's failure landed after this tick read the record: refused under the lock,
+  // the record read there decides, and it waits its pause.
+  const failedAt = iso(now - 30_000);
+  const r45 = await settle(45, named("75"), { jobs: { value: [dispatchJob, job("launch (45)", "completed", { completed_at: iso(now - HOUR + 2 * min) })] }, write: () => ({ refused: true, record: { vendor: "vercel", stage: "work", state: "failed", at: failedAt, launches: [{ stage: "work", event: "dispatch", ok: false, run: "75", at: failedAt, code: "error" }] } }) });
+  assert.deepEqual(r45.value.record.launches.map((l) => l.code), ["error"], "the launcher's own failure, not a lost start an hour ago");
+  assert.deepEqual(relaunch(r45.value), { at: now - 30_000 + START_RETRY_MS }, "it waits its pause");
+  // A write that does not go in stores nothing: read again on a retry.
+  const unwritten = await settle(42, named("72"), { jobs: { value: [dispatchJob, job("launch (42)", "completed", { completed_at: iso(now - HOUR + 5 * min) })] }, write: refusal(502) });
+  assert.deepEqual([unwritten.value.flight, unwritten.value.record.launches.at(-1).ok, unwritten.asked.at(-1).retry], [Infinity, null, "#42's lost launch"]);
+  // This run's own marker is in flight; a marker that names no run names no launch job: lost at its time, unread.
+  assert.equal((await settle(48, named("70"), { jobs: null })).value.flight, Infinity);
+  const runless = await settle(49, { ...named("x"), launches: [{ stage: "work", event: "dispatch", ok: null, at: iso(now - HOUR) }] }, { jobs: null });
+  assert.deepEqual([runless.value.record.launches.at(-1).code, runless.asked.map((s) => s.read ?? s.lock ?? "record")], ["lost", ["base", "record"]]);
+  // Before any start: the stint's first launch gets its grace, then is named again.
+  const none = { record: { vendor: "vercel", launches: [] }, flight: null };
+  assert.deepEqual(relaunch(none, Date.parse(since) + 60_000), { at: Date.parse(since) + 3 * 60_000 + 1000, grace: true });
+  assert.deepEqual(relaunch(none, Date.parse(since) + 4 * 60_000), { relaunch: true });
 });
 
 test("every kind a wake is armed for is read back from its job name and its tick: an armed start-retry covers its deadline", async () => {
@@ -262,15 +232,15 @@ test("an orphan starting marker: none over a live claim, and a skipping launcher
   const { startingRecord } = await import("../scripts/dispatch.mjs");
   const { withoutOwnMarker } = await import("../scripts/launch.mjs");
   setSelf(BOT.login);
-  const s = githubStore({ seed: 11 });
   // An event launcher claims work; the dispatcher, which read the record before that claim, then tries to mark its own
   // launch of the same stage (that launch will skip: the stage holds). Then the event's start fails transiently.
-  await storeWrite(s, () => ({ vendor: "vercel", stage: "work", state: "running", at: at(3), claimedAt: at(3), leaseUntil: at(13), claim: "eeeeeeeeeeee", launches: [] }), Date.parse(at(3)));
-  const marked = await storeWrite(s, (cur) => startingRecord(cur, { vendor: "vercel", stage: "work", at: at(3.1), run: "900" }), Date.parse(at(3.1)));
-  assert.equal(marked.ok, undefined, "no marker over a live claim");
-  await storeWrite(s, (cur) => (cur?.claim === "eeeeeeeeeeee" ? { ...cur, state: "failed", error: { code: "unavailable", status: 503 }, at: at(4), leaseUntil: null, launches: [...cur.launches, { stage: "work", ok: false, code: "unavailable", at: at(4) }] } : null), Date.parse(at(4)));
-  await storeWrite(s, (cur) => ({ ...cur }), Date.parse(at(14)));
-  const rec = sandboxRecordOf(s.bodyOf(N7, HEAD7));
+  const { results, record: rec } = inTurn([
+    [() => ({ vendor: "vercel", stage: "work", state: "running", at: at(3), claimedAt: at(3), leaseUntil: at(13), claim: "eeeeeeeeeeee", launches: [] }), 3],
+    [(cur) => startingRecord(cur, { vendor: "vercel", stage: "work", at: at(3.1), run: "900" }), 3.1],
+    [(cur) => (cur?.claim === "eeeeeeeeeeee" ? { ...cur, state: "failed", error: { code: "unavailable", status: 503 }, at: at(4), leaseUntil: null, launches: [...cur.launches, { stage: "work", ok: false, code: "unavailable", at: at(4) }] } : null), 4],
+    [(cur) => ({ ...cur }), 14],
+  ]);
+  assert.equal(results[1].ok, undefined, "no marker over a live claim");
   assert.deepEqual(startFailures(rec, SINCE, Date.parse(at(14))).map((f) => f.code), ["unavailable"]);
   assert.equal(failedSince(rec, SINCE, Date.parse(at(14))), 0, "a transient failure stays transient: no orphan strike");
   // A launch that skips drops its own run's pending marker only.
