@@ -29,8 +29,9 @@
  * - stratify: every not-fixed verdict, every split one (a finding whose verdicts disagree across checks, or a resolving
  *   verdict under the floor), and a seeded sample of the fixed ones; stratified.json with each record's weight (its
  *   stratum's population over its sample).
- * - a: the recorded question asked again of the shipped decision model (openVendor's ai-gateway adapter, the key as
- *   decider.mjs deciderKeyState reads it, the model the verdict named), --runs times; plus the recorded verdict.
+ * - a: the finding check as a review stage runs it (openFindingCheck through decider.mjs openDecider, in a stage of its
+ *   own per run with its spend metered, judging with finding-check.mjs judgeAnswers on the record's kept reads), --runs
+ *   times; plus the recorded verdict.
  * - b: the pinned reviewer (inputs.mjs MODEL_DEFAULTS.claude.reviewer_model) through runHarness, in a worktree at the
  *   head: given its finding, the answer and the diff, is it fixed: yes, no or unsure.
  * - gold: three independent judges (--gold-model through the claude CLI, runHarness) with the repository at the head,
@@ -46,12 +47,12 @@ import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
 import { decide, extraSpend, falseHoldCost, majority, scoreArms, stability } from "./lib/finding-score.mjs";
 import { FINDING_QUESTION, BODY_FINDING_QUESTION, judgeAnswers, openFindingCheck, resolves } from "../plugin/scripts/lib/finding-check.mjs";
-import { answerDiff, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
-import { findingsOf, maintainerDecisions } from "../plugin/scripts/lib/logic.mjs";
-import { deciderKeyState } from "../plugin/scripts/lib/decider.mjs";
-import { openVendor } from "../plugin/scripts/lib/adapters/decider.mjs";
+import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
+import { findingAsks, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
+import { workflowEnv } from "../plugin/scripts/lib/local.mjs";
+import { deciderKind, settleDecisionCosts } from "../plugin/scripts/lib/decider.mjs";
 import { runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
-import { MODEL_DEFAULTS } from "../plugin/scripts/lib/inputs.mjs";
+import { MODEL_DEFAULTS, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
 import { MIN_CONFIDENCE } from "../plugin/scripts/lib/triage.mjs";
 import { handoverMarker, handoverOf } from "../plugin/scripts/lib/handover.mjs";
 
@@ -227,7 +228,7 @@ async function verdictsOf(full) {
         }
         taken.add(Number(id));
         const settled = resolves({ verdict: v.verdict, confidence: v.confidence }, floorOf(floor));
-        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, stageLedger: stage.ledger });
+        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, namedTests: lines.some((l) => l.t <= checkAt + 60_000 && /named test\(s\)/.test(l.text) && /judged by the decision model/.test(l.text)), stageLedger: stage.ledger });
       }
     }
   }
@@ -275,10 +276,21 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   if (!head) return { error: "the head the check judged could not be told" };
   const base = (await git(["rev-list", "-1", "--first-parent", `--before=${j.checkAt}`, "refs/remotes/origin/main"])).stdout.trim() || null;
   if (root.original_commit_id) await fullSha(full, git, root.original_commit_id);
-  if (!issueCache.has(j.issue)) issueCache.set(j.issue, await ghApi(`repos/${full}/issues/${j.issue}`).catch(() => null));
-  const issueBody = issueCache.get(j.issue)?.body ?? "";
+  const approximate = [];
+  // The issue's text as the stage read it: its version at the check, from GitHub's record of its edits (session.mjs bodyAt).
+  if (!issueCache.has(j.issue)) issueCache.set(j.issue, await editHistory(full, { issue: j.issue }).catch(() => null));
+  const issueBody = bodyAt(issueCache.get(j.issue), new Date(tCheck).toISOString());
+  if (issueBody === null) approximate.push("issue body: its version at the check is not in GitHub's edit history; today's text is used");
+  // The settings the stage ran on: the workflow's env block on the default branch then (local.mjs workflowEnv, local
+  // mode's PENDULUM_LOCAL_VALIDATION over PENDULUM_VALIDATION as local.mjs sets it), read by inputs.mjs resolveInputs.
+  const wfText = base ? await git(["show", `${base}:.github/workflows/pendulum.yml`]) : { code: 1 };
+  const wf = wfText.code === 0 ? workflowEnv(wfText.stdout, { warn: () => {} }) : {};
+  if (wfText.code !== 0) approximate.push("settings: no workflow file on the default branch at the check");
+  const settings = { ...wf, ...(wf.PENDULUM_LOCAL_VALIDATION ? { PENDULUM_VALIDATION: wf.PENDULUM_LOCAL_VALIDATION } : {}) };
+  const inputs = resolveInputs({ env: settings });
+  // The rules as review.mjs findingRules builds them: AGENTS.md at the head, the protected paths, the validation commands.
   const agents = await git(["show", `${head}:AGENTS.md`], { maxBytes: 64 * 1024 });
-  const rules = agents.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "";
+  const rules = [agents.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (no pass may change them): ${protectedPaths(inputs.protectedAdditions).join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
   // The maintainers' decisions as the check read them: said before it, by authors with write access.
   prCache.decisions ??= new Map();
   if (!prCache.decisions.has(j.pr)) {
@@ -297,36 +309,84 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
     if (!prCache.writers.has(d.author)) prCache.writers.set(d.author, ["admin", "maintain", "write"].includes((await ghApi(`repos/${full}/collaborators/${encodeURIComponent(d.author)}/permission`).catch(() => null))?.permission));
     if (prCache.writers.get(d.author)) decisions.push(d);
   }
-  // The hand-over patch, as Pendulum's hand-over comment on the issue carries it now (its text then is not kept).
-  const posted = prCache.decisions.get(j.pr).find((c) => c.on === "issue" && String(c.body || "").startsWith(`${handoverMarker(j.issue)}\n`));
-  const handover = posted ? (handoverOf(posted.body.slice(handoverMarker(j.issue).length + 1)) ?? null) : null;
+  // The hand-over patch as Pendulum's hand-over comment on the issue carried it at the check (review.mjs handoverPosted),
+  // its text then from the comment's edit history.
+  const posted = all.find((c) => c.on === "issue" && String(c.body || "").startsWith(`${handoverMarker(j.issue)}\n`));
+  let handover = null;
+  if (posted) {
+    const text = bodyAt(await editHistory(full, { node: posted.node_id }).catch(() => null), new Date(tCheck).toISOString());
+    if (text === null) approximate.push("hand-over: its version at the check is not in GitHub's edit history; today's text is used");
+    const body = text ?? posted.body;
+    handover = body.startsWith(`${handoverMarker(j.issue)}\n`) ? (handoverOf(body.slice(handoverMarker(j.issue).length + 1)) ?? null) : null;
+  }
+  // A reply that says its fix is in the PR body (its marker's `:pr_body`) is asked with the body's change since the
+  // finding was raised, up to the body at the check (session.mjs bodyChanges).
+  const prBody = /^<!-- pendulum:\d+:reply:\d+:pr_body -->/.test(reply.body || "");
+  let bodyDiffOf = null;
+  if (prBody) {
+    const h = await editHistory(full, { pr: j.pr }).catch(() => null);
+    const then = bodyAt(h, new Date(tCheck).toISOString());
+    if (then === null) approximate.push("PR body: its version at the check is not in GitHub's edit history");
+    bodyDiffOf = bodyChanges(git, async () => (h && then !== null ? { ...h, now: then } : h));
+  }
+  // A test-only finding's answer may have named a test (replies.json `test`), which Pendulum never posts: its facts
+  // (finding-check.mjs testFactLines) cannot be rebuilt, so the question here lacks them when the stage judged one.
+  if (findingAsks(root) === "test" && j.namedTests) approximate.push("test facts: the answer's named test is only in replies.json, which is not on GitHub");
   const finding = { ...root, raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
+  const repliesText = JSON.stringify([{ id: j.findingId, body: replyText, fixed: prBody || /^(fixed|restored|done)\b/i.test(replyText), ...(prBody ? { pr_body: true } : {}) }]);
+  // Every read the judging makes, kept so arm A replays judgeAnswers on exactly these.
+  const reads = { diffs: {}, files: {}, moves: {}, bodies: {} };
+  const keep = (where, key, read) => async (...a) => {
+    try {
+      const v = await read(...a);
+      where[key(...a)] = { v };
+      return v;
+    } catch (e) {
+      where[key(...a)] = { error: String(e?.message || e).slice(0, 200) };
+      throw e;
+    }
+  };
+  const replay = { repoFull: full, prNumber: j.pr, findings: [finding], repliesText, head, since: root.original_commit_id, issueBody: issueBody ?? issueCache.get(j.issue)?.now ?? "", rules, decisions, handover, inputs: settings, reads };
   const asked = [];
   const capture = { name: "capture", decide: async (input, question) => (asked.push({ input, question: question === BODY_FINDING_QUESTION ? "body" : question === FINDING_QUESTION ? "finding" : question?.name }), { verdict: null, confidence: null, error: "no_answer" }) };
-  const check = openFindingCheck({ decider: capture });
-  const diffs = new Map();
   await judgeAnswers({
-    repoFull: full,
-    prNumber: j.pr,
-    findings: [finding],
-    repliesText: JSON.stringify([{ id: j.findingId, body: replyText, fixed: /^(fixed|restored|done)\b/i.test(replyText) }]),
-    check,
-    diffOf: async (from) => {
-      if (!diffs.has(from)) diffs.set(from, base ? await answerDiff(git, { base, from, head }) : null);
-      return diffs.get(from);
-    },
-    head,
-    fileAt: (sha, path) => fileAt(git, sha, path),
-    movesOf: (from, path) => lineMoves(git, { from, head, path }),
-    since: root.original_commit_id,
-    issueBody,
-    rules,
-    decisions,
-    handover,
+    ...replay,
+    check: openFindingCheck({ decider: capture }),
+    diffOf: keep(reads.diffs, (from) => String(from), async (from) => (base ? answerDiff(git, { base, from, head }) : null)),
+    fileAt: keep(reads.files, (sha, path) => `${sha}\u0000${path}`, (sha, path) => fileAt(git, sha, path)),
+    movesOf: keep(reads.moves, (from, path) => `${from}\u0000${path}`, (from, path) => lineMoves(git, { from, head, path })),
+    bodyDiffOf: bodyDiffOf ? keep(reads.bodies, (at) => String(at), bodyDiffOf) : null,
   });
   if (!asked.length) return { error: "the check asked no question on the rebuilt inputs" };
   const cls = /\*\*Class: (blocking|follow-up)/.exec(root.body || "")?.[1] ?? null;
-  return { finding: { id: j.findingId, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: diffs.get(root.original_commit_id) ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover };
+  return { finding: { id: j.findingId, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: reads.diffs[root.original_commit_id]?.v ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover, context: approximate.length ? "approximate" : "exact", approximate, replay };
+}
+
+/**
+ * A body's edit history through GitHub's GraphQL `userContentEdits` (read with gh), as github.mjs prBodyHistory gives a
+ * PR's: `{now, revisions: [{at, body}] newest first, complete}`, for an issue (`issue`), a PR (`pr`) or a comment (`node`,
+ * its node id). session.mjs bodyAt reads a version from it.
+ */
+async function editHistory(full, { issue = null, pr = null, node = null }) {
+  const [owner, name] = full.split("/");
+  const revisions = [];
+  let now = "";
+  let after = null;
+  const what = issue ? `repository(owner: $owner, name: $name) { x: issue(number: ${Number(issue)}) { body userContentEdits(first: 20, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt deletedAt diff } } } }` : pr ? `repository(owner: $owner, name: $name) { x: pullRequest(number: ${Number(pr)}) { body userContentEdits(first: 20, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt deletedAt diff } } } }` : `x: node(id: "${String(node).replace(/[^\w=-]/g, "")}") { ... on IssueComment { body userContentEdits(first: 20, after: $after) { pageInfo { hasNextPage endCursor } nodes { editedAt deletedAt diff } } } }`;
+  for (let page = 0; page < 10; page += 1) {
+    const repoVars = !node;
+    const args = ["api", "graphql", "-f", `query=query(${repoVars ? "$owner: String!, $name: String!, " : ""}$after: String) { ${what} }`, ...(repoVars ? ["-f", `owner=${owner}`, "-f", `name=${name}`] : []), ...(after ? ["-f", `after=${after}`] : [])];
+    const { stdout } = await run("gh", args, { maxBuffer: 64 * 1024 * 1024 });
+    const data = JSON.parse(stdout).data;
+    const x = data?.repository?.x ?? data?.x;
+    if (!x) throw new Error("no such body");
+    if (page === 0) now = String(x.body ?? "");
+    const got = x.userContentEdits;
+    revisions.push(...(got?.nodes || []).map((e) => ({ at: e.editedAt, body: e.deletedAt || typeof e.diff !== "string" ? null : e.diff })));
+    if (!got?.pageInfo?.hasNextPage) return { now, revisions: revisions.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)), complete: true };
+    after = got.pageInfo.endCursor;
+  }
+  return { now, revisions: revisions.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)), complete: false };
 }
 
 /** What holding a finding cost in the real run: the later review stages of its Objective's PR that list it again. */
@@ -337,7 +397,7 @@ function holdCostOf(j, stages) {
 }
 
 async function collect() {
-  const manifest = { since: SINCE, until: UNTIL, repos: {}, records: 0, missed: [], failed: [], collectedAt: new Date().toISOString() };
+  const manifest = { since: SINCE, until: UNTIL, repos: {}, records: 0, missed: [], failed: [], approximate: [], collectedAt: new Date().toISOString() };
   mkdirSync(join(SET, "records"), { recursive: true });
   for (const full of REPOS) {
     const dir = await ensureClone(full);
@@ -365,6 +425,7 @@ async function collect() {
       }
       const split = new Set(all.map((x) => x.settled)).size > 1 || (["fixed", "rebutted", "decided"].includes(j.verdict) && !j.settled);
       writeJson(file, { id, repo: full, issue: j.issue, pr: j.pr, stage: j.stage, checkAt: j.checkAt, recorded: { verdict: j.verdict, confidence: j.confidence, floor: j.floor, settled: j.settled, matched: j.matched, model: "perplexity/pplx-decider-v1.2" }, split, verdictsOnFinding: all.map((x) => ({ at: x.checkAt, verdict: x.verdict, confidence: x.confidence, settled: x.settled })), hold: j.settled ? null : holdCostOf(j, stages), stageDecision: { usd: j.stageLedger.decisionUsd, calls: j.stageLedger.decisionCalls }, ...rebuilt });
+      if (rebuilt.context === "approximate") manifest.approximate.push({ id, why: rebuilt.approximate });
       n += 1;
       say(`  ${id}: ${j.verdict}${j.confidence !== null ? ` ${j.confidence}` : ""} (${j.matched})`);
     }
@@ -373,7 +434,7 @@ async function collect() {
     manifest.records += n;
   }
   writeJson(join(SET, "manifest.json"), manifest);
-  say(`collected ${manifest.records} record(s); ${manifest.missed.length} verdict(s) unmatched, ${manifest.failed.length} not rebuilt`);
+  say(`collected ${manifest.records} record(s); ${manifest.missed.length} verdict(s) unmatched, ${manifest.failed.length} not rebuilt, ${manifest.approximate.length} approximate`);
 }
 
 // ---------------------------------------------------------------- stratify
@@ -435,26 +496,47 @@ async function pool(items, n, fn) {
 // ---------------------------------------------------------------- arms
 
 async function armA(rows) {
-  const { key, code } = deciderKeyState({ inputs: {}, env: process.env, home: homedir() });
-  if (!key) usage(`arm A: no AI Gateway key for the decision model (${code}); stopped before any call`);
-  const vendors = new Map();
+  // The real path: the finding check (openFindingCheck, so decider.mjs openDecider) on the stage's settings, inside a
+  // stage of its own per run (its harness and model, its spend metered and its gateway record kept, as review.mjs opens
+  // it), judging through finding-check.mjs judgeAnswers on exactly the reads collect kept.
+  const kind = deciderKind({ inputs: {}, env: process.env, home: homedir() });
+  if (kind.name !== "ai-gateway") usage(`arm A: the decision model is not reachable through the AI Gateway (${kind.code}); stopped before any call`);
+  const stored = (where, key) => async (...a) => {
+    const r = where[key(...a)];
+    if (!r) throw new Error("not read when the record was collected");
+    if (r.error) throw new Error(r.error);
+    return r.v;
+  };
   await pool(rows, 4, async ({ id, record }) => {
     const file = join(SET, "results", "A", `${id}.json`);
     if (existsSync(file) && !values.fresh) return;
-    const model = record.recorded.model;
-    if (!vendors.has(model)) vendors.set(model, openVendor({ vendor: "ai-gateway", key, model }));
-    const vendor = await vendors.get(model);
-    const question = record.question === "body" ? BODY_FINDING_QUESTION : FINDING_QUESTION;
+    const rp = record.replay;
+    const inputs = resolveInputs({ env: rp.inputs });
     const runs = [];
     for (let i = 0; i < RUNS; i += 1) {
       const t = Date.now();
-      const a = await vendor.decide(record.input, question).catch((e) => ({ verdict: null, confidence: null, error: String(e?.message || "vendor").slice(0, 80) }));
-      const price = a?.spend ? await Promise.race([Promise.resolve(a.spend.settled), new Promise((r) => setTimeout(() => r(null), 120_000).unref())]) : null;
-      const verdict = FINDING_QUESTION.choices.some((c) => c.value === a?.verdict) ? a.verdict : null;
-      runs.push({ verdict, confidence: verdict ? (a.confidence ?? null) : null, error: verdict ? null : a?.error || "no_answer", settled: verdict ? resolves({ verdict, confidence: a.confidence }, floorOf(record.recorded.floor)) : null, usd: typeof price?.usd === "number" ? price.usd : null, ms: Date.now() - t });
+      let gateway = null;
+      let verdicts = [];
+      const stage = { harness: inputs.harness || "claude", model: inputs.model || null, env: scrubbedEnv(process.env), record: (rec) => (gateway = rec) };
+      const check = openFindingCheck({ inputs, stage });
+      const r = await judgeAnswers({
+        ...rp,
+        check,
+        diffOf: stored(rp.reads.diffs, (from) => String(from)),
+        fileAt: stored(rp.reads.files, (sha, path) => `${sha}\u0000${path}`),
+        movesOf: stored(rp.reads.moves, (from, path) => `${from}\u0000${path}`),
+        bodyDiffOf: Object.keys(rp.reads.bodies).length ? stored(rp.reads.bodies, (at) => String(at)) : null,
+        progress: async (_line, step) => {
+          if (Array.isArray(step?.verdicts)) verdicts = step.verdicts;
+        },
+      }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
+      const ms = Date.now() - t;
+      await settleDecisionCosts();
+      const v = verdicts[0] ?? {};
+      runs.push({ verdict: v.verdict ?? null, confidence: v.confidence ?? null, error: r.error ?? (r.unjudged?.[0]?.error || null), settled: r.error ? null : v.verdict ? r.yes.has(String(record.finding.id)) : null, outcome: r.how?.get(String(record.finding.id)) ?? null, asked: check.asked?.() ?? null, usd: typeof gateway?.usd === "number" ? gateway.usd : null, usdUnknown: gateway?.usdUnknown ?? 0, calls: gateway?.calls ?? 0, ms });
     }
     const votes = runs.map((x) => x.settled);
-    writeJson(file, { id, model, runs, settled: majority(votes).gold, recorded: record.recorded });
+    writeJson(file, { id, model: runs[0]?.asked?.model ?? null, runs, settled: majority(votes).gold, recorded: record.recorded });
     say(`  A ${id}: ${runs.map((x) => x.verdict ?? x.error).join(", ")} (recorded ${record.recorded.verdict})`);
   });
 }
