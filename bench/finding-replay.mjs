@@ -11,7 +11,7 @@
  *   --seed N                the fixed-verdict sample's seed (default 802)
  *   --fixed-sample N        how many fixed verdicts the sample keeps (default 60)
  *   --limit N               run the arms on the first N records of the stratified set only (the pilot)
- *   --only ID ...           run the arms on these records only
+ *   --only ID ...           collect again (with --fresh) or run the arms on these records only
  *   --runs N                arm A's runs per record (default 3)
  *   --gold-model NAME       the gold judges' model (default claude-opus-5-5), --gold-effort (default high)
  *   --concurrency N         harness runs at once for B and gold (default 4)
@@ -53,6 +53,7 @@ import { openVendor } from "../plugin/scripts/lib/adapters/decider.mjs";
 import { runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
 import { MODEL_DEFAULTS } from "../plugin/scripts/lib/inputs.mjs";
 import { MIN_CONFIDENCE } from "../plugin/scripts/lib/triage.mjs";
+import { handoverMarker, handoverOf } from "../plugin/scripts/lib/handover.mjs";
 
 const run = promisify(execFile);
 const { values } = parseArgs({
@@ -226,7 +227,7 @@ async function verdictsOf(full) {
         }
         taken.add(Number(id));
         const settled = resolves({ verdict: v.verdict, confidence: v.confidence }, floorOf(floor));
-        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, headShort: before.at(-1) ?? null, stageLedger: stage.ledger });
+        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, stageLedger: stage.ledger });
       }
     }
   }
@@ -245,20 +246,31 @@ async function fullSha(full, git, sha) {
 }
 
 /** Rebuild what one check saw, through finding-check.mjs judgeAnswers with a decider that records the question only. */
-async function rebuild(j, { full, comments, git, prCache, issueCache }) {
+async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   const root = comments.get(j.findingId);
   const tCheck = Date.parse(j.checkAt) + 60_000;
   const replies = [...comments.values()].filter((c) => c.in_reply_to_id === j.findingId && new RegExp(`^<!-- pendulum:${j.issue}:reply:${j.findingId}\\b`).test(c.body || "") && Date.parse(c.created_at) <= (j.resolvedAt ? Date.parse(j.resolvedAt) : tCheck));
   const reply = replies.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).at(-1);
   if (!root || !reply) return { error: !root ? "finding comment not found" : "no Pendulum reply before the check" };
   const replyText = String(reply.body).replace(/^<!-- pendulum:\d+:reply:\S+ -->\n?/, "").trim();
-  let head = await fullSha(full, git, j.headShort);
-  if (!head) {
-    prCache.commits ??= new Map();
-    if (!prCache.commits.has(j.pr)) prCache.commits.set(j.pr, await ghApi(`repos/${full}/pulls/${j.pr}/commits?per_page=100`, { paginate: true }).catch(() => []));
-    const before = prCache.commits.get(j.pr).filter((c) => Date.parse(c.commit?.committer?.date) <= tCheck);
-    head = before.at(-1)?.sha ?? null;
-    if (head) await fullSha(full, git, head);
+  // The head the check judged: the log names the reviewed head but not the answer pass's push, so the candidates are
+  // every commit the record names (the log's, those Pendulum's replies on the PR cite, the PR's comments' commit_id, the
+  // PR's commits now), and the head is the one committed last before the check.
+  prCache.commits ??= new Map();
+  if (!prCache.commits.has(j.pr)) prCache.commits.set(j.pr, await ghApi(`repos/${full}/pulls/${j.pr}/commits?per_page=100`, { paginate: true }).catch(() => []));
+  const onPr = [...comments.values()].filter((c) => prOf(c) === j.pr && Date.parse(c.created_at) <= tCheck);
+  const named = new Set([...j.logShas, ...onPr.filter((c) => new RegExp(`^<!-- pendulum:${j.issue}:reply:`).test(c.body || "")).flatMap((c) => [...String(c.body).matchAll(/\b([0-9a-f]{7,40})\b/g)].map((m) => m[1]).filter((x) => /[a-f]/.test(x))), ...onPr.map((c) => c.commit_id).filter(Boolean), ...prCache.commits.get(j.pr).map((c) => c.sha)]);
+  prCache.shas ??= new Map();
+  let head = null;
+  let headAt = -Infinity;
+  for (const s of named) {
+    if (!prCache.shas.has(s)) {
+      const sha = await fullSha(full, git, s).catch(() => null);
+      const at = sha ? Number((await git(["show", "-s", "--format=%ct", sha])).stdout.trim()) * 1000 : NaN;
+      prCache.shas.set(s, { sha, at });
+    }
+    const { sha, at } = prCache.shas.get(s);
+    if (sha && Number.isFinite(at) && at <= tCheck && at > headAt) [head, headAt] = [sha, at];
   }
   if (!head) return { error: "the head the check judged could not be told" };
   const base = (await git(["rev-list", "-1", "--first-parent", `--before=${j.checkAt}`, "refs/remotes/origin/main"])).stdout.trim() || null;
@@ -285,6 +297,9 @@ async function rebuild(j, { full, comments, git, prCache, issueCache }) {
     if (!prCache.writers.has(d.author)) prCache.writers.set(d.author, ["admin", "maintain", "write"].includes((await ghApi(`repos/${full}/collaborators/${encodeURIComponent(d.author)}/permission`).catch(() => null))?.permission));
     if (prCache.writers.get(d.author)) decisions.push(d);
   }
+  // The hand-over patch, as Pendulum's hand-over comment on the issue carries it now (its text then is not kept).
+  const posted = prCache.decisions.get(j.pr).find((c) => c.on === "issue" && String(c.body || "").startsWith(`${handoverMarker(j.issue)}\n`));
+  const handover = posted ? (handoverOf(posted.body.slice(handoverMarker(j.issue).length + 1)) ?? null) : null;
   const finding = { ...root, raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
   const asked = [];
   const capture = { name: "capture", decide: async (input, question) => (asked.push({ input, question: question === BODY_FINDING_QUESTION ? "body" : question === FINDING_QUESTION ? "finding" : question?.name }), { verdict: null, confidence: null, error: "no_answer" }) };
@@ -307,10 +322,11 @@ async function rebuild(j, { full, comments, git, prCache, issueCache }) {
     issueBody,
     rules,
     decisions,
+    handover,
   });
   if (!asked.length) return { error: "the check asked no question on the rebuilt inputs" };
   const cls = /\*\*Class: (blocking|follow-up)/.exec(root.body || "")?.[1] ?? null;
-  return { finding: { id: j.findingId, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: diffs.get(root.original_commit_id) ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length };
+  return { finding: { id: j.findingId, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: diffs.get(root.original_commit_id) ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover };
 }
 
 /** What holding a finding cost in the real run: the later review stages of its Objective's PR that list it again. */
@@ -326,7 +342,7 @@ async function collect() {
   for (const full of REPOS) {
     const dir = await ensureClone(full);
     const git = gitIn(dir);
-    const { judged, stages, missed, comments } = await verdictsOf(full);
+    const { judged, stages, missed, comments, prOf } = await verdictsOf(full);
     // Each finding's verdicts in time order: a finding whose verdicts disagree on settling is split.
     const byFinding = new Map();
     for (const j of judged) byFinding.set(j.findingId, [...(byFinding.get(j.findingId) || []), j]);
@@ -338,11 +354,11 @@ async function collect() {
       const k = all.indexOf(j);
       const id = `${full.split("/")[1]}-${j.findingId}-${k + 1}`;
       const file = join(SET, "records", `${id}.json`);
-      if (existsSync(file) && !values.fresh) {
-        n += 1;
+      if ((existsSync(file) && !values.fresh) || (values.only?.length && !values.only.includes(id))) {
+        if (existsSync(file)) n += 1;
         continue;
       }
-      const rebuilt = await rebuild(j, { full, comments, git, prCache, issueCache }).catch((e) => ({ error: String(e?.message || e).slice(0, 200) }));
+      const rebuilt = await rebuild(j, { full, comments, prOf, git, prCache, issueCache }).catch((e) => ({ error: String(e?.message || e).slice(0, 200) }));
       if (rebuilt.error) {
         manifest.failed.push({ id, repo: full, issue: j.issue, pr: j.pr, finding: j.findingId, why: rebuilt.error });
         continue;
