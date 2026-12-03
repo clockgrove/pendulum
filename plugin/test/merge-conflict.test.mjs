@@ -1,9 +1,10 @@
+import { reconcile } from "../scripts/lib/reconcile.mjs";
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ANSWER_ROUNDS, OVERTAKEN_MS, answerRecordBody, answerRoundsOf, conversationSteps, finishSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
+import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
 import { REBASE_LIMIT, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local, followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
@@ -194,81 +195,9 @@ test("#760: a merge refused while another pass merges the PR is read again for a
     assert.deepEqual([busy.error?.status, busy.names.includes("wait")], [502, false]);
   });
 
-  // The dispatcher leaves the merge of an Objective a local loop's stage runs here to that stage (#760).
-  const dispatch = readFileSync(join(SCRIPTS, "dispatch.mjs"), "utf8");
-  assert.match(dispatch, /\} else if \(!dryRun && inputs\.autoMerge && pr && !reviewing && !localLive\?\.\(issue\.number\)\) \{\n(?:\s+\/\/[^\n]*\n)*\s+const report = \{\};/);
-});
-
-test("#760: a racing pass's Block on a PR that merged as it was written is finished by the next pass; a newer label or a late merge leaves the Block standing", async () => {
-  const app = { id: 42, slug: "pendulum-local" };
-  const at = Date.parse("2026-11-20T10:00:00Z");
-  const iso = (ms) => new Date(at + ms).toISOString();
-  // The racing pass's notice, posted through the Pendulum App as a local loop's are, about PR #13.
-  const notice = { id: 5, event: "commented", user: { login: `${app.slug}[bot]`, type: "Bot" }, performed_via_github_app: app, body: `${marker(3, "blocked", "merge")}\nBlocked (review): the merge failed (HTTP 405)\n${blockMarker("pendulum", 13)}`, created_at: iso(0) };
-  const events = (labelAt) => [{ event: "labeled", label: { name: "pendulum:blocked" }, created_at: labelAt }, notice];
-  const pr = (mergedAt) => ({ number: 13, state: "closed", merged: true, merged_at: mergedAt });
-  const finish = (evs, answers) => stepsOf(finishSteps({ issue: 3, events: evs, appId: app.id }), inOrder(answers, stepName));
-  setSelf("kirk");
-  try {
-    // Its label newer than the notice (a later Block whose post failed): it stands, with nothing read.
-    const newer = await finish(events(iso(5_000)), {});
-    assert.deepEqual([newer.value, newer.asked], [null, []]);
-    // The PR merged a moment after the notice: the issue closes as completed and a note names the merge.
-    const over = await finish(events(iso(-1_000)), { pr: pr(iso(1_000)), parts: null, close: null, note: null });
-    assert.deepEqual([over.value.end, over.value.pr.number, over.asked.map(stepName)], ["closed", 13, ["pr", "parts", "close", "note"]]);
-    assert.equal(over.asked.at(-1).key, marker(3, "overtaken", "13"));
-    // A split part's merge queues the next part instead.
-    const part = await finish(events(iso(-1_000)), { pr: pr(iso(1_000)), parts: { prs: [12, 13], remaining: 1 }, "part-merged": "next", note: null });
-    assert.deepEqual([part.value?.end, part.asked.map(stepName)], ["next", ["pr", "parts", "part-merged", "note"]]);
-    // A person's merge of the Blocked PR well after the notice: the Block stands.
-    const late = await finish(events(iso(-1_000)), { pr: pr(iso(OVERTAKEN_MS + 60_000)) });
-    assert.equal(late.value, null);
-    // Another App's notice is no notice of Pendulum's.
-    const other = await finish([events(iso(-1_000))[0], { ...notice, performed_via_github_app: { id: 7, slug: app.slug } }], {});
-    assert.deepEqual([other.value, other.asked], [null, []]);
-  } finally {
-    setSelf(null);
-  }
-  // The Done pass then takes pendulum:blocked off the closed issue (dispatch.mjs).
-  assert.deepEqual(doneTidies([{ number: 3, labels: [{ name: "pendulum:blocked" }] }]), [{ number: 3, labels: ["pendulum:blocked"] }]);
-});
-
-test("#243: local --wait sends a conflicting PR back each time other PRs merged; Blocks when the conflict comes back on the same base or at the bound", async () => {
-  const pr = { number: 12, state: "open", head: { sha: "a".repeat(40) }, base: { ref: "main" }, mergeable_state: "dirty" };
-  const posted = [];
-  const exits = [];
-  const ran = [];
-  const loop = Object.assign(Object.create(Local.prototype), { repo, opts: { token: "t" }, work: async (issue, o) => (ran.push([issue, o]), { exit: "delivered" }) });
-  const gh = (recent, already, stuck = null) => ({ getPrSettled: async () => pr, rebaseMarkers: async () => ({ effective: recent, recent, already, stuck, record: stuck }), prComment: async (_r, n, body) => posted.push([n, body]), applyExit: async (_r, x) => exits.push(x) });
-  const inputs = { objectiveLabel: "pendulum:objective", notify: "" };
-
-  assert.equal(await loop.sendBack(2, 12, inputs, { gh: gh(0, false) }), true);
-  assert.deepEqual(ran, [[2, { wait: true }]], "the worker rebases and the review runs again, waiting for the merge");
-  assert.equal(posted.length, 1);
-  assert.ok(posted[0][1].startsWith(marker(2, "rebase", pr.head.sha)));
-  assert.deepEqual(exits, []);
-
-  // The same head (the last send-back produced no push): no second notice, the worker runs again.
-  assert.equal(await loop.sendBack(2, 12, inputs, { gh: gh(0, true) }), true);
-  assert.equal(posted.length, 1);
-  assert.equal(ran.length, 2);
-
-  // A conflict after a rebase, on a new base: sent back again.
-  assert.equal(await loop.sendBack(2, 12, inputs, { gh: gh(1, false) }), true);
-  assert.deepEqual([ran.length, posted.length, exits.length], [3, 2, 0]);
-
-  // The same conflict on the same base: Blocked naming the files, no worker run.
-  const stuck = { from: "9".repeat(40), base: "b".repeat(40), files: ["docs/decisions.md"] };
-  assert.equal(await loop.sendBack(2, 12, inputs, { gh: gh(1, false, stuck) }), false);
-  assert.equal(ran.length, 3);
-  assert.match(exits[0].reason, /no progress: the branch still conflicts with `main` at bbbbbbb.*`docs\/decisions\.md`/);
-  assert.equal(exits[0].cause, "work");
-  assert.equal(exits[0].key, rebaseBlock({ issue: 2, pr, why: "stuck" }).key, "the Block the dispatcher would write too, one comment");
-
-  // The bound: Blocked, no worker run.
-  assert.equal(await loop.sendBack(2, 12, inputs, { gh: gh(REBASE_LIMIT, false) }), false);
-  assert.equal(ran.length, 3);
-  assert.match(exits[1].reason, new RegExp(`rebased ${REBASE_LIMIT} times in 24 h`));
+  // Every pass merges through one call, under the Objective's lease (act.mjs act): no pass calls the merge itself (#760).
+  for (const f of ["dispatch.mjs", "review.mjs", "local.mjs"]) assert.doesNotMatch(readFileSync(join(SCRIPTS, f), "utf8"), /mergeReadyOne\(/, f);
+  assert.match(readFileSync(join(SCRIPTS, "lib", "act.mjs"), "utf8"), /const how = await mergeReadyOne\(repo, /);
 });
 
 test("#243: the dispatcher and a --wait loop Blocking the same send-back condition write one Blocked comment: one key; a new head is a new condition", () => {
@@ -498,6 +427,19 @@ test("#331: conversationSteps under the safety-only review policy lists a follow
  * GitHub's answers by step (`answers`, each a value, a list in turn or a function of the step and the minutes since the
  * start). Returns `{value, asked, names, minutes, lines}`.
  */
+/**
+ * One pass on the followed Objective as Local.mergePass answers it (act.mjs act), from what the merge call said (`how`,
+ * its `report`): reconcile's own reading of that answer, with no GitHub. A value that is no string is the answer as given.
+ */
+function passOf(how, report = {}) {
+  if (typeof how !== "string") return how;
+  const facts = { now: Date.parse("2026-11-20T10:00:00Z"), issue: { number: 2, open: true, objective: true, draft: false, restart: false, local: true }, lease: null, exits: [{ kind: "delivered", stage: "review", pr: 12, at: "2026-11-20T09:00:00Z" }], pr: { number: 12, state: "open", draft: false, head: HEAD, base: "clean", mergeableState: "clean", review: false }, holder: "box", go: null, answered: null, merge: { how, report, reason: report.reason ?? mergeBlockReason(how, report) }, rebase: null, queue: true, wait: null, lost: null, resume: false, autoMerge: true, maxParts: 5, pauseMs: 1 };
+  // The merge call says "behind" only where no merge queue updates the branch.
+  if (how === "behind") facts.queue = false;
+  const d = reconcile(facts);
+  return { action: d.action, state: d.state, why: d.why, how, report, ...(d.action === "block" ? { applied: { exit: "blocked", reason: facts.merge.reason, cause: d.cause } } : {}), ...(d.action === "send back" ? { sentBack: true } : {}), ...(d.action === "update branch" ? { updated: true } : {}) };
+}
+
 async function followOf(answers, { pollMs = 60_000, inputs = {} } = {}) {
   let t = Date.parse("2026-11-20T10:00:00Z");
   const start = t;
@@ -505,7 +447,9 @@ async function followOf(answers, { pollMs = 60_000, inputs = {} } = {}) {
   const lines = [];
   logTo({ write: (s) => lines.push(s) });
   try {
-    const timed = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, typeof v === "function" ? (s) => v(s, min()) : v]));
+    // The merge pass's answer: each `how` given is read as reconcile reads it (passOf).
+    const pass = (v) => (typeof v === "function" ? (s) => ((s.report = {}), passOf(v(s, min()), s.report)) : Array.isArray(v) ? v.map((x) => passOf(x)) : passOf(v));
+    const timed = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, k === "merge" ? pass(v) : typeof v === "function" ? (s) => v(s, min()) : v]));
     const r = await stepsOf(
       followSteps({ issue: 2, prNumber: 12, pollMs, inputs: { autoMerge: true, notify: "", maxParts: 5, ...inputs }, now: () => t }),
       inOrder({ "has-queue": true, "queue-timeout": 60, flush: null, wait: (s) => {
@@ -524,32 +468,32 @@ test("#331: local --wait takes code scanning's comment to the review stage, and 
   assert.equal(review.value, true, "the review stage answers it and its merge follows");
   assert.deepEqual(review.asked.map(stepName), ["has-queue", "queue-timeout", "merge", "flush", "review"]);
   const why = "PR #12 cannot merge: a ruleset on main requires every review conversation resolved, and 1 is open: dana on src/store.ts:41";
-  const blocked = await followOf({ merge: (s) => ((s.report.reason = why), "threads"), "block-pr": prOf(), block: null });
+  // A Block is the pass's own (act.mjs): the follow ends on it, with nothing more written here.
+  const blocked = await followOf({ merge: (s) => ((s.report.reason = why), "threads") });
   assert.equal(blocked.value, false);
-  const exit = blocked.asked.at(-1).exit;
-  assert.deepEqual([exit.reason, exit.cause, exit.stage, exit.exit, exit.pr.number], [why, "work", "merge", "blocked", 12]);
+  assert.deepEqual(blocked.names.slice(-2), ["merge", "flush"]);
+  assert.deepEqual(passOf("threads", { reason: why }).applied, { exit: "blocked", reason: why, cause: "work" });
   // Each answer that leaves the PR to the review stage runs it.
   for (const how of ["re-review", "unread", "queue-red", "text-edit"]) assert.equal((await followOf({ merge: how, review: { exit: "delivered" } })).asked.at(-1).run, "review", how);
   // A conflict is the send-back's; "retry" polls again.
-  const sent = await followOf({ merge: ["conflict", "in-queue"], "send-back": ["retry"], pr: prOf({ merged_at: "2026-11-20T10:30:00Z" }), project: null, "next-part": null, "state-label": null });
-  assert.deepEqual([sent.value, sent.names.filter((n) => n === "send-back" || n === "merge")], [true, ["merge", "send-back"]]);
+  const sent = await followOf({ merge: ["conflict", { action: "finish" }], "send-back": ["retry"], pr: prOf({ merged_at: "2026-11-20T10:30:00Z" }) });
+  assert.deepEqual([sent.value, sent.names.filter((n) => n === "send-back" || n === "merge")], [true, ["merge", "send-back", "merge"]]);
   assert.equal((await followOf({ merge: "conflict", "send-back": false })).value, false);
 });
 
 test("#744: local --wait has GitHub update a PR behind main, as the dispatcher's tick does; a refusal is said and the next poll reads it again", async () => {
   const merged = prOf({ merged_at: "2026-11-20T11:00:00Z" });
-  const behind = await followOf({ merge: ["behind", "queued"], "update-branch": null, pr: [prOf(), merged], project: null, "next-part": null, "state-label": null }, { pollMs: 60_000 });
+  // The pass has GitHub update the branch (act.mjs "update branch"); the follow polls on, and the merge is followed.
+  const behind = await followOf({ merge: ["behind", "queued", { action: "finish" }], pr: [prOf(), merged] }, { pollMs: 60_000 });
   assert.equal(behind.value, true);
-  assert.deepEqual(behind.names.slice(2, 6), ["merge", "flush", "update-branch", "pr"]);
-  const refused = await followOf({ merge: ["behind", "queued"], "update-branch": refusal(422), pr: [prOf(), merged], project: null, "next-part": null, "state-label": null });
-  assert.equal(refused.value, true);
-  assert.match(refused.lines, /is behind and update-branch failed/);
+  assert.deepEqual(behind.names.slice(2, 5), ["merge", "flush", "pr"]);
+  assert.match(behind.lines, /was behind; branch updated by GitHub/);
 });
 
 test("#575: a review the merge path sends back to (code scanning's comment) that pauses on this machine's network ends the --wait review paused, never delivered, so run exits 75, not 0", async () => {
   const paused = { exit: "paused", stage: "review", code: 0, outage: { host: "api.anthropic.test", origin: "https://api.anthropic.test", code: "EAI_AGAIN", since: "2026-11-17T08:47:00.000Z" } };
   const r = await followOf({ merge: "answer-threads", review: paused });
-  assert.equal(r.value, paused, "the pause is the review's end, for withClaim to keep the claim and run to wait it out");
+  assert.equal(r.value, paused, "the pause is the review's end, for withLease to keep the lease and run to wait it out");
   assert.equal(runExit(mergeEnd(r.value)), 75);
   assert.equal((await followOf({ merge: "answer-threads", review: { exit: "delivered", next: true } })).value, "next");
   // The review stage ends on the follow's end when that is not a merge (local.mjs review): the pause is its end.
@@ -563,19 +507,14 @@ test("#438 #752: local --wait follows a PR through a long merge queue while its 
   // Four hours in the queue, its place moving up each hour (never still for the queue's bound), then it merges.
   const moving = await followOf(
     {
-      merge: (s, min) => ((s.report.entry = min >= 180 ? entryAt("AWAITING_CHECKS", 1) : entryAt("QUEUED", 3 - Math.floor(min / 60))), "in-queue"),
+      merge: (s, min) => (min >= 240 ? { action: "finish" } : ((s.report.entry = min >= 180 ? entryAt("AWAITING_CHECKS", 1) : entryAt("QUEUED", 3 - Math.floor(min / 60))), "in-queue")),
       pr: (s, min) => (min >= 240 ? merged : prOf()),
-      project: { id: "P" },
-      "next-part": null,
-      "state-label": null,
-      card: null,
     },
     { pollMs: 30 * 60_000 },
   );
   assert.equal(moving.value, true, moving.lines);
   assert.ok(moving.minutes >= 240, "followed past 120 minutes and past the hung bound, while it moved in the queue");
   assert.match(moving.lines, /following PR #12: in the merge queue \(entry QUEUED, position 3\)\n[^]*following PR #12: in the merge queue \(entry AWAITING_CHECKS, position 1\)\n/, "it says where the PR is as that changes");
-  assert.deepEqual(moving.asked.filter((s) => s.write === "card" || s.write === "state-label").map((s) => s.column ?? s.label), [null, "Done"]);
 
   // The same entry all along: it stops once the queue's check timeout plus the hung bound passed, naming the entry.
   const still = await followOf({ merge: (s) => ((s.report.entry = entryAt("QUEUED", 2)), "in-queue"), pr: prOf(), "pending-line": "#2: PR #12 is not merged yet" }, { pollMs: 10 * 60_000 });
@@ -595,7 +534,8 @@ test("#438 #752: local --wait follows a PR through a long merge queue while its 
 });
 
 test("local --wait with auto_merge off reads the PR's queue entry each poll and never merges", async () => {
-  const r = await followOf({ entry: [null, { state: "QUEUED", position: 1, head: null }], pr: [prOf(), prOf({ merged_at: "2026-11-20T10:01:00Z" })], project: null, "next-part": "next", "state-label": null }, { inputs: { autoMerge: false } });
-  assert.deepEqual([r.value, r.names.includes("merge")], ["next", false]);
+  const r = await followOf({ entry: [null, { state: "QUEUED", position: 1, head: null }], pr: [prOf(), prOf({ merged_at: "2026-11-20T10:01:00Z" })], merge: { action: "next part" } }, { inputs: { autoMerge: false } });
+  // The one pass it makes follows the merge a person made: the next part is queued.
+  assert.deepEqual([r.value, r.names.filter((n) => n === "merge").length, r.names.at(-1)], ["next", 1, "merge"]);
   assert.match(r.lines, /waiting for a person to merge it or put it in the merge queue \(auto_merge is off\)[^]*in the merge queue \(entry QUEUED, position 1\)/);
 });

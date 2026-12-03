@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, setWriters, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
-import { TrialCap, aheadVerdict, clearSteps, forgetFiles, holdSteps, keyOf, plannedFiles, rebaseWaitReason, recordHead, resumeSteps, sendBackSteps, siblingOrder, siblingRecords, siblingTrials, waitReason } from "../scripts/lib/overlap.mjs";
+import { TrialCap, aheadVerdict, clearSteps, forgetFiles, holdSteps, keyOf, plannedFiles, rebaseWaitReason, recordHead, resumeSteps as resumeStepsOf, sendBackSteps as sendBackStepsOf, siblingOrder, siblingRecords, siblingTrials, waitReason } from "../scripts/lib/overlap.mjs";
 import { progressReporter, rebaseExitLine, rebaseNotice } from "../scripts/lib/session.mjs";
 import { noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 import { markdownTable, rebaseCell, rebasesOf, spendRecords } from "../../bench/lib/objective.mjs";
@@ -134,6 +134,10 @@ const sha = (c) => c.repeat(40);
 const SHARED3 = ["test/fixtures/env.ts", "docs/commands.md", "src/commands/run.ts"].sort();
 /** Objective `n` In review or Running (its state label), with `comments` comments. */
 const objective = (n, state, comments = 1) => ({ number: n, labels: ["pendulum:objective", state === "In review" ? "pendulum:in-review" : "pendulum:running"].map((name) => ({ name })), comments });
+/** The tick's states by Objective (reconcile's, as the dispatcher hands them on), here as each fixture's `objective` names its own. */
+const statusesOf = (issues) => Object.fromEntries(issues.map((i) => [i.number, i.labels.some((l) => l.name === "pendulum:in-review") ? "In review" : "Running"]));
+const resumeSteps = (o, more) => resumeStepsOf({ statuses: statusesOf([...o.issues, o.issue]), ...o }, more);
+const sendBackSteps = (o, more) => sendBackStepsOf({ statuses: statusesOf([...o.issues, ...o.dirty.map((d) => d.issue)]), ...o }, more);
 const openPr = (number, head, more = {}) => ({ number, state: "open", draft: false, mergeable_state: "clean", head: { sha: head }, base: { ref: "main" }, labels: [], ...more });
 /** A wait record as reviewWaitOf reads it: waiting for `on` since `since` (ms). */
 const waiting = (on, since, more = {}) => ({ id: 950, on, since, unread: [], released: false, over: false, at: since, ...more });
@@ -379,7 +383,9 @@ test("#366: a conflicting PR that merges cleanly with every sibling ahead of it 
 
   // Without auto_merge a person merges, in an order of their own: each conflicting PR goes back at once, as before.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
-  assert.match(src, /if \(inputs\.autoMerge\) dirty\.push\(\{ issue, pr, open, recent, already, reviewWait, rebaseWait \}\);\n\s*else \{\n\s*sentBack\.push\(issue\.number\);\n\s*if \(!dryRun && !already\) await prComment\(repo, open\.number, rebaseNotice\(/);
+  assert.match(src, /if \(d\.action === "send back" && inputs\.autoMerge\) \{\n\s*dirty\.push\(\{ issue, pr, open, recent, already, reviewWait, rebaseWait \}\);/);
+  assert.match(src, /deferSendBack: !!inputs\.autoMerge,/);
+  assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "act.mjs"), "utf8"), /if \(ctx\.deferSendBack\) return \{ \.\.\.out, dirty: true \};\n\s*if \(!ctx\.rebase\?\.already && prData\) await prComment\(repo, facts\.pr\.number, rebaseNotice\(/);
 });
 
 test("#366: a send-back waits 6 h at most for the sibling ahead: waiting since 7 h ago it goes back, and its record is released", async () => {

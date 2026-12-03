@@ -13,7 +13,6 @@ import { test } from "node:test";
 import { STOP_GRACE_MS, claimExit, holdIfStopped, requestStageStop, resetStageStop, stageStopped, stopCause, stopSteps, stoppedRecords } from "../scripts/lib/stop.mjs";
 import { sumSpend } from "../scripts/lib/logic.mjs";
 import { stopDue } from "../scripts/dispatch.mjs";
-import { pendingReview } from "../scripts/local.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const issue = (labels, state = "open", number = 7) => ({ number, state, labels: labels.map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" } });
@@ -143,23 +142,4 @@ setTimeout(() => {}, 60000);
   assert.equal(r.ends[0].records[0].stopped, true);
   assert.ok(r.ends[0].records[0].usd > 0, "with the turn it reported");
   assert.deepEqual(r.tidies, [{ issue: 7, pr: { number: 70 }, closed: false }], "its PR a draft, its state label off: once");
-});
-
-test("local loop: a stopped Objective's labelled PR gets no review, and a stopped Objective it held is not resumed", async () => {
-  const OBJ = "pendulum:objective";
-  const pull = (n) => ({ number: n * 10, state: "open", draft: false, head: { ref: `pendulum/${n}` }, labels: [{ name: "pendulum:review" }] });
-  const review = (n, data) => stepsOf(pendingReview(pull(n), null, { label: OBJ, env: { PENDULUM_LOCAL_ALL: "1" }, trusted: { hold: async () => true, go: async () => true } }), inOrder({ issue: data, timeline: [[]], claim: null }, (s) => s.read));
-  const due = await review(7, issue([OBJ, "pendulum:in-review"]));
-  assert.deepEqual([due.value?.issue, due.value?.pr], [7, 70]);
-  // #8 lost its label, #9 is closed: no review for either, and nothing read past the issue.
-  for (const [n, data] of [[8, issue(["pendulum:in-review"], "open", 8)], [9, issue([OBJ], "closed", 9)]]) {
-    const r = await review(n, data);
-    assert.equal(r.value, null, `#${n}`);
-    assert.deepEqual(r.asked.map((s) => s.read), ["issue"]);
-  }
-  // pausedHere resumes no stopped Objective: the stopCause check comes before its claim is read.
-  const src = readFileSync(join(SCRIPTS, "local.mjs"), "utf8");
-  const paused = src.slice(src.indexOf("  async pausedHere(running) {"), src.indexOf("  async pausedHere(running) {") + 2500);
-  const guard = paused.indexOf("if (stopCause(issue, this.objectiveLabel())) {");
-  assert.ok(guard > 0 && guard < paused.indexOf("localClaim(") && /\{\s*this\.offline\?\.delete\(issue\.number\);\s*continue;/.test(paused.slice(guard, guard + 120)));
 });

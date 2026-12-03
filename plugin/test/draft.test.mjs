@@ -139,14 +139,14 @@ test("merge and cloud review wait for a visible and authorized Draft removal", a
   const run = local.slice(local.indexOf("  async runIssue("), local.indexOf("  async reviewToEnd("));
   assert.ok(run.indexOf("readDraftActivationHold(") > 0 && run.indexOf("readDraftActivationHold(") < run.indexOf("this.adoptForRun("), "run: the fence before any claim");
   const review = local.slice(local.indexOf("  async reviewToEnd("), local.indexOf("  async toEnd("));
-  assert.ok(review.indexOf("checkDraftRelease(") > 0 && review.indexOf("checkDraftRelease(") < review.indexOf("this.withClaim("), "review: the fence before any claim");
+  assert.ok(review.indexOf("checkDraftRelease(") > 0 && review.indexOf("checkDraftRelease(") < review.indexOf("this.withLease("), "review: the fence before any lease");
 });
 
 test("local mode: `pendulum run` refuses a draft before any claim; a draft is neither resumed nor reviewed", async () => {
   const { Local } = await import("../scripts/local.mjs");
   const ws = mkdtempSync(join(tmpdir(), "draft-ws-"));
   const claimed = [];
-  const loop = Object.assign(Object.create(Local.prototype), { repo: REPO, repoFull: "acme/app", opts: { token: "t" }, wf: {}, holder: "this-loop", baseEnv: () => ({ PENDULUM_LOCAL_ALL: "1" }), reapHere: () => {}, ws: () => ws, reviewIssueOf: async () => 7, withClaim: async (n) => (claimed.push(n), { exit: "delivered" }) });
+  const loop = Object.assign(Object.create(Local.prototype), { repo: REPO, repoFull: "acme/app", opts: { token: "t" }, wf: {}, holder: "this-loop", baseEnv: () => ({ PENDULUM_LOCAL_ALL: "1" }), reapHere: () => {}, ws: () => ws, reviewIssueOf: async () => 7, withLease: async (n) => (claimed.push(n), { exit: "delivered" }) });
   const gh = { getIssue: async () => issue([OBJ, DRAFT_LABEL]), findPr: async () => null, timelineOf: async () => assert.fail("a draft's timeline is never read") };
   await assert.rejects(loop.runIssue(7, { gh, waitMs: 1 }), /#7 is a draft \(pendulum:draft\), which Pendulum never runs; start it first/);
   assert.deepEqual(claimed, [], "no claim is taken");
@@ -157,7 +157,8 @@ test("local mode: `pendulum run` refuses a draft before any claim; a draft is ne
 test("a Blocked or Question Objective made a draft and started by taking the draft label off counts as re-applied, so the dispatcher queues it again", async () => {
   const at = (m) => `2031-03-02T0${m}:00:00Z`;
   const ev = (event, name, t) => ({ event, label: { name }, actor: { login: "maintainer", type: "User" }, created_at: t });
-  const run = async (events) => (await requeuedIn(events, OBJ, async () => true)).requeued;
+  // The Block's or Question's exit record is written as its state is drawn: here the label's event gives its time.
+  const run = async (events) => (await requeuedIn(events, OBJ, async () => true, events.findLast((e) => /^pendulum:(blocked|question)$/.test(e.label.name))?.created_at)).requeued;
   for (const state of ["pendulum:blocked", "pendulum:question"]) {
     const base = [ev("labeled", OBJ, at(1)), ev("labeled", "pendulum:running", at(2)), ev("labeled", state, at(3)), ev("labeled", DRAFT_LABEL, at(4))];
     assert.equal(await run([...base, ev("unlabeled", DRAFT_LABEL, at(5))]), true, `${state}: started`);
@@ -165,10 +166,7 @@ test("a Blocked or Question Objective made a draft and started by taking the dra
   }
   // A draft removal from before the Block is no restart of the Blocked run.
   assert.equal(await run([ev("labeled", DRAFT_LABEL, at(1)), ev("labeled", OBJ, at(1)), ev("unlabeled", DRAFT_LABEL, at(2)), ev("labeled", "pendulum:blocked", at(3))]), false);
-  // A state change and a maintainer's recovery can share a second. The timeline records their order.
+  // A Block and a maintainer's recovery can share a second (GitHub's times have no finer one): the recovery counts.
   const held = [ev("labeled", OBJ, at(1)), ev("labeled", DRAFT_LABEL, at(2))];
-  const blocked = ev("labeled", "pendulum:blocked", at(3));
-  const activated = ev("unlabeled", DRAFT_LABEL, at(3));
-  assert.equal(await run([...held, blocked, activated]), true);
-  assert.equal(await run([...held, activated, blocked]), false);
+  assert.equal(await run([...held, ev("labeled", "pendulum:blocked", at(3)), ev("unlabeled", DRAFT_LABEL, at(3))]), true);
 });

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { RESTART_LABEL, STOP_GRACE_MS, labelVouches, restartMarker, restartRecord, restartSteps, stopCause, stopText } from "../scripts/lib/stop.mjs";
 import { maintainerDecisions, restartedAt, selectReady, setSelf } from "../scripts/lib/logic.mjs";
 import { planOf } from "../scripts/lib/handoff.mjs";
-import { mayRunSteps, restartRefusedNote, restartWaits } from "../scripts/dispatch.mjs";
+import { restartRefusedNote, restartWaits } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
@@ -50,18 +50,18 @@ test("restartedAt and the decisions: a comment from before the restart feeds no 
 
 const HEAD7 = "7".repeat(40);
 const PLAN = { id: 11, user: BOT, created_at: "2031-03-02T01:05:00Z", body: "<!-- pendulum:7:plan -->\n## Plan\n- [ ] old item" };
-const PARTS = { id: 12, user: BOT, created_at: "2031-03-02T01:40:00Z", body: '<!-- pendulum:7:parts {"prs":[70],"remaining":2} -->\nparts' };
+const EXITS = { id: 12, user: BOT, created_at: "2031-03-02T01:40:00Z", body: '<!-- pendulum:7:exits -->\n<!-- pendulum:exits [{"kind":"delivered","stage":"work","pr":70,"remaining":2}] -->\nexits' };
 const kind = (s) => s.read ?? s.write;
 const show = (s) => [kind(s), s.number ?? s.issue ?? s.pr ?? s.id, s.label].filter((x) => x != null).join(" ");
 
 /**
  * restartSteps on #7 (restart applied at AT by the maintainer, no board), answered by kind: the issue still labelled
- * for the restart, its plan and parts comments, its open PR #70 in the merge queue, its branch at HEAD7 (`head`: the
+ * for the restart, its plan and exit-record comments, its open PR #70 in the merge queue, its branch at HEAD7 (`head`: the
  * reads of the branch in turn), the record posted as comment 100; `more` replaces any of them.
  */
 function restart(more = {}) {
   setSelf(BOT.login);
-  const answers = { issue: issue(["pendulum:objective", RESTART_LABEL, "pendulum:in-review"]), comments: [[PLAN, PARTS]], pr: { number: 70, node_id: "PR_70", state: "open" }, head: [{ object: { sha: HEAD7 } }, refusal(404)], comment: (s) => ({ id: s.number === 7 ? 100 : 101, html_url: "https://github.test/acme/app/issues/7#issuecomment-100", user: BOT, created_at: "2031-03-02T02:01:00Z", body: s.body }), queue: { state: "QUEUED" }, pull: { number: 70, state: "open" }, dequeue: {}, unlabel: {}, "delete-branch": {}, close: {}, edit: {}, state: {}, card: {}, ...more };
+  const answers = { issue: issue(["pendulum:objective", RESTART_LABEL, "pendulum:in-review"]), comments: [[PLAN, EXITS]], pr: { number: 70, node_id: "PR_70", state: "open" }, head: [{ object: { sha: HEAD7 } }, refusal(404)], comment: (s) => ({ id: s.number === 7 ? 100 : 101, html_url: "https://github.test/acme/app/issues/7#issuecomment-100", user: BOT, created_at: "2031-03-02T02:01:00Z", body: s.body }), queue: { state: "QUEUED" }, pull: { number: 70, state: "open" }, dequeue: {}, unlabel: {}, "delete-branch": {}, close: {}, edit: {}, state: {}, card: {}, ...more };
   return stepsOf(restartSteps(7, { at: AT, by: "maintainer", project: null }), inOrder(answers, kind)).finally(() => setSelf(null));
 }
 
@@ -79,7 +79,7 @@ test("restartObjective: the record first; the earlier PR out of the queue, comme
   assert.match(asked.find((s) => s.write === "comment" && s.number === 70).key, /^<!-- pendulum:7:restarted:20310302T020000Z -->/);
   // The restarted run reads no plan and no split; the old texts are still there to read, under markers no reader takes.
   const edits = asked.filter((s) => s.write === "edit").map((s) => s.body);
-  assert.deepEqual(edits, ["<!-- pendulum:7:restarted-plan -->\n## Plan\n- [ ] old item", '<!-- pendulum:7:restarted-parts {"prs":[70],"remaining":2} -->\nparts']);
+  assert.deepEqual(edits, ["<!-- pendulum:7:restarted-plan -->\n## Plan\n- [ ] old item", '<!-- pendulum:7:restarted-exits -->\n<!-- pendulum:exits [{"kind":"delivered","stage":"work","pr":70,"remaining":2}] -->\nexits']);
   setSelf(BOT.login);
   try {
     assert.equal(planOf([{ ...PLAN, body: edits[0] }], 7), null);
@@ -99,42 +99,13 @@ test("restartObjective: a PR the merge queue merged before a retry is commented 
   assert.ok(!asked.some((s) => s.write === "close"), asked.map(show).join("\n"));
 });
 
-test("the restart pass waits for a stage that may still run, in any state, and only for STOP_GRACE_MS from the label", async () => {
-  const jobs = (work = [], review = [], failed = false) => (failed ? { failed } : { work: new Set(work), review: new Set(review) });
-  const mayRun = (answers, opt = {}) => stepsOf(mayRunSteps(7, { sandbox: false, leased: false, timeoutMs: 3600_000, ...opt }), inOrder(answers, (s) => s.read));
-  // A work job (Running, Blocked), a review's answer pass (on a Question, In review), or jobs that cannot be read: held.
-  for (const j of [jobs([7]), jobs([], [7]), jobs([], [], true)]) {
-    const r = await mayRun({ jobs: j });
-    assert.equal(r.value, true);
-    assert.deepEqual(r.asked.map((s) => s.read), ["jobs"], "nothing more is read");
-  }
-  // No job: a local loop's live or unread claim holds it; none does not.
-  assert.equal((await mayRun({ jobs: jobs([8]), hold: { state: "alive" } })).value, true);
-  assert.equal((await mayRun({ jobs: jobs(), hold: refusal(502) })).value, true, "an unread claim is a maybe");
-  const none = await mayRun({ jobs: jobs(), hold: { state: "none" } });
-  assert.equal(none.value, false);
-  assert.deepEqual(none.asked.map((s) => s.read), ["jobs", "hold"]);
-  // On the sandbox route no Actions job is read; with a sandbox, its comments are: no lease in them, the claim decides,
-  // and comments that cannot be read are no absent lease (#430): held.
-  const sandboxed = await mayRun({ comments: [[]], hold: { state: "none" } }, { sandbox: true, leased: true });
-  assert.deepEqual(sandboxed.asked.map((s) => s.read), ["comments", "hold"]);
-  assert.equal(sandboxed.value, false);
-  const unread = await mayRun({ comments: refusal(500) }, { sandbox: true, leased: true });
-  assert.deepEqual([unread.value, unread.asked.length], [true, 1]);
-  // The wait: a stage that has not stopped STOP_GRACE_MS after the label is taken for gone.
-  const now = Date.parse("2031-03-02T02:00:00Z");
-  assert.equal(restartWaits(new Date(now - 60_000).toISOString(), now), true);
-  assert.equal(restartWaits(new Date(now - STOP_GRACE_MS - 1).toISOString(), now), false);
-  // Restarted: Queued again, labels off, and picked like any other in the same tick.
-  assert.deepEqual(selectReady({ issues: [issue(["pendulum:objective"])], statuses: { 7: "Queued" }, maxConcurrent: 2, dailyUsd: 100 }).ready, [7]);
-});
-
 test("the restart pass: a stage that may run is waited for before anything is discarded; restarted, it is Queued for the same tick's pick", () => {
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
   const pass = src.slice(src.indexOf("const restarts = wanted.filter"), src.indexOf('watch.mark("restart")'));
-  const wait = pass.indexOf("restartWaits(since, Date.now()) && (await mayRun(issue))");
+  const wait = pass.indexOf("restartWaits(since, Date.now()) && mayRun(issue)");
   assert.ok(wait > 0 && wait < pass.indexOf("restartObjective("), "the wait comes before the restart");
-  assert.ok(pass.indexOf("restartObjective(") < pass.indexOf('statuses[n] = "Queued"'));
+  // Its facts are read again once restarted: with its records retired, reconcile says Queued.
+  assert.ok(pass.indexOf("restartObjective(") < pass.indexOf("await reread(issue, { openPr: null });"));
   assert.ok(src.indexOf('watch.mark("restart")') < src.indexOf("let picked = pick()"), "the pick comes after the restart pass");
 });
 
@@ -157,7 +128,7 @@ test("a refused restart (a branch a ruleset keeps) discards nothing: its record 
   assert.ok(!asked.some((s) => ["close", "state", "card"].includes(s.write) || (s.write === "edit" && s.id !== 100) || s.label === RESTART_LABEL), asked.map(show).join("\n"));
   const retired = asked.find((s) => s.write === "edit" && s.id === 100);
   assert.match(retired.body, /^<!-- pendulum:7:restart-undone:20310302T020000Z -->\nPendulum could not restart this Objective/);
-  const comments = [PLAN, PARTS, { id: 100, user: BOT, created_at: "2031-03-02T02:01:00Z", body: retired.body }];
+  const comments = [PLAN, EXITS, { id: 100, user: BOT, created_at: "2031-03-02T02:01:00Z", body: retired.body }];
   setSelf(BOT.login);
   try {
     assert.equal(restartedAt(comments), null, "no reader takes the refused restart for one");

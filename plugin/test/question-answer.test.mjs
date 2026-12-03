@@ -10,8 +10,6 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { answerSteps, refusalNote, requeueWait, stopStep } from "../scripts/dispatch.mjs";
 import { launchTrust } from "../scripts/launch.mjs";
-import { pendingReview } from "../scripts/local.mjs";
-import { readyOwnerSteps, workOwnsBranch } from "../scripts/review.mjs";
 import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
 import { answeredMarker, judgeAnswer, openAnswerCheck, questionResumedAt, unansweredMarker, unansweredNotice } from "../scripts/lib/answer-check.mjs";
 import { decisionSpendText, decisionsWriteSteps } from "../scripts/lib/decision-spend.mjs";
@@ -20,7 +18,7 @@ import { stopHold } from "../scripts/lib/local.mjs";
 import { decisionSpendEntries, launchDecision, launchEvent, maintainerDecisions, questionMarker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { startsOf } from "../scripts/lib/objective-trust.mjs";
 import { decisionWriter } from "../scripts/lib/session.mjs";
-import { DRAFT_REMOVAL_UNREAD, STOP_GRACE_MS, goNoted, goTrust, labelVouches, refusedMarker, requeuedIn } from "../scripts/lib/stop.mjs";
+import { DRAFT_REMOVAL_UNREAD, STOP_GRACE_MS, goNoted, goTrust, labelVouches, refusedMarker, requeuedIn as requeuedSince } from "../scripts/lib/stop.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const BOT = { login: "pendulum-app[bot]", type: "Bot" };
@@ -102,17 +100,6 @@ test("local loop: Pendulum's own comments, posted as the person's login, never a
   } finally {
     setSelf(null);
   }
-});
-
-test("review: a person's ready mark while the Objective is Queued or Running starts no review; a Question's, an In-review one's or Pendulum's own does", () => {
-  const issue = (...labels) => ({ number: 7, labels: [OBJ, ...labels].map((name) => ({ name })) });
-  const ready = { action: "ready_for_review", sender: PERSON };
-  assert.match(workOwnsBranch({ ...ready, issue: issue("pendulum:running") }), /Running: its work stage owns pendulum\/7/);
-  assert.match(workOwnsBranch({ ...ready, issue: issue() }), /Queued/);
-  assert.equal(workOwnsBranch({ ...ready, issue: issue("pendulum:question") }), null, "the answer to a Question");
-  assert.equal(workOwnsBranch({ ...ready, issue: issue("pendulum:in-review") }), null);
-  assert.equal(workOwnsBranch({ action: "ready_for_review", sender: BOT, issue: issue("pendulum:running") }), null, "Pendulum's own mark");
-  assert.equal(workOwnsBranch({ action: null, issue: issue("pendulum:running") }), null, "the review label the worker applies while it is still Running");
 });
 
 // The answer check (#398): whether the writer comments since a Question give a decision on it is a decision call, on a
@@ -279,43 +266,9 @@ test("#605: on the launcher, a MEMBER's comment wakes a Question only when their
 /** A Question asked 36 s ago on a PR: its Objective label taken off by Pendulum, `then` after it. */
 const reapplied = (...then) => [ev("labeled", OBJ, -1200, PERSON), ev("labeled", "pendulum:question", 0, BOT), ev("unlabeled", OBJ, 30, BOT), ...then];
 const question = (n) => ({ number: n, state: "open", labels: [OBJ, "pendulum:question"].map((name) => ({ name })), body: "", updated_at: at(0) });
+/** requeuedIn since the Question's exit record, which is written as the Question is drawn: here its label's event gives the time. */
+const requeuedIn = (events, label, trusted) => requeuedSince(events, label, trusted, events.findLast((e) => e.label?.name === "pendulum:question")?.created_at);
 const marked = [{ event: "ready_for_review", actor: PERSON, created_at: at(40) }];
-
-test("#446 local loop: a review-stage Question answered, its PR marked ready and its label re-applied 36 s later runs its work stage at the next tick, its Question label off; no review beside it", async () => {
-  repo();
-  const review = (events) =>
-    stepsOf(pendingReview({ number: 70, state: "open", draft: false, head: { ref: "pendulum/7" }, labels: [] }, question(7), { label: OBJ, env: { PENDULUM_LOCAL_ALL: "1" }, trusted: { hold: vouch, go: vouch } }), inOrder({ timeline: (s) => (s.number === 7 ? events : marked), claim: null }, (s) => s.read));
-  const events = reapplied(ev("labeled", OBJ, 36, PERSON));
-  assert.equal((await requeuedIn(events, OBJ, vouch)).requeued, true, "the work stage reruns: the dispatcher requeues it");
-  assert.equal((await review(events)).value, null, "and no review of the ready mark holds it");
-  // A ready mark with the writer's answer and no re-applied label is the review's to answer (#339), as before.
-  const plain = [ev("labeled", OBJ, -1200, PERSON), ev("labeled", "pendulum:question", 0, BOT)];
-  assert.deepEqual((await review(plain)).value?.issue, 7);
-});
-
-test("#448 Actions: a Question's PR marked ready and its label re-applied by a writer in one tick: the review job stands down, the dispatcher waits for it, then only the worker starts", async () => {
-  repo();
-  const check = (events, issue = question(7)) => stepsOf(readyOwnerSteps({ action: "ready_for_review", sender: PERSON, issue, label: OBJ, trusted: vouch }), inOrder({ timeline: [events] }, (s) => s.read));
-  const events = reapplied(ev("labeled", OBJ, 36, PERSON));
-  assert.match((await check(events)).value, /activation since the Question: its work stage runs again on pendulum\/7/, "the review job ends at once");
-  const goAt = at(36);
-  assert.equal(requeueWait({ jobs: { review: new Set([7]) }, n: 7, goAt, now: T0 }), "review", "no worker while its review job still runs");
-  assert.equal(requeueWait({ jobs: { review: new Set([8]) }, n: 7, goAt, now: T0 }), null, "the worker gets it once the review job has ended");
-  assert.equal(requeueWait({ jobs: { failed: true }, n: 7, goAt, now: Date.parse(goAt) + STOP_GRACE_MS - 1 }), "unread", "unread jobs: waited out for a stop's grace");
-  assert.equal(requeueWait({ jobs: { failed: true }, n: 7, goAt, now: Date.parse(goAt) + STOP_GRACE_MS }), "unread-past", "then the go is taken");
-  assert.equal(requeueWait({ jobs: { failed: true }, n: 7, goAt: null, now: T0 }), "unread-past");
-  // A ready mark with no re-applied label is the review's to answer (#339): the check lets it run.
-  assert.equal((await check([ev("labeled", OBJ, -1200, PERSON), ev("labeled", "pendulum:question", 0, BOT)])).value, null);
-  assert.match((await check(null)).value, /timeline could not be read/, "an unread timeline stands the review down too");
-});
-
-test("Actions stands down a Question's PR-ready review while Draft removal is unread and when a trusted removal requeues work", async () => {
-  repo();
-  const check = (events) => stepsOf(readyOwnerSteps({ action: "ready_for_review", sender: PERSON, issue: question(7), label: OBJ, trusted: vouch }), inOrder({ timeline: [events] }, (s) => s.read));
-  const drafted = [ev("labeled", OBJ, -1200, PERSON), ev("labeled", "pendulum:question", 0, BOT), ev("labeled", DRAFT_LABEL, 30, BOT)];
-  assert.equal((await check(drafted)).value, DRAFT_REMOVAL_UNREAD);
-  assert.match((await check([...drafted, ev("unlabeled", DRAFT_LABEL, 31, PERSON)])).value, /activation since the Question/);
-});
 
 test("a refusal belongs to its GitHub activation event even when a maintainer activates in the same second", async () => {
   repo();

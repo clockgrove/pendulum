@@ -95,7 +95,7 @@ function serveOn(h, clock, gh = issueOf()) {
   loop.noteWrite = async (issue, body) => void loop.notes.push(body);
   loop.blocks = [];
   loop.block = async (issue, name, reason, o = {}) => void loop.blocks.push({ reason, ...o });
-  loop.dropOwnClaim = async () => {};
+  loop.dropOwnLease = async () => {};
   const clone = join(loop.ws(8), "repo");
   mkdirSync(clone, { recursive: true });
   execFileSync("git", ["init", "-q", clone]);
@@ -118,7 +118,7 @@ function serveOn(h, clock, gh = issueOf()) {
 
 /** A work stage that ends on its usage limit of `window`, reset at `reset` (ms), as session.mjs usageLimitExit writes it. */
 const limited = (reset, since, window = "five_hour") => ({ exit: "paused", usd: 0.1, tokens: { output: 0 }, usageLimit: { harness: "claude", reset: new Date(reset).toISOString(), since: new Date(since).toISOString(), limitType: window } });
-/** A work stage run as withClaim ends it: a paused one kept paused (outagePaused). */
+/** A work stage run as withLease ends it: a paused one kept paused (outagePaused). */
 const work = async (loop) => {
   const r = await loop.stage(8, "work", "worker.mjs", []);
   if (r.exit === "paused") await loop.outagePaused(8, r);
@@ -277,8 +277,8 @@ test("#265: a labeler who cannot push: a paused Objective stays paused, said onc
   });
 });
 
-test("#265: a paused Objective's claim stays alive while its loop is, so a usage limit's reset a week out is never Blocked as a loop gone away after a day; its claim is written about once an hour", async () => {
-  const { holdOf } = await import("../scripts/lib/backend.mjs");
+test("#265: a paused Objective's lease stays alive while its loop is, so a usage limit's reset a week out is never Blocked as a loop gone away after a day; its lease is written about once an hour", async () => {
+  const { LEASE_PAUSE_MS, reconcile } = await import("../scripts/lib/reconcile.mjs");
   const { PAUSED_BEAT_MS, beatDue } = await import("../scripts/local.mjs");
   assert.equal(PAUSED_BEAT_MS, 60 * MIN);
   const h = fakeHome();
@@ -287,17 +287,19 @@ test("#265: a paused Objective's claim stays alive while its loop is, so a usage
     const loop = serveOn(h, () => t);
     loop.result = limited(t + 7 * 24 * 60 * MIN, t, "seven_day");
     assert.equal((await work(loop)).exit, "paused");
-    // The claim as localClaim reads it, its heartbeat GitHub's update time: written again when beatDue says so.
-    const claim = { holder: loop.holder, heartbeat: new Date(t).toISOString(), fresh: false };
+    // The lease as leaseOf reads it, its renewal GitHub's update time: written again when beatDue says so.
+    const claim = { holder: loop.holder, route: "local", action: "work", since: new Date(t - MIN).toISOString(), renewed: t, live: false };
     let beats = 0;
     for (let i = 0; i < 60; i++) {
       t += 30 * MIN;
       assert.deepEqual(await loop.tick(), [], "still waiting");
-      if (beatDue(claim, t)) (beats += 1), (claim.heartbeat = new Date(t).toISOString());
+      if (beatDue(claim, t)) (beats += 1), (claim.renewed = t);
     }
-    const hold = holdOf({ claim }, t);
-    assert.notEqual(hold.state, "expired", "30 hours on: the dispatcher sees this loop's claim, not one a day old");
-    assert.equal(hold.holder, loop.holder);
+    // What another pass decides of it (lib/reconcile.mjs): a wait for this loop, until the pause from its last renewal.
+    const facts = { now: t, issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: true }, lease: claim, exits: [{ kind: "paused", stage: "work", event: "usage-limit", at: claim.since }], pr: null, holder: "run:1", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts: 6, pauseMs: LEASE_PAUSE_MS };
+    const d = reconcile(facts);
+    assert.deepEqual([d.action, d.event], ["wait", "local-pause"], "30 hours on: the dispatcher sees this loop's lease, not one a day old");
+    assert.equal(reconcile({ ...facts, lease: { ...claim, renewed: t - LEASE_PAUSE_MS } }).action, "block", "a loop gone a day");
     assert.ok(beats >= 29 && beats <= 31, `about one claim write an hour: ${beats} in 30 h`);
     assert.equal(beatDue(claim, t + PAUSED_BEAT_MS - 1), false);
     assert.equal(beatDue(null, t), false, "no claim read: no write");

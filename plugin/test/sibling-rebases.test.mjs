@@ -107,7 +107,7 @@ test("#243: send-backs that cannot be counted (the issue's timeline unread) hold
   const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
   const at = src.indexOf("const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) })");
   assert.ok(at > 0 && /if \(sendHeld === "retry"\) \{\s*retry\([^)]*\);\s*continue;/.test(src.slice(at, at + 400)));
-  assert.ok(at < src.indexOf('if (decision === "update") await updateBranch()'));
+  assert.ok(at < src.indexOf("const done = await under(n, d.action, () => act(repo, n, facts, d, ctx, opts));"));
 });
 
 test("#243: only Pendulum's own markers and records count: a writer's pasted ones are neither rebases toward the bound nor a stuck base", async () => {

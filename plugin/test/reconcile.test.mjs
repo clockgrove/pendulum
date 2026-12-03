@@ -49,7 +49,7 @@ test("Running: another pass's live lease for work holds the Objective, and this 
   // This pass's own work stage, no exit record yet: nothing to decide.
   is({ lease: lease({ holder: "actions:9" }) }, "Running", "nothing");
   // A pick's lease the work job adopts (the same run): the job starts its work under it.
-  is({ lease: lease({ holder: "actions:9", action: "start work" }) }, "Queued", "start work");
+  is({ lease: lease({ holder: "actions:9", action: "start work" }) }, "Running", "start work");
 });
 
 test("In review: a delivered PR's review is owed while its review label is on; reviewed, it merges, closing the Objective", () => {
@@ -224,7 +224,9 @@ test("the lease is the oldest unexpired holder's: a later writer reads the other
 
 test("a pass's holder: the one its parent handed it, else its route and workflow run, so a pick's lease is its job's", () => {
   assert.equal(holderOf({ PENDULUM_LEASE_HOLDER: "box:1:ab:m:b", GITHUB_RUN_ID: "5" }, "local"), "box:1:ab:m:b");
-  assert.equal(holderOf({ GITHUB_RUN_ID: "5" }, "actions"), "actions:5");
+  // The dispatcher's job and the work job it starts, the launcher's and its sandbox stage: one workflow run, one holder.
+  assert.equal(holderOf({ GITHUB_RUN_ID: "5" }, "actions"), "run:5");
+  assert.equal(holderOf({ GITHUB_RUN_ID: "5" }, "sandbox"), "run:5");
 });
 
 test("exit records are read from Pendulum's own comment since the last restart, the newest one timed by GitHub", () => {
@@ -249,4 +251,34 @@ test("factsOf reads only what a person set on the issue and Pendulum's own recor
   assert.equal(reconcile(labelled).state, "Blocked");
   assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW }).issue.draft, true);
   assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" } }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true });
+});
+
+test("the records a pass writes are facts too: an answered Question starts its answer pass, a followed part starts the next, a finished Objective is tidied no more", () => {
+  is({ exits: [exit("question", -20, { form: "issue" }), exit("answered", -5, { stage: "dispatch" })] }, "Queued", "answer pass");
+  is({ exits: [exit("delivered", -20, { pr: 40, remaining: 1 }), exit("followed", -5, { stage: "dispatch", followed: 40 })], pr: merged() }, "Queued", "start work");
+  is({ exits: [exit("delivered", -20, { pr: 40 }), exit("finished", -5, { stage: "dispatch", followed: 40 })], pr: merged(), issue: { ...facts().issue, open: false } }, "Done", "nothing");
+  // A person's go after a delivery (its PR made a draft, then started again) puts it back to its work stage.
+  is({ exits: [exit("delivered", -20, { pr: 40 })], pr: open({ review: true }), go: at(-1) }, "Queued", "start work");
+  // A review that waited (a third-party reviewer) is owed again once its PR's review label is back on.
+  is({ exits: [exit("delivered", -30, { pr: 40 }), exit("waiting", -10, { pr: 40, stage: "review", event: "third-party" })], pr: open({ review: true }) }, "In review", "start review");
+});
+
+test("a lost runner stage decides nothing until its job is read; a paused local stage whose loop never came back Blocks as a setup gap", () => {
+  const gone = lease({ live: false, renewed: NOW - 20 * 60_000 });
+  assert.equal(is({ lease: gone }, "Running", "wait").event, "lost-read");
+  assert.equal(is({ lease: gone, lost: { wait: "job", until: NOW + 60_000 } }, "Running", "wait").until, NOW + 60_000);
+  const away = lease({ live: false, route: "local", holder: "box:1:ab:m:b", since: at(-26 * 60), renewed: NOW - 25 * 3600_000 });
+  const paused = [exit("paused", -25 * 60, { event: "outage" })];
+  assert.equal(is({ lease: away, exits: paused }, "Blocked", "block").cause, "setup");
+  assert.equal(is({ lease: { ...away, renewed: NOW - 3600_000 }, exits: paused }, "Running", "wait").event, "local-pause");
+  // A review's pick is the review job's own start.
+  is({ lease: lease({ holder: "actions:9", action: "start review" }), exits: [exit("delivered", -20, { pr: 40 })], pr: open({ review: true }) }, "In review", "start review");
+});
+
+test("on Actions an Objective's work job and its review job (which merges) share one concurrency group", async () => {
+  const { readFileSync } = await import("node:fs");
+  const template = readFileSync(new URL("../workflow-template.yml", import.meta.url), "utf8");
+  // The work job names its Objective by issue, the review job by its PR's branch (pendulum/<issue>): one group.
+  assert.match(template, /concurrency: \{ group: "pendulum-pendulum\/\$\{\{ matrix\.issue \}\}", cancel-in-progress: false \}/);
+  assert.match(template, /name: review \(\$\{\{ github\.head_ref \}\}\)[^]*?startsWith\(github\.head_ref, 'pendulum\/'\)[^]*?concurrency: \{ group: "pendulum-\$\{\{ github\.head_ref \}\}", cancel-in-progress: false \}/);
 });

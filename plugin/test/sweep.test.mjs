@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { launchDecision, pickSandbox, sandboxTags, stateOf, sweepDecision } from "../scripts/lib/logic.mjs";
+import { launchDecision, pickSandbox, sandboxTags, sweepDecision } from "../scripts/lib/logic.mjs";
 import { objectiveSandboxes, usageTarball } from "../scripts/sweep.mjs";
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
@@ -58,6 +58,9 @@ async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}
   const N = 7;
   const BOT = { login: "pendulum-app[bot]", type: "Bot" };
   let comments = [{ id: 1, user: BOT, body: `${marker(N, "sandbox")}\n${recordBody(record)}` }];
+  // The Objective's exit records, as its fixture's state names them: its state is read from these (lib/reconcile.mjs).
+  const kind = (issue?.labels || []).map((l) => ({ "pendulum:blocked": "blocked", "pendulum:question": "question", "pendulum:in-review": "delivered" })[l.name]).find(Boolean);
+  const exits = kind ? [{ id: 2, user: BOT, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", body: `<!-- pendulum:${N}:exits -->\n<!-- pendulum:exits ${JSON.stringify([{ kind, stage: "work", form: "issue", at: "2026-01-01T00:00:00Z" }])} -->` }] : [];
   const world = { record: () => sandboxRecordOf(comments[0].body), write: (rec) => (comments = [{ ...comments[0], body: `${marker(N, "sandbox")}\n${recordBody(rec)}` }]) };
   const calls = [];
   const written = [];
@@ -76,7 +79,7 @@ async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}
     if (step.read === "project") return card ? { id: "P_1", title: "Pendulum" } : null;
     if (step.read === "statuses") return { [N]: card };
     if (step.read === "issue") return { number: N, ...issue };
-    if (step.read === "comments") return comments;
+    if (step.read === "comments") return [...comments, ...exits];
     if (step.lock === "base") return { repositoryId: "R_1", tree: "t".repeat(40) };
     if (step.book) {
       calls.push("book");
@@ -175,7 +178,7 @@ test("sweep: a Question whose card sits in In review is stopped and booked like 
   assert.deepEqual([q.rec.state, q.rec.id, q.rec.stage, q.rec.claim, q.rec.leaseUntil], ["stopped", "pendulum-aaa", "work", "cd737cfa9cec", null], "the stage's own record, stopped and unleased");
   assert.equal(q.rec.vendorBooked, true);
   // The answer resumes the stage from the stopped sandbox: the answer requeues it, and the next start picks that sandbox.
-  assert.ok(launchDecision({ ev: { kind: "comment", issue: 7, human: true }, state: stateOf(question, "In review"), trusted: true }).requeue);
+  assert.ok(launchDecision({ ev: { kind: "comment", issue: 7, human: true }, state: "Question", trusted: true }).requeue);
   assert.equal(pickSandbox([{ id: "pendulum-aaa", state: "stopped", tags: sandboxTags("1", 7) }], { repoId: "1", issue: 7, recordedId: q.rec.id }), "pendulum-aaa");
 
   // Its idle days past, already booked: destroyed, its cost never booked twice.

@@ -326,7 +326,7 @@ test("#331: code scanning's open comments reach the answer pass marked as untrus
   // #595: the stage's answer pass takes unlisted reviewers' threads by the rules on the PR's base.
   assert.match(src, /const unlisted = unlistedRule\(repo, pr\.base\.ref, token\);/);
   assert.match(src, /const decided = new Set\(decisions\.map\(\(d\) => d\.key\)\);/);
-  assert.match(src, /mergeReadyOne\(repo, \{[^\n]*thirdParty, editCheck \}, token\)/);
+  assert.match(src, /merge: \{[^\n]*thirdParty, editCheck \} \}, token,/);
 });
 
 test("#331 #368: code scanning's thread is never resolved on a reply alone: Pendulum's answer is the finding check's to resolve", () =>
