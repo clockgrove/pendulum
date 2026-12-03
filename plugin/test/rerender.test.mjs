@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { keptArgs, keptNotify, pickRunner, settingsReport, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
+import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const PLUGIN = join(import.meta.dirname, "..");
 const template = readFileSync(join(PLUGIN, "workflow-template.yml"), "utf8");
@@ -103,145 +104,113 @@ test("a credential or setup-only flag never lands in the workflow env; the file'
 });
 
 test("setup's protection step: no merge queue on a user's repository, and a ruleset without one where GitHub refuses the rule", async () => {
-  const { applyProtection, noQueueReason } = await import("../scripts/setup.mjs");
+  const { noQueueReason, protectionSteps } = await import("../scripts/setup.mjs");
   assert.equal(noQueueReason({ owner: { type: "User" } }), "GitHub offers no merge queue on a repository a user owns");
   assert.equal(noQueueReason({ owner: { type: "Organization" } }), null);
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
+  const queueRefused = Object.assign(refusal(422), { message: "Validation Failed: merge_queue is not available" });
+  /** The step with GitHub's answers: the repository, the `pendulum` ruleset's rules (`existing`), and a refused queue rule. */
   const run = async (ownerType, refuseQueue, queue = true, { priv = false, existing = null } = {}) => {
     const sent = [];
-    globalThis.fetch = async (url, init = {}) => {
-      const u = new URL(url);
-      const method = init.method || "GET";
-      const body = init.body ? JSON.parse(init.body) : undefined;
-      const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-      if (method === "GET" && u.pathname === "/repos/o/r") return json({ default_branch: "main", private: priv, owner: { type: ownerType } });
-      if (method === "GET" && u.pathname === "/repos/o/r/rulesets") return json(existing ? [{ id: 7, name: "pendulum" }] : []);
-      if (method === "GET" && u.pathname === "/repos/o/r/rulesets/7") return json({ id: 7, rules: existing.map((type) => ({ type })) });
-      if ((method === "POST" && u.pathname === "/repos/o/r/rulesets") || (method === "PUT" && u.pathname === "/repos/o/r/rulesets/7")) {
-        const types = body.rules.map((x) => x.type);
-        sent.push(`${method} ${types.includes("merge_queue") ? "queue" : "no-queue"}`);
-        if (refuseQueue && types.includes("merge_queue")) return json({ message: "Validation Failed", errors: ["merge_queue is not available"] }, 422);
-        return json({ id: 7 });
+    const { value: note, error } = await stepsOf(protectionSteps({ owner: "o", name: "r", full: "o/r" }, { ciChecks: ["quality"], queue }), (step) => {
+      if (step.read === "repo") return { default_branch: "main", private: priv, owner: { type: ownerType } };
+      if (step.read === "rulesets") return existing ? [{ id: 7, name: "pendulum" }] : [];
+      if (step.read === "ruleset" && step.id === 7) return { id: 7, rules: existing.map((type) => ({ type })) };
+      if (step.write === "ruleset") {
+        assert.deepEqual([step.branch, step.checks], ["main", ["quality"]]);
+        sent.push(step.queue ? "queue" : "no-queue");
+        if (refuseQueue && step.queue) throw queueRefused;
+        return { id: 7 };
       }
-      if (method === "PATCH" && u.pathname === "/repos/o/r") return json({});
-      return json({ message: `unexpected ${method} ${u.pathname}` }, 500);
-    };
-    const note = await applyProtection({ owner: "o", name: "r", full: "o/r" }, { ciChecks: ["quality"], queue }, { token: "t" });
+      if (step.write === "squash") return sent.push("squash");
+      throw noAnswer(step);
+    });
+    if (error) throw error;
     return { sent, note };
   };
-  try {
-    const user = await run("User", false);
-    assert.deepEqual(user.sent, ["POST no-queue"], "a user's repository: one ruleset, no queue rule");
-    assert.match(user.note, /no merge queue \(GitHub offers no merge queue on a repository a user owns; Pendulum runs on strict required checks\)/);
-    const org = await run("Organization", false);
-    assert.deepEqual(org.sent, ["POST queue"]);
-    assert.match(org.note, /: merge queue, required checks quality/);
-    const refused = await run("Organization", true, true, { priv: true });
-    assert.deepEqual(refused.sent, ["POST queue", "POST no-queue"], "a private organization repository refused: tried with the queue, then made without it");
-    assert.match(refused.note, /no merge queue \(GitHub refused a merge queue on this private repository: .*Validation Failed/);
-    // GitHub offers a queue on every public organization repository: a 422 there is a real error, never a quiet fallback.
-    await assert.rejects(run("Organization", true, true, { priv: false }), /422|Validation Failed/);
-    // A queue stood before: a refusal now surfaces, and the working queue is not removed.
-    const before = run("Organization", true, true, { priv: true, existing: ["merge_queue", "required_status_checks"] });
-    await assert.rejects(before, /422|Validation Failed/);
-    const kept = await run("Organization", false, true, { existing: ["merge_queue"] });
-    assert.deepEqual(kept.sent, ["PUT queue"], "an existing ruleset is updated in place, queue kept");
-    const off = await run("Organization", false, false);
-    assert.deepEqual(off.sent, ["POST no-queue"]);
-    assert.match(off.note, /no merge queue \(--merge-queue false/);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
+  const user = await run("User", false);
+  assert.deepEqual(user.sent, ["no-queue", "squash"], "a user's repository: one ruleset, no queue rule");
+  assert.match(user.note, /no merge queue \(GitHub offers no merge queue on a repository a user owns; Pendulum runs on strict required checks\)/);
+  const org = await run("Organization", false);
+  assert.deepEqual(org.sent, ["queue", "squash"]);
+  assert.match(org.note, /: merge queue, required checks quality/);
+  const refused = await run("Organization", true, true, { priv: true });
+  assert.deepEqual(refused.sent, ["queue", "no-queue", "squash"], "a private organization repository refused: tried with the queue, then made without it");
+  assert.match(refused.note, /no merge queue \(GitHub refused a merge queue on this private repository: .*Validation Failed/);
+  // GitHub offers a queue on every public organization repository: a 422 there is a real error, never a quiet fallback.
+  await assert.rejects(run("Organization", true, true, { priv: false }), /Validation Failed/);
+  // A queue stood before: a refusal now surfaces, and the working queue is not removed.
+  await assert.rejects(run("Organization", true, true, { priv: true, existing: ["merge_queue", "required_status_checks"] }), /Validation Failed/);
+  // A ruleset without a queue before: the private repository's refusal falls back as for a new one.
+  assert.deepEqual((await run("Organization", true, true, { priv: true, existing: ["required_status_checks"] })).sent, ["queue", "no-queue", "squash"]);
+  const kept = await run("Organization", false, true, { existing: ["merge_queue"] });
+  assert.deepEqual(kept.sent, ["queue", "squash"], "an existing ruleset keeps its queue");
+  const off = await run("Organization", false, false);
+  assert.deepEqual(off.sent, ["no-queue", "squash"]);
+  assert.match(off.note, /no merge queue \(--merge-queue false/);
 });
 
 test("setup's project step takes the board the workflow records only when it is this repository's, and names an id the workflow does not record yet", async () => {
-  const { projectStep } = await import("../scripts/setup.mjs");
-  const realFetch = globalThis.fetch;
-  const saved = { api: process.env.GITHUB_API_URL, gql: process.env.GITHUB_GRAPHQL_URL, project: process.env.PENDULUM_PROJECT };
-  process.env.GITHUB_API_URL = "https://github.test";
-  process.env.GITHUB_GRAPHQL_URL = "https://github.test/graphql";
-  delete process.env.PENDULUM_PROJECT;
+  const { projectStepSteps } = await import("../scripts/setup.mjs");
   const cols = { id: "F", options: ["Queued", "Running", "In review", "Blocked", "Done"].map((name) => ({ id: name, name })) };
   // This repository (R_1) has its own board, titled by setup; the workflow was copied from another repository and names
   // that one's board (linked to R_2), then a re-render keeps it.
   const boards = { PVT_theirs: { id: "PVT_theirs", title: "Pendulum: api", number: 1, field: cols, repositories: { nodes: [{ id: "R_2" }] } }, PVT_ours: { id: "PVT_ours", title: "Pendulum: app", number: 2, field: cols, repositories: { nodes: [{ id: "R_1" }] } } };
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const json = (b) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
-    if (u.pathname === "/repos/o/app") return json({ default_branch: "main", owner: { type: "Organization" } });
-    const { query, variables } = JSON.parse(init.body);
-    if (query.includes("node(id:")) return json({ data: { node: boards[variables.id] ?? null, repository: { id: "R_1" } } });
-    if (query.includes("projectsV2(first: 20) {")) return json({ data: { repository: { id: "R_1", projectsV2: { nodes: [boards.PVT_ours] } } } });
-    return json({ data: {} });
+  const github = (step) => {
+    if (step.read === "repo") return { default_branch: "main", owner: { type: "Organization" } };
+    if (step.read === "board") return { node: boards[step.id] ?? null, repository: { id: "R_1" } };
+    if (step.read === "projects") return { repository: { id: "R_1", projectsV2: { nodes: [boards.PVT_ours] } } };
+    throw noAnswer(step);
   };
   const dir = mkdtempSync(join(tmpdir(), "proj-"));
   const outPath = join(dir, ".github", "workflows", "pendulum.yml");
   mkdirSync(dirname(outPath), { recursive: true });
   const repo = { owner: "o", name: "app", full: "o/app" };
-  try {
-    writeFileSync(outPath, "name: Pendulum\non: {}\nenv:\n  PENDULUM_PROJECT: PVT_theirs\njobs: {}\n");
-    // With the workflow step: the id goes to the workflow through args, this repository's board, not the copied one.
-    const args = { project: "PVT_theirs" };
-    assert.match(await projectStep({ repo, opts: { token: "t" }, args, explicit: {}, steps: ["project", "workflow"], outPath, checkout: dir }), /project "Pendulum: app" already has/);
-    assert.equal(args.project, "PVT_ours");
-    // Without it: the note says the workflow does not record the id yet, and how to record it.
-    const alone = await projectStep({ repo, opts: { token: "t" }, args: {}, explicit: {}, steps: ["project"], outPath, checkout: dir });
-    assert.match(alone, /the workflow does not record its id yet: run setup with --apply project,workflow, or set PENDULUM_PROJECT: PVT_ours in the env block of \.github\/workflows\/pendulum\.yml/);
-    // Once recorded, nothing more to say.
-    writeFileSync(outPath, "name: Pendulum\non: {}\nenv:\n  PENDULUM_PROJECT: PVT_ours\njobs: {}\n");
-    assert.doesNotMatch(await projectStep({ repo, opts: { token: "t" }, args: {}, explicit: {}, steps: ["project"], outPath, checkout: dir }), /does not record/);
-  } finally {
-    globalThis.fetch = realFetch;
-    for (const [k, v] of [["GITHUB_API_URL", saved.api], ["GITHUB_GRAPHQL_URL", saved.gql], ["PENDULUM_PROJECT", saved.project]]) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
+  const step = async (opts) => (await stepsOf(projectStepSteps({ repo, explicit: {}, outPath, checkout: dir, ...opts }), github)).value;
+  writeFileSync(outPath, "name: Pendulum\non: {}\nenv:\n  PENDULUM_PROJECT: PVT_theirs\njobs: {}\n");
+  // With the workflow step: the id goes to the workflow through args, this repository's board, not the copied one.
+  const args = { project: "PVT_theirs" };
+  const withWorkflow = await step({ args, steps: ["project", "workflow"] });
+  assert.match(withWorkflow, /project "Pendulum: app" already has/);
+  assert.doesNotMatch(withWorkflow, /does not record/, "the workflow step records it");
+  assert.equal(args.project, "PVT_ours");
+  // Without it: the note says the workflow does not record the id yet, and how to record it.
+  const alone = await step({ args: {}, steps: ["project"] });
+  assert.match(alone, /the workflow does not record its id yet: run setup with --apply project,workflow, or set PENDULUM_PROJECT: PVT_ours in the env block of \.github\/workflows\/pendulum\.yml/);
+  // Once recorded, nothing more to say.
+  writeFileSync(outPath, "name: Pendulum\non: {}\nenv:\n  PENDULUM_PROJECT: PVT_ours\njobs: {}\n");
+  assert.doesNotMatch(await step({ args: {}, steps: ["project"] }), /does not record/);
+});
+
+test("findProject pages a recorded board's linked repositories until this one shows; a board not linked here is none", async () => {
+  const { findProjectSteps } = await import("../scripts/lib/github.mjs");
+  const repo = { owner: "o", name: "app" };
+  const page = (ids, next) => ({ node: { id: "PVT_1", title: "Pendulum: app", repositories: { nodes: ids.map((id) => ({ id })), pageInfo: { hasNextPage: !!next, endCursor: next } } }, repository: { id: "R_1" } });
+  const found = await stepsOf(findProjectSteps(repo, "PVT_1"), inOrder({ board: [page(["R_2"], "c1"), page(["R_1"], null)] }, (s) => s.read));
+  assert.deepEqual([found.value?.repositoryId, found.asked.map((s) => s.after)], ["R_1", [null, "c1"]]);
+  assert.equal((await stepsOf(findProjectSteps(repo, "PVT_1"), inOrder({ board: page(["R_2"], null) }, (s) => s.read))).value, null, "nothing else stands in");
+  // No id recorded: the repository's board by title, else its owner's side; neither found is none.
+  const listed = (nodes) => ({ repository: { id: "R_1", projectsV2: { nodes } } });
+  assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([{ id: "P", title: "Pendulum: app" }]) }, (s) => s.read))).value.id, "P");
+  const owner = await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([{ id: "X", title: "other" }]), "owner projects": { id: "Q" } }, (s) => s.read));
+  assert.deepEqual(owner.value, { id: "Q", repositoryId: "R_1" });
+  assert.equal((await stepsOf(findProjectSteps(repo, ""), inOrder({ projects: listed([]), "owner projects": refusal(502) }, (s) => s.read))).value, null, "an owner-side read that fails is no board");
 });
 
 test("setup's project step skips the board on a repository a user owns: no GitHub App can move its cards (#199)", async () => {
-  const { applyProjectStep } = await import("../scripts/setup.mjs");
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    calls.push(`${init.method || "GET"} ${u.pathname}`);
-    if (u.pathname === "/repos/me/app") return new Response(JSON.stringify({ default_branch: "main", owner: { type: "User" } }), { status: 200, headers: { "content-type": "application/json" } });
-    return new Response(JSON.stringify({ message: "unexpected" }), { status: 500, headers: { "content-type": "application/json" } });
-  };
-  try {
-    const { note, id } = await applyProjectStep({ owner: "me", name: "app", full: "me/app" }, { token: "t" });
-    assert.equal(id, null);
-    assert.match(note, /^skipped: a repository a user owns gets no board/);
-    assert.deepEqual(calls, ["GET /repos/me/app"], "no project query or mutation");
-  } finally {
-    globalThis.fetch = realFetch;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
+  const { projectSteps } = await import("../scripts/setup.mjs");
+  const { value, asked } = await stepsOf(projectSteps({ owner: "me", name: "app", full: "me/app" }), inOrder({ repo: { default_branch: "main", owner: { type: "User" } } }, (s) => s.read));
+  assert.equal(value.id, null);
+  assert.match(value.note, /^skipped: a repository a user owns gets no board/);
+  assert.deepEqual(asked, [{ read: "repo" }], "no project query or mutation");
 });
 
 test("#465: setup never pins a latest release from before the first Pendulum release; a later one it pins", async () => {
-  const { latestRelease } = await import("../scripts/setup.mjs");
+  const { releasePin } = await import("../scripts/setup.mjs");
   const { PENDULUM_VERSION } = await import("../scripts/lib/inputs.mjs");
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  let tag = "v0.9.37";
-  globalThis.fetch = async (url) => (new URL(String(url)).pathname === "/repos/clockgrove/pendulum/releases/latest" ? new Response(JSON.stringify({ tag_name: tag }), { status: 200, headers: { "content-type": "application/json" } }) : new Response("{}", { status: 404 }));
-  try {
-    assert.equal(await latestRelease(), `v${PENDULUM_VERSION}`, "the old-name product's tag is never the pin");
-    tag = "v0.10.4";
-    assert.equal(await latestRelease(), "v0.10.4");
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
+  assert.equal(releasePin("v0.9.37"), `v${PENDULUM_VERSION}`, "the old-name product's tag is never the pin");
+  assert.equal(releasePin("v0.10.4"), "v0.10.4");
+  assert.equal(releasePin(null), `v${PENDULUM_VERSION}`, "offline: this plugin's own version");
+  assert.equal(releasePin("v0.10.4-rc.1"), `v${PENDULUM_VERSION}`, "only a release tag");
 });
 
 test("every action the rendered workflow (both routes), the Action and this repository's workflows call is pinned: Pendulum to a release tag, any other to a full commit SHA with its version beside it, in a file Dependabot updates", () => {

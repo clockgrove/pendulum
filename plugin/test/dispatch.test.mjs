@@ -366,7 +366,7 @@ test("serve on a repository with a cloud sandbox: an unread sandbox record is no
   assert.equal(leaseHold({ record: null }, now, timeoutMs), null, "no record: judged on its claim");
   assert.equal(leaseWake(null), null);
   const dispatch = source("dispatch.mjs");
-  assert.match(dispatch, /if \(leaseHold\(comments \? \{ record: sandboxRecord\(comments, n\) \} : null, Date\.now\(\), inputs\.timeoutMinutes \* 60_000\)\) return true;/, "a restart waits for it as for a live job");
+  assert.match(dispatch, /if \(leaseHold\(comments \? \{ record: sandboxRecord\(comments, n\) \} : null, now\(\), timeoutMs\)\) return true;/, "a restart waits for it as for a live job (mayRunSteps)");
   // A local loop's dispatcher is never the sandbox route's: it reads a record, and writes no record, launch entry or lock.
   assert.match(dispatch, /const sandbox = !!inputs\.sandbox && backend\(\)\.trigger\.sandboxRoute === true;/);
   assert.equal(BACKENDS.local.trigger.sandboxRoute, false);

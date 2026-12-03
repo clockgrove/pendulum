@@ -1,23 +1,20 @@
 // #272: an orchestrator waits on the queue (`pendulum wait`) and is told, within a poll, when an Objective Blocks, asks a
-// Question, goes In review, merges or closes, or the queue drains. GitHub here answers as it does: the repository's
-// issue events newest first, 30 a page, with an ETag; a request that sends that ETag back for an unchanged page gets
-// a 304, which GitHub's rate limit does not count.
+// Question, goes In review, merges or closes, or the queue drains. The real waitSteps run with GitHub's answers as
+// plain values: the repository's issue events newest first, 30 a page; its open Objectives; a branch's newest PR.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { RETRY } from "../scripts/lib/github.mjs";
-import { WAIT_KINDS, jsonLine, parseCursor, waitQueue } from "../scripts/lib/wait.mjs";
+import { WAIT_KINDS, jsonLine, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
+import { noAnswer, stepsOf } from "./fixtures/steps.mjs";
 
-const repo = { owner: "acme", name: "widgets", full: "acme/widgets" };
 const OBJ = "pendulum:objective";
 const T0 = Date.parse("2026-11-14T14:00:00Z");
 /** A printed cursor's event id and queue state. */
 const idOf = (c) => parseCursor(c).id;
 
-/** One repository's issues, PRs and issue events; `answer(method, url, headers)` is GitHub's answer as [status, body, headers]. */
+/** One repository's issues, PRs and issue events; `answer(step)` is GitHub's answer to a waitSteps read. */
 function repoState() {
-  const s = { issues: new Map(), events: [], prs: {}, nextId: 36_000_000_000, at: T0, seen: [] };
+  const s = { issues: new Map(), events: [], prs: {}, nextId: 36_000_000_000, at: T0 };
   const issue = (number, labels = [OBJ], extra = {}) => s.issues.set(number, { number, title: `Objective ${number}`, html_url: `https://github.com/acme/widgets/issues/${number}`, state: "open", labels: labels.map((name) => ({ name })), ...extra });
   const event = (number, event, label = null, id = null) => {
     const i = s.issues.get(number);
@@ -33,71 +30,38 @@ function repoState() {
     for (const l of ["pendulum:running", "pendulum:blocked", "pendulum:question", "pendulum:in-review"]) if (l !== to && s.issues.get(number).labels.some((x) => x.name === l)) event(number, "unlabeled", l);
     if (to) event(number, "labeled", to);
   };
-  const tagged = (status, body, headers = {}) => {
-    const text = JSON.stringify(body);
-    return [status, text, { etag: `W/"${createHash("sha256").update(text).digest("hex")}"`, ...headers }];
-  };
-  const answer = (method, url, headers = {}) => {
-    const u = new URL(url, "https://api.github.test");
-    const q = u.searchParams;
-    s.seen.push(`${method} ${u.pathname.replace("/repos/acme/widgets/", "")}${u.search}`);
-    let out;
-    if (u.pathname.endsWith("/issues/events")) {
-      const per = Number(q.get("per_page"));
-      const page = Number(q.get("page") || 1);
-      const newestFirst = [...s.events].sort((a, b) => b.id - a.id).map((e) => ({ ...e, issue: { ...e.issue, labels: [...e.issue.labels] } }));
-      out = tagged(200, newestFirst.slice((page - 1) * per, page * per));
-    } else if (u.pathname.endsWith("/issues") && q.get("state") === "open") {
-      out = tagged(200, [...s.issues.values()].filter((i) => i.state === "open" && i.labels.some((l) => l.name === q.get("labels"))));
-    } else if (u.pathname.endsWith("/pulls")) {
-      const branch = q.get("head").split(":")[1];
-      out = tagged(200, (s.prs[branch] || []).slice(0, Number(q.get("per_page"))));
-    } else return [404, JSON.stringify({ message: "Not Found" }), {}];
-    if (headers["if-none-match"] && headers["if-none-match"] === out[2].etag) {
-      s.seen[s.seen.length - 1] += " 304";
-      return [304, "", { etag: out[2].etag }];
-    }
-    return out;
+  const answer = (step) => {
+    if (step.read === "events") return [...s.events].sort((a, b) => b.id - a.id).slice((step.page - 1) * 30, step.page * 30).map((e) => ({ ...e, issue: { ...e.issue, labels: [...e.issue.labels] } }));
+    if (step.read === "open") return [...s.issues.values()].filter((i) => i.state === "open" && i.labels.some((l) => l.name === OBJ));
+    if (step.read === "pulls") return (s.prs[`pendulum/${step.issue}`] || []).slice(0, 1);
+    throw noAnswer(step);
   };
   return { s, issue, event, state, answer };
 }
 
-/** Run waitQueue against `gh` with fetch faked; each sleep runs the next step of `steps` (what happens on GitHub meanwhile). */
+/** Run the real waitSteps on `gh`'s answers; each sleep runs the next step of `steps` (what happens on GitHub meanwhile). */
 async function waiting(gh, steps, options = {}) {
-  const saved = { fetch: globalThis.fetch, sleep: RETRY.sleep };
-  RETRY.sleep = async () => {};
-  globalThis.fetch = async (url, init = {}) => {
-    // As fetch does: a request on an aborted signal fails at once.
-    if (init.signal?.aborted) throw new DOMException("This operation was aborted", "AbortError");
-    const h = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
-    const [status, body, headers] = gh.answer(init.method || "GET", String(url), h);
-    return new Response(status === 304 ? null : body, { status, headers: { "content-type": "application/json", ...headers } });
-  };
   let t = T0;
   const lines = [];
   const slept = [];
-  try {
-    const r = await waitQueue(repo, {
-      opts: { token: "t" },
-      emit: (l) => lines.push(l),
-      now: () => t,
-      sleep: async (ms) => {
-        slept.push(ms);
-        t += ms;
-        const step = steps.shift();
-        if (step) step();
-        else if (!options.timeoutMs) throw new Error("waited past the last step");
-      },
-      ...options,
-    });
-    return { ...r, lines, slept };
-  } finally {
-    globalThis.fetch = saved.fetch;
-    RETRY.sleep = saved.sleep;
-  }
+  const run = waitSteps("acme/widgets", {
+    emit: (l) => lines.push(l),
+    now: () => t,
+    sleep: async (ms) => {
+      slept.push(ms);
+      t += ms;
+      const step = steps.shift();
+      if (step) step();
+      else if (!options.timeoutMs) throw new Error("waited past the last step");
+    },
+    ...options,
+  });
+  const { value, error, asked } = await stepsOf(run, gh.answer);
+  if (error) throw error;
+  return { ...value, lines, slept, asked: asked.map((x) => (x.read === "events" ? `events ${x.page}` : x.read === "pulls" ? `pulls ${x.issue}` : x.read)) };
 }
 
-test("a Block is told on the poll after it, once, with the newest event as the cursor; a poll with nothing new is a 304", async () => {
+test("a Block is told on the poll after it, once, with the newest event as the cursor", async () => {
   const gh = repoState();
   gh.issue(5, [OBJ, "pendulum:running"]);
   gh.issue(6, [OBJ]);
@@ -108,8 +72,8 @@ test("a Block is told on the poll after it, once, with the newest event as the c
   assert.deepEqual(r.lines.map(({ cursor, ...l }) => l), [{ event: "blocked", issue: 5, title: "Objective 5", url: "https://github.com/acme/widgets/issues/5", at: gh.s.events.at(-1).created_at }]);
   assert.equal(idOf(r.lines[0].cursor), last);
   assert.deepEqual(r.slept, [30_000, 30_000], "a poll every 30 seconds by default");
-  // The start reads the newest events; the first poll's read is unchanged (a 304); the next one sees the Block.
-  assert.deepEqual(gh.s.seen, ["GET issues/events?per_page=30", "GET issues/events?per_page=30 304", "GET issues/events?per_page=30 304", "GET issues/events?per_page=30"]);
+  // The start reads the newest events (no open read: drained is not watched); a poll reads one page each.
+  assert.deepEqual(r.asked, ["events 1", "events 1", "events 1", "events 1"]);
 });
 
 test("--since goes on from a cursor with nothing missed or told twice, paging back past one page; a time works as a cursor too", async () => {
@@ -117,6 +81,7 @@ test("--since goes on from a cursor with nothing missed or told twice, paging ba
   gh.issue(5, [OBJ, "pendulum:running"]);
   gh.issue(6, [OBJ, "pendulum:running"]);
   gh.issue(9, ["bug"]);
+  for (let i = 0; i < 30; i += 1) gh.event(9, i % 2 ? "unlabeled" : "labeled", "P1");
   gh.state(5, "pendulum:blocked");
   const cursor = gh.s.events.at(-1).id;
   const told = gh.s.events.at(-1).created_at;
@@ -125,10 +90,11 @@ test("--since goes on from a cursor with nothing missed or told twice, paging ba
   const r = await waiting(gh, [], { since: parseCursor(String(cursor)), kinds: ["blocked", "question"] });
   assert.deepEqual(r.lines.map((l) => [l.event, l.issue]), [["question", 6]], "the Block at the cursor is not told again; the Question two pages back is");
   assert.equal(idOf(r.lines[0].cursor), gh.s.events.at(-1).id);
-  assert.deepEqual(gh.s.seen, ["GET issues/events?per_page=30", "GET issues/events?per_page=30&page=2"]);
+  assert.deepEqual(r.asked, ["events 1", "events 2"], "back to the page with the cursor, no further");
   assert.deepEqual(r.slept, [], "told on the first read");
   const byTime = await waiting(gh, [], { since: parseCursor(told), kinds: ["blocked", "question"] });
   assert.deepEqual(byTime.lines.map((l) => [l.event, l.issue]), [["question", 6]]);
+  assert.deepEqual(byTime.asked, ["events 1", "events 2"], "back to the page with the cursor's time, no further");
   const before = await waiting(gh, [], { since: parseCursor(new Date(T0).toISOString()), kinds: ["blocked", "question"] });
   assert.deepEqual(before.lines.map((l) => [l.event, l.issue]), [["blocked", 5], ["question", 6]]);
 });

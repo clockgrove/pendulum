@@ -35,6 +35,7 @@ import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
 import { CHOICE_PREFIXES, HOST_PREFIX, hostsOf, resolveHarnessVersion } from "./lib/choice.mjs";
+import { drive } from "./lib/steps.mjs";
 import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKind } from "./lib/decider.mjs";
@@ -2481,6 +2482,19 @@ export function localDomainChecks({ inputs, env = process.env, local }) {
  * stage reads (local.mjs baseEnv: this shell's own settings only, inputs.mjs machineSettings, over the repository's).
  */
 export async function doctorSettings({ args, checkout, repo, token, varsToken = token, committed = null, env = process.env, local = false }) {
+  return drive(doctorSettingsSteps({ args, checkout, committed, env, local }), (step) => {
+    if (step.read === "variables") return repositoryVariables(repo, { token: varsToken });
+    if (step.read === "organization variables") return organizationVariableNames(repo, { token: varsToken });
+    return rest(`repos/${repo.full}/contents/${step.path}`, { token, raw: "Accept: application/vnd.github.raw+json" });
+  });
+}
+
+/**
+ * doctorSettings as steps (steps.mjs): `{read: "variables"}` (github.mjs repositoryVariables' {vars} or {refused}),
+ * `{read: "organization variables"}` (organizationVariableNames) and `{read: "workflow", path}` (the default branch's
+ * file's text).
+ */
+export function* doctorSettingsSteps({ args, checkout, committed = null, env = process.env, local = false }) {
   const checks = [];
   let variables = {};
   // The list as read ({vars} or {refused: status}), for the App id row (localAppIdCheck); null when it was not read.
@@ -2489,12 +2503,12 @@ export async function doctorSettings({ args, checkout, repo, token, varsToken = 
     const who = local ? "the local token" : "doctor's token";
     const fix = local ? "give the local token Variables: read (docs/LOCAL.md, Set it up)" : "run doctor with a gh login that can read the repository's variables (an admin's), or with --local and local mode's token";
     try {
-      const r = await repositoryVariables(repo, { token: varsToken });
+      const r = yield { read: "variables" };
       listed = r;
       if (r.refused) checks.push(WARN("repository variables", `${who} cannot read the repository's variables (HTTP ${r.refused}), so the checks take the workflow's values${local ? " and so does local mode on this machine" : ""}`, fix));
       else {
         variables = r.vars;
-        const org = organizationVariablesLine(await organizationVariableNames(repo, { token: varsToken }));
+        const org = organizationVariablesLine(yield { read: "organization variables" });
         if (org) checks.push(WARN("organization variables", org, "set Pendulum's variables on the repository (gh variable set PENDULUM_<NAME> --repo OWNER/NAME) and delete the organization's"));
       }
     } catch (e) {
@@ -2514,7 +2528,7 @@ export async function doctorSettings({ args, checkout, repo, token, varsToken = 
   if (env.GITHUB_ACTIONS || args.checkout || (committed && !committed.noClone)) return settle(committed ? committed.wf : readWorkflowEnv(checkout), committed);
   const path = ".github/workflows/pendulum.yml";
   try {
-    return settle(workflowEnv(String(await rest(`repos/${repo.full}/contents/${path}`, { token, raw: "Accept: application/vnd.github.raw+json" }))), null);
+    return settle(workflowEnv(String(yield { read: "workflow", path })), null);
   } catch (e) {
     const here = existsSync(join(checkout, path));
     const s = settle(readWorkflowEnv(checkout), null);

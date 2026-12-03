@@ -39,7 +39,7 @@ import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
-import { JOB_GRACE_MS, RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, lastRunningAt, newStint, needsWorkStep, notLostBlock, outageBlockOf, personStart, relaunchDecision, setupAgain, relaunchRecordOf, relaunchRun, runningStint, stintKey, stintReads, stintRun, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord } from "./lib/relaunch.mjs";
+import { JOB_GRACE_MS, RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, lastRunningAt, newStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, runningStint, stintKey, stintReads, stintRun, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord } from "./lib/relaunch.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -131,6 +131,17 @@ export const blockReason = (hold, noClaim, pauseText) => (hold ? `the local loop
 export function leaseHold(read, now, timeoutMs) {
   if (!read) return "unread";
   return stageHolds(read.record, now, timeoutMs) ? "lease" : null;
+}
+
+/**
+ * Why a Queued Objective on the cloud sandbox is not picked this tick, from its record `read` (as leaseHold's), at `now`
+ * (ms): `{reason}` when the read failed (whether the vendor's quota still holds it is unknown), `{reason, due}` (the
+ * quota wake) while the vendor's quota refusal its last start recorded holds; null to pick as usual.
+ */
+export function sandboxDeferral(read, now) {
+  if (!read) return { reason: "its sandbox record could not be read; read again next tick" };
+  if (!quotaWaiting(read.record, now)) return null;
+  return { reason: `the sandbox vendor's quota refused its last start; next try after ${clockText(read.record.quota.retryAt)}`, due: Date.parse(read.record.quota.retryAt) };
 }
 
 /** When a stage that holds its sandbox within a lease frees the Objective, if it dies silently: its lease's end; else null. */
@@ -343,6 +354,109 @@ export function sendBackStep({ decision, unread, twoAccounts }) {
  * (`reviewing`) is its stage's.
  */
 export const waitReadHold = ({ unread, reviewing, named }) => !!unread && !reviewing && !!named?.length;
+
+/**
+ * The listed Objectives (`listed`) split on Draft (stop.mjs stopCause "draft"): `drafts`, their numbers, run on no route
+ * whether the Objective `label` is on them or not; `issues`, the rest, which every pass reads; and `draftSkips`, each
+ * draft the route takes (`routes`, the backend's trigger), or only the one named by hand (`named`), with why it is not
+ * run. A draft stays in the listing's open numbers, so what it blocks stays blocked.
+ */
+export function draftSplit(listed, label, { named = null, routes }) {
+  const drafts = listed.filter((i) => stopCause(i, label) === "draft").map((i) => i.number);
+  const issues = listed.filter((i) => !drafts.includes(i.number));
+  const draftSkips = listed.filter((i) => drafts.includes(i.number) && (!named || i.number === named) && routes(i)).map(({ number: n }) => ({ number: n, reason: `a draft (${DRAFT_LABEL}): never run; starting it takes the label off` }));
+  return { drafts, issues, draftSkips };
+}
+
+/**
+ * Whether a stage of Objective `n` may still run, which holds its restart, as steps (steps.mjs): `{read: "jobs"}`, the
+ * Action's live jobs (`{failed}` when unread; not on the sandbox route); `{read: "comments"}`, its comments for the
+ * sandbox lease (only with `leased`, a repository with a sandbox; a failure thrown in is no record); `{read: "hold"}`,
+ * a local loop's claim (lib/local.mjs; a failure is "unread"). Each read is made only when the ones before said no;
+ * a read that fails is a maybe.
+ */
+export function* mayRunSteps(n, { sandbox, leased, timeoutMs, now = Date.now }) {
+  if (!sandbox) {
+    const jobs = yield { read: "jobs" };
+    if (jobs.failed || jobs.work.has(n) || jobs.review.has(n)) return true;
+  }
+  // A sandbox lease (any route's, when the repository has a sandbox): a local loop sees one left from before the
+  // Objective was relabelled pendulum:local, and waits for it like a job.
+  if (leased) {
+    let comments = null;
+    try {
+      comments = yield { read: "comments" };
+    } catch {
+      comments = null;
+    }
+    if (leaseHold(comments ? { record: sandboxRecord(comments, n) } : null, now(), timeoutMs)) return true;
+  }
+  let hold;
+  try {
+    hold = yield { read: "hold" };
+  } catch {
+    hold = { state: "unread" };
+  }
+  return hold?.state === "alive" || hold?.state === "unread";
+}
+
+/** Whether a restart applied at `since` still waits for a stage that may run: until STOP_GRACE_MS, then it is taken for gone. */
+export const restartWaits = (since, now) => now - Date.parse(since) < STOP_GRACE_MS;
+
+/** Pendulum's note on Objective `n` that a restart label (`ev`, its labeled event) by someone who may not restart was ignored: `{key, body}`. */
+export const restartRefusedNote = (n, ev) => ({
+  key: marker(n, "restart-refused", String(ev?.at || "").replace(/[^0-9TZ]/g, "")),
+  body: `Pendulum: \`${RESTART_LABEL}\` applied by ${ev?.actor?.login || "someone"} was ignored: only someone who can push to this repository, or a maintainer the workflow names, can restart an Objective.`,
+});
+
+/**
+ * Why a pick of Objective `n` does not start (its latest start, objective-trust.mjs startsOf, on its timeline
+ * `events`, null when unread), or null: it starts. As steps (steps.mjs): `{retry: what}` (a retry is due), `{trust:
+ * start}` (stop.mjs goTrust's check of the start's actor: true, false or "unread"), `{refuse: go}` (Pendulum's one note
+ * on a refused go). A Draft removal not yet on the timeline, or one with no Objective activation after it, waits; a
+ * restart strictly later than the start (or in the same second, unless the start is a Draft release) stands for it.
+ */
+export function* startSteps(n, events, { label, issue }) {
+  if (!events) {
+    yield { retry: `#${n}'s timeline` };
+    return "who started it is unread (its timeline); next tick";
+  }
+  const draft = latestDraftEvent(events);
+  if (draft?.event === "labeled") {
+    yield { retry: `#${n}'s Draft removal` };
+    return "Draft removal is not yet visible on its timeline; next tick";
+  }
+  const start = startsOf(events, label, issue)[0];
+  if (draft && (!start || Date.parse(start.created_at) < Date.parse(draft.created_at))) {
+    yield { retry: `#${n}'s Draft activation` };
+    return "its Draft removal has no matching Objective activation; next tick";
+  }
+  if (!start) return null;
+  // A Draft release can be superseded by a restart only when the restart is strictly later (stop.mjs).
+  const restart = Date.parse(restartedAt(commentsOf(events)));
+  const started = Date.parse(start.created_at);
+  if (restart > started || (!draft && restart === started)) return null;
+  const ok = yield { trust: start };
+  if (ok === true) return null;
+  if (ok === "unread") {
+    yield { retry: `#${n}'s start permission` };
+    return "who started it could not be checked; next tick";
+  }
+  yield { refuse: { at: start.created_at, id: start.id, actor: start.actor ?? null, draft: start.event === "unlabeled" } };
+  return `started by ${start.actor?.login || "someone"}, who cannot push and is no maintainer the workflow names: not run`;
+}
+
+/**
+ * The stopped pass on an Objective listed under `label` that a person stopped (unlabeled, or made a draft): "tidy"
+ * (stop.mjs applyStop) now; for a Running one, whose stage may still be stopping itself, only once STOP_GRACE_MS has
+ * passed since the stop (`off`, its time; null when none is on the timeline), "wait" until then, "retry" when that time
+ * is unread (undefined).
+ */
+export function stopDue(label, off, now) {
+  if (label !== "pendulum:running") return "tidy";
+  if (off === undefined) return "retry";
+  return off && now - Date.parse(off) < STOP_GRACE_MS ? "wait" : "tidy";
+}
 
 /**
  * Whether a closed Objective's PR still open (`pr`, its open PR on pendulum/<n>, null for none or a failed read) is to
@@ -633,10 +747,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   const openNumbers = new Set(listed.map((i) => i.number));
   // A draft (pendulum:draft, lib/stop.mjs) is never run, its Objective label on or not: no pass below sees it. A Running
   // or In-review one (a person made a running Objective a draft) is stopped: the stopped pass tidies it.
-  const drafts = listed.filter((i) => stopCause(i, inputs.objectiveLabel) === "draft").map((i) => i.number);
-  const issues = listed.filter((i) => !drafts.includes(i.number));
+  const { drafts, issues, draftSkips } = draftSplit(listed, inputs.objectiveLabel, { named: inputs.issue, routes: (i) => backend().trigger.routes(i) });
   if (drafts.length) log(`drafts (${DRAFT_LABEL}), never run though labelled ${inputs.objectiveLabel}: ${drafts.map((n) => `#${n}`).join(", ")}`);
-  const draftSkips = listed.filter((i) => drafts.includes(i.number) && (!inputs.issue || i.number === inputs.issue) && backend().trigger.routes(i)).map(({ number: n }) => ({ number: n, reason: `a draft (${DRAFT_LABEL}): never run; starting it takes the label off` }));
   watch.mark("issues");
 
   // One explicit issue (workflow_dispatch) still obeys the state and blocking rules, not the caps.
@@ -706,21 +818,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   const restarts = wanted.filter((i) => stopCause(i, inputs.objectiveLabel) === "restart");
   if (restarts.length) {
     // Whether a stage of the Objective may still run. A read that fails is a maybe.
-    const mayRun = async (issue) => {
-      const n = issue.number;
-      if (!sandbox) {
-        const jobs = await liveJobs();
-        if (jobs.failed || jobs.work.has(n) || jobs.review.has(n)) return true;
-      }
-      // A sandbox lease (any route's, when the repository has a sandbox): a local loop sees one left from before the
-      // Objective was relabelled pendulum:local, and waits for it like a job.
-      if (inputs.sandbox) {
-        const comments = await listComments(repo, n, opts).catch(() => null);
-        if (leaseHold(comments ? { record: sandboxRecord(comments, n) } : null, Date.now(), inputs.timeoutMinutes * 60_000)) return true;
-      }
-      const hold = await backend().trigger.localHold(repo, n, opts, Date.now(), claimPause).catch(() => ({ state: "unread" }));
-      return hold?.state === "alive" || hold?.state === "unread";
-    };
+    const mayRun = ({ number: n }) =>
+      drive(mayRunSteps(n, { sandbox, leased: !!inputs.sandbox, timeoutMs: inputs.timeoutMinutes * 60_000 }), (s) =>
+        s.read === "jobs" ? liveJobs() : s.read === "comments" ? listComments(repo, n, opts) : backend().trigger.localHold(repo, n, opts, Date.now(), claimPause),
+      );
     for (const issue of restarts) {
       const n = issue.number;
       const ev = await labeledBy(repo, n, RESTART_LABEL, opts).catch(() => undefined);
@@ -741,13 +842,14 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       if (!allowed) {
         const who = ev?.actor?.login || "someone";
         log(`  #${n}: ${RESTART_LABEL} by ${who}, who cannot push and is no maintainer the workflow names: ignored, the label taken off`);
-        await upsertComment(repo, n, marker(n, "restart-refused", String(ev?.at || "").replace(/[^0-9TZ]/g, "")), `Pendulum: \`${RESTART_LABEL}\` applied by ${who} was ignored: only someone who can push to this repository, or a maintainer the workflow names, can restart an Objective.`, opts).catch((e) => log(`  #${n}: restart refusal note: ${String(e?.message || e).slice(0, 120)}`));
+        const note = restartRefusedNote(n, ev);
+        await upsertComment(repo, n, note.key, note.body, opts).catch((e) => log(`  #${n}: restart refusal note: ${String(e?.message || e).slice(0, 120)}`));
         await removeLabel(repo, n, RESTART_LABEL, opts).catch((e) => log(`  #${n}: ${RESTART_LABEL}: ${String(e?.message || e).slice(0, 120)}`));
         issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
         continue;
       }
       const since = ev?.at || new Date().toISOString();
-      if (Date.now() - Date.parse(since) < STOP_GRACE_MS && (await mayRun(issue))) {
+      if (restartWaits(since, Date.now()) && (await mayRun(issue))) {
         restarting[n] = "restarting: its running stage stops first";
         due(n, "retry", Date.now() + RETRY_WAKE_MS);
         continue;
@@ -1073,7 +1175,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // A relaunch spends like a pick: none starts while today's spend has reached daily_usd (it waits for the UTC day, or
   // for a spend that can be read, as a Queued pick does), and none past max_concurrent.
   const spentNow = relaunches ? await spend : null;
-  const dayCapped = !!spentNow && Number(inputs.dailyUsd) > 0 && spentNow.spentToday >= Number(inputs.dailyUsd);
+  const dayCapped = relaunchCapped(spentNow, inputs.dailyUsd);
   const capHold = (n) => {
     if (!dayCapped) return false;
     if (!spentNow.usageError) due(null, "daily-cap", nextUtcMidnight(now.getTime()));
@@ -1117,7 +1219,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     let busy = issues.filter((i) => stateOf(i, statuses[i.number] ?? null) === "Running").length;
     for (const issue of wanted) {
       const n = issue.number;
-      if (hasLocalLabel(issue) || restarting[n] || stateOf(issue, statuses[n] ?? null) !== "Blocked") continue;
+      if (!outageRelaunchable({ local: hasLocalLabel(issue), restarting: !!restarting[n], state: stateOf(issue, statuses[n] ?? null) })) continue;
       const events = timelines[n];
       if (!events) {
         retry(`#${n}'s timeline`);
@@ -1128,19 +1230,22 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       if (await draftHeld(n, events)) continue;
       const d = await decideLost(issue, events, { lost: "outage", key: block.key });
       if (!d.block) {
-        if (capHold(n)) continue;
-        if (busy >= inputs.maxConcurrent) {
+        const slot = relaunchSlot({ capped: dayCapped, busy, maxConcurrent: inputs.maxConcurrent });
+        if (slot === "cap") {
+          capHold(n);
+          continue;
+        }
+        if (slot === "full") {
           log(`  #${n}: its stage ended on its network; relaunched once a slot frees (max_concurrent reached)`);
           continue;
         }
         if (await relaunchLost(issue, d, "outage")) busy += 1;
         continue;
       }
-      const why = `the stage was lost to its network again after Pendulum relaunched it ${d.tries} times since the Objective was last started (the outage notice above names the host and since when)`;
       relaunchesUsed.push(n);
       if (dryRun) continue;
       const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-      await applyExit(repo, { issue: n, pr, exit: "blocked", reason: why, fix: "Resume through Draft once the runner's or the sandbox's network is back; the relaunch count starts over.", cause: "outage", notify: inputs.notify, stage: "relaunch" }, opts).catch((e) => {
+      await applyExit(repo, { issue: n, pr, ...relaunchUsedBlock(d.tries, inputs.notify) }, opts).catch((e) => {
         log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
         retry(`#${n}'s Block`);
       });
@@ -1338,7 +1443,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         if (relaunches && !hold && !local && !restarting[issue.number]) {
           const n = issue.number;
           const d = await decideLost(issue, events, { lost: "vanished", key: stintKey(since) });
-          if (d.block) note = `; Pendulum relaunched its stage ${d.tries} times since the Objective was last started`;
+          if (d.block) note = relaunchedNote(d.tries);
           else if (capHold(n)) continue;
           else {
             const job = sandbox ? null : await workJob();
@@ -1826,14 +1931,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   if (sandbox && !inputs.issue) {
     await pooled(wanted, RELATION_READS, async (issue) => {
       if (NOT_READY_STATUSES.has(stateOf(issue, statuses[issue.number] ?? null))) return;
-      const read = await recordRead(issue.number);
-      // Unread: whether the vendor's quota still holds it is unknown, so it is not picked this tick.
-      if (!read) deferred[issue.number] = "its sandbox record could not be read; read again next tick";
-      const record = read?.record ?? null;
-      if (quotaWaiting(record, now.getTime())) {
-        deferred[issue.number] = `the sandbox vendor's quota refused its last start; next try after ${clockText(record.quota.retryAt)}`;
-        due(issue.number, "quota", Date.parse(record.quota.retryAt));
-      }
+      const defer = sandboxDeferral(await recordRead(issue.number), now.getTime());
+      if (defer) deferred[issue.number] = defer.reason;
+      if (defer?.due) due(issue.number, "quota", defer.due);
     });
     watch.mark("quota");
   }
@@ -1846,30 +1946,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   const startRefused = async (n) => {
     timelines[n] ??= await timelineOf(repo, n, cached).catch(() => null);
     const events = timelines[n];
-    if (!events) {
-      retry(`#${n}'s timeline`);
-      return "who started it is unread (its timeline); next tick";
-    }
-    if (draftRemovalUnread(n, events)) return "Draft removal is not yet visible on its timeline; next tick";
-    const start = startsOf(events, inputs.objectiveLabel, wanted.find((issue) => issue.number === n))[0];
-    const draft = latestDraftEvent(events);
-    if (draft && (!start || Date.parse(start.created_at) < Date.parse(draft.created_at))) {
-      retry(`#${n}'s Draft activation`);
-      return "its Draft removal has no matching Objective activation; next tick";
-    }
-    if (!start) return null;
-    // A Draft release can be superseded by a restart only when the restart is strictly later (stop.mjs).
-    const restart = Date.parse(restartedAt(commentsOf(events)));
-    const started = Date.parse(start.created_at);
-    if (restart > started || (!draft && restart === started)) return null;
-    const ok = await goTrust(events, n, mayGo)(start.actor ?? null, start);
-    if (ok === true) return null;
-    if (ok === "unread") {
-      retry(`#${n}'s start permission`);
-      return "who started it could not be checked; next tick";
-    }
-    await refuseGo(n, events, { at: start.created_at, id: start.id, actor: start.actor ?? null, draft: start.event === "unlabeled" }, "Queued");
-    return `started by ${start.actor?.login || "someone"}, who cannot push and is no maintainer the workflow names: not run`;
+    return drive(startSteps(n, events, { label: inputs.objectiveLabel, issue: wanted.find((issue) => issue.number === n) }), (s) =>
+      s.retry ? retry(s.retry) : s.trust ? goTrust(events, n, mayGo)(s.trust.actor ?? null, s.trust) : refuseGo(n, events, s.refuse, "Queued"),
+    );
   };
   const pick = () =>
     selectReady({
@@ -2007,14 +2086,11 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         const cause = stopCause(issue, inputs.objectiveLabel);
         if (seen.has(issue.number) || (cause !== "unlabeled" && cause !== "draft") || !backend().trigger.tends(issue)) continue;
         seen.add(issue.number);
-        if (label === "pendulum:running") {
-          const off = await (cause === "draft" ? labeledBy(repo, issue.number, DRAFT_LABEL, opts).then((e) => e?.at ?? null) : labelRemovedAt(repo, issue.number, inputs.objectiveLabel, opts)).catch(() => undefined);
-          if (off === undefined) {
-            retry(`#${issue.number}'s stop time`);
-            continue;
-          }
-          if (off && Date.now() - Date.parse(off) < STOP_GRACE_MS) continue;
-        }
+        // A Running one's stop time is read only for it.
+        const off = label === "pendulum:running" ? await (cause === "draft" ? labeledBy(repo, issue.number, DRAFT_LABEL, opts).then((e) => e?.at ?? null) : labelRemovedAt(repo, issue.number, inputs.objectiveLabel, opts)).catch(() => undefined) : null;
+        const when = stopDue(label, off, Date.now());
+        if (when === "retry") retry(`#${issue.number}'s stop time`);
+        if (when !== "tidy") continue;
         await applyStop(repo, issue.number, { project }, opts);
         stopped.push(issue.number);
       }

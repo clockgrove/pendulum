@@ -52,7 +52,8 @@ import { APP_SECRETS, appName, appPreflight, createAppFromManifest, manifestPerm
 import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
 import { cloneRepo } from "./lib/local.mjs";
-import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProject, getRepo, graphql, listRulesets, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
+import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
+import { drive } from "./lib/steps.mjs";
 import { DEFAULTS, PENDULUM_VERSION, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
 import { ADAPTERS } from "./lib/adapters/sandbox.mjs";
 import { parseMaintainer, protectedPaths, unprotectedFiles } from "./lib/logic.mjs";
@@ -127,10 +128,18 @@ async function applyLabels(repo, opts) {
  * "Pendulum: <repo>" (findProject), else a new one.
  */
 export async function applyProjectStep(repo, opts, { project = "" } = {}) {
+  return drive(projectSteps(repo, { project }), setupRead(repo, opts));
+}
+
+/**
+ * applyProjectStep as steps (steps.mjs): `{read: "repo"}`, findProjectSteps' by the recorded id then by title, then
+ * `{write: "columns", field, options}` (the board's status options, GraphQL literal) or `{write: "project"}` (a new board).
+ */
+export function* projectSteps(repo, { project = "" } = {}) {
   // A personal account's board is out of every GitHub App's reach (Projects is an organization permission, #199).
-  if ((await getRepo(repo, opts)).owner?.type === "User") return { note: "skipped: a repository a user owns gets no board Pendulum can move; labels carry each Objective's state", id: null };
+  if ((yield { read: "repo" }).owner?.type === "User") return { note: "skipped: a repository a user owns gets no board Pendulum can move; labels carry each Objective's state", id: null };
   const recorded = String(project || "").trim();
-  const existing = (recorded && (await findProject(repo, { ...opts, project: recorded }))) || (await findProject(repo, { ...opts, project: "" }));
+  const existing = (recorded && (yield* findProjectSteps(repo, recorded))) || (yield* findProjectSteps(repo, ""));
   if (existing) {
     const names = (existing.field?.options || []).map((o) => o.name);
     const missing = COLUMNS.filter((c) => !names.includes(c));
@@ -139,12 +148,25 @@ export async function applyProjectStep(repo, opts, { project = "" } = {}) {
     const colors = { Queued: "GRAY", Running: "BLUE", "In review": "YELLOW", Blocked: "RED", Done: "GREEN" };
     const all = [...existing.field.options.map((o) => ({ name: o.name, color: o.color || "GRAY", description: o.description || "" })), ...missing.map((name) => ({ name, color: colors[name], description: "" }))];
     const literal = all.map((o) => `{name: ${JSON.stringify(o.name)}, color: ${o.color}, description: ${JSON.stringify(o.description)}}`).join(", ");
-    await graphql(`mutation($f: ID!) { updateProjectV2Field(input: {fieldId: $f, singleSelectOptions: [${literal}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { f: existing.field.id }, opts);
+    yield { write: "columns", field: existing.field.id, options: literal };
     return { note: `added ${missing.join(", ")} to project "${existing.title}"`, id: existing.id };
   }
-  const p = await createProject(repo, opts);
+  const p = yield { write: "project" };
   return { note: `created project "${projectTitle(repo)}" (#${p.number}) with ${COLUMNS.join(", ")} and linked it to ${repo.full}`, id: p.id };
 }
+
+/** The read or write of a step of projectSteps, projectStepSteps or protectionSteps. */
+const setupRead = (repo, opts) => (step) => {
+  if (step.read === "repo") return getRepo(repo, opts);
+  if (step.read === "rulesets") return listRulesets(repo, opts);
+  if (step.read === "ruleset") return rest(`repos/${repo.full}/rulesets/${step.id}`, opts);
+  if (step.write === "ruleset") return ensureRuleset(repo, { branch: step.branch, checks: step.checks, queue: step.queue }, opts);
+  // A squash commit's message is the PR's title and body (Pendulum's own text), never the branch's commit messages.
+  if (step.write === "squash") return rest(`repos/${repo.full}`, { ...opts, method: "PATCH", body: { squash_merge_commit_title: "PR_TITLE", squash_merge_commit_message: "PR_BODY" } });
+  if (step.write === "columns") return graphql(`mutation($f: ID!) { updateProjectV2Field(input: {fieldId: $f, singleSelectOptions: [${step.options}]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } } }`, { f: step.field }, opts);
+  if (step.write === "project") return createProject(repo, opts);
+  return projectRead(repo, opts)(step);
+};
 
 /**
  * Why GitHub offers no merge queue on this repository, from its own record, or null when it may: GitHub offers one on a
@@ -154,23 +176,36 @@ export async function applyProjectStep(repo, opts, { project = "" } = {}) {
  */
 export const noQueueReason = (repoData) => (repoData?.owner?.type && repoData.owner.type !== "Organization" ? "GitHub offers no merge queue on a repository a user owns" : null);
 
-/** Whether the repository's `pendulum` ruleset holds a merge_queue rule now. */
-async function rulesetHasQueue(repo, opts) {
-  const existing = (await listRulesets(repo, opts)).find((r) => r.name === "pendulum");
+/** Whether the repository's `pendulum` ruleset holds a merge_queue rule now, as steps: `{read: "rulesets"}`, then `{read: "ruleset", id}`. */
+function* rulesetQueueSteps() {
+  const existing = ((yield { read: "rulesets" }) || []).find((r) => r.name === "pendulum");
   if (!existing) return false;
-  const full = await rest(`repos/${repo.full}/rulesets/${existing.id}`, opts);
+  const full = yield { read: "ruleset", id: existing.id };
   return (full?.rules || []).some((r) => r.type === "merge_queue");
 }
 
 export async function applyProtection(repo, { ciChecks, queue }, opts) {
-  const repoData = await getRepo(repo, opts);
+  return drive(protectionSteps(repo, { ciChecks, queue }), setupRead(repo, opts));
+}
+
+/**
+ * applyProtection as steps (steps.mjs): `{read: "repo"}`, rulesetQueueSteps' when a queue is asked for, each
+ * `{write: "ruleset", branch, checks, queue}` (github.mjs ensureRuleset), then `{write: "squash"}`. Returns the note.
+ */
+export function* protectionSteps(repo, { ciChecks, queue }) {
+  const repoData = yield { read: "repo" };
   const branch = repoData.default_branch;
   let why = queue ? noQueueReason(repoData) : "--merge-queue false";
   if (queue && !why) {
     // Whether GitHub took a queue here before: then a refusal now is a real error, never "not offered".
-    const hadQueue = await rulesetHasQueue(repo, opts).catch(() => true);
+    let hadQueue;
     try {
-      await ensureRuleset(repo, { branch, checks: ciChecks, queue: true }, opts);
+      hadQueue = yield* rulesetQueueSteps();
+    } catch {
+      hadQueue = true;
+    }
+    try {
+      yield { write: "ruleset", branch, checks: ciChecks, queue: true };
     } catch (e) {
       // Only a private organization repository can lack a queue (outside Enterprise Cloud); GitHub offers one on every
       // public organization repository, so a 422 there, or where a queue stood before, is a real error and surfaces.
@@ -178,9 +213,8 @@ export async function applyProtection(repo, { ciChecks, queue }, opts) {
       why = `GitHub refused a merge queue on this private repository: ${String(e.message || "").slice(0, 160)}`;
     }
   }
-  if (why) await ensureRuleset(repo, { branch, checks: ciChecks, queue: false }, opts);
-  // A squash commit's message is the PR's title and body (Pendulum's own text), never the branch's commit messages.
-  await rest(`repos/${repo.full}`, { ...opts, method: "PATCH", body: { squash_merge_commit_title: "PR_TITLE", squash_merge_commit_message: "PR_BODY" } });
+  if (why) yield { write: "ruleset", branch, checks: ciChecks, queue: false };
+  yield { write: "squash" };
   return `ruleset "pendulum" on ${branch}: ${why ? `no merge queue (${why}; Pendulum runs on strict required checks), ` : "merge queue, "}${ciChecks.length ? `required checks ${ciChecks.join(", ")}` : "no required checks (pass --ci-checks)"}, no deletion or force push; squash commits take the PR's title and body`;
 }
 
@@ -820,16 +854,20 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
   return `wrote ${out}${runner ? `; ${runner.note}` : ""}${added}; commit it on the default branch to start the cron (through a pull request once the ruleset is on: direct pushes to a protected branch are refused)${accounts ? `\n  ${accounts}` : ""}${report}`;
 }
 
-/** The newest Pendulum release tag, so a new install never pins a stale one; this plugin's own version offline. */
 /**
  * setup's project step as main runs it: the board (applyProjectStep, by the id the workflow records first), its id put in
  * `args.project` for the workflow step to write as PENDULUM_PROJECT (a --project flag wins). Only the workflow step
  * writes the file: run without it, a board id the file does not record yet is named in the note with how to record it.
  * Returns the step's note.
  */
-export async function projectStep({ repo, opts, args, explicit, steps, outPath, checkout }) {
+export async function projectStep({ repo, opts, ...more }) {
+  return drive(projectStepSteps({ repo, ...more }), setupRead(repo, opts));
+}
+
+/** projectStep as steps (steps.mjs): projectSteps'. */
+export function* projectStepSteps({ repo, args, explicit, steps, outPath, checkout }) {
   const recorded = String(args.project || "").trim() || recordedProject(outPath);
-  const p = await applyProjectStep(repo, opts, { project: recorded });
+  const p = yield* projectSteps(repo, { project: recorded });
   if (p.id && explicit.project === undefined) args.project = p.id;
   if (!p.id || steps.includes("workflow") || p.id === recordedProject(outPath)) return p.note;
   return `${p.note}; the workflow does not record its id yet: run setup with --apply project,workflow, or set PENDULUM_PROJECT: ${p.id} in the env block of ${relative(checkout, outPath)}`;
@@ -844,8 +882,13 @@ export function recordedProject(path) {
   }
 }
 
+/** The newest Pendulum release tag, so a new install never pins a stale one; this plugin's own version offline. */
 export async function latestRelease() {
-  const tag = await rest("repos/clockgrove/pendulum/releases/latest", {}).then((r) => r?.tag_name, () => null);
+  return releasePin(await rest("repos/clockgrove/pendulum/releases/latest", {}).then((r) => r?.tag_name, () => null));
+}
+
+/** The pin for the latest release's tag (null when unread): the tag, or this plugin's own version for none, an odd one or one from before Pendulum. */
+export function releasePin(tag) {
   // A tag before the first Pendulum release is the product under its previous name (doctor.mjs pinRow): never pinned.
   return /^v\d+\.\d+\.\d+$/.test(tag || "") && pinRow(tag).status === "PASS" ? tag : `v${PENDULUM_VERSION}`;
 }

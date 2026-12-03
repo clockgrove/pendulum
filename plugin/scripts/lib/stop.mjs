@@ -7,6 +7,7 @@
 import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, moveCard, removeLabel, rest, setDraft, setStateLabel, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
+import { drive } from "./steps.mjs";
 import { REVIEW_LABEL, isSelf, knownWriter, marker, pinnedMaintainer, restartedAt, trustedAuthor } from "./logic.mjs";
 
 export { DRAFT_LABEL };
@@ -323,34 +324,94 @@ export function watchObjective({ read, label, everyMs = STOP_POLL_MS, onStop }) 
  * Leave the issue's Objective stopped: its open PR (`pr`, or the pendulum/<issue> branch's, found here when undefined) out
  * of the merge queue and a draft without the review label, so nothing merges it and no review starts; and, unless the issue is closed (the
  * dispatcher's Done pass moves a closed one), no state label and its card in Queued, so removing Draft starts it
- * again. Each step is tried whatever the one before did; returns the failures' messages (none: []).
+ * again. Each step is tried whatever the one before did; returns the failures' messages (none: []). Its reads and writes
+ * are stopSteps', made on GitHub (stopIO).
  */
 export async function applyStop(repo, issue, { pr = undefined, closed = false, project = undefined } = {}, opts) {
+  return drive(stopSteps(issue, { pr, closed, project }), stopIO(repo, opts));
+}
+
+/**
+ * applyStop's reads and writes as steps (steps.mjs, answered by stopIO): `{read: "pr"}` (only when `pr` is undefined),
+ * per PR `{read: "queue"}`, `{read: "pull"}` (its node id, only when queued and not given), `{write: "dequeue"}`,
+ * `{write: "draft"}`, `{write: "unlabel"}` (the review label); unless `closed`, `{write: "state"}`, `{read: "project"}`
+ * (only when `project` is undefined) and `{write: "card"}`. A refusal thrown in fails that step alone, logged and
+ * returned.
+ */
+export function* stopSteps(issue, { pr = undefined, closed = false, project = undefined } = {}) {
   const failed = [];
-  const step = async (what, fn) => {
+  const why = (e) => String(e?.message || e).slice(0, 120);
+  function* step(what, inner) {
     try {
-      await fn();
+      yield* inner;
     } catch (e) {
-      failed.push(`${what}: ${String(e?.message || e).slice(0, 120)}`);
+      failed.push(`${what}: ${why(e)}`);
     }
-  };
-  if (pr === undefined) pr = await findPr(repo, `pendulum/${issue}`, opts).catch((e) => (failed.push(`PR: ${String(e?.message || e).slice(0, 120)}`), null));
+  }
+  if (pr === undefined) {
+    try {
+      pr = yield { read: "pr", issue };
+    } catch (e) {
+      failed.push(`PR: ${why(e)}`);
+      pr = null;
+    }
+  }
   if (pr?.number) {
     // Out of the merge queue first, where it waits (a draft cannot merge, and the queue never takes it back by itself).
-    await step(`PR #${pr.number} out of the merge queue`, async () => {
-      if (!(await mergeQueueEntry(repo, pr.number, opts))) return;
-      await dequeuePr(repo, pr.node_id ?? (await getPr(repo, pr.number, opts)).node_id, opts);
-    });
-    await step(`PR #${pr.number} to draft`, () => setDraft(repo, pr.number, true, opts));
-    await step(`PR #${pr.number}'s ${REVIEW_LABEL} label`, () => removeLabel(repo, pr.number, REVIEW_LABEL, opts));
+    yield* step(`PR #${pr.number} out of the merge queue`, (function* () {
+      if (!(yield { read: "queue", pr: pr.number })) return;
+      yield { write: "dequeue", id: pr.node_id ?? (yield { read: "pull", pr: pr.number }).node_id };
+    })());
+    yield* step(`PR #${pr.number} to draft`, (function* () {
+      yield { write: "draft", pr: pr.number };
+    })());
+    yield* step(`PR #${pr.number}'s ${REVIEW_LABEL} label`, (function* () {
+      yield { write: "unlabel", number: pr.number, label: REVIEW_LABEL };
+    })());
   }
   if (!closed) {
-    await step("state label", () => setStateLabel(repo, issue, null, opts));
-    if (project === undefined) project = await findProject(repo, opts).catch(() => null);
-    await step("card", () => moveCard(project, repo, issue, "Queued", opts));
+    yield* step("state label", (function* () {
+      yield { write: "state", number: issue };
+    })());
+    if (project === undefined) {
+      try {
+        project = yield { read: "project" };
+      } catch {
+        project = null;
+      }
+    }
+    yield* step("card", (function* () {
+      yield { write: "card", project, number: issue };
+    })());
   }
   for (const f of failed) log(`#${issue} stop: ${f}`);
   return failed;
+}
+
+/** The GitHub call of each step of stopSteps and restartSteps on `repo`. */
+export function stopIO(repo, opts) {
+  const branch = (n) => encodeURIComponent(`pendulum/${n}`).replace(/%2F/g, "/");
+  return (s) => {
+    switch (s.read ?? s.write) {
+      case "issue": return getIssue(repo, s.number, opts);
+      case "comments": return listComments(repo, s.number, opts);
+      case "pr": return findPr(repo, `pendulum/${s.issue}`, opts);
+      case "head": return rest(`repos/${repo.full}/git/ref/heads/${branch(s.issue)}`, opts);
+      case "queue": return mergeQueueEntry(repo, s.pr, opts);
+      case "pull": return getPr(repo, s.pr, opts);
+      case "project": return findProject(repo, opts);
+      case "comment": return upsertComment(repo, s.number, s.key, s.body, opts);
+      case "dequeue": return dequeuePr(repo, s.id, opts);
+      case "draft": return setDraft(repo, s.pr, true, opts);
+      case "unlabel": return removeLabel(repo, s.number, s.label, opts);
+      case "delete-branch": return rest(`repos/${repo.full}/git/refs/heads/${branch(s.issue)}`, { ...opts, method: "DELETE" });
+      case "edit": return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
+      case "close": return rest(`repos/${repo.full}/pulls/${s.pr}`, { ...opts, method: "PATCH", body: { state: "closed" } });
+      case "state": return setStateLabel(repo, s.number, null, opts);
+      case "card": return moveCard(s.project, repo, s.number, "Queued", opts);
+      default: throw new Error(`no such step: ${JSON.stringify(s)}`);
+    }
+  };
 }
 
 /**
@@ -410,47 +471,68 @@ export class RestartRefused extends Error {
  * by the next tick. Throws when a step fails: the label stays and the next tick tries again.
  */
 export async function restartObjective(repo, issue, { at, by = null, project = undefined }, opts) {
+  return drive(restartSteps(issue, { at, by, project }), stopIO(repo, opts));
+}
+
+/**
+ * restartObjective's reads and writes as steps (steps.mjs, answered by stopIO), in its order: `{read: "issue"}`,
+ * `{read: "comments"}`, `{read: "pr"}`, `{read: "head"}` (the branch's ref; a 404 thrown in is no branch), `{write:
+ * "comment"}` (the record, first), per PR `{read: "queue"}` (a failure is not queued), `{read: "pull"}`, `{write:
+ * "dequeue"}`, `{write: "unlabel"}`; `{write: "delete-branch"}` and `{read: "head"}` again (still there: `{write:
+ * "edit"}` retires the record, RestartRefused thrown); `{write: "comment"}` on the PR, `{read: "pull"}`, `{write:
+ * "close"}` (an open one only); `{write: "edit"}` per plan or parts record retired; `{read: "issue"}` again, `{write:
+ * "state"}`, `{read: "project"}` (unless given), `{write: "card"}` (a failure logged) and the restart label off last.
+ */
+export function* restartSteps(issue, { at, by = null, project = undefined }) {
   const key = restartMarker(issue, at);
+  const stamp = String(at).replace(/[^0-9TZ]/g, "");
   // The label gone already: another loop finished this restart (or a person took the label off). Nothing to do.
   const labelled = (i) => (i?.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === RESTART_LABEL);
-  if (!labelled(await getIssue(repo, issue, opts))) return { pr: null, head: null, finished: false };
-  const comments = await listComments(repo, issue, opts);
+  if (!labelled(yield { read: "issue", number: issue })) return { pr: null, head: null, finished: false };
+  const comments = yield { read: "comments", number: issue };
   const prior = restartRecordOf(comments.find((c) => (c.body || "").startsWith(key) && trustedAuthor(c)));
-  const pr = await findPr(repo, `pendulum/${issue}`, opts);
-  const ref = `repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`;
-  const headNow = () =>
-    rest(`repos/${repo.full}/git/ref/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, opts).then(
-      (r) => r?.object?.sha ?? null,
-      (e) => {
-        if (e.status === 404) return null;
-        throw e;
-      },
-    );
-  const head = await headNow();
+  const pr = yield { read: "pr", issue };
+  function* headNow() {
+    try {
+      return (yield { read: "head", issue })?.object?.sha ?? null;
+    } catch (e) {
+      if (e.status === 404) return null;
+      throw e;
+    }
+  }
+  const head = yield* headNow();
   const fields = { issue, at, by: by ?? prior?.by ?? null, pr: pr?.number ?? prior?.pr ?? null, head: head ?? prior?.head ?? null };
-  const record = await upsertComment(repo, issue, key, restartRecord(fields), opts);
+  const record = yield { write: "comment", number: issue, key, body: restartRecord(fields) };
   if (pr?.number) {
-    if (await mergeQueueEntry(repo, pr.number, opts).catch(() => null)) await dequeuePr(repo, pr.node_id ?? (await getPr(repo, pr.number, opts)).node_id, opts);
-    await removeLabel(repo, pr.number, REVIEW_LABEL, opts);
+    let queued = null;
+    try {
+      queued = yield { read: "queue", pr: pr.number };
+    } catch {
+      queued = null;
+    }
+    if (queued) yield { write: "dequeue", id: pr.node_id ?? (yield { read: "pull", pr: pr.number }).node_id };
+    yield { write: "unlabel", number: pr.number, label: REVIEW_LABEL };
   }
   if (head) {
-    await rest(ref, { ...opts, method: "DELETE" }).catch((e) => {
+    try {
+      yield { write: "delete-branch", issue };
+    } catch (e) {
       if (![404, 422].includes(e.status)) throw e;
-    });
-    if (await headNow()) {
+    }
+    if (yield* headNow()) {
       // Nothing was discarded: the record is retired (its marker renamed), so no reader takes it for a restart and drops
       // the plan, the parts record or the decisions from before it.
       const id = record?.id ?? comments.find((c) => (c.body || "").startsWith(key) && trustedAuthor(c))?.id;
-      if (id) await rest(`repos/${repo.full}/issues/comments/${id}`, { ...opts, method: "PATCH", body: { body: `${marker(issue, "restart-undone", String(at).replace(/[^0-9TZ]/g, ""))}\nPendulum could not restart this Objective: GitHub kept its branch \`pendulum/${issue}\`. Nothing was discarded.` } });
+      if (id) yield { write: "edit", id, body: `${marker(issue, "restart-undone", stamp)}\nPendulum could not restart this Objective: GitHub kept its branch \`pendulum/${issue}\`. Nothing was discarded.` };
       throw new RestartRefused(`the restart could not delete \`pendulum/${issue}\`: GitHub kept the branch (a ruleset that protects it refuses its deletion)`, `let Pendulum delete \`pendulum/*\` branches (the ruleset's bypass list, or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself, then apply \`${RESTART_LABEL}\` again`);
     }
   }
   // The PR the record names: GitHub closed it when its branch went, so a retry finds it closed and still comments on it.
   if (fields.pr) {
     const link = record?.html_url ? ` ([the restart](${record.html_url}))` : "";
-    await upsertComment(repo, fields.pr, marker(issue, "restarted", String(at).replace(/[^0-9TZ]/g, "")), `Pendulum: #${issue} was restarted from its current text${link}. This pull request is closed and its branch deleted; its commits and review stay here. The restarted run opens a new one.`, opts);
+    yield { write: "comment", number: fields.pr, key: marker(issue, "restarted", stamp), body: `Pendulum: #${issue} was restarted from its current text${link}. This pull request is closed and its branch deleted; its commits and review stay here. The restarted run opens a new one.` };
     // Only an open PR is closed: one the merge queue merged before this retry stays as it is (closing it fails every tick).
-    if ((await getPr(repo, fields.pr, opts))?.state === "open") await rest(`repos/${repo.full}/pulls/${fields.pr}`, { ...opts, method: "PATCH", body: { state: "closed" } });
+    if ((yield { read: "pull", pr: fields.pr })?.state === "open") yield { write: "close", pr: fields.pr };
   }
   // The earlier plan and split record, kept readable under markers no reader looks for (handoff.mjs planOf, partsRecord,
   // which also skip anything from before the restart).
@@ -461,13 +543,23 @@ export async function restartObjective(repo, issue, { at, by = null, project = u
   for (const c of comments) {
     const hit = retire.find(([from]) => (c.body || "").startsWith(from));
     if (!hit || !trustedAuthor(c)) continue;
-    await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "PATCH", body: { body: `${hit[1]}${c.body.slice(hit[0].length)}` } });
+    yield { write: "edit", id: c.id, body: `${hit[1]}${c.body.slice(hit[0].length)}` };
   }
   // Another loop that finished this restart first may have started the Objective since: its Running label stays.
-  if (!labelled(await getIssue(repo, issue, opts))) return { pr: fields.pr, head: fields.head, finished: false };
-  await setStateLabel(repo, issue, null, opts);
-  if (project === undefined) project = await findProject(repo, opts).catch(() => null);
-  await moveCard(project, repo, issue, "Queued", opts).catch((e) => log(`#${issue} restart: card: ${String(e?.message || e).slice(0, 120)}`));
-  await removeLabel(repo, issue, RESTART_LABEL, opts);
+  if (!labelled(yield { read: "issue", number: issue })) return { pr: fields.pr, head: fields.head, finished: false };
+  yield { write: "state", number: issue };
+  if (project === undefined) {
+    try {
+      project = yield { read: "project" };
+    } catch {
+      project = null;
+    }
+  }
+  try {
+    yield { write: "card", project, number: issue };
+  } catch (e) {
+    log(`#${issue} restart: card: ${String(e?.message || e).slice(0, 120)}`);
+  }
+  yield { write: "unlabel", number: issue, label: RESTART_LABEL };
   return { pr: fields.pr, head: fields.head, finished: true };
 }

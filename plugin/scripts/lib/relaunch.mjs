@@ -202,6 +202,40 @@ export async function stintWorkStep(repo, job, opts) {
   return text ? workStepNumber(text, job.name) : null;
 }
 
+/**
+ * Whether the relaunch pass takes up an Objective's outage Block: one Blocked (`state`), not pendulum:local (`local`: its
+ * loop pauses and resumes its own stages), not restarting (its restart goes ahead from any state).
+ */
+export const outageRelaunchable = ({ local, restarting, state }) => !local && !restarting && state === "Blocked";
+
+/**
+ * Whether today's spend has reached daily_usd, so no relaunch starts (as no Queued pick does): `spent` is the tick's spend
+ * read (`{spentToday}`), none read never caps; a `dailyUsd` of 0 is no cap.
+ */
+export const relaunchCapped = (spent, dailyUsd) => !!spent && Number(dailyUsd) > 0 && spent.spentToday >= Number(dailyUsd);
+
+/**
+ * Whether a relaunch that takes a new slot (an outage Block's; a vanished stage keeps the slot it held) may start now:
+ * "cap" while today's spend is capped (`capped`, relaunchCapped), asked first; "full" with `busy` Running at
+ * `maxConcurrent`; else null.
+ */
+export function relaunchSlot({ capped, busy, maxConcurrent }) {
+  if (capped) return "cap";
+  return busy >= maxConcurrent ? "full" : null;
+}
+
+/** What a vanished stage's Block says after its reason once its relaunches are used (`tries` of them). */
+export const relaunchedNote = (tries) => `; Pendulum relaunched its stage ${tries} times since the Objective was last started`;
+
+/**
+ * The dispatcher's Block (applyExit's fields) of a stage lost to its network again with its relaunches used (`tries`
+ * since the last start): cause `outage`, stage `relaunch`, the person (`notify`) mentioned.
+ */
+export function relaunchUsedBlock(tries, notify) {
+  const reason = `the stage was lost to its network again after Pendulum relaunched it ${tries} times since the Objective was last started (the outage notice above names the host and since when)`;
+  return { exit: "blocked", reason, fix: "Resume through Draft once the runner's or the sandbox's network is back; the relaunch count starts over.", cause: "outage", notify, stage: "relaunch" };
+}
+
 /** The dispatcher's Block reason and cause for a vanished stage endedNotLost placed (`end`), after `note`. */
 export function notLostBlock(end, note = "") {
   if (end?.by === "setup") return { reason: `worker job failed before Pendulum ran: ${end.step ? `its step "${end.step}" failed, as it did on the job Pendulum relaunched it from` : "GitHub never started it (no runner was assigned), nor the job Pendulum relaunched it from"}${note}; a set-up failure that fails the same way every time, so it was not relaunched again`, cause: "setup" };

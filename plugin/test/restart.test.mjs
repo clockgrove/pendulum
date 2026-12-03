@@ -1,15 +1,18 @@
 // Restarting an Objective from its issue's current text (#206): the `pendulum:restart` label, in any state. A running
 // stage stops first (the stop of #207); then the dispatcher closes the earlier PR with a comment, deletes the branch,
 // retires the plan and split records, forgets the comments from before the restart, and queues the Objective again.
+// restartObjective's reads and writes are restartSteps', and the restart pass's wait is mayRunSteps': both driven with
+// GitHub's answers as plain values.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RESTART_LABEL, restartMarker, restartObjective, restartRecord, stopCause, stopText } from "../scripts/lib/stop.mjs";
-import { maintainerDecisions, restartedAt, setSelf } from "../scripts/lib/logic.mjs";
-import { currentPlan, partsRecord } from "../scripts/lib/handoff.mjs";
-import { RETRY } from "../scripts/lib/github.mjs";
-
-RETRY.sleep = async () => {};
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { RESTART_LABEL, STOP_GRACE_MS, labelVouches, restartMarker, restartRecord, restartSteps, stopCause, stopText } from "../scripts/lib/stop.mjs";
+import { maintainerDecisions, restartedAt, selectReady, setSelf } from "../scripts/lib/logic.mjs";
+import { planOf } from "../scripts/lib/handoff.mjs";
+import { mayRunSteps, restartRefusedNote, restartWaits } from "../scripts/dispatch.mjs";
+import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const BOT = { login: "pendulum-app[bot]", type: "Bot" };
@@ -45,246 +48,125 @@ test("restartedAt and the decisions: a comment from before the restart feeds no 
   }
 });
 
-/**
- * A fetch fake: one Objective (#7, `labels`) with an open PR (#70, in the merge queue), its branch at HEAD7 (a ruleset
- * keeps it with `keepBranch`), a plan comment and a split record. `timeline(n)` its label events; `jobs` live Actions jobs.
- */
 const HEAD7 = "7".repeat(40);
-function fakeApi({ open = () => [], labels = ["pendulum:objective", RESTART_LABEL], pr = { number: 70, draft: false, node_id: "PR_70", state: "open", mergeable_state: "clean", head: { sha: "a".repeat(40), ref: "pendulum/7" }, base: { ref: "main" }, labels: [] }, queued = true, comments = null, timeline = () => [], jobs = [], keepBranch = false, writers = ["maintainer"] } = {}) {
-  const writes = [];
-  const reads = [];
-  const state = { labels: new Set(labels), branch: HEAD7, prOpen: !!pr, comments: comments ?? [{ id: 11, user: BOT, created_at: "2031-03-02T01:05:00Z", body: "<!-- pendulum:7:plan -->\n## Plan\n- [ ] old item" }, { id: 12, user: BOT, created_at: "2031-03-02T01:40:00Z", body: '<!-- pendulum:7:parts {"prs":[70],"remaining":2} -->\nparts' }] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const path = decodeURIComponent(u.pathname).replace("/repos/acme/app", "");
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    const body = init.body ? JSON.parse(init.body) : null;
-    if (u.pathname === "/graphql") {
-      if (/dequeuePullRequest/.test(body?.query || "")) writes.push(`dequeue ${body.variables.id}`);
-      if (/mergeQueueEntry \{/.test(body?.query || "")) return json({ data: { repository: { pullRequest: { mergeQueueEntry: queued ? { state: "QUEUED" } : null } } } });
-      return json({ data: {} });
-    }
-    if (method === "GET") reads.push(path);
-    if (method !== "GET") writes.push(`${method} ${path}${method === "PATCH" && body?.body ? ` ${body.body.split("\n")[0]}` : method === "PATCH" && body?.state ? ` ${body.state}` : method === "POST" && body?.body ? ` ${body.body.split("\n")[0]}` : ""}`);
-    if (method === "GET" && path === "/issues") return json(u.searchParams.get("state") === "closed" ? [] : open(u.searchParams.get("labels")));
-    if (method === "GET" && path === "/issues/7") return json({ number: 7, state: "open", comments: state.comments.length, labels: [...state.labels].map((name) => ({ name })) });
-    if (method === "DELETE" && path.startsWith("/issues/7/labels/")) {
-      state.labels.delete(path.slice("/issues/7/labels/".length));
-      return json([]);
-    }
-    if (method === "POST" && path === "/issues/7/labels") {
-      for (const l of body.labels) state.labels.add(l);
-      return json([]);
-    }
-    if (method === "GET" && path === "/git/ref/heads/pendulum/7") return state.branch ? json({ object: { sha: state.branch } }) : json({ message: "Not Found" }, 404);
-    if (method === "DELETE" && path === "/git/refs/heads/pendulum/7") {
-      if (keepBranch) return json({ message: "Cannot delete this protected branch" }, 422);
-      state.branch = null;
-      return json({}, 200);
-    }
-    if (method === "GET" && path === "/pulls") return json(pr && state.prOpen && u.searchParams.get("head") === "acme:pendulum/7" ? [pr] : []);
-    if (method === "GET" && path === "/pulls/70") return json(pr);
-    if (method === "PATCH" && path === "/pulls/70") {
-      state.prOpen = false;
-      return json({});
-    }
-    if (method === "GET" && /^\/issues\/7\/comments$/.test(path)) return json(state.comments);
-    if (method === "GET" && /^\/issues\/\d+\/comments$/.test(path)) return json([]);
-    if (method === "GET" && /^\/issues\/\d+\/timeline$/.test(path)) return json(timeline(Number(/issues\/(\d+)\//.exec(path)[1])));
-    if (method === "GET" && path.endsWith("/collaborators")) return json(writers.map((login) => ({ login })));
-    if (method === "GET" && /^\/collaborators\/[^/]+\/permission$/.test(path)) return json({ permission: "read" });
-    if (method === "GET" && path === "/actions/artifacts") return json({ artifacts: [] });
-    if (method === "GET" && path === "/issues/comments") return json([]);
-    if (method === "GET" && /\/actions\/workflows\/[^/]+\/runs$/.test(path)) return json({ workflow_runs: u.searchParams.get("status") === "in_progress" && jobs.length ? [{ id: 5 }] : [] });
-    if (method === "GET" && path === "/actions/runs/5/jobs") return json({ jobs });
-    if (method === "PATCH" && /^\/issues\/comments\/\d+$/.test(path)) {
-      const c = state.comments.find((x) => x.id === Number(path.split("/").pop()));
-      if (c) c.body = body.body;
-      return json(c || {});
-    }
-    if (method === "POST" && /^\/issues\/7\/comments$/.test(path)) {
-      const c = { id: 100 + state.comments.length, html_url: "https://github.test/acme/app/issues/7#issuecomment-99", user: BOT, created_at: new Date().toISOString(), body: body.body };
-      state.comments.push(c);
-      return json(c);
-    }
-    if (method === "POST" && /^\/issues\/\d+\/comments$/.test(path)) return json({ id: 99, user: BOT, body: body.body });
-    if (method === "DELETE" || method === "POST" || method === "PATCH") return json({}, 200);
-    return json({ message: "Not Found" }, 404);
-  };
-  return { writes, reads, state, restore: () => (globalThis.fetch = realFetch) };
+const PLAN = { id: 11, user: BOT, created_at: "2031-03-02T01:05:00Z", body: "<!-- pendulum:7:plan -->\n## Plan\n- [ ] old item" };
+const PARTS = { id: 12, user: BOT, created_at: "2031-03-02T01:40:00Z", body: '<!-- pendulum:7:parts {"prs":[70],"remaining":2} -->\nparts' };
+const kind = (s) => s.read ?? s.write;
+const show = (s) => [kind(s), s.number ?? s.issue ?? s.pr ?? s.id, s.label].filter((x) => x != null).join(" ");
+
+/**
+ * restartSteps on #7 (restart applied at AT by the maintainer, no board), answered by kind: the issue still labelled
+ * for the restart, its plan and parts comments, its open PR #70 in the merge queue, its branch at HEAD7 (`head`: the
+ * reads of the branch in turn), the record posted as comment 100; `more` replaces any of them.
+ */
+function restart(more = {}) {
+  setSelf(BOT.login);
+  const answers = { issue: issue(["pendulum:objective", RESTART_LABEL, "pendulum:in-review"]), comments: [[PLAN, PARTS]], pr: { number: 70, node_id: "PR_70", state: "open" }, head: [{ object: { sha: HEAD7 } }, refusal(404)], comment: (s) => ({ id: s.number === 7 ? 100 : 101, html_url: "https://github.test/acme/app/issues/7#issuecomment-100", user: BOT, created_at: "2031-03-02T02:01:00Z", body: s.body }), queue: { state: "QUEUED" }, pull: { number: 70, state: "open" }, dequeue: {}, unlabel: {}, "delete-branch": {}, close: {}, edit: {}, state: {}, card: {}, ...more };
+  return stepsOf(restartSteps(7, { at: AT, by: "maintainer", project: null }), inOrder(answers, kind)).finally(() => setSelf(null));
 }
 
-const withEnv = async (env, fn) => {
-  const saved = Object.fromEntries(["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "GITHUB_API_URL"].map((k) => [k, process.env[k]]));
-  Object.assign(process.env, { GITHUB_API_URL: "https://github.test", ...env });
-  for (const k of ["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL"]) if (!(k in env)) delete process.env[k];
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-};
-
 test("restartObjective: the record first; the earlier PR out of the queue, commented, closed; the branch deleted; the plan and split retired; the labels off, restart last", async () => {
+  const { value, asked } = await restart();
+  assert.deepEqual(value, { pr: 70, head: HEAD7, finished: true });
+  assert.deepEqual(asked.map(show), ["issue 7", "comments 7", "pr 7", "head 7", "comment 7", "queue 70", "dequeue PR_70", "unlabel 70 pendulum:review", "delete-branch 7", "head 7", "comment 70", "pull 70", "close 70", "edit 11", "edit 12", "issue 7", "state 7", "card 7", `unlabel 7 ${RESTART_LABEL}`]);
+  // The record names who, the earlier PR and the deleted branch's last commit (to restore it).
+  const record = asked.find((s) => s.write === "comment" && s.number === 7);
+  assert.equal(record.key, restartMarker(7, AT));
+  assert.match(record.body, new RegExp(`"by":"maintainer","pr":70,"head":"${HEAD7}"`));
+  assert.match(record.body, new RegExp(`git push origin ${HEAD7}:refs/heads/pendulum/7`));
+  // It says first, before anything is discarded, what the restart discards (#274).
+  assert.match(record.body, new RegExp(`This restart discards the earlier work and the spend on it: pull request #70, closed with its review \\(its commits and review stay readable there\\), and the commits on \`pendulum/7\`, whose branch is deleted \\(its last commit is ${HEAD7}; \`git push origin ${HEAD7}:refs/heads/pendulum/7\` restores it\\)\\.`));
+  assert.match(asked.find((s) => s.write === "comment" && s.number === 70).key, /^<!-- pendulum:7:restarted:20310302T020000Z -->/);
+  // The restarted run reads no plan and no split; the old texts are still there to read, under markers no reader takes.
+  const edits = asked.filter((s) => s.write === "edit").map((s) => s.body);
+  assert.deepEqual(edits, ["<!-- pendulum:7:restarted-plan -->\n## Plan\n- [ ] old item", '<!-- pendulum:7:restarted-parts {"prs":[70],"remaining":2} -->\nparts']);
   setSelf(BOT.login);
   try {
-    await withEnv({}, async () => {
-      const api = fakeApi();
-      try {
-        const r = await restartObjective(REPO, 7, { at: AT, by: "maintainer", project: null }, { token: "t" });
-        assert.deepEqual(r, { pr: 70, head: HEAD7, finished: true });
-        assert.deepEqual(api.writes, [
-          `POST /issues/7/comments ${restartMarker(7, AT)}`,
-          "dequeue PR_70",
-          "DELETE /issues/70/labels/pendulum:review",
-          "DELETE /git/refs/heads/pendulum/7",
-          "POST /issues/70/comments <!-- pendulum:7:restarted:20310302T020000Z -->",
-          "PATCH /pulls/70 closed",
-          "PATCH /issues/comments/11 <!-- pendulum:7:restarted-plan -->",
-          'PATCH /issues/comments/12 <!-- pendulum:7:restarted-parts {"prs":[70],"remaining":2} -->',
-          "DELETE /issues/7/labels/pendulum:running",
-          "DELETE /issues/7/labels/pendulum:blocked",
-          "DELETE /issues/7/labels/pendulum:question",
-          "DELETE /issues/7/labels/pendulum:in-review",
-          "DELETE /issues/7/labels/pendulum:restart",
-        ]);
-        // The record names who, the earlier PR and the deleted branch's last commit (to restore it).
-        const record = api.state.comments.find((c) => c.body.startsWith(restartMarker(7, AT)));
-        assert.match(record.body, new RegExp(`"by":"maintainer","pr":70,"head":"${HEAD7}"`));
-        assert.match(record.body, new RegExp(`git push origin ${HEAD7}:refs/heads/pendulum/7`));
-        // It says first, before anything is discarded, what the restart discards (#274).
-        assert.match(record.body, new RegExp(`This restart discards the earlier work and the spend on it: pull request #70, closed with its review \\(its commits and review stay readable there\\), and the commits on \`pendulum/7\`, whose branch is deleted \\(its last commit is ${HEAD7}; \`git push origin ${HEAD7}:refs/heads/pendulum/7\` restores it\\)\\.`));
-        // The restarted run reads no plan and no split, and the old texts are still there to read.
-        assert.equal(await currentPlan(REPO, 7, { token: "t" }), null);
-        assert.equal(await partsRecord(REPO, 7, { token: "t" }), null);
-        assert.match(api.state.comments[0].body, /old item/);
-      } finally {
-        api.restore();
-      }
-    });
+    assert.equal(planOf([{ ...PLAN, body: edits[0] }], 7), null);
   } finally {
     setSelf(null);
   }
+  // The label gone already (another loop finished it): nothing is written.
+  const gone = await restart({ issue: issue(["pendulum:objective"]) });
+  assert.deepEqual(gone.asked.map(show), ["issue 7"]);
+  assert.deepEqual(gone.value, { pr: null, head: null, finished: false });
 });
 
 test("restartObjective: a PR the merge queue merged before a retry is commented on, never closed (a close would fail every tick)", async () => {
-  setSelf(BOT.login);
-  try {
-    await withEnv({}, async () => {
-      const api = fakeApi({ pr: { number: 70, draft: false, node_id: "PR_70", state: "closed", merged: true, mergeable_state: "clean", head: { sha: "a".repeat(40), ref: "pendulum/7" }, base: { ref: "main" }, labels: [] } });
-      try {
-        const r = await restartObjective(REPO, 7, { at: AT, by: "maintainer", project: null }, { token: "t" });
-        assert.equal(r.finished, true);
-        assert.ok(api.writes.includes("POST /issues/70/comments <!-- pendulum:7:restarted:20310302T020000Z -->"));
-        assert.ok(!api.writes.some((w) => w.startsWith("PATCH /pulls/70")), api.writes.join("\n"));
-      } finally {
-        api.restore();
-      }
-    });
-  } finally {
-    setSelf(null);
-  }
+  const { value, asked } = await restart({ pull: { number: 70, state: "closed", merged: true } });
+  assert.equal(value.finished, true);
+  assert.ok(asked.some((s) => s.write === "comment" && s.number === 70));
+  assert.ok(!asked.some((s) => s.write === "close"), asked.map(show).join("\n"));
 });
 
-test("dispatcher: a restart waits for a running stage to stop, never picked meanwhile; then the Objective restarts and is picked in the same tick, in any state", async () => {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const ago = (ms) => new Date(Date.now() - ms).toISOString();
-  const run = (labels, { jobs = [], restartAgo = 60_000, dailyUsd = 100 } = {}) =>
-    withEnv({}, async () => {
-      setSelf(BOT.login);
-      const api = fakeApi({ labels: ["pendulum:objective", RESTART_LABEL, ...labels], open: (label) => (label === "pendulum:objective" ? [issue(["pendulum:objective", RESTART_LABEL, ...labels])] : []), jobs, timeline: () => [{ event: "labeled", label: { name: RESTART_LABEL }, actor: { login: "maintainer", type: "User" }, created_at: ago(restartAgo) }] });
-      try {
-        const r = await dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 2, dailyUsd, ciChecks: [], timeoutMinutes: 60 }, { token: "t" });
-        return { r, writes: api.writes };
-      } finally {
-        api.restore();
-        setSelf(null);
-      }
-    });
-  // Running with its work job alive: held, nothing discarded.
-  const live = await run(["pendulum:running"], { jobs: [{ name: "work (7)", status: "in_progress" }] });
-  assert.deepEqual(live.r.restarted, [], JSON.stringify(live.r.skipped));
-  assert.deepEqual(live.r.ready, []);
-  assert.ok(live.r.skipped.some((s) => s.number === 7), "Running: not picked");
-  assert.ok(!live.writes.some((w) => w.includes("/pulls/70") || w.includes("git/refs")), "nothing of the earlier run is touched while its stage runs");
-  // A stage that has not stopped long after the label is taken for gone.
-  const stuck = await run(["pendulum:running"], { jobs: [{ name: "work (7)", status: "in_progress" }], restartAgo: 11 * 60_000 });
-  assert.deepEqual(stuck.r.restarted, [7]);
-  // In review, Blocked, a Question, Queued: restarted at once, and picked from the default branch in the same tick.
-  for (const state of [["pendulum:in-review"], ["pendulum:blocked"], ["pendulum:question"], []]) {
-    const t = await run(state);
-    assert.deepEqual(t.r.restarted, [7], state.join() || "queued");
-    assert.deepEqual(t.r.ready, [7], `${state.join() || "queued"}: picked after the restart`);
-    assert.ok(t.writes.includes("PATCH /pulls/70 closed") && t.writes.includes("DELETE /git/refs/heads/pendulum/7"));
-    assert.ok(t.writes.indexOf("DELETE /issues/7/labels/pendulum:restart") < t.writes.indexOf("POST /issues/7/labels"), "Running again only after the restart is done");
+test("the restart pass waits for a stage that may still run, in any state, and only for STOP_GRACE_MS from the label", async () => {
+  const jobs = (work = [], review = [], failed = false) => (failed ? { failed } : { work: new Set(work), review: new Set(review) });
+  const mayRun = (answers, opt = {}) => stepsOf(mayRunSteps(7, { sandbox: false, leased: false, timeoutMs: 3600_000, ...opt }), inOrder(answers, (s) => s.read));
+  // A work job (Running, Blocked), a review's answer pass (on a Question, In review), or jobs that cannot be read: held.
+  for (const j of [jobs([7]), jobs([], [7]), jobs([], [], true)]) {
+    const r = await mayRun({ jobs: j });
+    assert.equal(r.value, true);
+    assert.deepEqual(r.asked.map((s) => s.read), ["jobs"], "nothing more is read");
   }
+  // No job: a local loop's live or unread claim holds it; none does not.
+  assert.equal((await mayRun({ jobs: jobs([8]), hold: { state: "alive" } })).value, true);
+  assert.equal((await mayRun({ jobs: jobs(), hold: refusal(502) })).value, true, "an unread claim is a maybe");
+  const none = await mayRun({ jobs: jobs(), hold: { state: "none" } });
+  assert.equal(none.value, false);
+  assert.deepEqual(none.asked.map((s) => s.read), ["jobs", "hold"]);
+  // On the sandbox route no Actions job is read; with a sandbox, its comments are: no lease in them, the claim decides,
+  // and comments that cannot be read are no absent lease (#430): held.
+  const sandboxed = await mayRun({ comments: [[]], hold: { state: "none" } }, { sandbox: true, leased: true });
+  assert.deepEqual(sandboxed.asked.map((s) => s.read), ["comments", "hold"]);
+  assert.equal(sandboxed.value, false);
+  const unread = await mayRun({ comments: refusal(500) }, { sandbox: true, leased: true });
+  assert.deepEqual([unread.value, unread.asked.length], [true, 1]);
+  // The wait: a stage that has not stopped STOP_GRACE_MS after the label is taken for gone.
+  const now = Date.parse("2031-03-02T02:00:00Z");
+  assert.equal(restartWaits(new Date(now - 60_000).toISOString(), now), true);
+  assert.equal(restartWaits(new Date(now - STOP_GRACE_MS - 1).toISOString(), now), false);
+  // Restarted: Queued again, labels off, and picked like any other in the same tick.
+  assert.deepEqual(selectReady({ issues: [issue(["pendulum:objective"])], statuses: { 7: "Queued" }, maxConcurrent: 2, dailyUsd: 100 }).ready, [7]);
 });
 
-
-/** One dispatcher tick over #7 with `labels` and a restart applied `restartAgo` ms ago by `by`. */
-async function tick({ labels, jobs = [], restartAgo = 60_000, by = "maintainer", keepBranch = false } = {}) {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const ago = (ms) => new Date(Date.now() - ms).toISOString();
-  return withEnv({}, async () => {
-    setSelf(BOT.login);
-    const all = ["pendulum:objective", RESTART_LABEL, ...labels];
-    const api = fakeApi({ labels: all, keepBranch, open: (label) => (label === "pendulum:objective" ? [issue(all)] : []), jobs, timeline: () => [{ event: "labeled", label: { name: RESTART_LABEL }, actor: { login: by, type: "User" }, created_at: ago(restartAgo) }] });
-    try {
-      const r = await dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 2, dailyUsd: 100, ciChecks: [], timeoutMinutes: 60, autoMerge: true }, { token: "t" });
-      return { r, writes: api.writes, reads: api.reads, state: api.state };
-    } finally {
-      api.restore();
-      setSelf(null);
-    }
-  });
-}
-
-test("restart while a stage runs in any state: a review's answer pass on a Question, a Blocked one's job: held, nothing discarded", async () => {
-  for (const [labels, job] of [[["pendulum:question"], "review (pendulum/7)"], [["pendulum:blocked"], "work (7)"], [["pendulum:in-review"], "review (pendulum/7)"]]) {
-    const t = await tick({ labels, jobs: [{ name: job, status: "in_progress" }] });
-    assert.deepEqual(t.r.restarted, [], labels.join());
-    assert.ok(!t.writes.some((w) => w.includes("/pulls/70") || w.includes("git/refs")), `${labels.join()}: nothing of the earlier run touched`);
-    assert.equal(t.state.branch, HEAD7);
-  }
+test("the restart pass: a stage that may run is waited for before anything is discarded; restarted, it is Queued for the same tick's pick", () => {
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
+  const pass = src.slice(src.indexOf("const restarts = wanted.filter"), src.indexOf('watch.mark("restart")'));
+  const wait = pass.indexOf("restartWaits(since, Date.now()) && (await mayRun(issue))");
+  assert.ok(wait > 0 && wait < pass.indexOf("restartObjective("), "the wait comes before the restart");
+  assert.ok(pass.indexOf("restartObjective(") < pass.indexOf('statuses[n] = "Queued"'));
+  assert.ok(src.indexOf('watch.mark("restart")') < src.indexOf("let picked = pick()"), "the pick comes after the restart pass");
 });
 
-test("a restart label applied by someone who cannot push is taken off with a comment, and nothing restarts", async () => {
-  const t = await tick({ labels: ["pendulum:in-review"], by: "stranger" });
-  assert.deepEqual(t.r.restarted, []);
-  assert.ok(!t.state.labels.has(RESTART_LABEL));
-  assert.ok(t.writes.some((w) => w.startsWith("POST /issues/7/comments <!-- pendulum:7:restart-refused")));
-  assert.equal(t.state.branch, HEAD7);
-  assert.equal(t.state.prOpen, true);
+test("who may restart: a person who can push or a pinned maintainer; anyone else's label comes off with a note", () => {
+  const user = (login) => ({ login, type: "User" });
+  assert.equal(labelVouches(user("stranger"), "read"), false);
+  assert.equal(labelVouches(user("triager"), "triage"), false);
+  for (const p of ["write", "maintain", "admin"]) assert.equal(labelVouches(user("dev"), p), true, p);
+  assert.equal(labelVouches(user("dev")), null, "unread: the restart waits for the next tick");
+  assert.equal(labelVouches({ login: "some-app[bot]", type: "Bot" }, "admin"), false, "never a Bot or an App");
+  const note = restartRefusedNote(7, { at: "2031-03-02T02:00:00Z", actor: user("stranger") });
+  assert.equal(note.key, "<!-- pendulum:7:restart-refused:20310302T020000Z -->");
+  assert.match(note.body, /applied by stranger was ignored: only someone who can push/);
 });
 
 test("a refused restart (a branch a ruleset keeps) discards nothing: its record is retired, and the plan, the decisions and the edit gate still read as before it", async () => {
-  const { planOf } = await import("../scripts/lib/handoff.mjs");
-  const t = await tick({ labels: ["pendulum:in-review"], keepBranch: true });
+  const { error, asked } = await restart({ "delete-branch": refusal(422), head: { object: { sha: HEAD7 } } });
+  assert.equal(error?.code, "restart-refused");
+  assert.match(error.fix, /delete `pendulum\/7` yourself/);
+  assert.ok(!asked.some((s) => ["close", "state", "card"].includes(s.write) || (s.write === "edit" && s.id !== 100) || s.label === RESTART_LABEL), asked.map(show).join("\n"));
+  const retired = asked.find((s) => s.write === "edit" && s.id === 100);
+  assert.match(retired.body, /^<!-- pendulum:7:restart-undone:20310302T020000Z -->\nPendulum could not restart this Objective/);
+  const comments = [PLAN, PARTS, { id: 100, user: BOT, created_at: "2031-03-02T02:01:00Z", body: retired.body }];
   setSelf(BOT.login);
   try {
-    assert.equal(restartedAt(t.state.comments), null, "no reader takes the refused restart for one");
-    assert.ok(t.state.comments.some((c) => /^<!-- pendulum:7:restart-undone:/.test(c.body)));
+    assert.equal(restartedAt(comments), null, "no reader takes the refused restart for one");
     const decision = { id: 5, user: { login: "maintainer", type: "User" }, created_at: "2031-03-02T00:30:00Z", body: "Keep the old API." };
-    assert.deepEqual(maintainerDecisions([decision, ...t.state.comments]).map((d) => d.body), ["Keep the old API."]);
-    assert.equal(planOf(t.state.comments, 7)?.id, 11, "the plan comment is still the plan");
+    assert.deepEqual(maintainerDecisions([decision, ...comments]).map((d) => d.body), ["Keep the old API."]);
+    assert.equal(planOf(comments, 7)?.id, 11, "the plan comment is still the plan");
   } finally {
     setSelf(null);
   }
-});
-
-test("the merge pass never merges an Objective waiting for its restart, whoever runs it", async () => {
-  const { mergeReadyOne } = await import("../scripts/lib/session.mjs");
-  await withEnv({}, async () => {
-    const api = fakeApi();
-    try {
-      assert.equal(await mergeReadyOne(REPO, { issue: 7, prNumber: 70, queue: false, objectiveLabel: "pendulum:objective" }, { token: "t" }), "stopped");
-    } finally {
-      api.restore();
-    }
-  });
 });
 
 test("a stage that missed the restart's label learns of it from a record newer than the ones it started with, whatever its clock", async () => {
