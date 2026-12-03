@@ -4312,8 +4312,9 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * file and line, said in the log and once per set of threads on a progress comment of the merge pass's own
  * (personWaitSaid). Nothing else changes: the PR is not drafted, labelled or taken out of anything, and the next pass
  * merges it once a person resolved each, with no worker run. Otherwise null: the merge goes
- * on. Unreadable threads or rules are null too, and GitHub's own rule decides the merge; an unreadable or unwritable
- * round count is "pending". Under the safety-only review policy (`policy`), an open thread whose finding is `follow-up`
+ * on. Unreadable threads, or an open thread whose opener's push access could not be read (reviewThreads `unverified`),
+ * are "pending": a person's thread may be among them. Unreadable rules are null, and GitHub's own rule decides the
+ * merge; an unreadable or unwritable round count is "pending". Under the safety-only review policy (`policy`), an open thread whose finding is `follow-up`
  * (logic.mjs findingClass: a named reviewer's, or an App's the answer pass takes) goes to the PR's follow-up issue and is
  * resolved there (finding-check.mjs fileFollowUps), so it never holds the merge (one that cannot be filed: "pending");
  * the rest keep the route above, with one answer round (answerRounds `late`).
@@ -4324,8 +4325,9 @@ async function conversationsGate(repo, ctx, report, opts) {
   try {
     read = await reviewThreads(repo, prNumber, issue, opts, { thirdParty: answeredReviewers(thirdParty), unlisted: true });
   } catch (e) {
-    log(`#${issue}: PR #${prNumber}'s review threads are unreadable (${errCode(e)}); the merge goes on and GitHub's rules decide`);
-    return null;
+    // A thread a person started holds the merge whatever the base's rules (#752), and only this read shows it: no merge.
+    log(`#${issue}: PR #${prNumber}'s review threads are unreadable (${errCode(e)}); no merge until they are read, next tick`);
+    return "pending";
   }
   // The base's rule, read once and only when a thread needs it; unreadable is none here, and GitHub's rule decides.
   let rule;
@@ -4355,6 +4357,13 @@ async function conversationsGate(repo, ctx, report, opts) {
       }
     }
     open.push(t);
+  }
+  // A thread whose opener's push access could not be read (github.mjs reviewThreads `unverified`) may be a person's: the
+  // merge waits for that read, as for unread threads.
+  const unsure = open.filter((t) => t.unverified);
+  if (unsure.length) {
+    log(`#${issue}: whether ${listed(unsure.map((t) => `${t.author} on ${placeOf(t)}`))} on PR #${prNumber} can push could not be read; no merge until it is, next tick`);
+    return "pending";
   }
   const scanning = (t) => t.author === CODE_SCANNING;
   if (policy === SAFETY_ONLY) {
@@ -4415,25 +4424,26 @@ async function conversationsGate(repo, ctx, report, opts) {
   }
   if (!waits.length) return null;
   report.reason = `the merge waits for ${waits.length} review thread(s) a person started: ${listed(waits.map((t) => `${t.author} on ${placeOf(t)}${t.judged ? " (Pendulum's answer judged settled)" : ""}`))}. Only a person resolves such a thread; the PR merges on the next pass once each is resolved`;
-  log(`#${issue}: PR #${prNumber}: ${report.reason}`);
-  await personWaitSaid(repo, issue, waits, report.reason, opts);
+  await personWaitSaid(repo, issue, waits, `#${issue}: PR #${prNumber}: ${report.reason}`, report.reason, opts);
   return "person-threads";
 }
 
 /**
- * The merge pass's wait for the threads a person started (conversationsGate, #752) on the issue: a progress comment of
- * the merge pass's own (stage `merge`), keyed by those threads, written once per set of threads, so a dispatcher tick or
- * a poll that finds the same wait writes nothing. A write or read that fails is logged; the wait holds either way.
+ * The merge pass's wait for the threads a person started (conversationsGate, #752), said once per set of threads: `logLine`
+ * in the log and `line` on a progress comment of the merge pass's own on the issue (stage `merge`), keyed by those
+ * threads, so a dispatcher tick or a poll that finds the same wait says nothing. A read or write that fails says the
+ * wait in the log; the wait holds either way.
  */
-async function personWaitSaid(repo, issue, waits, line, opts) {
+async function personWaitSaid(repo, issue, waits, logLine, line, opts) {
   const runId = `threads-${waits.map((t) => t.rootId).sort().join("-")}`.slice(0, 120);
   const key = marker(issue, "progress", `merge:${runId}`);
   const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(key);
   try {
     if ((await listComments(repo, issue, opts)).some(ours)) return;
+    log(logLine);
     await progressReporter(repo, issue, opts, { stage: "merge", runId, soFar: null })(line, { step: "note" });
   } catch (e) {
-    log(`#${issue}: the merge pass's wait could not be said on the issue (${errCode(e)})`);
+    log(`${logLine} (not said on the issue: ${errCode(e)})`);
   }
 }
 

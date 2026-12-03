@@ -110,6 +110,8 @@ function fakeGitHub(g) {
         state.resolved.push(body.variables.id);
         return json(200, { data: { resolveReviewThread: { thread: { isResolved: true } } } });
       }
+      // `threadsFail`: GitHub fails the threads' read.
+      if (q.includes("reviewThreads") && state.threadsFail) return json(502, { message: "Server Error" });
       if (q.includes("reviewThreads")) return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: state.threads } } } } });
       if (q.includes("refUpdateRule")) return json(200, { data: { repository: { ref: { refUpdateRule: state.protection ? { requiresConversationResolution: true } : null } } } });
       if (q.includes("enqueuePullRequest")) {
@@ -785,6 +787,10 @@ test("#752: a writer's open line comment, answered and judged fixed, gets the ve
     assert.match(said()[0].body, /kirk on apps\/runtime\/test\/journal-parity\.ts:40/);
     assert.equal(await merge(2, 12), "person-threads");
     assert.equal(said().length, 1, "the same wait is said once");
+    // Threads that cannot be read may hide that thread: no merge, a wait for the next pass.
+    gh.state.threadsFail = true;
+    assert.equal(await merge(2, 12), "pending");
+    gh.state.threadsFail = false;
     // The owner resolves it: the next pass merges, with no worker run.
     owner.isResolved = true;
     assert.equal(await merge(2, 12), "queued");

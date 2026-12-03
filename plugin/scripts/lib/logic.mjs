@@ -2571,6 +2571,12 @@ export const pushAuthor = (item) => githubWriter(item) || pinnedMaintainer(item?
  * workflow's maintainers.
  */
 export const githubWriter = (item) => item?.author_association === "OWNER" || knownWriter(item?.user?.login) === true || verifiedWriter(item?.user?.login) === true;
+/**
+ * Whether `item`'s author may be a writer no read has settled (#752): a person (no App) with a MEMBER or COLLABORATOR
+ * association who is not trusted (trustedAuthor) and whose permission read gave no answer this window (verifiedWriter
+ * null: it failed, or verifyAuthors skipped it past AUTHOR_READS_MAX). A read that answered "cannot push" is no such case.
+ */
+export const unverifiedMember = (item) => item?.user?.type !== "Bot" && MEMBER_ASSOCIATIONS.has(item?.author_association) && !trustedAuthor(item) && verifiedWriter(item?.user?.login) === null;
 
 /**
  * The login Pendulum itself writes as in this process: the App's `<slug>[bot]` on Actions, the token's owner in local

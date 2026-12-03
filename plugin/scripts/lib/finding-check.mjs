@@ -492,7 +492,10 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * marker, `<!-- pendulum:<issue>:resolved:<id> -->`), then its thread resolved (GraphQL resolveReviewThread); a finding in
  * the review body gets the evidence in a PR comment under that marker, which is what resolves it. A finding in a thread a
  * person who can push started (github.mjs reviewThreads `writer`, #752) gets the evidence under the judged marker,
- * `<!-- pendulum:<issue>:judged:<id> -->`, and its thread is left open: only a person resolves it. `diffOf(from)` gives
+ * `<!-- pendulum:<issue>:judged:<id> -->`, and its thread is left open: only a person resolves it; so does one whose
+ * opener is a member or collaborator whose push access no read settled (reviewThreads `unverified`). `thirdParty`: the
+ * reviewers outside Pendulum the stage answers (third-party-review.mjs answeredReviewers), whose threads keep their rules
+ * as named reviewers' whoever opened them. `diffOf(from)` gives
  * git's diff of what the pull request changed from `from` to its head (session.mjs answerDiff), `from` the commit a
  * finding was raised on (`raisedOn`, else `since`). `bodyDiffOf(at)` gives what the PR body changed from the time a
  * finding was raised (`raisedAt`) to now (session.mjs bodyChanges, #584): a reply that says its fix is in the body
@@ -514,7 +517,7 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * thread already resolved, which gets no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
  * (`progress.findings`), gets them in it, written at once.
  */
-export async function checkAnswers({ repo, issue, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, fileAt = null, movesOf = null, head = null, since = null, handover = null, issueBody = "", rules = "", decisions = [], opts, progress = null }) {
+export async function checkAnswers({ repo, issue, prNumber, findings = [], repliesText, check, runTest = null, diffOf = async () => null, bodyDiffOf = null, fileAt = null, movesOf = null, head = null, since = null, handover = null, issueBody = "", rules = "", decisions = [], thirdParty = [], opts, progress = null }) {
   const replies = new Map(parseReplies(repliesText, findings.map((f) => f.id)).map((r) => [String(r.id), r]));
   const answered = findings.filter((f) => replies.has(String(f.id)));
   if (!answered.length) return { resolved: [], open: [], unjudged: [], found: [], outcomes: [] };
@@ -628,7 +631,7 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
   if (lines.length) {
     try {
       // Read as the merge pass reads them, so a thread a person who can push started is known (`writer`).
-      threads = new Map((await reviewThreads(repo, prNumber, issue, opts, { unlisted: true })).filter((t) => t.rootId != null).map((t) => [String(t.rootId), t]));
+      threads = new Map((await reviewThreads(repo, prNumber, issue, opts, { thirdParty, unlisted: true })).filter((t) => t.rootId != null).map((t) => [String(t.rootId), t]));
     } catch (e) {
       log(`finding check: the review threads could not be read (${e?.status ?? e?.code ?? "error"}); the findings it resolved stay open`);
     }
@@ -643,7 +646,8 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
         if (!t) continue;
         // A person's thread: one a writer started (github.mjs reviewThreads `writer`), and no finding of Pendulum's own
         // reviewer, which unaddressedReviewComments tells by its review ids and lists with neither `writer` nor `from`.
-        if (!t.resolved && t.writer && (f.writer || f.from)) {
+        // One whose opener's push access no read settled (`unverified`) may be a person's: left open the same way.
+        if (!t.resolved && (t.writer || t.unverified) && (f.writer || f.from)) {
           // A thread a person started is never Pendulum's to resolve (#752): the verdict goes up in it, under the judged
           // marker, and the thread stays open until its author or another writer resolves it; the merge waits until then.
           await postReply(repo, prNumber, f.id, `${marker(issue, "judged", f.id)}\nPendulum: ${evidence ?? "the finding check is off, so this answer stands unjudged."} This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.`, opts);
@@ -754,7 +758,7 @@ export async function fileFollowUps(repo, { issue, prNumber, findings = [], thir
     }
     const t = threads.get(String(f.id));
     // A thread a person started is never Pendulum's to resolve (#752); code scanning's alert is only listed.
-    if (!t || t.resolved || (t.writer && (f.writer || f.from)) || f.from === CODE_SCANNING) continue;
+    if (!t || t.resolved || ((t.writer || t.unverified) && (f.writer || f.from)) || f.from === CODE_SCANNING) continue;
     await postReply(repo, prNumber, f.id, `${marker(issue, "resolved", f.id)}\n${said}`, opts);
     await resolveThread(t.id, opts);
   }

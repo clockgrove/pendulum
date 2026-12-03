@@ -3558,9 +3558,8 @@ export class Local {
    * check timeout plus `hungMs`; waiting for the queue ahead of it (queue-wait), it follows while that queue changes (the
    * default branch's head or any entry ahead: session.mjs queueState, one read per poll) and stops once it has not for
    * the same bound. Out of the queue (its own checks, or a person's merge with auto_merge off), it stops once it has
-   * waited `hungMs`, counted from its start or from when it last saw the PR in the queue. Held for a thread a person
-   * started (mergeReadyOne "person-threads", #752), it follows with no bound of its own, as that person decides, and
-   * merges on the poll after they resolve it. With auto_merge off, one read of
+   * waited `hungMs`, counted from its start or from when it last saw the PR in the queue, held for a thread a person
+   * started (mergeReadyOne "person-threads", #752) included: it merges on the poll after they resolve it, within that bound. With auto_merge off, one read of
    * the PR's queue entry per poll tells whether a person put it in the queue. It logs where the PR is whenever that
    * changes, and its stop line names the bound and what is still pending.
    */
@@ -3628,7 +3627,7 @@ export class Local {
             () => log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`),
             (e) => log(`#${issue}: PR #${prNumber} is behind and update-branch failed (${String(e?.message || e).slice(0, 120)}); the next poll reads it again`),
           );
-        // A thread a person started holds the merge (#752): the follow waits for that person, with no bound of its own.
+        // A thread a person started holds the merge (#752): the follow waits for that person within the out-of-queue bound.
         if (how === "person-threads") phase = { kind: "person", text: report.reason };
         else if (how === "queue-wait") phase = { kind: "wait", text: "out of the merge queue, waiting for the queue ahead of it to move" };
         else if (how === "queued" || how === "in-queue") phase = inQueue(how === "queued" ? "queued" : report.entry);
@@ -3664,19 +3663,18 @@ export class Local {
         phase.key = ahead ? queueState({ base: ahead.base, entries }) : "unread";
         phase.desc = ahead ? (entries.length ? entries.map((e) => `#${e.pr}`).join(", ") : "empty") : "unread";
       }
-      if (phase.kind === "out") {
+      if (phase.kind === "out" || phase.kind === "person") {
         still = null;
         outSince ??= now();
-      } else if (phase.kind === "person") {
-        still = null;
-        outSince = null;
       } else {
         outSince = null;
         if (still?.key !== phase.key) still = { kind: phase.kind, key: phase.key, since: now() };
         still.desc = phase.desc;
       }
       if (outSince !== null && now() - outSince >= hungMs) {
-        stop = inputs.autoMerge
+        stop = phase.kind === "person"
+          ? ` after ${minutes(hungMs)} min waiting for a person to resolve a review thread they started (${phase.text})`
+          : inputs.autoMerge
           ? ` after ${minutes(hungMs)} min ${queue ? "out of the merge queue" : "waiting for its merge"}, the bound for a hung required check (from ${timeoutText}); still pending: ${pending}`
           : ` after ${minutes(hungMs)} min with no person merging it${queue ? " or putting it in the merge queue" : ""} (auto_merge is off)`;
         break;
