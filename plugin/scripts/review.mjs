@@ -36,7 +36,7 @@ import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-t
 import { stageStart } from "./lib/objective-cap.mjs";
 import { ranWith } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { exitFromOut, handoverChecker, handoverPosted, isSplitPart, noReviewReason, openHandoff, partsRecord, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, splitPartOf } from "./lib/handoff.mjs";
+import { closingToAdd, exitFromOut, handoverChecker, handoverPosted, isSplitPart, noReviewReason, openHandoff, partsRecord, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, splitPartOf } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey } from "./lib/triage.mjs";
 import { deciderKind, openDecider, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -2540,9 +2540,9 @@ async function main() {
     pr = await markReady(repo, pr, token).catch((e) => (log(`ready: ${e.message.slice(0, 120)}`), pr));
     // The merge closes the issue only through a closing reference GitHub itself parsed; add one when it is missing (a
     // split part that leaves work for the next says `Refs #N` and closes nothing).
-    const closes = splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null);
-    if (closes && !closes.includes(issue)) {
-      await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\nCloses #${issue}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
+    const closing = closingToAdd({ issue, splitPart, closes: splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null) });
+    if (closing) {
+      await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\n${closing}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
     }
     // The stop mergeReadyOne found: its own end replaces this exit.
     if (inputs.autoMerge) {
