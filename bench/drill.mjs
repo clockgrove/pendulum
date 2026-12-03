@@ -32,6 +32,23 @@
  *   --type NAME              the native issue type to set (default Feature; "" to skip)
  *   --usage DIR              where to download the usage artifacts for scoring (default a temp dir)
  *   --out FILE               the drill's JSON report (default stdout)
+ *
+ * `node bench/drill.mjs --repo OWNER/NAME --scenario NAME`: one scratch scenario (bench/lib/scenarios.mjs), a GitHub
+ * path proven by a real run: behind-no-queue (#744), merge-race (#760), person-thread (#752), conflict-pass (#740, #763)
+ * or cross-os-sandbox. It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
+ * the start and stops past it, restores every repository setting it changed and closes what it opened on every exit,
+ * and prints one PASS, FAIL or NOT EXERCISED line with its evidence (issue, PR, merge time, the finish card's dollars). It starts only
+ * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail, 2 not started (the repository guard or the
+ * preflight), 3 skipped (the scenario needs credentials or a route scratch does not have; nothing written), 4 not
+ * exercised (the path did not happen, such as Pendulum merging before merge-race's second caller: run it again), 64 usage.
+ *
+ *   --scenario NAME          the scenario to run (--list names them)
+ *   --dry-run                with --scenario: the read-only preflight, the steps and the Objective texts; no write
+ *   --list                   the scenarios, their bounds and what each proves; no GitHub call
+ *   --allow-repo OWNER/NAME  with --scenario: run on this exact repository; without it a scenario refuses any
+ *                            repository but clockgrove/pendulum-scratch, before any GitHub call
+ *   --out FILE               with --scenario: also write its JSON report here
+ *   --help                   this text
  */
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -40,6 +57,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
+import { runScenario, SCENARIOS } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -48,12 +66,20 @@ import { drillRecord } from "./lib/objective.mjs";
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
 const { values } = parseArgs({
-  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" } },
+  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "allow-repo": { type: "string" } },
 });
 const usage = (m) => {
   process.stderr.write(`${m}\nSee the header of bench/drill.mjs.\n`);
   process.exit(64);
 };
+if (values.help) {
+  process.stdout.write(`${/\/\*\*([\s\S]*?)\*\//.exec(readFileSync(new URL(import.meta.url), "utf8"))[1].replace(/^ \* ?/gm, "").trim()}\n`);
+  process.exit(0);
+}
+if (values.list) {
+  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", needs credentials" : ""}${s.unreliable ? ", closest reliable proof" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
+  process.exit(0);
+}
 if (!values.repo || !/^[^/]+\/[^/]+$/.test(values.repo)) usage("Give --repo OWNER/NAME");
 if (/^clockgrove\/(pendulum|clockgrove)$/.test(values.repo)) usage("the drill runs only on a scratch repository");
 const repo = values.repo;
@@ -67,6 +93,33 @@ if (values["stall-minutes"] !== undefined && !(Number(values["stall-minutes"]) >
 const type = values.type ?? "Feature";
 const gh = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. */
+async function fileObjective(o, { onFiled = () => {} } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
+  const file = join(dir, "body.md");
+  writeFileSync(file, o.body);
+  let url;
+  try {
+    url = await gh("issue", "create", "-R", repo, "--title", o.title, "--body-file", file, "--label", "pendulum:objective", "--label", DRAFT_LABEL, "--label", "P1", ...(values.local ? ["--label", "pendulum:local"] : []));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const number = Number(url.split("/").pop());
+  onFiled(number); // a scenario records it before anything else can fail, so its cleanup closes it
+  await setType(number);
+  const filed = { number, title: o.title, url, filedAt: new Date().toISOString() };
+  await gh("issue", "edit", String(number), "-R", repo, "--remove-label", DRAFT_LABEL);
+  process.stderr.write(`filed and activated #${number} ${o.title}\n`);
+  return filed;
+}
+
+if (values.scenario !== undefined) {
+  if (!SCENARIOS.some((s) => s.name === values.scenario)) usage(`--scenario is one of ${SCENARIOS.map((s) => s.name).join(", ")}`);
+  if (values.local) usage("a scenario runs on the Actions route; --local does not apply");
+  const writeOut = (file, report) => file && writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
+  await runScenario(values.scenario, { repo, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut, allowRepo: values["allow-repo"] ?? null });
+}
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */
 const stamp = new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "");
@@ -129,22 +182,7 @@ async function setType(number) {
 }
 
 const filed = [];
-for (const o of objectives) {
-  const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
-  const file = join(dir, "body.md");
-  writeFileSync(file, o.body);
-  let url;
-  try {
-    url = await gh("issue", "create", "-R", repo, "--title", o.title, "--body-file", file, "--label", "pendulum:objective", "--label", DRAFT_LABEL, "--label", "P1", ...(values.local ? ["--label", "pendulum:local"] : []));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-  const number = Number(url.split("/").pop());
-  await setType(number);
-  filed.push({ number, title: o.title, url, filedAt: new Date().toISOString() });
-  await gh("issue", "edit", String(number), "-R", repo, "--remove-label", DRAFT_LABEL);
-  process.stderr.write(`filed and activated #${number} ${o.title}\n`);
-}
+for (const o of objectives) filed.push(await fileObjective(o));
 // The drill's own tick: dispatched through the API, which returns the run's id, recorded on each Objective it filed
 // (objective.mjs drillRecord) so the scorer reads that run as the drill's and not as operator input. A dispatch whose
 // id GitHub did not return has no record: it counts as input, as a person's would.
