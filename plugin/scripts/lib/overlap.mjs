@@ -14,7 +14,7 @@
 // nothing at its start.
 import { addLabels, getIssue, listComments, listIssuesByLabel, objectiveLabeledAt, removeLabel, rest, upsertComment } from "./github.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, isSelf, marker, priorityOf, selfLogin, stateOf, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, isSelf, marker, priorityOf, selfLogin, trustedAuthor } from "./logic.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
 import { waitOf, waitUntil } from "./third-party-review.mjs";
@@ -287,7 +287,7 @@ export async function orderSiblings(repo, { issues, statuses = {}, ready, prs = 
   const byNumber = new Map(issues.map((i) => [i.number, i]));
   const states = activeStates(autoMerge);
   // One whose PR this tick merged (`landed`) is still listed In review, but is gone as a sibling.
-  const active = issues.filter((i) => states.has(stateOf(i, statuses[i.number] ?? null)) && !ready.includes(i.number) && !landed.includes(i.number));
+  const active = issues.filter((i) => states.has(statuses[i.number]) && !ready.includes(i.number) && !landed.includes(i.number));
   const pool = ready.map((n) => byNumber.get(n)).filter(Boolean);
   const none = { ready, notes: [], seen: {} };
   // Nothing to compare: no active sibling, and at most one pick.
@@ -302,7 +302,7 @@ export async function orderSiblings(repo, { issues, statuses = {}, ready, prs = 
   }
   // Siblings are read only when some candidate's files are known: nothing can overlap an unknown one.
   const siblings = [];
-  if (candidates.some((c) => c.files?.length)) for (const issue of active) siblings.push({ number: issue.number, state: stateOf(issue, statuses[issue.number] ?? null), files: (await read(issue)).files });
+  if (candidates.some((c) => c.files?.length)) for (const issue of active) siblings.push({ number: issue.number, state: statuses[issue.number], files: (await read(issue)).files });
   const { notes, ...order } = siblingOrder({ candidates, siblings, slots: pool.length });
   return { ...order, notes: notes.map((n) => ({ ...n, hold: autoMerge })), seen };
 }
@@ -596,7 +596,7 @@ export function* sendBackSteps({ dirty, issues, statuses = {}, landed = [], held
       const unread = [];
       let first = null;
       try {
-        const earlier = issues.filter((s) => s.number !== d.issue.number && byRelease(s, d.issue) < 0 && !landed.includes(s.number) && !held.has(s.number) && ["In review", "Running"].includes(stateOf(s, statuses[s.number] ?? null))).sort(byRelease);
+        const earlier = issues.filter((s) => s.number !== d.issue.number && byRelease(s, d.issue) < 0 && !landed.includes(s.number) && !held.has(s.number) && ["In review", "Running"].includes(statuses[s.number])).sort(byRelease);
         for (const s of head ? earlier : []) {
           if (yield { check: "stuck", issue: s }) continue;
           const theirs = yield { read: "pr", n: s.number };
@@ -604,7 +604,7 @@ export function* sendBackSteps({ dirty, issues, statuses = {}, landed = [], held
           const r = yield* trialSteps(d.issue.number, head, theirs.head.sha, skip);
           if (!r || (!r.unread && !r.conflict)) continue;
           const { record, sentBack, cause } = yield { read: "sibling", n: s.number };
-          if (!sendBackVerdict({ record, released: released.has(s.number), cause, state: stateOf(s, statuses[s.number] ?? null), sentBack })) continue;
+          if (!sendBackVerdict({ record, released: released.has(s.number), cause, state: statuses[s.number], sentBack })) continue;
           if (r.unread) {
             unread.push(r.unread);
             first ??= s.number;
@@ -759,10 +759,10 @@ export function* resumeSteps({ issue, pr, wait, issues, statuses = {}, landed = 
   }
   const gaveUp = now - wait.since >= waitMaxMs;
   if (autoMerge && hold && !gaveUp) {
-    const others = issues.filter((i) => i.number !== issue.number && !landed.includes(i.number) && ["In review", "Running"].includes(stateOf(i, statuses[i.number] ?? null)));
+    const others = issues.filter((i) => i.number !== issue.number && !landed.includes(i.number) && ["In review", "Running"].includes(statuses[i.number]));
     let on;
     try {
-      on = yield* aheadSteps({ issue, head: pr.head?.sha, key: keyOf(wait.since, issue), others, state: (s) => stateOf(s, statuses[s.number] ?? null), skip: wait.unread, scope: issue.number });
+      on = yield* aheadSteps({ issue, head: pr.head?.sha, key: keyOf(wait.since, issue), others, state: (s) => statuses[s.number], skip: wait.unread, scope: issue.number });
     } catch (e) {
       if (e instanceof TrialUnread || e instanceof TrialCap) {
         log(`  #${issue.number}: its trial merges are unread this tick (${String(e.message).slice(0, 120)}); it still waits`);

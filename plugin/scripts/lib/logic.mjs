@@ -763,7 +763,7 @@ export function parseBlockedBy(body) {
   return [...out];
 }
 
-/** The statuses that keep an issue out of the ready list, as the card shows them or the label says. */
+/** The states that keep an issue out of the ready list. */
 export const NOT_READY_STATUSES = new Set(["Running", "Blocked", "Question", "In review", "Done"]);
 /** The label Pendulum puts on an Objective it is working. */
 export const RUNNING_LABEL = "pendulum:running";
@@ -773,19 +773,6 @@ export const STATE_LABELS = {
   "pendulum:question": "Question",
   "pendulum:in-review": "In review",
 };
-
-/**
- * The issue's state from its Project card, else from its fallback label, else Queued. The board has no Question
- * column: a Question's card sits in In review (applyExit), and its `pendulum:question` label says which it is, so a
- * card In review with that label is a Question, as the label alone says without a board.
- */
-export function stateOf(issue, cardStatus) {
-  const names = (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name));
-  if (cardStatus === "In review" && names.includes("pendulum:question")) return "Question";
-  if (cardStatus && cardStatus !== "Queued") return cardStatus;
-  for (const n of names) if (STATE_LABELS[n]) return STATE_LABELS[n];
-  return cardStatus || "Queued";
-}
 
 /**
  * The Done pass's work (dispatch.mjs): each recently closed Objective this process tends (its backend's `tends`) that
@@ -813,7 +800,7 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
  *  issues:      open issues with the objective label; each {number, labels, body, blockedBy?: [{number, state}], relationsUnread?}
- *  statuses:    {number: cardStatus|null}
+ *  statuses:    {number: state}, each Objective's state as reconcile decided it (lib/reconcile.mjs); Queued when absent
  *  openIssues:  Set of open issue numbers (to resolve body references)
  *  held:        {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
@@ -829,7 +816,7 @@ export function selectReady({ issues, statuses = {}, openIssues = new Set(), hel
   let running = 0;
   const candidates = [];
   for (const issue of issues) {
-    const state = stateOf(issue, statuses[issue.number] ?? null);
+    const state = statuses[issue.number] ?? "Queued";
     if (state === "Running") running += 1;
     if (NOT_READY_STATUSES.has(state)) {
       skipped.push({ number: issue.number, reason: state });
@@ -3896,7 +3883,7 @@ export function dueStage({ state, record, runningSince = null, review = null }) 
 /**
  * Which stage, if any, an event starts for an Objective (pure; the caller supplies what GitHub said):
  *   ev           launchEvent()'s result
- *   state        the Objective's state (stateOf: card first, then the label)
+ *   state        the Objective's state (lib/reconcile.mjs reconcile)
  *   record       its sandbox record (sandboxRecord), or null
  *   trusted      whether a comment's author is a maintainer (pushAuthor), and not Pendulum itself
  *   runningSince when the Objective last became Running (its label event)

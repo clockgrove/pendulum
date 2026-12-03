@@ -10,8 +10,9 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { addLabels, findProject, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
+import { addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
 import { isSelf, knownWriter, marker, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
+import { goTrust, labelTrust, requeuedIn } from "./stop.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -132,11 +133,17 @@ function leaseComments(comments, issue, now) {
  * and read back, and the oldest unexpired holder wins: the loser deletes its own. Expired leases go once this one
  * holds. Returns `{ok, lease, other, unread}`.
  */
-export async function takeLease(repo, issue, who, opts, { now = githubNow } = {}) {
+export async function takeLease(repo, issue, who, opts, { now = githubNow, gone = () => false } = {}) {
   const writersKnown = await primeWriters(repo, opts);
-  const before = await listComments(repo, issue, opts);
-  const held = leaseOf(before, issue, now(), { writersKnown });
+  let before = await listComments(repo, issue, opts);
+  let held = leaseOf(before, issue, now(), { writersKnown });
   if (held?.unread) return { ok: false, unread: true };
+  // A live lease whose holder is known gone (`gone`: a local loop's dead process on this very machine) is over now.
+  while (held?.live && held.holder !== who.holder && gone(held)) {
+    await rest(`repos/${repo.full}/issues/comments/${held.commentId}`, { ...opts, method: "DELETE" });
+    before = before.filter((c) => c.id !== held.commentId);
+    held = leaseOf(before, issue, now(), { writersKnown });
+  }
   const since = held?.live && held.holder === who.holder ? held.since : new Date(now()).toISOString();
   const body = leaseBody(issue, { ...who, since });
   if (held?.live && held.holder === who.holder) {
@@ -177,16 +184,29 @@ export async function releaseLease(repo, issue, holder, opts) {
   for (const c of leaseComments(comments || [], issue, githubNow())) if (c.holder === holder) await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "DELETE" }).catch(() => {});
 }
 
+/** The route a process runs on, from its environment: a local loop's, a cloud sandbox stage's, else the Action's. */
+export const routeOf = (env = process.env) => (env.PENDULUM_LOCAL === "1" || env.PENDULUM_LOCAL_SANDBOX || env.PENDULUM_LOCAL_SRT ? "local" : env.PENDULUM_STAGE_SANDBOX === "1" ? "sandbox" : "actions");
+
 /**
  * The holder a pass of this process takes the lease as: the one its parent handed it (a local loop's stage runs under
- * the loop's lease: PENDULUM_LEASE_HOLDER), else its route and workflow run (`actions:<run id>`: the dispatcher job and
- * the work job it starts are one run, so the pick's lease is the job's), else its route, host and process.
+ * the loop's lease, a sandbox stage under its launcher's: PENDULUM_LEASE_HOLDER), else its route and workflow run
+ * (`run:<run id>`: the dispatcher job and the work job, or the launch job and the sandbox stage, it starts are one
+ * run, so the pick's lease is the stage's),
+ * else its route, host and process.
  */
-export function holderOf(env = process.env, route = "actions") {
+export function holderOf(env = process.env, route = routeOf(env)) {
   if (env.PENDULUM_LEASE_HOLDER) return env.PENDULUM_LEASE_HOLDER;
-  if (env.GITHUB_RUN_ID) return `${route}:${env.GITHUB_RUN_ID}`;
+  if (env.GITHUB_RUN_ID) return `run:${env.GITHUB_RUN_ID}`;
   return `${route}:${env.HOSTNAME || "host"}:${process.pid}`;
 }
+
+// This process's holder, once a long-lived loop names its own (local.mjs serve: `host:pid:nonce:machine:boot`).
+let HOLDER = null;
+export const setHolder = (id) => {
+  HOLDER = id || null;
+};
+/** Who this process is when it takes or reads a lease: `{holder, route}`. */
+export const self = (env = process.env) => ({ holder: HOLDER ?? holderOf(env), route: routeOf(env) });
 
 /**
  * Hold the Objective's lease for the length of `fn(lease)`: taken first (`fn` never runs under another holder's lease:
@@ -227,9 +247,10 @@ export async function withLease(repo, issue, who, opts, fn, { keep = () => false
 
 /**
  * The exits a stage or a pass records. `skipped` is none: a stage that did nothing left no fact. `followed` and
- * `finished` are a pass's: a merged part's next part queued, and a closed or merged Objective tidied (its finish card).
+ * `finished` and `answered` are a pass's: a merged part's next part queued, a closed or merged Objective tidied (its
+ * finish card), and a maintainer's answer to a Question asked on the issue taken (screened: lib/answer-check.mjs).
  */
-export const EXIT_KINDS = Object.freeze(["delivered", "question", "blocked", "waiting", "paused", "stopped", "cancelled", "followed", "finished"]);
+export const EXIT_KINDS = Object.freeze(["delivered", "question", "blocked", "waiting", "paused", "stopped", "cancelled", "followed", "finished", "answered"]);
 const EXITS = (issue) => marker(issue, "exits");
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
@@ -274,7 +295,7 @@ export function exitsOf(comments, issue, { writersKnown = true } = {}) {
   return { records, commentId: c?.id ?? null };
 }
 
-const exitsBody = (issue, records) => {
+export const exitsBody = (issue, records) => {
   let kept = records;
   const text = (list) => `${EXITS(issue)}\n<!-- pendulum:exits ${JSON.stringify(list)} -->\nPendulum's record of how each stage of this Objective ended, the newest last. What happens next is decided from it and from the PR, by one rule on every route.`;
   while (kept.length > 1 && text(kept).length > COMMENT_MAX) kept = kept.slice(1);
@@ -310,6 +331,12 @@ export const mergedPartsOf = (exits) => [...new Set(followedOf(exits))];
  * #N`): decided here alone, from the part its exit records name. A part that leaves items never closes it.
  */
 export const closesObjective = (exits, pr) => remainingOf(exits, pr) === 0;
+
+/**
+ * closesObjective for a stage that has not written its exit record yet: `own`, the items the part it is writing leaves
+ * (its exit.json's; null when it names no part, so the PR's earlier record stands).
+ */
+export const closesWith = (exits, pr, own = null) => (Number.isInteger(own) ? own : remainingOf(exits, pr)) === 0;
 
 /** The 1-based number of PR `pr`'s part when it is a split part that leaves work for the next; null for the last part or a one-PR Objective. */
 export const splitPartOf = (exits, pr) => (remainingOf(exits, pr) > 0 ? { number: mergedPartsOf(exits).filter((n) => n !== pr).length + 1 } : null);
@@ -367,6 +394,54 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
     pauseMs: LEASE_PAUSE_MS,
     ...read,
   };
+}
+
+/** The exits after which a person's go (stop.mjs requeuedIn) puts the Objective back to its work stage. */
+const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting"]);
+
+/**
+ * Read one Objective's facts from GitHub, the same way on every route: its issue, its comments, its PR (the open PR of
+ * pendulum/<n>, else the PR its newest exit record names, which may have merged) and, after an exit a person's go
+ * resumes, its timeline for that go. Anything a pass has read already is given (`issue`, `comments`, `pr`, `events`,
+ * `writersKnown`: whether the repository's writers are known, github.mjs primeWriters;
+ * `openPr`: its open PR as a listing gave it, null for none, so only a merged one is looked up)
+ * and not read again; `extra` adds the facts only that pass knows (factsOf). `goUnread`: who gave the newest go could
+ * not be checked this time. Throws when a read fails: no fact is ever guessed.
+ */
+export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, ...extra } = {}) {
+  writersKnown ??= await primeWriters(repo, opts);
+  issue ??= await getIssue(repo, n, opts);
+  comments ??= await listComments(repo, n, opts);
+  const exits = exitsOf(comments, n, { writersKnown }).records ?? [];
+  if (pr === undefined) {
+    pr = openPr === undefined ? await findPr(repo, `pendulum/${n}`, opts) : openPr;
+    const named = exits.findLast((x) => x.pr)?.pr ?? null;
+    if (!pr && named) pr = await getPr(repo, named, opts);
+  }
+  const last = exits.at(-1) ?? null;
+  let go = null;
+  let goUnread = false;
+  let refused = [];
+  if (last && GO_AFTER.has(last.kind) && (!issue.state || issue.state === "open")) {
+    events ??= await listTimeline(repo, n, opts);
+    const r = await requeuedIn(events, label, goTrust(events, n, labelTrust(repo, opts)), last.at);
+    go = r.requeued ? r.at : null;
+    goUnread = r.unread;
+    refused = r.refused;
+  }
+  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue) };
+}
+
+/**
+ * One pass's reading of an Objective with nothing to act on: its facts read (readFacts), reconciled, and its state
+ * drawn (project). Returns `{facts, decision}`. A stage's exit ends with it, so the label and the card always follow
+ * the record just written.
+ */
+export async function settle(repo, n, opts, read = {}, { board = undefined, card = undefined, note = () => {} } = {}) {
+  const facts = await readFacts(repo, n, opts, read);
+  const decision = reconcile(facts);
+  await project(repo, n, decision.state, opts, { labels: facts.labels, board, card, note });
+  return { facts, decision };
 }
 
 // --------------------------------------------------------------- reconcile
@@ -436,9 +511,11 @@ function decide(f) {
   const since = lease && !lease.unread ? lease.since : null;
   const exited = !!last && !!since && Date.parse(last.at) >= Date.parse(since);
   if (mine && STAGE_ACTIONS.has(lease.action) && !exited) return { state: leaseState(lease.action), action: "nothing", why: `its ${lease.action} stage runs under this pass's lease` };
+  // This pass picked it (its lease names the start): the stage it starts begins under that lease.
+  if (mine && (lease.action === "start work" || lease.action === "start review") && !exited) return { state: leaseState(lease.action), action: lease.action, stage: lease.action === "start work" ? "work" : "review", why: "picked by this pass: its stage begins under the lease" };
 
   // A lease that expired with no exit record since: its holder went away mid-action.
-  if (lease && !lease.unread && !lease.live && !exited) {
+  if (lease && !lease.unread && !lease.live && (!exited || (last.kind === "paused" && lease.route === "local"))) {
     const gone = lostLease(f, lease);
     if (gone) return gone;
   }
@@ -449,6 +526,8 @@ function decide(f) {
     case "stopped":
     case "followed":
       return { state: "Queued", action: "start work", stage: "work", why: last.kind === "followed" ? "the next part starts from the default branch" : "started again after its stop" };
+    case "answered":
+      return { state: "Queued", action: "answer pass", stage: "work", why: "a maintainer answered its Question" };
     case "cancelled":
       return { state: "Blocked", action: "block", cause: "pendulum", reason: last.reason || `its ${last.stage} stage was cancelled`, why: "its stage was cancelled with no exit of its own" };
     case "blocked":
@@ -467,11 +546,15 @@ function decide(f) {
     case "paused":
       if (f.resume) return { state: back(last.stage), action: last.stage === "review" ? "start review" : "start work", stage: last.stage, why: "what paused its stage has passed" };
       return { state: back(last.stage), action: "wait", event: last.event || "pause", until: f.wait?.until ?? null, why: last.reason || "its stage is paused" };
-    case "waiting":
-      if (f.wait && !f.wait.over) return { state: back(last.stage), action: "wait", event: f.wait.event, until: f.wait.until ?? null, why: last.reason || `waiting for ${f.wait.event}` };
-      if (f.wait?.over || f.resume) return { state: back(last.stage), action: last.stage === "review" ? "start review" : "start work", stage: last.stage, why: `its wait (${f.wait?.event ?? last.event ?? "event"}) is over` };
-      // A review that ended waiting left its PR as it is: the PR's own facts say what is next. A work stage's wait stands.
-      return last.stage === "review" ? inReview(f, last) : { state: "Running", action: "wait", event: last.event || "checks", until: null, why: last.reason || "its work stage waits" };
+    case "waiting": {
+      // A wait that left a ready PR (a base failure's, a third-party reviewer's, an account's) is In review: the PR's
+      // own facts say what is next once the wait is over. A work stage's wait with no ready PR stands.
+      const ready = pr?.state === "open" && !pr.draft;
+      const state = ready ? "In review" : back(last.stage);
+      if (f.wait && !f.wait.over) return { state, action: "wait", event: f.wait.event, until: f.wait.until ?? null, why: last.reason || `waiting for ${f.wait.event}` };
+      if ((f.wait?.over || f.resume) && !ready) return { state, action: last.stage === "review" ? "start review" : "start work", stage: last.stage, why: `its wait (${f.wait?.event ?? last.event ?? "event"}) is over` };
+      return ready || last.stage === "review" ? inReview(f, last) : { state, action: "wait", event: last.event || "checks", until: null, why: last.reason || "its work stage waits" };
+    }
     default:
       return inReview(f, last);
   }
@@ -488,15 +571,17 @@ function lostLease(f, lease) {
   const state = stage === "review" ? "In review" : "Running";
   if (lease.route === "local") {
     if (!STAGE_ACTIONS.has(lease.action)) return null;
-    if (f.resume) return { state, action: stage === "review" ? "start review" : "start work", stage, why: "its stage was lost on this machine; resumed" };
+    if (f.resume) return { state, lost: true, action: stage === "review" ? "start review" : "start work", stage, why: "its stage was lost on this machine; resumed" };
     const until = lease.renewed + f.pauseMs;
-    if (f.now < until) return { state, action: "wait", event: "local-pause", until, why: `the local loop holding it (${lease.holder}) is away; its serve resumes it` };
-    return { state: "Blocked", action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume through Draft`, why: "its local loop never came back" };
+    if (f.now < until) return { state, lost: true, action: "wait", event: "local-pause", until, why: `the local loop holding it (${lease.holder}) is away; its serve resumes it` };
+    return { state: "Blocked", lost: true, action: "block", cause: "setup", reason: `the local loop holding it (${lease.holder}) has been away past the claim pause; start \`pendulum serve\` on the machine that runs it, then resume through Draft`, why: "its local loop never came back" };
   }
   if (lease.action !== "work" && lease.action !== "start work") return null;
-  if (f.lost?.wait) return { state, action: "wait", event: f.lost.wait, until: f.lost.until ?? null, why: f.lost.reason || "its stage's end is not readable yet" };
-  if (f.lost?.relaunch) return { state, action: "start work", stage: "work", relaunch: true, why: f.lost.reason || "its stage was lost with no exit record; relaunched" };
-  return { state: "Blocked", action: "block", cause: f.lost?.cause ?? "pendulum", reason: f.lost?.reason || "its stage ended with no exit record (its lease expired)", why: "its stage was lost" };
+  // What its job or its sandbox record shows is a fact the pass reads (lib/relaunch.mjs); until it has, nothing is decided.
+  if (!f.lost) return { state, lost: true, action: "wait", event: "lost-read", until: null, why: "its stage was lost with no exit record; what its job shows is read first" };
+  if (f.lost.wait) return { state, lost: true, action: "wait", event: f.lost.wait, until: f.lost.until ?? null, why: f.lost.reason || "its stage's end is not readable yet" };
+  if (f.lost.relaunch) return { state, lost: true, action: "start work", stage: "work", relaunch: true, why: f.lost.reason || "its stage was lost with no exit record; relaunched" };
+  return { state: "Blocked", lost: true, action: "block", cause: f.lost.cause ?? "pendulum", reason: f.lost.reason || "its stage ended with no exit record (its lease expired)", why: "its stage was lost" };
 }
 
 /** An Objective whose work is delivered: its PR's review, its rebase or update, and its merge. */

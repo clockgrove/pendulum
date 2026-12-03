@@ -11,7 +11,8 @@
 // A stage that met its account's usage limit while automatic account choice has another account free (route-holds.mjs,
 // #268) goes the same way, so the next stage's account step picks that account: the work stage back to Queued or In
 // review, the review's label off and put back at the dispatcher's next tick.
-import { addLabels, findPr, findProject, moveCard, removeLabel, rest, setStateLabel, upsertComment } from "./github.mjs";
+import { project } from "./reconcile.mjs";
+import { addLabels, findPr, removeLabel, rest, upsertComment } from "./github.mjs";
 import { REVIEW_LABEL, isSelf, marker } from "./logic.mjs";
 import { accountPin, routeTwoLine } from "./accounts.mjs";
 
@@ -37,8 +38,7 @@ export async function waitOnAccounts({ repo, issue, stage, pr = null, two = null
   }
   const open = typeof pr === "object" && pr ? pr : await findPr(repo, `pendulum/${issue}`, opts).catch(() => null);
   const back = waitBack(open);
-  await setStateLabel(repo, issue, back === "In review" ? "in-review" : null, opts);
-  await moveCard(await findProject(repo, opts).catch(() => null), repo, issue, back, opts).catch(() => {});
+  await project(repo, issue, back, opts);
   return limit ? `${line}; back to ${back}, to go on on another account` : `${line}; back to ${back} until one is left`;
 }
 

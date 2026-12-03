@@ -9,12 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
-import { addLabels, closedPrsFor, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
+import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, withoutHandoverLine } from "./handover.mjs";
 import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
-import { drive } from "./steps.mjs";
+import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -952,137 +952,19 @@ export function replyOf(issue, r) {
  * (inputs.mjs resolveInputs `maxParts`): a count of PRs, not a spend bound (each part's jobs have their own max_usd).
  */
 export const MAX_PARTS = 6;
-const PARTS = (issue) => `<!-- pendulum:${issue}:parts `;
-
-/** The split record on the issue ({prs: [numbers], remaining: count}, Pendulum's own comment only), or null. */
-export async function partsRecord(repo, issue, opts) {
-  const c = sinceRestart(await listComments(repo, issue, opts)).find((x) => isSelf(x) && (x.body || "").startsWith(PARTS(issue)));
-  if (!c) return null;
-  try {
-    const v = JSON.parse(/^<!-- pendulum:\d+:parts (\{[^\n]*\}) -->/.exec(c.body)?.[1] || "null");
-    const prs = (Array.isArray(v?.prs) ? v.prs : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    return { prs, remaining: Math.max(0, Number(v?.remaining) || 0), commentId: c.id };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The split record once PR `prNumber` is a part that leaves `remaining` items for the next (0 for the last): `prior`
- * (partsRecord, null for none) with this PR joined to its list, `{prs, remaining}`; null for an Objective that is not
- * split (no earlier part, nothing left).
- */
-export function partRecordOf(prior, prNumber, remaining) {
-  const prs = prior?.prs || [];
-  if (!prs.length && !remaining) return null;
-  return { prs: prs.includes(prNumber) ? prs : [...prs, prNumber], remaining };
-}
-
-/** Record a part (partRecordOf): this PR joins the list, and `remaining` items are left for the next part (0 for the last). */
-export async function recordPart(repo, issue, prNumber, remaining, opts) {
-  const rec = await partsRecord(repo, issue, opts);
-  const next = partRecordOf(rec, prNumber, remaining);
-  if (!next) return null;
-  const { prs } = next;
-  const data = JSON.stringify({ prs, remaining });
-  const text = remaining ? `Pendulum: this Objective is split into sequential PRs. Part ${prs.length} is PR #${prNumber}; ${remaining} item(s) remain for the next part, which starts from the default branch once this one merges.` : `Pendulum: PR #${prNumber} is the last part of this Objective (${prs.length} part(s)).`;
-  const body = `${PARTS(issue)}${data} -->\n${text}`;
-  if (rec?.commentId) await rest(`repos/${repo.full}/issues/comments/${rec.commentId}`, { ...opts, method: "PATCH", body: { body } });
-  else await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
-  return { prs, remaining };
-}
-
-/** Whether this PR is a split part that leaves work for the next (its body says `Refs #N`, not `Closes #N`). */
-export const isSplitPart = (rec, prNumber) => !!rec && rec.remaining > 0 && rec.prs.at(-1) === prNumber;
-
-/**
- * The items PR `prNumber`'s part leaves for the next: the `part` of the first of `records` (exit records, the stage's
- * own first) that carries one; else, for a pass that wrote none (a clean rebase, a conflict or fix pass), those of the
- * part Pendulum recorded for this PR (`prior`, partsRecord); else 0 (the last part, or an Objective that is not split).
- */
-export function partLeft(records, prior, prNumber) {
-  const own = records.find((r) => r?.part);
-  return own ? own.part.remaining.length : isSplitPart(prior, prNumber) ? prior.remaining : 0;
-}
-
-/** The exits that leave a PR a later stage goes on with: its review, an answer pass, a resume after a Block. */
-const PART_EXITS = ["delivered", "waiting", "question", "blocked"];
-
-/**
- * What a stage's `exit` writes to the split record (recordPart), or null for nothing: every exit that leaves PR
- * `prNumber` records its part, with the items it leaves (partLeft), so whichever stage goes on with the PR reads it as
- * the part it is and keeps its `Refs #N` (#798).
- */
-export const partOnExit = ({ exit, prNumber, records = [], prior = null }) => (prNumber && PART_EXITS.includes(exit) ? { prNumber, remaining: partLeft(records, prior, prNumber) } : null);
-
-/**
- * The closing line the review adds to a PR's body before its merge, or null for none: `Closes #N` when GitHub reads the
- * PR as closing no `issue` (`closes`, closingIssues; null when unread), never for a split part that leaves work.
- */
-export const closingToAdd = ({ issue, splitPart, closes }) => (!splitPart && closes && !closes.includes(issue) ? `Closes #${issue}` : null);
-
-/** What the reviewer is told of a split part that leaves work for the next: its 1-based part number; null for the last part or a one-PR Objective. */
-export const splitPartOf = (rec, prNumber) => (isSplitPart(rec, prNumber) ? { number: rec.prs.indexOf(prNumber) + 1 } : null);
-
-/** The merged PRs of the Objective's earlier parts, oldest first, for $PENDULUM_IN/parts.md. */
+/** The merged PRs of the Objective's earlier parts, oldest first, for $PENDULUM_IN/parts.md: the PRs whose merge its exit records follow (reconcile.mjs mergedPartsOf). */
 export async function mergedParts(repo, issue, opts) {
-  const rec = await partsRecord(repo, issue, opts).catch(() => null);
+  const exits = exitsOf(await listComments(repo, issue, opts).catch(() => []), issue).records ?? [];
   const out = [];
-  for (const n of rec?.prs || []) {
+  for (const n of mergedPartsOf(exits)) {
     const p = await getPr(repo, n, opts).catch(() => null);
     if (p?.merged_at) out.push(p);
   }
   return out;
 }
 
-/**
- * After a split part merged and the issue stays open: the next part is due. Returns "next" (the branch is deleted and
- * the Objective goes back to the queue), "cap" (`maxParts` reached with work left: the caller Blocks), or null when the
- * Objective is not a split waiting on its next part.
- */
-export async function nextPart(repo, issue, opts, { maxParts = MAX_PARTS } = {}) {
-  const branch = `pendulum/${issue}`;
-  return drive(partSteps(issue, { maxParts }), (s) =>
-    s.read === "open"
-      ? findPr(repo, branch, opts)
-      : s.read === "parts"
-        ? partsRecord(repo, issue, opts)
-        : s.read === "pr"
-          ? getPr(repo, s.number, opts)
-          : s.read === "closed"
-            ? closedPrsFor(repo, branch, opts)
-            : rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(branch).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }),
-  );
-}
-
-/**
- * nextPart's reads and its one write as steps (steps.mjs), its whole decision: `{read: "open"}`, the open PR of the
- * Objective's branch (none, or the split is not between parts); `{read: "parts"}`, its parts record (handoff.mjs
- * partsRecord); `{read: "pr", number}`, the record's last PR, which must have merged (a failed read: not due);
- * `{read: "closed"}`, the branch's closed PRs, newest first, whose newest merged one must be that PR; then, under the
- * cap, `{write: "deleteBranch"}`, the branch's ref (GitHub's 404 or 422: already gone).
- */
-export function* partSteps(issue, { maxParts = MAX_PARTS } = {}) {
-  if (yield { read: "open" }) return null;
-  const rec = yield { read: "parts" };
-  if (!rec?.remaining || !rec.prs.length) return null;
-  let last = null;
-  try {
-    last = yield { read: "pr", number: rec.prs.at(-1) };
-  } catch {
-    return null;
-  }
-  if (!last?.merged_at) return null;
-  const merged = (yield { read: "closed" }).filter((p) => p.merged_at);
-  if (merged[0] && merged[0].number !== last.number) return null;
-  if (rec.prs.length >= maxParts) return "cap";
-  try {
-    yield { write: "deleteBranch" };
-  } catch (e) {
-    if (![404, 422].includes(e.status)) throw e;
-  }
-  return "next";
-}
+/** The items the part a stage is writing leaves for the next, from its exit records (exit.json's `part`, the stage's own first); null when none names a part. */
+export const ownRemaining = (records) => records.find((r) => r?.part)?.part.remaining.length ?? null;
 
 /** Read the exit record from exit.json's text; null when it is absent or not a record. */
 export const exitFromOut = (files) => (typeof files?.["exit.json"] === "string" ? parseExitRecord(files["exit.json"]) : null);

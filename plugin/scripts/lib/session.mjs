@@ -37,7 +37,6 @@ import {
   reviewThreads,
   requiredChecks,
   findPr,
-  findProject,
   getIssue,
   getPr,
   getRepo,
@@ -47,7 +46,6 @@ import {
   listReviewComments,
   listReviews,
   listTimeline,
-  moveCard,
   branchState,
   prComment,
   primeSelf,
@@ -56,7 +54,6 @@ import {
   requestReviewers,
   rest,
   setDraft,
-  setStateLabel,
   upsertComment,
   transientError,
   RETRY,
@@ -67,17 +64,18 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, blockPrOf, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
-import { RELAUNCH_MAX, commentsOf } from "./relaunch.mjs";
-import { DIFF_FILE, MAX_PARTS, checkFile, isSplitPart, nextPart, partsRecord, prFooter, putFiles, sanitize } from "./handoff.mjs";
+import { RELAUNCH_MAX } from "./relaunch.mjs";
+import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
+import { closesObjective, exitsOf, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
-import { pendulumNotice, versionKey } from "./answer-check.mjs";
+import { versionKey } from "./answer-check.mjs";
 import { listFollowUps } from "./finding-check.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
@@ -2825,8 +2823,10 @@ export function doctorBlock(rows) {
 }
 
 /**
- * Apply an exit to GitHub: card, fallback label, draft state, the one comment,
- * the review request. `where` is the issue number; `pr` may be null on blocked.
+ * Apply an exit to GitHub: its exit record (reconcile.mjs writeExit: the kind, the PR, a split part's `remaining`
+ * items, the reason), the PR's draft state, the one comment and the review request. What happens next is not decided
+ * here: the next reconcile reads the record, and the state label and the card are drawn from it (reconcile.mjs settle).
+ * `pr` may be null on blocked. `followed`: the merged PR whose merge a Block follows (a split's cap).
  * `notice` (local mode with a Pendulum App, app-token.mjs noticeMinter): the notices that @mention `notify` post as the
  * App, since local mode writes as the operator and GitHub notifies no one of their own mention (#2522).
  * `cause` (logic.mjs BLOCK_CAUSES) goes on a Blocked notice as its cause line (blockMarker, with `pr`'s number: overtakenBlock), for the bench scorer, and
@@ -2846,22 +2846,25 @@ export async function stateCard(repo, issue, { exit, reason, form = null, next =
   await endCard(repo, issue, { token }, { exit, reason, form, next, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
 }
 
-export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true }, { token, notice = null }) {
-  const project = await findProject(repo, { token }).catch(() => null);
+export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, remaining = null, followed = null }, { token, notice = null, holder = undefined }) {
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
   // Pendulum, they are sanitised like every other harness text (handoff.mjs sanitize).
   reason = sanitize(reason || "", { max: 2000 });
   detail = sanitize(detail || "", { max: 4000 });
   const at = notify ? `@${notify} ` : "";
   const postNotice = (what, post) => noticePost({ notice, token, what, post });
+  // The exit's one fact about what happens next: its record (reconcile.mjs writeExit). The label and the card are then
+  // drawn from it (settle), never set here.
+  const record = (fields) => writeExit(repo, issue, { kind: exit, stage, pr: pr?.number ?? null, reason, remaining, followed, ...fields }, { token });
+  const draw = () => settleState(repo, issue, { token }, holder ? { holder } : {}, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
   // One comment per run (not per stage): a second notice must be a new comment so the @mention notifies again.
   const runId = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT || 1}` : String(Date.now());
   if (exit === "blocked") {
     // Delivered means an open PR out of draft (worker.mjs): the notice says so, since the Block puts it back to draft.
     const delivered = pr?.draft === false;
     if (pr) await setDraft(repo, pr.number, true, { token }).catch((e) => log(`draft: ${e.message.slice(0, 120)}`));
-    await setStateLabel(repo, issue, "blocked", { token });
-    await moveCard(project, repo, issue, "Blocked", { token }).catch((e) => log(`card: ${e.message.slice(0, 120)}`));
+    await record({ cause });
+    await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
     const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number)}`;
     await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
@@ -2869,19 +2872,20 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     return { exit, reason };
   }
   if (exit === "question") {
-    // A Question's PR is a draft until it is answered: serve reviews a Question's PR out of draft as the answer (#339),
-    // so a PR GitHub kept ready would be asked again on every tick. One it would not draft Blocks once instead, naming it.
+    // A Question's PR is a draft until it is answered: a Question's PR out of draft is read as the answer (#339,
+    // reconcile.mjs), so a PR GitHub kept ready would be asked again on every tick. One it would not draft Blocks once
+    // instead, naming it.
     const undrafted = pr ? await setDraft(repo, pr.number, true, { token }).then(() => null, (e) => e || new Error("draft failed")) : null;
     if (undrafted) {
       log(`draft: ${String(undrafted.message || undrafted).slice(0, 120)}`);
       // No PR to the Block: it would try the same draft again, and say the PR is one.
-      return applyExit(repo, { issue, pr: null, exit: "blocked", ...undraftedBlock(pr, undrafted, reason), notify, stage, cause: "pendulum" }, { token, notice });
+      return applyExit(repo, { issue, pr: null, exit: "blocked", ...undraftedBlock(pr, undrafted, reason), notify, stage, cause: "pendulum" }, { token, notice, holder });
     }
-    await setStateLabel(repo, issue, "question", { token });
-    await moveCard(project, repo, issue, "In review", { token }).catch((e) => log(`card: ${e.message.slice(0, 120)}`));
-    // Where it is answered (logic.mjs questionForm): its notice's text, its marker, and whether a maintainer's comment
-    // alone resumes it (dispatch.mjs) all come from this one decision.
+    // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
+    // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.
     const form = questionForm({ pr, askOnIssue });
+    await record({ form });
+    await draw();
     // A question asked on the issue is answered there, never on the PR: no review request for it.
     if (pr && notify && form === "pr") await requestReviewers(repo, pr.number, [notify], { token }).catch((e) => log(`review request: ${e.message.slice(0, 120)}`));
     // The Question goes on the issue when it is asked there (no PR carries it, or `askOnIssue`: a question the PR body
@@ -2895,8 +2899,8 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     return { exit, reason };
   }
   if (exit === "delivered") {
-    await setStateLabel(repo, issue, "in-review", { token });
-    await moveCard(project, repo, issue, "In review", { token }).catch((e) => log(`card: ${e.message.slice(0, 120)}`));
+    await record({});
+    await draw();
     return { exit, reason };
   }
   throw new Error(`unknown exit ${exit}`);
@@ -3103,7 +3107,7 @@ const outageBlock = (lost) =>
  * `resetAt`). The process stops waiting first, so what it still writes fails at once rather than waiting
  * again. Its records are every pass it ran (stagePasses, the ones still running as runs of unknown cost), so the usage
  * counts a pass the outage cut off. On the local route (`local`) the stage ends `paused` with the outage in result.json
- * (a rate limit's `reset` in it) and nothing written to GitHub: serve keeps the claim and resumes the Objective once the
+ * (a rate limit's `reset` in it) and nothing written to GitHub: serve keeps the lease and resumes the Objective once the
  * host answers, or once the reset has passed (local.mjs). On any other route it Blocks through `block(reason, cause)`
  * (one try, which lands only if GitHub answers again by then) with an External cause: `outage`, which the dispatcher
  * relaunches (RELAUNCH_NOTE), or `provider-quota` naming the reset, which waits for a person and is written after the
@@ -3117,7 +3121,7 @@ export async function outageExit(e, { local, records, finish, block, deadlineAt 
   const ran = stoppedRecords(stagePasses(), openPasses());
   if (ran.length) records.splice(0, records.length, ...ran);
   if (local) {
-    log(`paused: ${reason}; the claim stays, and serve resumes the stage ${Number.isFinite(lost.resetAt) ? "after the reset" : `once ${lost.host} answers`}`);
+    log(`paused: ${reason}; the lease stays, and serve resumes the stage ${Number.isFinite(lost.resetAt) ? "after the reset" : `once ${lost.host} answers`}`);
     await finish("paused", reason, outage);
     return;
   }
@@ -3134,7 +3138,7 @@ export async function outageExit(e, { local, records, finish, block, deadlineAt 
  * is no crash and nothing wrong with the Objective. Its records are every pass it ran (stagePasses, the ones still
  * running, runs of unknown cost). On the local route (`local`) the stage ends `paused` with the limit in result.json
  * (`usageLimit`: harness, reset (null with none reported, then `noReset`), since, and `continue`, the work pass's `pause`
- * record for the next work stage to weigh: continue.mjs) and nothing written to GitHub: serve keeps the claim, starts no
+ * record for the next work stage to weigh: continue.mjs) and nothing written to GitHub: serve keeps the lease, starts no
  * stage on that account until the reset (or its guess's end) and resumes the Objective after it, or on a free account
  * before then; a no-reset limit with none free it Blocks (local.mjs limitPaused). On any other route nothing resumes a
  * stage, so it Blocks with the External cause `provider-quota`, naming the reset, through `block(reason, cause)`; with
@@ -3149,7 +3153,7 @@ export async function usageLimitExit(e, { local, records, finish, block, pause =
   const usageLimit = { harness: e.refusal.harness, reset: noReset ? null : new Date(e.resetAt).toISOString(), since: new Date(e.since).toISOString(), ...(noReset ? { noReset: true } : {}), ...(e.refusal.limitType ? { limitType: e.refusal.limitType } : {}), ...(local && pause ? { continue: pause } : {}) };
   if (local) {
     const reason = noReset ? `${e.refusal.harness} reached its usage limit or quota (${refusalFields(e.refusal)}) with no reset reported` : `${e.refusal.harness} reached its subscription's usage limit (${refusalFields(e.refusal)}), which resets at ${whenText(usageLimit.reset)}`;
-    log(`paused: ${reason}; the claim stays, and serve ${noReset ? "moves the Objective to a free account" : "resumes the stage after the reset"}`);
+    log(`paused: ${reason}; the lease stays, and serve ${noReset ? "moves the Objective to a free account" : "resumes the stage after the reset"}`);
     await finish("paused", reason, null, usageLimit);
     return;
   }
@@ -3223,13 +3227,6 @@ export function outageFirst(decision) {
   if (decision?.exit !== "blocked" || !decision.outage) return;
   log(`blocked by an outage (${decision.reason}): the stage ends on that outage instead`);
   throw decision.outage;
-}
-
-/** Mark the issue Running (card and label) before the harness starts. */
-export async function markRunning(repo, issue, { token }) {
-  const project = await findProject(repo, { token }).catch(() => null);
-  await setStateLabel(repo, issue, "running", { token });
-  await moveCard(project, repo, issue, "Running", { token }).catch((e) => log(`card: ${e.message.slice(0, 120)}`));
 }
 
 /**
@@ -5046,8 +5043,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts);
       case "progress":
         return progressReporter(repo, issue, opts, { stage: "merge", runId: s.runId, soFar: null })(s.line, { step: "note" });
-      case "parts":
-        return partsRecord(repo, issue, opts);
+      case "exits":
+        return listComments(repo, issue, opts).then((c) => exitsOf(c, issue).records ?? []);
       case "merge":
         return merge(s);
       case "pr-settled":
@@ -5078,7 +5075,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * (unreadNow's unread writer comments, by `self`), "cleared" (unreadCleared of `unread`), "removals"
  * (mergeQueueRemovals), "comments" (the issue's), "epoch" (stop.mjs recoveryEpoch since a Block, over `events`), "slow"
  * (clearSlowHangs), "requeue-wait" (`body`), "queue-red" (writeQueueRed of `rec`), "not-started" and "failure-lines"
- * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "parts" (handoff.mjs partsRecord),
+ * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "exits" (the Objective's exit records, reconcile.mjs exitsOf),
  * "merge" (mergeVerified of `sha`, with `queue`, `title` and `message`), "pr-settled" (getPrSettled) and
  * "requeue-notice" (`tryNo`, `body`). Returns what mergeReadyOne says.
  */
@@ -5402,13 +5399,15 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
   // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
   if (!queue && pr.mergeable_state === "behind") return "behind";
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).
-  let parts = null;
+  // Whether the merge closes the Objective is reconcile's (closesObjective): a split part that leaves items says Refs.
+  // Exit records that cannot be read close nothing: the finish that follows the merge closes the issue instead.
+  let closes = false;
   try {
-    parts = yield { read: "parts" };
+    closes = closesObjective(yield { read: "exits" }, prNumber);
   } catch {
-    parts = null;
+    closes = false;
   }
-  const mergeCall = { write: "merge", sha, queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) };
+  const mergeCall = { write: "merge", sha, queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, !closes) };
   let how;
   try {
     how = yield mergeCall;
@@ -5510,86 +5509,4 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
     }
   }
   return how;
-}
-
-/**
- * A split part merged and the issue stays open (handoff.mjs nextPart): "next" (its branch deleted, the state label off and
- * the card back to Queued, so the next part starts from the default branch), "cap" (`maxParts` PRs with work left: the
- * Objective Blocks), or null when it is not a split waiting on its next part. Throws when that cannot be read.
- */
-export async function partMerged(repo, { issue, project = null, maxParts = null, notify = "", stage = "dispatch" }, opts) {
-  const max = maxParts ?? MAX_PARTS;
-  const next = await nextPart(repo, issue, opts, { maxParts: max });
-  if (next === "next") {
-    await setStateLabel(repo, issue, null, opts);
-    await moveCard(project, repo, issue, "Queued", opts).catch(() => {});
-  } else if (next === "cap") {
-    await applyExit(repo, { issue, pr: null, exit: "blocked", cause: "work", reason: `split into ${max} PRs and work still remains (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, notify, stage }, opts);
-  }
-  return next;
-}
-
-/** How long after a Blocked notice's last write its PR's merge still overtakes it (overtakenBlock, #760). */
-export const OVERTAKEN_MS = 60_000;
-
-/**
- * The PR whose merge overtook the Objective's Block (#760): the issue's newest Blocked notice by its last write is
- * Pendulum's (answer-check.mjs pendulumNotice: its own login, or its App's, `appId`, which posts a local loop's notices),
- * written at or after the issue's latest `labeled pendulum:blocked` (applyExit sets the label first, so an older notice
- * is not this Block's), records the PR it is about (blockMarker), and that PR merged before the notice's last write or at
- * most OVERTAKEN_MS after it, so a pass racing the merge wrote it. Returns that PR as read, else null: a Block about no PR
- * (a split's cap), another PR, or one merged well after the notice (a person's merge of a Blocked PR) stands, as does a
- * Block whose notice is older than its label (a keyed notice not rewritten, a post that failed). `events`: the issue's
- * timeline (its comments through relaunch.mjs commentsOf). Throws when the PR cannot be read.
- */
-export async function overtakenBlock(repo, { issue, events, appId = null }, opts) {
-  return drive(overtakenSteps({ issue, events, appId }), (s) => getPr(repo, s.number, opts));
-}
-
-/** overtakenBlock as steps (steps.mjs): `{read: "pr", number}`, the PR the newest Blocked notice is about, read only when it may be overtaken. */
-export function* overtakenSteps({ issue, events, appId = null }) {
-  const head = `<!-- pendulum:${issue}:blocked:`;
-  const ours = (c) => pendulumNotice(c, appId) || (!selfLogin() && trustedAuthor(c));
-  const time = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
-  const newest = commentsOf(events).filter((c) => ours(c) && (c.body || "").startsWith(head)).sort((a, b) => time(a) - time(b) || a.id - b.id).at(-1);
-  const labeled = (events || []).filter((e) => e?.event === "labeled" && e.label?.name === "pendulum:blocked").map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
-  const number = newest ? blockPrOf(newest.body) : null;
-  if (!number || !labeled.length || time(newest) < Math.max(...labeled)) return null;
-  const pr = yield { read: "pr", number };
-  const merged = Date.parse(pr?.merged_at);
-  return Number.isFinite(merged) && merged <= time(newest) + OVERTAKEN_MS ? pr : null;
-}
-
-/**
- * Finish an Objective whose Block its PR's merge overtook (overtakenBlock, #760) as that merge finishes it: a split part
- * that leaves work has its next part queued or its cap Blocked (partMerged); any other PR's issue is closed as completed,
- * so its dependents are released, and the Done pass then takes its state label off, moves its card to Done and writes
- * its finish card (dispatch.mjs). Then a note on the issue names the merge. Returns the PR and that end ("next", "cap" or
- * "closed"), or null when the newest Block stands (or a split part's next step is not due). Throws when a read or write
- * fails: the next pass tries again.
- */
-export async function finishOvertaken(repo, { issue, events, appId = null, project = null, maxParts = null, notify = "" }, opts) {
-  return drive(finishSteps({ issue, events, appId }), (s) => {
-    if (s.read === "pr") return getPr(repo, s.number, opts);
-    if (s.read === "parts") return partsRecord(repo, issue, opts);
-    if (s.write === "part-merged") return partMerged(repo, { issue, project, maxParts, notify }, opts);
-    if (s.write === "close") return rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } });
-    return upsertComment(repo, issue, s.key, s.body, opts);
-  });
-}
-
-/**
- * finishOvertaken as steps (steps.mjs): overtakenSteps', then `{read: "parts"}` (handoff.mjs partsRecord), `{write:
- * "part-merged"}` (partMerged: "next", "cap" or null) for a split part or `{write: "close"}` (the issue closed as
- * completed) for any other, and `{write: "note", key, body}` (the note naming the merge).
- */
-export function* finishSteps({ issue, events, appId = null }) {
-  const pr = yield* overtakenSteps({ issue, events, appId });
-  if (!pr) return null;
-  let end = "closed";
-  if (isSplitPart(yield { read: "parts" }, pr.number)) end = yield { write: "part-merged" };
-  else yield { write: "close" };
-  if (!end) return null;
-  yield { write: "note", key: marker(issue, "overtaken", String(pr.number)), body: `Pendulum: PR #${pr.number} merged at ${pr.merged_at}, so the Block above, written about it by a pass that did not see that merge, is overtaken by it; the merge finishes the Objective as any merge does (${end === "next" ? "the next part is queued" : end === "cap" ? "its split reached max_parts with work left, Blocked for that" : "this issue is closed as completed"}).` };
-  return { pr, end };
 }

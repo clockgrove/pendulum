@@ -12,11 +12,12 @@
 // AI Gateway key (screenAnswer), to start no stage for a comment that does not answer; the work stage the answer resumes
 // asks first thing, once its decider exists, before it sets anything up (answerAtStart). This runs in Pendulum's own
 // process, never in a harness: the notice and the comments are data between random-tag markers, never instructions.
+import { project } from "./reconcile.mjs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { RESUME_OBJECTIVE, activationEvents } from "./activation.mjs";
 import { openDecider } from "./decider.mjs";
-import { findProject, listComments, moveCard, primeSelf, setStateLabel, upsertComment } from "./github.mjs";
+import { listComments, primeSelf, upsertComment } from "./github.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { carryDecisionSpend, decisionSpendBooked, flushDecisionSpend } from "./decision-spend.mjs";
 import { isSelf, marker, questionMarker, selfLogin } from "./logic.mjs";
@@ -313,9 +314,7 @@ export async function answerAtStart({ repo, issue, check, decisions, label, appI
  * written: a Question with no notice since its label would never be resumed by a comment.
  */
 export async function reopenQuestion(repo, { issue, notice, label }, opts) {
-  await setStateLabel(repo, issue, "question", opts);
-  const project = await findProject(repo, opts).catch(() => null);
-  await moveCard(project, repo, issue, "In review", opts).catch((e) => log(`card: ${String(e?.message || e).slice(0, 120)}`));
+  await project(repo, issue, "Question", opts, { note: log });
   if (notice?.open) await postUnanswered(repo, notice.open, { label, opts });
   else if (notice?.again) await sayAgain(repo, issue, notice.again, { opts });
   else throw new Error("no notice to say the Question is open again");

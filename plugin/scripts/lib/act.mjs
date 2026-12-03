@@ -1,0 +1,190 @@
+// What a pass does once reconcile (lib/reconcile.mjs) has named the Objective's next action: a stage's start under
+// the lease, and the actions that are the same on every route (the merge, a branch update, a send-back's notice, a
+// Block, a merged part's next part, a finished Objective's issue). Every pass calls these, so the merge has one caller
+// and a refusal one meaning, whoever met it.
+import { getPr, prComment, rest, transientError, updatePrBranch, githubNow } from "./github.mjs";
+import { log } from "./inputs.mjs";
+import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, LEASE_RENEW_MS } from "./reconcile.mjs";
+import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
+
+/** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
+const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["start review"]) };
+
+/**
+ * Whether a `stage` ("work", "review") starts on the Objective, from its facts and reconcile's decision: "go" when this
+ * pass's own lease names the start (the pass that picked it holds the lease for it: the dispatcher's job, a local
+ * loop's stage), or when reconcile names this stage's start; `{wait}` while another holder's lease runs out (its
+ * expiry, ms); else `{skip}` with why. The one check a stage makes of who owns the Objective.
+ */
+export function startVerdict({ facts, decision, stage }) {
+  const { lease } = facts;
+  // This pass's own lease for the stage, live or not (a job that waited long for its runner): the stage is its own.
+  if (lease && !lease.unread && lease.holder === facts.holder && (lease.action === `start ${stage}` || lease.action === stage || (lease.action === "answer pass" && decision.action === "answer pass" && decision.stage === stage))) return "go";
+  if (decision.action === "wait" && decision.event === "lease") return { wait: decision.until, holder: lease.holder };
+  if (STARTS[stage].has(decision.action) || (decision.action === "answer pass" && decision.stage === stage)) return "go";
+  return { skip: `${decision.state}: ${decision.why}` };
+}
+
+/** How often a stage's start reads a lease it waits on. */
+const LEASE_POLL_MS = 10_000;
+
+/**
+ * A stage's start: the Objective's facts read, reconciled, and, when the stage is the one to start (startVerdict), its
+ * lease taken for the stage and its state drawn. Another holder's lease is waited out to its expiry as first read: a
+ * holder that renews it meanwhile runs a stage of its own, and this one steps aside. Returns `{ok, facts, decision,
+ * who}` or `{skip}` (why the stage does nothing). `read`: what the stage has read already (readFacts).
+ */
+export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = githubNow } = {}) {
+  const who = self();
+  let seen = null;
+  let given = read;
+  for (;;) {
+    const facts = await readFacts(repo, issue, opts, { ...given, holder: who.holder });
+    // What the stage read before it waited is stale by its next look: only the label is kept.
+    given = { label: read.label };
+    const decision = reconcile(facts);
+    // Routing is a person's (the pendulum:local label): another route's stage starts nothing on a local loop's Objective.
+    if (who.route !== "local" && facts.issue.local) return { skip: "a pendulum:local Objective: its local loop runs it" };
+    let verdict = startVerdict({ facts, decision, stage });
+    let held = facts.lease;
+    if (verdict === "go") {
+      const took = await takeLease(repo, issue, { ...who, action: stage }, opts);
+      if (took.ok) {
+        await project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log });
+        return { ok: true, facts, decision, who };
+      }
+      if (took.unread) return { skip: "who holds the Objective could not be read" };
+      held = took.other;
+      verdict = { wait: held.expires, holder: held.holder };
+    }
+    if (verdict.skip) return { skip: verdict.skip };
+    if (seen && (held.holder !== seen.holder || held.renewed > seen.renewed)) return { skip: `${held.holder} holds it for ${held.action}` };
+    seen ??= held;
+    log(`#${issue}: ${held.holder} holds it for ${held.action}; waiting for its release`);
+    await sleep(Math.min(LEASE_POLL_MS, Math.max(1000, seen.expires - now() + 1000)));
+  }
+}
+
+/**
+ * Keep this stage's lease alive while it runs: renewed every LEASE_RENEW_MS, unless its parent holds and renews it (a
+ * local loop's stage: PENDULUM_LEASE_HOLDER on the local route). A renewal that finds another holder calls `onLost`.
+ * Returns `stop()`, which ends the renewals (awaited: none writes after it).
+ */
+export function keepLease(repo, issue, who, action, opts, { onLost = () => {}, env = process.env, renewMs = LEASE_RENEW_MS } = {}) {
+  if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return async () => {};
+  let renewing = null;
+  const timer = setInterval(() => {
+    if (renewing) return;
+    renewing = renewLease(repo, issue, { ...who, action }, opts)
+      .then((r) => {
+        if (!r.ok && !r.unread) onLost(r.lost);
+      })
+      .catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`))
+      .finally(() => {
+        renewing = null;
+      });
+  }, renewMs);
+  timer.unref?.();
+  return async () => {
+    clearInterval(timer);
+    await renewing;
+  };
+}
+
+/** Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. */
+export async function endLease(repo, issue, who, opts, { env = process.env } = {}) {
+  if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return;
+  await releaseLease(repo, issue, who.holder, opts).catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`));
+}
+
+/**
+ * Do what reconcile named, for the actions that are the same on every route. The caller holds the Objective's lease.
+ *  - "merge": the one merge call (session.mjs mergeReadyOne, `ctx.merge` its options). Its answer goes back into the
+ *    facts and reconcile says what it means: a wait, the review again, a branch update, a send-back, a Block. A merged
+ *    PR is read again, and its merge followed (the next part, the finish).
+ *  - "update branch": GitHub merges the base into the PR's branch; refused, the facts say it conflicts, and reconcile
+ *    sends it back or Blocks.
+ *  - "send back": the rebase notice on the PR (the work stage it starts is the pass's own to start); with
+ *    `ctx.deferSendBack` nothing is written (the dispatcher orders its send-backs across siblings first).
+ *  - "block": the Block, with its exit record (session.mjs applyExit).
+ *  - "next part": the merged part's branch deleted and its merge recorded as followed, so the next part starts.
+ *  - "finish": the Objective's issue closed when its last PR's merge left it open.
+ * Returns `{action, state, how, report, applied, retry}`: the action finally taken and the state it leaves; `how`, the
+ * merge call's answer; `applied`, a Block's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries.
+ * `ctx`: `prData` (the PR as GitHub returned it), `notify`, `stage`, `rebase` (`{recent, already, stuck, record,
+ * since}`, session.mjs rebaseMarkers), `rebaseLimit`, `merge`, `deferSendBack`.
+ */
+export async function act(repo, issue, facts, decision, ctx, opts) {
+  const { prData = null, notify = "", stage = "dispatch" } = ctx;
+  const out = { action: decision.action, state: decision.state, why: decision.why };
+  const again = (next, more = {}) => act(repo, issue, next, reconcile(next), ctx, opts).then((r) => ({ ...r, ...more }));
+  switch (decision.action) {
+    case "merge": {
+      const report = {};
+      const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report }, opts);
+      if (how === "merged") {
+        const pr = await getPr(repo, facts.pr.number, opts);
+        return again({ ...facts, pr: prFact(pr), merge: null }, { how, report });
+      }
+      const next = { ...facts, merge: { how, report, reason: report.reason ?? mergeBlockReason(how, report) } };
+      const d = reconcile(next);
+      // A merge is asked for once a pass: an answer reconcile reads as "merge" again would loop.
+      if (d.action === "merge") return { ...out, action: "wait", how, report };
+      return act(repo, issue, next, d, ctx, opts).then((r) => ({ ...r, how, report }));
+    }
+    case "update branch":
+      try {
+        await updatePrBranch(repo, facts.pr.number, opts);
+        log(`  #${issue}: PR #${facts.pr.number} was behind its base; branch updated by GitHub`);
+        return { ...out, updated: true };
+      } catch (e) {
+        if (transientError(e)) {
+          log(`  #${issue}: update-branch failed for now (${String(e.message).slice(0, 120)}); the next pass tries again`);
+          return { ...out, action: "wait", retry: "update-branch" };
+        }
+        // GitHub refused: a worker rebases it instead, under the send-back's rules.
+        log(`  #${issue}: update-branch failed (${String(e.message).slice(0, 120)}); a worker rebases it instead`);
+        return again({ ...facts, merge: { how: "conflict", report: {} } });
+      }
+    case "send back":
+      if (ctx.deferSendBack) return { ...out, dirty: true };
+      if (!ctx.rebase?.already && prData) await prComment(repo, facts.pr.number, rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit), opts);
+      return { ...out, sentBack: true };
+    case "block": {
+      const applied = decision.rebase
+        ? await applyExit(repo, rebaseBlock({ issue, pr: prData, why: decision.rebase, record: ctx.rebase?.stuck || ctx.rebase?.record, since: ctx.rebase?.since, notify, stage, limit: ctx.rebaseLimit }), opts)
+        : await applyExit(repo, { issue, pr: decision.followed ? null : prData, exit: "blocked", reason: decision.reason ?? facts.merge?.reason ?? decision.why, cause: decision.cause, followed: decision.followed ?? null, notify, stage }, opts);
+      return { ...out, state: "Blocked", applied: { ...applied, cause: decision.cause } };
+    }
+    case "next part":
+      await rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }).catch((e) => {
+        if (![404, 422].includes(e.status)) throw e;
+      });
+      await writeExit(repo, issue, { kind: "followed", stage, followed: decision.followed, reason: `PR #${decision.followed} merged; the next part starts from the default branch` }, opts);
+      await project(repo, issue, "Queued", opts, { labels: facts.labels, note: log });
+      log(`  #${issue}: split part PR #${decision.followed} merged; the next part is queued`);
+      return out;
+    case "finish":
+      if (facts.issue.open) {
+        await rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+        log(`  #${issue}: PR #${decision.followed} merged and left its issue open; closed as completed`);
+      }
+      return out;
+    default:
+      return out;
+  }
+}
+
+/**
+ * A stage's end, once its exit record is written: the facts read again, reconciled, and the next action done under the
+ * lease the stage still holds (a review that passed merges because reconcile says merge; a merged part's next part is
+ * queued; a Block is written). Returns act's answer with the facts and the decision; the state is drawn last.
+ */
+export async function endStage(repo, issue, ctx, opts, { read = {} } = {}) {
+  const who = self();
+  const facts = await readFacts(repo, issue, opts, { ...read, holder: who.holder });
+  const decision = reconcile(facts);
+  const done = await act(repo, issue, facts, decision, ctx, opts);
+  if (STATES.includes(done.state) && done.state !== decision.state) await project(repo, issue, done.state, opts, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+  return { ...done, facts, decision };
+}

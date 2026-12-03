@@ -9,7 +9,8 @@
 // dispatcher's tick, on every route (the Action's, a cloud sandbox's, `serve`'s), puts the label back once that review
 // exists or the bound has passed (waitState), and the label starts the review stage again as it always does. That stage
 // finds Pendulum's own review already posted, so no reviewer pass runs again, and goes on to the answer pass.
-import { addLabels, listComments, listReviews, objectiveLabeledAt, removeLabel, resolutionRule, rest, setStateLabel } from "./github.mjs";
+import { project } from "./reconcile.mjs";
+import { addLabels, listComments, listReviews, objectiveLabeledAt, removeLabel, resolutionRule, rest } from "./github.mjs";
 import { sanitize } from "./handoff.mjs";
 import { THIRD_PARTY_WAIT_MAX_MINUTES, log } from "./inputs.mjs";
 import { clockText } from "./clock.mjs";
@@ -175,10 +176,8 @@ export async function waitEnd({ repo, issue, prNumber, labels = [], token }) {
     log(`review label: ${String(e?.message || e).slice(0, 120)}`);
     return { ok: false, why: "the review label could not be taken off" };
   }
-  const states = (labels || []).map((l) => (typeof l === "string" ? l : l?.name)).filter((n) => /^pendulum:(running|blocked|question|in-review)$/.test(n || ""));
-  if (states.length === 1 && states[0] === "pendulum:in-review") return { ok: true };
   try {
-    await setStateLabel(repo, issue, "in-review", opts);
+    await project(repo, issue, "In review", opts, { labels });
     return { ok: true };
   } catch (e) {
     log(`state label: ${String(e?.message || e).slice(0, 120)}`);

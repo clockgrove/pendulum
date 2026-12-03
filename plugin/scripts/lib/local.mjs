@@ -1,5 +1,5 @@
-// Local mode: Pendulum on a developer's own box. The claim that keeps the Actions path and a
-// local loop off each other's Objectives, the sandbox the harness and Pendulum's own shell
+// Local mode: Pendulum on a developer's own box. The pendulum:local label that routes an
+// Objective to a local loop, the sandbox the harness and Pendulum's own shell
 // commands run in, the env a child may see, and the adopter's workflow env block read as the
 // local configuration. GitHub stays the only state.
 import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
@@ -9,8 +9,8 @@ import { createRequire } from "node:module";
 import { homedir, platform as osPlatform, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
-import { addLabels, listComments, primeSelf, primeWriters, prComment, rest, upsertComment } from "./github.mjs";
-import { isSelf, knownWriter, marker, pinnedMaintainer, selfLogin, trustedAuthor } from "./logic.mjs";
+import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
+import { isSelf, marker, selfLogin } from "./logic.mjs";
 import { PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret } from "./inputs.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
@@ -20,18 +20,6 @@ import { releasesDir } from "./release.mjs";
 import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
-
-/** A claim whose heartbeat is older than this is stale: the box went away (asleep, off, or serve stopped). */
-export const CLAIM_FRESH_MS = 15 * 60_000;
-/**
- * A stale claim pauses its Objective this long, for the same machine's serve to resume it; past it, Blocked. The default
- * of the repository's claim_pause_hours (inputs.mjs resolveInputs `claimPauseMs`).
- */
-export const CLAIM_PAUSE_MS = 24 * 60 * 60_000;
-export const HEARTBEAT_MS = 2 * 60_000;
-/** A heartbeat this far ahead of now is a forgery or a broken clock, never fresh. */
-const CLAIM_SKEW_MS = 2 * 60_000;
-export const claimMarker = (issue) => marker(issue, "local");
 
 /**
  * Pendulum's own code on this machine that a serve may run (lib/release.mjs releasesDir), and the adapters' SDKs a
@@ -118,89 +106,6 @@ export const hasLocalLabel = (issue) => (issue?.labels || []).some((l) => (typeo
 /** True when this process is the local backend (pendulum run / serve set it). */
 export const isLocal = (env = process.env) => env.PENDULUM_LOCAL === "1";
 
-
-/** The claim comment Pendulum writes, read back by structure: which loop holds it and its last heartbeat. */
-export const claimBody = (holder, at = new Date()) => `Running in local mode (${holder}).\nholder: ${holder}\nheartbeat: ${at.toISOString()}`;
-
-/**
- * A claim body read by structure. Its age is GitHub's `updatedAt` for the comment when given (a heartbeat rewrites
- * it), so a machine whose clock is off never reads as stale or fresh by its own clock; else the heartbeat line.
- */
-export function parseClaim(body, now = Date.now(), updatedAt = null) {
-  const written = /^heartbeat: (\S+)$/m.exec(body || "")?.[1];
-  if (Number.isNaN(written ? Date.parse(written) : NaN)) return null;
-  const at = updatedAt && !Number.isNaN(Date.parse(updatedAt)) ? updatedAt : written;
-  const t = Date.parse(at);
-  const holder = /^holder: (\S+)$/m.exec(body)?.[1] ?? null;
-  // GitHub's own time cannot be forged; one a little ahead of this reader's clock is this reader's skew.
-  const ahead = at === updatedAt ? false : t - now >= CLAIM_SKEW_MS;
-  return { holder, heartbeat: at, fresh: now - t < CLAIM_FRESH_MS && !ahead };
-}
-
-/**
- * A claim that could not be read or verified this time: no answer, never "no claim" (it only delays a Block). `marked`:
- * a marked comment was seen and only its author could not be checked (else the comments read failed). `updatedAt`:
- * GitHub's last update of the newest such comment by Pendulum's own login or by a person GitHub shows with push access
- * (an outsider's look-alike never delays a Block), or null.
- */
-export class ClaimUnread extends Error {
-  constructor(message, { cause = null, marked = false, updatedAt = null } = {}) {
-    super(message);
-    this.code = "claim-unread";
-    this.cause = cause;
-    this.marked = marked;
-    this.updatedAt = updatedAt;
-  }
-}
-
-/**
- * The issue's local claim, or null; `fresh` says whether its loop is alive. A local loop writes it as its developer, so
- * only Pendulum's own login or a person whose push access is known (the writer list, a pinned maintainer) counts, never
- * an author association, and only with the marker on the comment's first line. Throws ClaimUnread when the comments
- * cannot be read, or when a marked comment's author cannot be checked because the writer list or Pendulum's own login
- * is unknown: as the live-job listing (github.mjs activeWorkIssues), no read is ever taken for "none".
- */
-export async function localClaim(repo, issue, opts, now = Date.now()) {
-  const writersKnown = await primeWriters(repo, opts);
-  let comments;
-  try {
-    comments = await listComments(repo, issue, opts);
-  } catch (e) {
-    throw new ClaimUnread(`#${issue}'s comments could not be read (${e.status || String(e.message).slice(0, 80)})`, { cause: e });
-  }
-  return claimOf(comments, issue, { writersKnown, now });
-}
-
-/**
- * The local claim among issue `issue`'s `comments` (localClaim), or null; `writersKnown`: whether a writer list read for
- * this repository is in memory (primeWriters). Throws ClaimUnread `marked` when a marked comment's author cannot be checked.
- */
-export function claimOf(comments, issue, { writersKnown, now = Date.now() }) {
-  const mark = claimMarker(issue);
-  const verified = (x) => isSelf(x) || knownWriter(x?.user?.login) === true || pinnedMaintainer(x?.user);
-  const marked = comments.filter((x) => (x.body || "").startsWith(mark) && x?.user?.type !== "Bot");
-  const c = marked.find(verified);
-  if (!c) {
-    if (marked.length && (!writersKnown || !selfLogin())) {
-      const updatedAt = marked.filter(trustedAuthor).map((x) => x.updated_at).filter((t) => !Number.isNaN(Date.parse(t))).sort().at(-1) ?? null;
-      throw new ClaimUnread(`#${issue}'s claim author could not be checked (the writer list or Pendulum's own login is unread)`, { marked: true, updatedAt });
-    }
-    return null;
-  }
-  const parsed = parseClaim(c.body, now, c.updated_at);
-  return parsed ? { ...parsed, commentId: c.id } : null;
-}
-
-export const writeClaim = (repo, issue, holder, opts) => upsertComment(repo, issue, claimMarker(issue), claimBody(holder), opts);
-
-/** A heartbeat on the claim comment `commentId` this loop holds (localClaim read it): the same text writeClaim writes. */
-export const beatClaim = (repo, issue, commentId, holder, opts) => rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body: `${claimMarker(issue)}\n${claimBody(holder)}` } });
-
-/** Drop the claim only when this loop holds it: another loop's claim is not ours to clear. */
-export async function dropClaim(repo, issue, holder, opts) {
-  const c = await localClaim(repo, issue, opts).catch(() => null);
-  if (c && c.holder === holder) await rest(`repos/${repo.full}/issues/comments/${c.commentId}`, { ...opts, method: "DELETE" }).catch(() => {});
-}
 
 /** ~/.config/pendulum: the literal path every sandbox denies, where local mode's key files sit. */
 export const pendulumKeyDir = (home = homedir()) => join(home, ".config", "pendulum");

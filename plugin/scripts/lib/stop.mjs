@@ -4,7 +4,8 @@
 // module is the rest of it: the cause read from the issue, the running stage's own stop (its watch on its issue, the
 // abort every harness pass of the stage listens to, its claim on the exit), and the tidy that leaves the Objective
 // stopped (its PR a draft without the review label, its state label off, its card back in Queued).
-import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, moveCard, removeLabel, rest, setDraft, setStateLabel, upsertComment } from "./github.mjs";
+import { exitsRetire, project as draw } from "./reconcile.mjs";
+import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
@@ -133,28 +134,22 @@ export async function readRecoveryEpoch(repo, n, label, opts, { states = [], eve
   return recoveryEpoch(events === undefined ? await listTimeline(repo, n, opts) : events, n, label, labelTrust(repo, opts), { states });
 }
 
-/** The states an activation puts back to Queued, as recorded on the issue's timeline. */
-export const REQUEUED_FROM = ["pendulum:blocked", "pendulum:question", "pendulum:in-review"];
-
 /**
- * Whether a person removed Draft or applied the legacy Objective `label` after its last
- * Block, Question or In review, on the issue's timeline `events`: the go that puts it back to Queued for its work stage
- * (the dispatcher's recovery). serve's pendingReviews and the review job's start read the same rule, so a ready mark
+ * Whether a person removed Draft or applied the Objective `label` at or after `since` (ISO: when the Objective's newest
+ * exit record was written, its Block, Question or delivery; reconcile.mjs exitsOf), on the issue's timeline `events`:
+ * the go that puts it back to its work stage. Every pass reads this one rule (reconcile.mjs readFacts), so a ready mark
  * beside such a go starts no review. A go counts only when `trusted` (labelTrust) holds for its actor; anyone else's
  * changes nothing. Only the newest go decides, as for a pick (dispatch.mjs): taking the label off is a stop, so an
  * earlier go by a writer does not outlive anyone's later remove and re-apply. Returns `{requeued, at, unread, refused}`
  * (`at`: the activation that counted): `unread` when Draft removal or the actor could not be verified, and
  * `refused`, when neither, the activation that did not count (`[{at, id, actor, draft}]`).
  */
-export async function requeuedIn(events, label, trusted) {
+export async function requeuedIn(events, label, trusted, since) {
   const out = { requeued: false, unread: false, refused: [] };
   if (latestDraftEvent(events)?.event === "labeled") return { ...out, unread: true };
-  const state = events?.findLastIndex((e) => e?.event === "labeled" && REQUEUED_FROM.includes(e.label?.name)) ?? -1;
   const e = activationEvents(events, label, { assumeObjective: true }).at(-1);
-  // GitHub timestamps have second precision. For a tied timestamp, use the issue timeline's event order.
-  if (state < 0 || !e) return out;
-  const distance = Date.parse(e.created_at) - Date.parse(events[state].created_at);
-  if (!(distance > 0 || (distance === 0 && events.indexOf(e) > state))) return out;
+  // GitHub's times have one-second precision: a go in the record's own second counts as after it.
+  if (!since || !e || !(Date.parse(e.created_at) >= Date.parse(since))) return out;
   const ok = await trusted(e.actor ?? null, e);
   if (ok === true) return { ...out, requeued: true, at: e.created_at };
   if (ok === "unread") return { ...out, unread: true };
@@ -407,8 +402,9 @@ export function stopIO(repo, opts) {
       case "delete-branch": return rest(`repos/${repo.full}/git/refs/heads/${branch(s.issue)}`, { ...opts, method: "DELETE" });
       case "edit": return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
       case "close": return rest(`repos/${repo.full}/pulls/${s.pr}`, { ...opts, method: "PATCH", body: { state: "closed" } });
-      case "state": return setStateLabel(repo, s.number, null, opts);
-      case "card": return moveCard(s.project, repo, s.number, "Queued", opts);
+      case "state": return draw(repo, s.number, "Queued", opts);
+      // Drawn with the label (reconcile.mjs project).
+      case "card": return null;
       default: throw new Error(`no such step: ${JSON.stringify(s)}`);
     }
   };
@@ -465,7 +461,7 @@ export class RestartRefused extends Error {
  * recorded are kept, once they are gone); the earlier PR out of the merge queue and its review label off; the
  * pendulum/<issue> branch deleted, read back after a refusal (only a 404 is gone: a ruleset answers 422 and keeps it,
  * which throws RestartRefused, the PR untouched beyond that); the PR then commented with a link to the record and
- * closed (its history stays on it); the plan comment and a split's parts record retired (their markers renamed, their
+ * closed (its history stays on it); the plan comment and its exit records retired (their markers renamed, their
  * text kept); and, unless another loop finished this restart meanwhile (its label already off), every state label off,
  * the card in Queued, and the restart label off last. Each step is idempotent, so a restart cut off halfway is finished
  * by the next tick. Throws when a step fails: the label stays and the next tick tries again.
@@ -480,7 +476,7 @@ export async function restartObjective(repo, issue, { at, by = null, project = u
  * "comment"}` (the record, first), per PR `{read: "queue"}` (a failure is not queued), `{read: "pull"}`, `{write:
  * "dequeue"}`, `{write: "unlabel"}`; `{write: "delete-branch"}` and `{read: "head"}` again (still there: `{write:
  * "edit"}` retires the record, RestartRefused thrown); `{write: "comment"}` on the PR, `{read: "pull"}`, `{write:
- * "close"}` (an open one only); `{write: "edit"}` per plan or parts record retired; `{read: "issue"}` again, `{write:
+ * "close"}` (an open one only); `{write: "edit"}` per plan or exit-records comment retired; `{read: "issue"}` again, `{write:
  * "state"}`, `{read: "project"}` (unless given), `{write: "card"}` (a failure logged) and the restart label off last.
  */
 export function* restartSteps(issue, { at, by = null, project = undefined }) {
@@ -521,7 +517,7 @@ export function* restartSteps(issue, { at, by = null, project = undefined }) {
     }
     if (yield* headNow()) {
       // Nothing was discarded: the record is retired (its marker renamed), so no reader takes it for a restart and drops
-      // the plan, the parts record or the decisions from before it.
+      // the plan, the exit records or the decisions from before it.
       const id = record?.id ?? comments.find((c) => (c.body || "").startsWith(key) && trustedAuthor(c))?.id;
       if (id) yield { write: "edit", id, body: `${marker(issue, "restart-undone", stamp)}\nPendulum could not restart this Objective: GitHub kept its branch \`pendulum/${issue}\`. Nothing was discarded.` };
       throw new RestartRefused(`the restart could not delete \`pendulum/${issue}\`: GitHub kept the branch (a ruleset that protects it refuses its deletion)`, `let Pendulum delete \`pendulum/*\` branches (the ruleset's bypass list, or a rule that leaves them out), or delete \`pendulum/${issue}\` yourself, then apply \`${RESTART_LABEL}\` again`);
@@ -534,11 +530,11 @@ export function* restartSteps(issue, { at, by = null, project = undefined }) {
     // Only an open PR is closed: one the merge queue merged before this retry stays as it is (closing it fails every tick).
     if ((yield { read: "pull", pr: fields.pr })?.state === "open") yield { write: "close", pr: fields.pr };
   }
-  // The earlier plan and split record, kept readable under markers no reader looks for (handoff.mjs planOf, partsRecord,
-  // which also skip anything from before the restart).
+  // The earlier plan and exit records, kept readable under markers no reader looks for.
   const retire = [
     [`${marker(issue, "plan")}`, `${marker(issue, "restarted-plan")}`],
-    [`<!-- pendulum:${issue}:parts `, `<!-- pendulum:${issue}:restarted-parts `],
+    // The earlier run's exit records: the restarted Objective has none (reconcile.mjs exitsOf).
+    exitsRetire(issue),
   ];
   for (const c of comments) {
     const hit = retire.find(([from]) => (c.body || "").startsWith(from));

@@ -4,7 +4,8 @@
 // starts the Objective's work again on its branch, in the slot it held, at most RELAUNCH_MAX times since a person last
 // started it; past that it Blocks for a person. The count is a record Pendulum owns on the issue, so a dispatcher that
 // restarts keeps it. The local route pauses and resumes a stage itself (local.mjs) and never gets here.
-import { addLabels, listTimeline, moveCard, removeLabel, rest, setStateLabel, upsertComment, workflowFile } from "./github.mjs";
+import { project as draw } from "./reconcile.mjs";
+import { listTimeline, removeLabel, rest, upsertComment, workflowFile } from "./github.mjs";
 import { CLOCK_SKEW_MS, blockCauseOf, isSelf, marker, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { startTime } from "./objective-trust.mjs";
 import { failedStep, neverStarted, reports } from "./triage.mjs";
@@ -347,9 +348,6 @@ export const writeRelaunchRecord = (repo, n, record, count, opts) => upsertComme
  * state label goes; the card moves to Running.
  */
 export async function newStint(repo, n, { project, wasRunning }, opts) {
-  if (wasRunning) {
-    await removeLabel(repo, n, "pendulum:running", opts);
-    await addLabels(repo, n, ["pendulum:running"], opts);
-  } else await setStateLabel(repo, n, "running", opts);
-  await moveCard(project, repo, n, "Running", opts).catch(() => {});
+  if (wasRunning) await removeLabel(repo, n, "pendulum:running", opts);
+  await draw(repo, n, "Running", opts, { board: project });
 }
