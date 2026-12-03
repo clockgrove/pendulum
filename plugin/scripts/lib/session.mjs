@@ -67,12 +67,12 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, blockPrOf, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
-import { DIFF_FILE, checkFile, isSplitPart, partsRecord, prFooter, putFiles, sanitize } from "./handoff.mjs";
+import { DIFF_FILE, MAX_PARTS, checkFile, isSplitPart, nextPart, partsRecord, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
@@ -2799,7 +2799,7 @@ export function doctorBlock(rows) {
  * the review request. `where` is the issue number; `pr` may be null on blocked.
  * `notice` (local mode with a Pendulum App, app-token.mjs noticeMinter): the notices that @mention `notify` post as the
  * App, since local mode writes as the operator and GitHub notifies no one of their own mention (#2522).
- * `cause` (logic.mjs BLOCK_CAUSES) goes on a Blocked notice as its cause line (blockMarker), for the bench scorer, and
+ * `cause` (logic.mjs BLOCK_CAUSES) goes on a Blocked notice as its cause line (blockMarker, with `pr`'s number: overtakenBlock), for the bench scorer, and
  * decides whether the notice says to resume or restart (nextStep), unless `next` says it. Returns the exit applied and
  * its reason: a Question whose PR GitHub would not draft is applied as a Block (cause `pendulum`).
  */
@@ -2833,7 +2833,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     await setStateLabel(repo, issue, "blocked", { token });
     await moveCard(project, repo, issue, "Blocked", { token }).catch((e) => log(`card: ${e.message.slice(0, 120)}`));
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause)}`;
+    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number)}`;
     await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };
@@ -4066,8 +4066,10 @@ export async function queueConflictWait(repo, { issue, prNumber, head, base, rem
 
 /**
  * Why the merge pass's answer Blocks the Objective, or null when it does not: a red required check on the reviewed head,
- * an unresolved review conversation the base's rules require resolved (conversationsGate), or the merge queue dropping
- * the PR again after Pendulum re-enqueued it (`report` as mergeReadyOne filled it).
+ * an unresolved review conversation the base's rules require resolved (conversationsGate), the merge queue dropping
+ * the PR again after Pendulum re-enqueued it, or a refusal nothing explains ("refused": the dispatcher's and a local
+ * loop's pass Block on it, the review stage's leaves it to the dispatcher's next pass, #760) (`report` as mergeReadyOne
+ * filled it).
  */
 /** The cause of a Block mergeBlockReason words (logic.mjs BLOCK_CAUSES): a red check or an unresolved conversation is the work's; a drop is `report.cause`, else Pendulum's. */
 export const mergeBlockCause = (how, report = {}) => (how === "red" || how === "edited" || how === "threads" ? "work" : report.cause ?? "pendulum");
@@ -4077,11 +4079,18 @@ export function mergeBlockReason(how, report = {}) {
   if (how === "edited") return EDITED_REASON;
   if (how === "threads") return report.reason || "a review conversation is unresolved and the default branch's rules require every conversation resolved before a merge";
   if (how === "dropped") return report.reason || "the merge queue dropped the reviewed PR again after Pendulum re-enqueued it";
+  if (how === "refused") return `the merge failed (${report.refused || "error"}) and the PR still read open, with nothing Pendulum reads explaining the refusal, after it was read again for ${Math.round((MERGE_SETTLE_READS * MERGE_SETTLE_MS) / 1000)} s; the log has GitHub's answer`;
   return null;
 }
 
 /** How long a merge refused just after Pendulum resolved threads waits before its one more try (mergeReadyOne). */
 const RESOLVED_SETTLE_MS = 5_000;
+/**
+ * A merge refused with the PR still open and nothing read explaining it (#760: another pass's merge still going through):
+ * the PR is read again this often, this many times, before the pass answers "refused" (mergeReadyOne).
+ */
+const MERGE_SETTLE_MS = 3_000;
+const MERGE_SETTLE_READS = 3;
 /** The most unresolved conversations a Block names one by one. */
 const THREADS_NAMED = 5;
 /**
@@ -4519,7 +4528,10 @@ async function textEdit(repo, issue, prNumber, opts) {
  * rebase under logic.mjs staleDecision's rules), "behind" (with no merge queue, the PR is behind the default branch,
  * which strict required checks refuse to merge: read from the PR before the merge call, which is then not made, or
  * after GitHub refused it; never a Block, the caller has GitHub update its branch, staleDecision "update", and its
- * checks run again before the merge), "dropped" (the merge queue
+ * checks run again before the merge), "refused" (GitHub refused the merge or enqueue, and the PR, read again after it and
+ * then every MERGE_SETTLE_MS up to MERGE_SETTLE_READS times, stays open with nothing read explaining it: no merge another
+ * pass finished, no queue entry, conflict or fall behind; `report.refused` names GitHub's status; a refusal GitHub gave
+ * for now, or with the PR then closed unmerged, is thrown instead), "dropped" (the merge queue
  * dropped it QUEUE_TRIES times since the latest of its review, its head's commit and the issue's last re-entry (the
  * latest activation) or Block: logic.mjs queueSince and queueRetry; the caller Blocks with mergeBlockReason),
  * "queue-red" (the queue's newest drop is a red run on its commit, QUEUE_RED_CODE, that no review stage has read: its
@@ -4798,18 +4810,24 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     // GitHub had not worked out the conflict when the PR was read (a sibling merged a moment ago): its refusal carries
     // no status, so the PR's own mergeable state, read again, says whether this was a conflict.
     let unread = null;
+    // What the PR's state says of the refusal, or null when nothing does.
+    const explained = async (now) => {
+      // Another merge pass (the dispatcher's tick beside the review job, #2669) merged or queued this head a moment ago:
+      // GitHub refused only because it is done. Read again, never from the refusal's words.
+      if (now?.merged) return "merged";
+      if (queue && now?.state === "open" && now.head?.sha === sha && (await inMergeQueue(repo, prNumber, opts).catch((r) => ((unread = r), false)))) {
+        report.watch = true;
+        return "queued";
+      }
+      if (now?.state === "open" && now.mergeable_state === "dirty") return "conflict";
+      // Behind the default branch (GitHub had not worked it out when the PR was read, or a sibling merged since): refused
+      // for that alone, never a Block (#744).
+      if (!queue && now?.state === "open" && now.mergeable_state === "behind") return "behind";
+      return null;
+    };
     const now = await getPrSettled(repo, prNumber, opts).catch((r) => ((unread = r), null));
-    // Another merge pass (the dispatcher's tick beside the review job, #2669) merged or queued this head a moment ago:
-    // GitHub refused only because it is done. Read again, never from the refusal's words.
-    if (now?.merged) return "merged";
-    if (queue && now?.state === "open" && now.head?.sha === sha && (await inMergeQueue(repo, prNumber, opts).catch((r) => ((unread = r), false)))) {
-      report.watch = true;
-      return "queued";
-    }
-    if (now?.state === "open" && now.mergeable_state === "dirty") return "conflict";
-    // Behind the default branch (GitHub had not worked it out when the PR was read, or a sibling merged since): refused
-    // for that alone, never a Block (#744).
-    if (!queue && now?.state === "open" && now.mergeable_state === "behind") return "behind";
+    const said = await explained(now);
+    if (said) return said;
     // A conversation opened since the read above: named as one, never a bare refusal.
     let late = null;
     if (now?.state === "open") late = await conversationsGate(repo, conversations, report, opts);
@@ -4817,10 +4835,30 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     // That read failing for now leaves the refusal unexplained: its own transient error is thrown, so the review job
     // leaves the PR to the dispatcher's next tick instead of Blocking a PR another pass may have queued.
     if (transientError(unread)) throw unread;
+    if (now?.state !== "open") throw e;
     // Threads this pass resolved may not count yet at GitHub's merge check: once more after a moment, else the refusal.
-    if (now?.state !== "open" || !conversations.resolvedNow) throw e;
-    await RETRY.sleep(RESOLVED_SETTLE_MS);
-    how = await mergeVerified(repo, prNumber, sha, { queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) }, opts);
+    if (conversations.resolvedNow) {
+      await RETRY.sleep(RESOLVED_SETTLE_MS);
+      how = await mergeVerified(repo, prNumber, sha, { queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) }, opts);
+    } else {
+      // GitHub failing for now: its own error, which the caller retries.
+      if (transientError(e)) throw e;
+      // Another pass's merge of this PR still going through (#760: GitHub's 405 while it merges, the PR still reading
+      // open): read again after a moment, up to MERGE_SETTLE_READS times, for what its state then says.
+      for (let i = 0; i < MERGE_SETTLE_READS; i += 1) {
+        await RETRY.sleep(MERGE_SETTLE_MS);
+        unread = null;
+        const again = await getPrSettled(repo, prNumber, opts).catch((r) => ((unread = r), null));
+        const later = await explained(again);
+        if (later) return later;
+        if (transientError(unread)) throw unread;
+        if (again && again.state !== "open") throw e;
+      }
+      // Still open and unexplained: "refused", never a Block from this pass alone (mergeBlockReason).
+      report.refused = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
+      log(`#${issue}: GitHub refused PR #${prNumber}'s merge (${report.refused}: ${String(e?.message || e).slice(0, 160)}) and the PR still reads open with nothing that explains it, ${Math.round((MERGE_SETTLE_READS * MERGE_SETTLE_MS) / 1000)} s on`);
+      return "refused";
+    }
   }
   if (how === "queued") {
     // The queue's commit is made in a moment: the caller has it watched for a check run to start.
@@ -4833,4 +4871,63 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     }
   }
   return how;
+}
+
+/**
+ * A split part merged and the issue stays open (handoff.mjs nextPart): "next" (its branch deleted, the state label off and
+ * the card back to Queued, so the next part starts from the default branch), "cap" (`maxParts` PRs with work left: the
+ * Objective Blocks), or null when it is not a split waiting on its next part. Throws when that cannot be read.
+ */
+export async function partMerged(repo, { issue, project = null, maxParts = null, notify = "", stage = "dispatch" }, opts) {
+  const max = maxParts ?? MAX_PARTS;
+  const next = await nextPart(repo, issue, opts, { maxParts: max });
+  if (next === "next") {
+    await setStateLabel(repo, issue, null, opts);
+    await moveCard(project, repo, issue, "Queued", opts).catch(() => {});
+  } else if (next === "cap") {
+    await applyExit(repo, { issue, pr: null, exit: "blocked", cause: "work", reason: `split into ${max} PRs and work still remains (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, notify, stage }, opts);
+  }
+  return next;
+}
+
+/** How long after a Blocked notice's last write its PR's merge still overtakes it (overtakenBlock, #760). */
+export const OVERTAKEN_MS = 60_000;
+
+/**
+ * The PR whose merge overtook the Objective's Block (#760): the issue's newest Blocked notice is Pendulum's, records the PR
+ * it is about (blockMarker), and that PR merged before the notice's last write or at most OVERTAKEN_MS after it, so a pass
+ * racing the merge wrote it. Returns that PR as read, else null: a Block about no PR (a split's cap), another PR, or one
+ * merged well after the notice (a person's merge of a Blocked PR) stands. `comments`: the issue's, with their times (its
+ * timeline's: relaunch.mjs commentsOf). Throws when the PR cannot be read.
+ */
+export async function overtakenBlock(repo, { issue, comments }, opts) {
+  const head = `<!-- pendulum:${issue}:blocked:`;
+  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
+  const time = (c) => Date.parse(c.created_at) || 0;
+  const newest = (comments || []).filter((c) => ours(c) && (c.body || "").startsWith(head)).sort((a, b) => time(a) - time(b) || a.id - b.id).at(-1);
+  const number = newest ? blockPrOf(newest.body) : null;
+  if (!number) return null;
+  const pr = await getPr(repo, number, opts);
+  const merged = Date.parse(pr?.merged_at);
+  const at = Date.parse(newest.updated_at ?? newest.created_at);
+  return Number.isFinite(merged) && Number.isFinite(at) && merged <= at + OVERTAKEN_MS ? pr : null;
+}
+
+/**
+ * Finish an Objective whose Block its PR's merge overtook (overtakenBlock, #760) as that merge finishes it: a split part
+ * that leaves work has its next part queued or its cap Blocked (partMerged); any other PR's issue is closed as completed,
+ * so its dependents are released, and the Done pass then takes its state label off, moves its card to Done and writes
+ * its finish card (dispatch.mjs). Then a note on the issue names the merge. Returns the PR and that end ("next", "cap" or
+ * "closed"), or null when the newest Block stands (or a split part's next step is not due). Throws when a read or write
+ * fails: the next pass tries again.
+ */
+export async function finishOvertaken(repo, { issue, comments, project = null, maxParts = null, notify = "" }, opts) {
+  const pr = await overtakenBlock(repo, { issue, comments }, opts);
+  if (!pr) return null;
+  let end = "closed";
+  if (isSplitPart(await partsRecord(repo, issue, opts), pr.number)) end = await partMerged(repo, { issue, project, maxParts, notify }, opts);
+  else await rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+  if (!end) return null;
+  await upsertComment(repo, issue, marker(issue, "overtaken", String(pr.number)), `Pendulum: PR #${pr.number} merged at ${pr.merged_at}, so the Block above, written about it by a pass that did not see that merge, is overtaken by it; the merge finishes the Objective as any merge does (${end === "next" ? "the next part is queued" : end === "cap" ? "its split reached max_parts with work left, Blocked for that" : "this issue is closed as completed"}).`, opts);
+  return { pr, end };
 }

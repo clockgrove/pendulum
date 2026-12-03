@@ -428,7 +428,7 @@ test("local deadlines: a pendulum:local Objective with no claim waits a day, Run
     pulls: (n) => (n === 8 ? pr(8) : []),
   });
   assert.deepEqual(old.r.vanished.sort(), [7, 8]);
-  for (const n of [7, 8]) assert.match(old.blocked(n), /no local loop[^]*start `pendulum serve` on the machine that runs it[^]*<!-- pendulum:block \{"cause":"setup"\} -->/);
+  for (const n of [7, 8]) assert.match(old.blocked(n), /no local loop[^]*start `pendulum serve` on the machine that runs it[^]*<!-- pendulum:block \{"cause":"setup"(,"pr":\d+)?\} -->/);
   // In review for three days, but pendulum:review re-applied to its PR 2 hours ago (a maintainer's comment, a re-review):
   // a new review is owed, and its day counts from that label.
   const rereview = await localTick({ open: [localIssue(8, "pendulum:in-review")], timeline: (n) => labelled(n === 8 ? "pendulum:in-review" : "pendulum:review", ago(n === 8 ? 72 * HOUR : 2 * HOUR)), pulls: pr });
