@@ -71,13 +71,13 @@ import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, l
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
-import { RELAUNCH_MAX } from "./relaunch.mjs";
+import { RELAUNCH_MAX, commentsOf } from "./relaunch.mjs";
 import { DIFF_FILE, MAX_PARTS, checkFile, isSplitPart, nextPart, partsRecord, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
-import { versionKey } from "./answer-check.mjs";
+import { pendulumNotice, versionKey } from "./answer-check.mjs";
 import { fileFollowUps } from "./finding-check.mjs";
 import { judgeUnread } from "./comment-check.mjs";
 import { TokenKeeper } from "./token-keeper.mjs";
@@ -4079,7 +4079,7 @@ export function mergeBlockReason(how, report = {}) {
   if (how === "edited") return EDITED_REASON;
   if (how === "threads") return report.reason || "a review conversation is unresolved and the default branch's rules require every conversation resolved before a merge";
   if (how === "dropped") return report.reason || "the merge queue dropped the reviewed PR again after Pendulum re-enqueued it";
-  if (how === "refused") return `the merge failed (${report.refused || "error"}) and the PR still read open, with nothing Pendulum reads explaining the refusal, after it was read again for ${Math.round((MERGE_SETTLE_READS * MERGE_SETTLE_MS) / 1000)} s; the log has GitHub's answer`;
+  if (how === "refused") return `GitHub refused the merge twice (${report.refused || "error"}), ${Math.round((MERGE_SETTLE_READS * MERGE_SETTLE_MS) / 1000)} s apart, with the PR open and nothing Pendulum reads explaining the refusal; the log has GitHub's answer`;
   return null;
 }
 
@@ -4087,7 +4087,7 @@ export function mergeBlockReason(how, report = {}) {
 const RESOLVED_SETTLE_MS = 5_000;
 /**
  * A merge refused with the PR still open and nothing read explaining it (#760: another pass's merge still going through):
- * the PR is read again this often, this many times, before the pass answers "refused" (mergeReadyOne).
+ * the PR is read again this often, this many times, before the merge is asked for once more (mergeReadyOne).
  */
 const MERGE_SETTLE_MS = 3_000;
 const MERGE_SETTLE_READS = 3;
@@ -4530,7 +4530,8 @@ async function textEdit(repo, issue, prNumber, opts) {
  * after GitHub refused it; never a Block, the caller has GitHub update its branch, staleDecision "update", and its
  * checks run again before the merge), "refused" (GitHub refused the merge or enqueue, and the PR, read again after it and
  * then every MERGE_SETTLE_MS up to MERGE_SETTLE_READS times, stays open with nothing read explaining it: no merge another
- * pass finished, no queue entry, conflict or fall behind; `report.refused` names GitHub's status; a refusal GitHub gave
+ * pass finished, no queue entry, conflict or fall behind; the merge is then asked for once more, and only a second
+ * refusal its state does not explain either is "refused"; `report.refused` names GitHub's status; a refusal GitHub gave
  * for now, or with the PR then closed unmerged, is thrown instead), "dropped" (the merge queue
  * dropped it QUEUE_TRIES times since the latest of its review, its head's commit and the issue's last re-entry (the
  * latest activation) or Block: logic.mjs queueSince and queueRetry; the caller Blocks with mergeBlockReason),
@@ -4854,10 +4855,22 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
         if (transientError(unread)) throw unread;
         if (again && again.state !== "open") throw e;
       }
-      // Still open and unexplained: "refused", never a Block from this pass alone (mergeBlockReason).
-      report.refused = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
-      log(`#${issue}: GitHub refused PR #${prNumber}'s merge (${report.refused}: ${String(e?.message || e).slice(0, 160)}) and the PR still reads open with nothing that explains it, ${Math.round((MERGE_SETTLE_READS * MERGE_SETTLE_MS) / 1000)} s on`);
-      return "refused";
+      // Still open and unexplained: the merge is asked for once more, since a refusal of the moment (GitHub's 405 when
+      // the base moved under it, a sibling merged a moment ago) takes it now. Refused again, its state is read once more
+      // as above; still unexplained, "refused" (mergeBlockReason).
+      try {
+        how = await mergeVerified(repo, prNumber, sha, { queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) }, opts);
+      } catch (r) {
+        unread = null;
+        const after = await getPrSettled(repo, prNumber, opts).catch((x) => ((unread = x), null));
+        const later = await explained(after);
+        if (later) return later;
+        if (transientError(unread)) throw unread;
+        if (transientError(r) || after?.state !== "open") throw r;
+        report.refused = Number.isInteger(r?.status) && r.status > 0 ? `HTTP ${r.status}` : r?.transport ? "network" : "error";
+        log(`#${issue}: GitHub refused PR #${prNumber}'s merge twice (${report.refused}: ${String(r?.message || r).slice(0, 160)}), ${Math.round((MERGE_SETTLE_READS * MERGE_SETTLE_MS) / 1000)} s apart, and the PR still reads open with nothing that explains it`);
+        return "refused";
+      }
     }
   }
   if (how === "queued") {
@@ -4894,23 +4907,26 @@ export async function partMerged(repo, { issue, project = null, maxParts = null,
 export const OVERTAKEN_MS = 60_000;
 
 /**
- * The PR whose merge overtook the Objective's Block (#760): the issue's newest Blocked notice is Pendulum's, records the PR
- * it is about (blockMarker), and that PR merged before the notice's last write or at most OVERTAKEN_MS after it, so a pass
- * racing the merge wrote it. Returns that PR as read, else null: a Block about no PR (a split's cap), another PR, or one
- * merged well after the notice (a person's merge of a Blocked PR) stands. `comments`: the issue's, with their times (its
- * timeline's: relaunch.mjs commentsOf). Throws when the PR cannot be read.
+ * The PR whose merge overtook the Objective's Block (#760): the issue's newest Blocked notice by its last write is
+ * Pendulum's (answer-check.mjs pendulumNotice: its own login, or its App's, `appId`, which posts a local loop's notices),
+ * written at or after the issue's latest `labeled pendulum:blocked` (applyExit sets the label first, so an older notice
+ * is not this Block's), records the PR it is about (blockMarker), and that PR merged before the notice's last write or at
+ * most OVERTAKEN_MS after it, so a pass racing the merge wrote it. Returns that PR as read, else null: a Block about no PR
+ * (a split's cap), another PR, or one merged well after the notice (a person's merge of a Blocked PR) stands, as does a
+ * Block whose notice is older than its label (a keyed notice not rewritten, a post that failed). `events`: the issue's
+ * timeline (its comments through relaunch.mjs commentsOf). Throws when the PR cannot be read.
  */
-export async function overtakenBlock(repo, { issue, comments }, opts) {
+export async function overtakenBlock(repo, { issue, events, appId = null }, opts) {
   const head = `<!-- pendulum:${issue}:blocked:`;
-  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c));
-  const time = (c) => Date.parse(c.created_at) || 0;
-  const newest = (comments || []).filter((c) => ours(c) && (c.body || "").startsWith(head)).sort((a, b) => time(a) - time(b) || a.id - b.id).at(-1);
+  const ours = (c) => pendulumNotice(c, appId) || (!selfLogin() && trustedAuthor(c));
+  const time = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
+  const newest = commentsOf(events).filter((c) => ours(c) && (c.body || "").startsWith(head)).sort((a, b) => time(a) - time(b) || a.id - b.id).at(-1);
+  const labeled = (events || []).filter((e) => e?.event === "labeled" && e.label?.name === "pendulum:blocked").map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
   const number = newest ? blockPrOf(newest.body) : null;
-  if (!number) return null;
+  if (!number || !labeled.length || time(newest) < Math.max(...labeled)) return null;
   const pr = await getPr(repo, number, opts);
   const merged = Date.parse(pr?.merged_at);
-  const at = Date.parse(newest.updated_at ?? newest.created_at);
-  return Number.isFinite(merged) && Number.isFinite(at) && merged <= at + OVERTAKEN_MS ? pr : null;
+  return Number.isFinite(merged) && merged <= time(newest) + OVERTAKEN_MS ? pr : null;
 }
 
 /**
@@ -4921,8 +4937,8 @@ export async function overtakenBlock(repo, { issue, comments }, opts) {
  * "closed"), or null when the newest Block stands (or a split part's next step is not due). Throws when a read or write
  * fails: the next pass tries again.
  */
-export async function finishOvertaken(repo, { issue, comments, project = null, maxParts = null, notify = "" }, opts) {
-  const pr = await overtakenBlock(repo, { issue, comments }, opts);
+export async function finishOvertaken(repo, { issue, events, appId = null, project = null, maxParts = null, notify = "" }, opts) {
+  const pr = await overtakenBlock(repo, { issue, events, appId }, opts);
   if (!pr) return null;
   let end = "closed";
   if (isSplitPart(await partsRecord(repo, issue, opts), pr.number)) end = await partMerged(repo, { issue, project, maxParts, notify }, opts);

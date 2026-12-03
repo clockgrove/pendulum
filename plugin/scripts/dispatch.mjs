@@ -528,7 +528,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   for (const issue of wanted) {
     const n = issue.number;
     if (dryRun || reset.includes(n) || recoveryWaits.has(n) || restarting[n] || !timelines[n] || stateOf(issue, statuses[n] ?? null) !== "Blocked" || localLive?.(n)) continue;
-    const over = await finishOvertaken(repo, { issue: n, comments: commentsOf(timelines[n]), project, maxParts: inputs.maxParts, notify: inputs.notify }, opts).catch((e) => {
+    const over = await finishOvertaken(repo, { issue: n, events: timelines[n], appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, project, maxParts: inputs.maxParts, notify: inputs.notify }, opts).catch((e) => {
       log(`  #${n}: whether its PR's merge overtook its Block could not be read or applied (${String(e?.message || e).slice(0, 120)}); next tick`);
       retry(`#${n}'s overtaken Block`);
       return null;

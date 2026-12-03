@@ -151,6 +151,11 @@ function fakeGitHub(g) {
       attempts.push(pr.number);
       await runRace();
       if (pr.merging !== undefined) return json(405, { message: "Merge already in progress" });
+      // A refusal of the moment (the base moved under it): the PR reads open and clean, and the next call merges.
+      if (pr.refuseOnce) {
+        pr.refuseOnce = false;
+        return json(405, { message: "Base branch was modified. Review and try the merge again." });
+      }
       if (pr.merged) return json(405, { message: "Pull Request is not mergeable" });
       if (conversationsHeld()) return json(405, { message: "Review conversations must be resolved" });
       if (state.strict && g.behind(pr.head.sha)) return json(405, { message: "Repository rule violations found" });
@@ -397,12 +402,29 @@ test("#760: a merge refused while another pass is merging the PR ends merged, no
     assert.equal(mergeBlockReason("merged", report), null);
     assert.ok(!(gh.comments[2] || []).some((c) => c.body.startsWith(`<!-- pendulum:2:blocked:`)), "no Block");
 
-    // A racing pass Blocked on PR #13 as the other pass's merge went through: the next pass that sees the merge finishes the Objective.
+    // A refusal of the moment that no state explains (the base moved under it): the merge is asked for once more and merges.
+    const five = g.commit("pendulum/5", g.main(), "export const version = 1;\nexport function saveFive() {}\n", "five");
+    gh.open(15, 5, five).refuseOnce = true;
+    await recordMergeable(repo, 15, 5, five, { token: "t" });
+    assert.equal(await mergeReadyOne(repo, { issue: 5, prNumber: 15, queue: false, checkNames: ["ci"] }, { token: "t" }), "merged");
+    assert.deepEqual(gh.attempts, [12, 15, 15]);
+
+    // A racing pass Blocked on PR #13 as the other pass's merge went through; its notice posted through the Pendulum App,
+    // as a local loop's are, while this process runs as the operator.
+    const app = { id: 42, slug: "pendulum-local" };
     const three = g.commit("pendulum/3", g.main(), "export const version = 1;\nexport function saveThree() {}\n", "three");
     const blocked = gh.open(13, 3, three);
     await applyExit(repo, { issue: 3, pr: blocked, exit: "blocked", reason: "the merge failed (HTTP 405); the job log has GitHub's answer", stage: "review", cause: "pendulum", card: false }, { token: "t" });
+    Object.assign(gh.comments[3].at(-1), { user: { login: `${app.slug}[bot]` }, performed_via_github_app: app });
     Object.assign(blocked, { merged: true, state: "closed", merged_at: new Date().toISOString() });
-    const over = await finishOvertaken(repo, { issue: 3, comments: gh.comments[3] }, { token: "t" });
+    setSelf("kirk");
+    const at = (ms) => new Date(Date.parse(gh.comments[3].at(-1).created_at) + ms).toISOString();
+    const events = (labelAt) => [{ event: "labeled", label: { name: "pendulum:blocked" }, created_at: labelAt }, ...gh.comments[3].map((c) => ({ event: "commented", ...c }))];
+    // Its label newer than the notice (a later Block whose post failed, or a keyed notice not rewritten): it stands.
+    assert.equal(await finishOvertaken(repo, { issue: 3, events: events(at(5_000)), appId: app.id }, { token: "t" }), null);
+    assert.equal(gh.state.issues[3], undefined);
+    // The next pass that sees the merge finishes the Objective.
+    const over = await finishOvertaken(repo, { issue: 3, events: events(at(-1_000)), appId: app.id }, { token: "t" });
     assert.equal(over.end, "closed");
     assert.equal(over.pr.number, 13);
     assert.deepEqual(gh.state.issues[3], { state: "closed", state_reason: "completed" });
@@ -410,13 +432,15 @@ test("#760: a merge refused while another pass is merging the PR ends merged, no
     // The Done pass then takes pendulum:blocked off the closed issue (dispatch.mjs).
     const labels = gh.state.labelled.filter((l) => l.startsWith("3:")).map((l) => ({ name: l.slice(2) }));
     assert.deepEqual(doneTidies([{ number: 3, labels }]), [{ number: 3, labels: ["pendulum:blocked"] }]);
+    setSelf(SELF);
 
     // A Block its PR merged well after (a person's merge of a Blocked PR) stands.
     const four = g.commit("pendulum/4", g.main(), "export const version = 1;\nexport function saveFour() {}\n", "four");
     const late = gh.open(14, 4, four);
     await applyExit(repo, { issue: 4, pr: late, exit: "blocked", reason: "a required check is red on the reviewed head", stage: "dispatch", cause: "work", card: false }, { token: "t" });
     Object.assign(late, { merged: true, state: "closed", merged_at: new Date(Date.now() + OVERTAKEN_MS + 60_000).toISOString() });
-    assert.equal(await finishOvertaken(repo, { issue: 4, comments: gh.comments[4] }, { token: "t" }), null);
+    const lateEvents = [{ event: "labeled", label: { name: "pendulum:blocked" }, created_at: gh.comments[4].at(-1).created_at }, ...gh.comments[4].map((c) => ({ event: "commented", ...c }))];
+    assert.equal(await finishOvertaken(repo, { issue: 4, events: lateEvents }, { token: "t" }), null);
     assert.equal(gh.state.issues[4], undefined);
   });
 });
