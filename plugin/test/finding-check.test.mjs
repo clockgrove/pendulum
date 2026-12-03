@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testExisted, testRoute } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { RETRY, resolvePendulumThreads } from "../scripts/lib/github.mjs";
 import { parseReplies, postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
-import { classLine, decideExit, findingAsks, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { classLine, decideExit, findingAsks, findingClass, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, checkState, lastTests, objectiveDecisions, openFindingsExit, progressReporter, readAnswerRounds, unaddressedReviewComments } from "../scripts/lib/session.mjs";
@@ -905,7 +905,7 @@ test("#546: the real finding check writes each finding's outcome into the review
     // The report reads that comment as Pendulum's own and counts each outcome exactly, beside the stage's dollars.
     const comments = gh.state.issueComments.map((c) => ({ ...c, issue_url: "https://api.github.com/repos/acme/app/issues/7" }));
     const r = buildReport(reportRead(comments), { now: "2026-11-18T00:00:00Z" });
-    const outcomes = (o) => ({ "fixed-test": 0, "added-test": 0, "fixed-verdict": 0, answered: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
+    const outcomes = (o) => ({ "fixed-test": 0, "fixed-verdict": 0, answered: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
     const api = (n) => ({ usd: { api: n, subscription: 0, credits: 0, unknown: 0, sandbox: 0 }, unknownRuns: 0, unknownDecisionCalls: 0, unknownUnsplitRuns: 0, unknownWhy: [] });
     assert.deepEqual(r.findings.totals, { findings: 7, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 2, "not-fixed": 1, "not-checkable": 1, open: 1 }), reviewStages: 1, cost: api(0.5), unnamed: 0 });
     assert.deepEqual(r.findings.byReviewer, [
@@ -1038,24 +1038,26 @@ test("#705: an answer that fixed the finding in the hand-over patch is judged on
   });
 });
 
-test("#776: a finding whose only ask is a test is fixed by a named test that was not there when it was raised and passes on the head, with no decision call; one whose test was there goes to the decision model", () => {
+test("#776: a test-only follow-up finding goes to the decision model with the note and Pendulum's own facts on its named test; a blocking one, or a class line quoted further down, is never test-only", () => {
   const finding = { id: 100, path: "src/guard.ts", line: 9, body: `${classLine("follow-up", "A missing test for a refusal the body claims.", { asks: "test" })}\n\nNo test covers the refusal of two families with one name.` };
   const [reply] = parseReplies(JSON.stringify([{ id: 100, body: "Added the test.", fixed: true, test: { command: "npm test", args: ["test/guard.test.ts"], name: "two families that make one name are refused" } }]), [100]);
-  const asks = findingAsks(finding);
-  assert.equal(asks, "test");
-  const file = (...titles) => titles.map((t) => `test(${JSON.stringify(t)}, () => {});`).join("\n");
-  // New: the test's file holds its title at the head and not on the commit the finding was raised on; it passes on the head.
-  const added = testExisted({ files: [{ head: file("names one family", reply.test.name), before: file("names one family") }], name: reply.test.name });
-  assert.deepEqual([added, testRoute(asks, { green: true, existed: added })], [false, "added-test"]);
-  // There already: today's path, which runs it without the fix; passing there too is no evidence, so the decider judges it.
-  const existed = testExisted({ files: [{ head: file(reply.test.name), before: file(reply.test.name) }], name: reply.test.name });
-  assert.deepEqual([existed, testRoute(asks, { green: true, existed }), testRoute(asks, { passes: true })], [true, "decider", "decider"]);
-  // Every other finding keeps today's rules: a new passing test is no evidence for one that asks for more than a test.
-  assert.equal(testRoute(findingAsks({ ...finding, body: classLine("follow-up", "A missing case.") }), { green: true, existed: false }), "decider");
-  // A test-only finding the decider judges is told, outside the fenced parts, that passing on the old code is no evidence against it.
-  const ask = (f) => findingInput({ repo: "acme/app", prNumber: 12, finding: f, reply: reply.body, diff: "" }, "tag");
-  assert.ok(ask({ ...finding, asks }).split("<<<BEGIN tag>>>")[0].includes(TEST_ONLY_NOTE));
-  assert.ok(!ask({ ...finding, body: "A missing case." }).includes(TEST_ONLY_NOTE));
+  const facts = { test: reply.test, before: "a".repeat(40), head: "b".repeat(40), titleAbsent: true, headGreen: true };
+  const ask = (f) => findingInput({ repo: "acme/app", prNumber: 12, finding: { ...f, ...(findingAsks(f) ? { asks: findingAsks(f), testFacts: facts } : {}) }, reply: reply.body, diff: "" }, "tag");
+  // The note and both facts stand outside the fenced parts, labelled as Pendulum's own; the test as named is data.
+  assert.equal(findingAsks(finding), "test");
+  const [lead, ...parts] = ask(finding).split("<<<BEGIN tag>>>");
+  const lines = testFactLines(facts);
+  assert.ok([TEST_ONLY_NOTE, ...lines].every((l) => lead.includes(l)));
+  assert.deepEqual(lines.map((l) => l.startsWith("Pendulum's own check") && /no tracked file on aaaaaaa|passed on the head, bbbbbbb/.test(l)), [true, true]);
+  assert.ok(parts[0].startsWith(`\n${JSON.stringify(reply.test)}`));
+  // A blocking finding is never test-only, whatever its line says; nor is one whose class line is quoted further down.
+  const blocking = { ...finding, body: `${classLine("blocking", "An authorization gap.", { asks: "test" })}\n\nNo test.` };
+  const quoted = { ...finding, body: `Read this.\n${finding.body}` };
+  for (const f of [blocking, quoted]) {
+    assert.equal(findingAsks(f), null);
+    assert.ok(![TEST_ONLY_NOTE, ...lines].some((l) => ask(f).includes(l)));
+  }
+  assert.equal(findingClass(quoted), "blocking");
 });
 
 test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them in one follow-up issue; an open blocking finding Blocks naming it", async () => {

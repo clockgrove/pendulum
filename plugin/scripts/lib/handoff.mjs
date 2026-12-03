@@ -60,14 +60,15 @@ const judgedLine = (a, { splitPart = false, by = null, open = false } = {}) => {
 
 /**
  * A finding's text under the safety-only policy: its class line first (logic.mjs classLine), from the class and reason
- * the reviewer gave it, one line and cut at 300 characters, with `asks: test` when the reviewer gave the finding
+ * the reviewer gave it, one line and cut at 300 characters, with `asks: test` when the reviewer gave a `follow-up` finding
  * `"asks": "test"` (its only ask is a test, #776; logic.mjs FINDING_ASKS); a finding with no class it names is `blocking`.
  */
 const classed = (c) => {
   const cls = FINDING_CLASSES.includes(c.class) ? c.class : null;
   const reason = typeof c.reason === "string" ? c.reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-  const asks = FINDING_ASKS.includes(c.asks) ? c.asks : null;
-  return `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.", { asks })}\n\n${c.body}`;
+  // Only a follow-up finding is test-only: a blocking one never carries `asks`.
+  const asks = cls === "follow-up" && FINDING_ASKS.includes(c.asks) ? c.asks : null;
+  return `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
 };
 
 /** The comment's entry: its `entry` field, else an "acceptance X:" prefix of its body. */
@@ -265,7 +266,7 @@ export const TEST_ARGS = Object.freeze({ count: 20, chars: 500, command: 2000 })
  * The test a reply that says `fixed` names, as replies.json gives it: `{command, args, name?}`, `command` the validation
  * command that runs it as the task card lists it, `args` what that command is given to run only it, and `name` the
  * title of a test the answer added, as its file writes it (#776: the finding check reads whether a file it names held
- * that title when the finding was raised, finding-check.mjs testExisted). Null when there is none or it is not that shape
+ * that title when the finding was raised, namedTestRunner). Null when there is none or it is not that shape
  * (a string, a list of strings, each within TEST_ARGS and with no NUL; a `name` that is not one such string of one
  * line is left out).
  */

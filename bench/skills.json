@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "0afb6a4f8b53ac348b5158bc4b2d19b512620a71ae369989cec5d26e30c804cd",
+          "sha256": "cbd338ac344d88ea3cb49bd8b36c057bfbe24c335eb233d5a7415f8fc0cd9e07",
           "lines": 24,
-          "words": 1074
+          "words": 1066
         }
       }
     },
@@ -106,9 +106,9 @@
           "words": 873
         },
         "reference.md": {
-          "sha256": "47d07ac87d524d3bac3b48e9ab4eb22f46c6245c68bd4a3046a44fda9ddffd84",
+          "sha256": "1559d0c2a4e3a52b8c16b86ee4215d14957e2b3b0087049dd3acce5e5b6ad9c2",
           "lines": 23,
-          "words": 993
+          "words": 992
         }
       }
     },

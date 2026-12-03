@@ -797,7 +797,7 @@ test("report (#543): a ledger line counts only on Pendulum's own comment: a past
 
 // ------------------------------------------------------------------ #546: review findings and their outcomes
 
-const OUTCOMES0 = { "fixed-test": 0, "added-test": 0, "fixed-verdict": 0, answered: 0, "not-fixed": 0, "not-checkable": 0, open: 0 };
+const OUTCOMES0 = { "fixed-test": 0, "fixed-verdict": 0, answered: 0, "not-fixed": 0, "not-checkable": 0, open: 0 };
 const outcomes = (o = {}) => ({ ...OUTCOMES0, ...o });
 const GREPTILE = "greptile-apps[bot]";
 /**
@@ -820,7 +820,7 @@ const api = (n) => ({ usd: { api: n, subscription: 0, credits: 0, unknown: 0, sa
 
 test("report (#546): each finding counts once, at the outcome its latest record says, against the stage and reviewer model that raised it, beside the review stages' dollars", async () => {
   const { json: r } = await report(reviewed(), { issue: 11 });
-  assert.deepEqual(r.findings.outcomes, ["fixed-test", "added-test", "fixed-verdict", "answered", "not-fixed", "not-checkable", "open"]);
+  assert.deepEqual(r.findings.outcomes, ["fixed-test", "fixed-verdict", "answered", "not-fixed", "not-checkable", "open"]);
   assert.deepEqual(r.findings.totals, { findings: 3, outcomes: outcomes({ "fixed-test": 1, answered: 1, open: 1 }), reviewStages: 2, cost: api(0.7), unnamed: 0 });
   assert.deepEqual(byIssue(r, 11).findings, r.findings.totals);
   // The fable stage raised both of Pendulum's findings; the opus stage raised none but its dollars are counted.
@@ -839,8 +839,8 @@ test("report (#546): each finding counts once, at the outcome its latest record 
   // The Markdown carries the same counts.
   const md = renderReport(r);
   assert.match(md, /^## Review findings$/m);
-  assert.match(md, /^\| claude-fable-5-2 \| 2 \| 1 \| 0 \| 0 \| 1 \| 0 \| 0 \| 0 \| 1 \| \$0\.40 \|/m);
-  assert.match(md, /^\| greptile-apps\[bot\] \(outside Pendulum\) \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| — \|/m);
+  assert.match(md, /^\| claude-fable-5-2 \| 2 \| 1 \| 0 \| 1 \| 0 \| 0 \| 0 \| 1 \| \$0\.40 \|/m);
+  assert.match(md, /^\| greptile-apps\[bot\] \(outside Pendulum\) \| 1 \| 0 \| 0 \| 0 \| 0 \| 0 \| 1 \| — \|/m);
 });
 
 test("report (#546): a forged findings record counts nothing: a stranger's, a member's who is not Pendulum, and one outside a review stage's progress comment", async () => {
