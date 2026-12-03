@@ -37,13 +37,16 @@
  * path proven by a real run: behind-no-queue (#744), merge-race (#760), person-thread (#752), conflict-pass (#740, #763)
  * or cross-os-sandbox. It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
  * the start and stops past it, restores every repository setting it changed and closes what it opened on every exit,
- * and prints one PASS or FAIL line with its evidence (issue, PR, merge time, the finish card's dollars). It starts only
- * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail, 2 not started (preflight), 3 skipped (the
- * scenario needs credentials or a route scratch does not have; nothing written), 64 usage.
+ * and prints one PASS, FAIL or NOT EXERCISED line with its evidence (issue, PR, merge time, the finish card's dollars). It starts only
+ * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail, 2 not started (the repository guard or the
+ * preflight), 3 skipped (the scenario needs credentials or a route scratch does not have; nothing written), 4 not
+ * exercised (the path did not happen, such as Pendulum merging before merge-race's second caller: run it again), 64 usage.
  *
  *   --scenario NAME          the scenario to run (--list names them)
  *   --dry-run                with --scenario: the read-only preflight, the steps and the Objective texts; no write
  *   --list                   the scenarios, their bounds and what each proves; no GitHub call
+ *   --allow-repo OWNER/NAME  with --scenario: run on this exact repository; without it a scenario refuses any
+ *                            repository but clockgrove/pendulum-scratch, before any GitHub call
  *   --out FILE               with --scenario: also write its JSON report here
  *   --help                   this text
  */
@@ -63,7 +66,7 @@ import { drillRecord } from "./lib/objective.mjs";
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
 const { values } = parseArgs({
-  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" } },
+  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "allow-repo": { type: "string" } },
 });
 const usage = (m) => {
   process.stderr.write(`${m}\nSee the header of bench/drill.mjs.\n`);
@@ -92,7 +95,7 @@ const gh = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 10
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. */
-async function fileObjective(o) {
+async function fileObjective(o, { onFiled = () => {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
   const file = join(dir, "body.md");
   writeFileSync(file, o.body);
@@ -103,6 +106,7 @@ async function fileObjective(o) {
     rmSync(dir, { recursive: true, force: true });
   }
   const number = Number(url.split("/").pop());
+  onFiled(number); // a scenario records it before anything else can fail, so its cleanup closes it
   await setType(number);
   const filed = { number, title: o.title, url, filedAt: new Date().toISOString() };
   await gh("issue", "edit", String(number), "-R", repo, "--remove-label", DRAFT_LABEL);
@@ -114,7 +118,7 @@ if (values.scenario !== undefined) {
   if (!SCENARIOS.some((s) => s.name === values.scenario)) usage(`--scenario is one of ${SCENARIOS.map((s) => s.name).join(", ")}`);
   if (values.local) usage("a scenario runs on the Actions route; --local does not apply");
   const writeOut = (file, report) => file && writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
-  await runScenario(values.scenario, { repo, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut });
+  await runScenario(values.scenario, { repo, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut, allowRepo: values["allow-repo"] ?? null });
 }
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */

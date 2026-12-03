@@ -23,8 +23,16 @@ const CHECK = "test"; // the scratch adopter's one required check (PENDULUM_CI_C
 const SENTINEL = "collatzSteps"; // conflict-pass: the pending entry neither Objective removes
 const PENDING = "data/pending.json";
 const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
-/** Exit codes: a pass, a fail, a scenario not started (scratch not idle, a rule missing), one skipped for credentials. */
-export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, skipped: 3 });
+/**
+ * Exit codes: a pass, a fail, a scenario not started (the repository guard, scratch not idle, a rule missing), one
+ * skipped for credentials, and one whose path did not happen (no pass, no fail of Pendulum's: run it again).
+ */
+export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, skipped: 3, notExercised: 4 });
+
+/** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
+export const SCRATCH = "clockgrove/pendulum-scratch";
+/** Whether a scenario may run on `repo`: the scratch adopter (any case), or exactly the repository `allowRepo` names. */
+export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (repo.toLowerCase() === SCRATCH || (!!allowRepo && repo === allowRepo));
 
 /**
  * The ruleset as a PUT body: its own name, target, enforcement, conditions and rules, with `merge_queue` left out when
@@ -132,17 +140,25 @@ export const SCENARIOS = [
       const pr = await c.waitFor(`the PR of #${f.number}`, () => c.prOf(f.number), { every: 10_000 });
       await c.gh("pr", "merge", String(d.number), "-R", c.repo, "--squash", "--delete-branch");
       c.log(`direct PR #${d.number} merged at ${t(new Date().toISOString())}: main moved under PR #${pr.number}`);
+      const mainSha = (await ghApi(`repos/${c.repo}/git/ref/heads/${(await ghApi(`repos/${c.repo}`)).default_branch}`)).object.sha;
       const behind = await c.waitFor(`PR #${pr.number} read behind main`, async () => {
         const p = await c.pull(pr.number);
         return p.mergeable_state === "behind" ? p : null;
       }, { every: 5_000, until: Date.now() + 180_000, soft: true });
-      if (!behind) return c.fail("not exercised: the Objective's PR never read behind main after the direct merge");
+      if (!behind) return c.notExercised("the Objective's PR never read behind main after the direct merge");
       const end = await c.ended(f.number);
       const p = await c.pull(pr.number);
       const blocks = await c.blockMarks(f.number);
       const works = await c.ranJobs((j) => j.name === `work (${f.number})`);
       c.evidence.workJobs = works.length;
       if (end !== "closed" || !p.merged) return c.fail(`the Objective ended ${end}, PR #${pr.number} ${p.merged ? "merged" : "not merged"}`);
+      // The branch update: after the head that read behind, a commit on the PR whose parents are that line of the
+      // branch and main's head after the direct merge (GitHub's update-branch merge of main into the branch).
+      const commits = await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true });
+      const from = commits.findIndex((x) => x.sha === behind.head.sha);
+      const update = from < 0 ? null : commits.slice(from + 1).find((x) => x.parents?.length === 2 && x.parents.some((q) => q.sha === mainSha));
+      c.evidence.update = update?.sha ?? null;
+      if (p.head.sha === behind.head.sha || !update) return c.fail(`PR #${pr.number} merged without a merge of main (${mainSha.slice(0, 8)}) into its branch after it read behind at ${behind.head.sha.slice(0, 8)}`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}: the behind PR went back to the worker`);
       return c.pass(`fell behind, branch updated, merged with no Block and one work job`);
@@ -173,8 +189,8 @@ export const SCENARIOS = [
         if (p.merged) return p;
         return ["clean", "unstable", "has_hooks"].includes(p.mergeable_state) && (await c.checkGreen(p.head.sha)) ? p : null;
       }, { every: 1_000, until: Date.now() + 15 * 60_000, soft: true });
-      if (!ready) return c.fail("not exercised: the PR never read mergeable after Pendulum's review");
-      if (ready.merged) return c.fail(`not exercised: Pendulum merged PR #${pr.number} before the second caller's merge was sent`);
+      if (!ready) return c.notExercised("the PR never read mergeable after Pendulum's review");
+      if (ready.merged) return c.notExercised(`Pendulum merged PR #${pr.number} before the second caller's merge was sent`);
       const ours = await c.mergeNow(pr.number, ready.head.sha);
       c.evidence.secondCaller = ours;
       c.log(`second caller's merge of PR #${pr.number}: ${ours.status} ${ours.message}`);
@@ -192,8 +208,12 @@ export const SCENARIOS = [
       c.evidence.blocksWritten = blocks;
       if (!p.merged) return c.fail(`PR #${pr.number} did not merge`);
       if (v.state !== "CLOSED" || v.labels.includes(BLOCKED)) return c.fail(`PR #${pr.number} merged but #${f.number} is ${v.state.toLowerCase()}${v.labels.includes(BLOCKED) ? " with pendulum:blocked" : ""}: a standing Block`);
-      const who = ours.status === 200 ? "the second caller merged" : `Pendulum merged (the second caller got ${ours.status})`;
-      return c.pass(`${who}; issue closed with no standing Block${blocks ? ` (${blocks} Block(s) written and cleared by the merge)` : ""}`);
+      // The race happened only when the second caller's merge went through, or GitHub refused it because a merge was
+      // already done or under way (its 405's words are GitHub's own; this bench line reads them, Pendulum never does).
+      const raced = ours.status === 200 || (ours.status === 405 && /already (merged|in progress)/i.test(ours.message));
+      const how = `${ours.status === 200 ? "the second caller merged" : `Pendulum merged (the second caller got ${ours.status} ${ours.message})`}; issue closed with no standing Block${blocks ? ` (${blocks} Block(s) written and cleared by the merge)` : ""}`;
+      if (!raced) return c.notExercised(`${how}: Pendulum merged on its own before the second caller's call reached GitHub`);
+      return c.pass(how);
     },
   },
   {
@@ -214,7 +234,7 @@ export const SCENARIOS = [
       const files = await ghApi(`repos/${c.repo}/pulls/${pr.number}/files?per_page=100`);
       const target = files.find((x) => x.filename === "src/math.mjs") ?? files.find((x) => x.patch);
       const line = target && addedLine(target.patch, new RegExp(`export function ${o.fn}\\b`));
-      if (!line) return c.fail(`not exercised: PR #${pr.number} has no added line to comment on`);
+      if (!line) return c.notExercised(`PR #${pr.number} has no added line to comment on`);
       const comment = await c.api(`repos/${c.repo}/pulls/${pr.number}/comments`, { method: "POST", body: { body: `Please add a one-line JSDoc comment directly above \`${o.fn}\` that says what it returns for a negative argument. I resolve this thread myself once I have read the answer.`, commit_id: pr.head.sha, path: target.filename, line, side: "RIGHT" } });
       c.evidence.comment = comment.id;
       c.log(`line comment ${comment.id} on ${target.filename}:${line} as ${c.login}`);
@@ -246,7 +266,7 @@ export const SCENARIOS = [
       if (thread.queued) return c.fail(`PR #${pr.number} went into the merge queue while the person's thread was open`);
       c.log(`held: PR #${pr.number} open with ${CHECK} green, thread ${comment.id} unresolved after a merge pass`);
       const resolvedAt = new Date().toISOString();
-      await ghGraphql("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
+      await c.mutate("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
       c.evidence.resolvedAt = resolvedAt;
       await c.dispatchTick();
       const merged = await c.waitFor(`PR #${pr.number} merged after the resolve`, async () => {
@@ -297,7 +317,7 @@ export const SCENARIOS = [
       const bad = filed.map((f, i) => (ends[i] !== "closed" || !pulls[i]?.merged ? `#${f.number} ended ${ends[i]}${pulls[i]?.merged ? "" : ", not merged"}` : null)).filter(Boolean);
       if (bad.length) return c.fail(bad.join("; "));
       if (JSON.stringify(main.pending) !== JSON.stringify([SENTINEL])) return c.fail(`main's ${PENDING} lists ${JSON.stringify(main.pending)}, not [${JSON.stringify(SENTINEL)}]: a removal was lost`);
-      if (!sendBacks.some((k) => k > 0)) return c.fail("not exercised: both merged with no send-back (the second never conflicted)");
+      if (!sendBacks.some((k) => k > 0)) return c.notExercised("both merged with no send-back (the second never conflicted)");
       const usd = await Promise.all(filed.map((f) => c.finishUsd(f.number)));
       c.evidence.usd = usd.every((u) => typeof u === "number") ? Math.round(usd.reduce((sum, u) => sum + u, 0) * 100) / 100 : null;
       return c.pass(`both merged, ${sendBacks.reduce((s, k) => s + k, 0)} send-back(s), both removals kept`);
@@ -379,10 +399,34 @@ function kit(repo, { file, log, deadline }) {
     login: null,
     queueRule: null,
     restores,
+    // What this run opened, by number: only these are closed by the sweep.
+    opened: { issues: new Set(), prs: new Set() },
+    inflight: new Set(),
   };
-  c.gh = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024, timeout: 180_000 })).stdout.trim();
-  /** A REST call; `body` goes up as JSON. Throws with `status` on an HTTP error. */
-  c.api = async (path, { method = "GET", body } = {}) => {
+  const ghRun = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024, timeout: 180_000 })).stdout.trim();
+  /**
+   * A scenario's write: refused once the run is stopping (`c.stopped`, set when finish starts), and tracked while in
+   * flight, so finish waits for it before it restores anything. The cleanup's own writes are not routed through here.
+   */
+  c.write = (what, fn) => {
+    if (c.stopped) return Promise.reject(new Error(`stopped (${c.stopped}): ${what} not sent`));
+    const p = Promise.resolve().then(fn);
+    c.inflight.add(p);
+    const done = () => c.inflight.delete(p);
+    p.then(done, done);
+    return p;
+  };
+  const GH_WRITES = { pr: ["merge", "close", "create", "edit", "comment"], issue: ["create", "close", "edit", "comment"], workflow: ["run"] };
+  /** `gh` with these args; a write subcommand (GH_WRITES) is a scenario write (c.write). */
+  c.gh = (...args) => (GH_WRITES[args[0]]?.includes(args[1]) ? c.write(`gh ${args[0]} ${args[1]}`, () => ghRun(...args)) : ghRun(...args));
+  /** A GraphQL mutation, as a scenario write. */
+  c.mutate = (query, vars) => c.write("a GraphQL mutation", () => ghGraphql(query, vars));
+  /**
+   * A REST call; `body` goes up as JSON. Throws with `status` on an HTTP error. Any method but GET is a scenario write
+   * (c.write) unless `cleanup` (finish's restores and sweep).
+   */
+  c.api = (path, { method = "GET", body, cleanup = false } = {}) => (method === "GET" || cleanup ? rest(path, { method, body }) : c.write(`${method} ${path}`, () => rest(path, { method, body })));
+  const rest = async (path, { method, body }) => {
     const dir = body === undefined ? null : mkdtempSync(join(tmpdir(), "pendulum-scenario-"));
     const args = ["api", "-X", method, path, "-H", "Accept: application/vnd.github+json"];
     if (dir) {
@@ -390,7 +434,7 @@ function kit(repo, { file, log, deadline }) {
       args.push("--input", join(dir, "body.json"));
     }
     try {
-      const out = await c.gh(...args);
+      const out = await ghRun(...args);
       return out ? JSON.parse(out) : null;
     } catch (e) {
       const text = String(e.stderr || e.message || "");
@@ -401,19 +445,21 @@ function kit(repo, { file, log, deadline }) {
       if (dir) rmSync(dir, { recursive: true, force: true });
     }
   };
-  c.raw = async (path, ref) => c.gh("api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${path}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
+  c.raw = async (path, ref) => ghRun("api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${path}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
   c.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   c.pass = (what) => ({ ok: true, what });
   c.fail = (what) => ({ ok: false, what });
+  /** The path the scenario exists for did not happen: no pass, and no fail of Pendulum's either (EXIT.notExercised). */
+  c.notExercised = (what) => ({ ok: false, notExercised: true, what: `not exercised: ${what}` });
 
   /** Polls `probe` until it returns a truthy value; past `until` (at most the bound) it throws, or returns null when `soft`. */
-  c.waitFor = async (what, probe, { every = 15_000, until = c.deadline, soft = false } = {}) => {
+  c.waitFor = async (what, probe, { every = 15_000, until = c.deadline, soft = false, cleanup = false } = {}) => {
     const limit = Math.min(until, c.deadline);
     const since = Date.now();
     let said = 0;
     log(`waiting: ${what}`);
     for (;;) {
-      if (c.stopped) throw new Error(c.stopped);
+      if (c.stopped && !cleanup) throw new Error(c.stopped);
       let v = null;
       try {
         v = await probe();
@@ -431,7 +477,7 @@ function kit(repo, { file, log, deadline }) {
   };
 
   c.file = async (o) => {
-    const f = await file(o);
+    const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n) }));
     c.evidence.issue ??= f.number;
     return f;
   };
@@ -448,6 +494,7 @@ function kit(repo, { file, log, deadline }) {
   c.prOf = async (n) => {
     const list = await ghApi(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:pendulum/${n}`)}&per_page=10`);
     const p = (list || []).sort((a, b) => b.number - a.number)[0] ?? null;
+    if (p) c.opened.prs.add(p.number);
     if (p && c.evidence.issue === n) c.evidence.pr ??= p.number;
     return p;
   };
@@ -468,6 +515,7 @@ function kit(repo, { file, log, deadline }) {
   };
   /** The merge, asked for now as a second caller: {status, message}. */
   c.mergeNow = async (pr, sha) => {
+    if (c.stopped) throw new Error(c.stopped);
     try {
       const r = await c.api(`repos/${repo}/pulls/${pr}/merge`, { method: "PUT", body: { merge_method: "squash", sha } });
       return { status: 200, message: r?.message ?? "merged" };
@@ -507,21 +555,22 @@ function kit(repo, { file, log, deadline }) {
   c.ranJobs = async (keep, { all = false } = {}) => (await c.jobs(keep)).filter((j) => (all ? j.started_at && j.conclusion !== "skipped" : ["success", "failure"].includes(j.conclusion)));
 
   /** The Objective's dollars from its finish card's summary (Pendulum's own comment), waited for up to five minutes. */
-  c.finishUsd = async (n) => {
-    const card = await c.waitFor(`#${n}'s finish card`, async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n))), { every: 20_000, until: Date.now() + 5 * 60_000, soft: true });
+  c.finishUsd = async (n, { cleanup = false } = {}) => {
+    const card = await c.waitFor(`#${n}'s finish card`, async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n))), { every: 20_000, until: cleanup ? Date.now() + 5 * 60_000 : Math.min(Date.now() + 5 * 60_000, c.deadline), soft: true, cleanup });
     const sum = card && readSummary(card.body, n);
     return sum ? sum.cost.usd : null;
   };
 
   // Changes to scratch, each with its restore registered before it is made.
   c.withoutQueue = async () => {
+    if (c.stopped) throw new Error(c.stopped);
     const rs = c.queueRule;
     const saved = join(tmpdir(), `pendulum-scenario-ruleset-${rs.id}-${c.stamp}.json`);
     writeFileSync(saved, `${JSON.stringify(rulesetBody(rs), null, 2)}\n`);
     restores.push({
       what: `ruleset ${rs.id} (merge_queue back)`,
       undo: async () => {
-        await c.api(`repos/${repo}/rulesets/${rs.id}`, { method: "PUT", body: rulesetBody(rs) });
+        await c.api(`repos/${repo}/rulesets/${rs.id}`, { method: "PUT", body: rulesetBody(rs), cleanup: true });
         rmSync(saved, { force: true });
       },
       manual: `gh api -X PUT repos/${repo}/rulesets/${rs.id} --input ${saved}`,
@@ -530,66 +579,74 @@ function kit(repo, { file, log, deadline }) {
     log(`ruleset ${rs.id}: merge_queue removed (saved to ${saved})`);
   };
   c.setRepo = async (field, value) => {
+    if (c.stopped) throw new Error(c.stopped);
     const was = (await ghApi(`repos/${repo}`))[field];
     if (was === value) return;
-    restores.push({ what: `${field} back to ${was}`, undo: () => c.api(`repos/${repo}`, { method: "PATCH", body: { [field]: was } }), manual: `gh api -X PATCH repos/${repo} -F ${field}=${was}` });
+    restores.push({ what: `${field} back to ${was}`, undo: () => c.api(`repos/${repo}`, { method: "PATCH", body: { [field]: was }, cleanup: true }), manual: `gh api -X PATCH repos/${repo} -F ${field}=${was}` });
     await c.api(`repos/${repo}`, { method: "PATCH", body: { [field]: value } });
     log(`${field}: ${was} -> ${value}`);
   };
   c.setVariable = async (key, value) => {
+    if (c.stopped) throw new Error(c.stopped);
     const was = await ghApi(`repos/${repo}/actions/variables/${key}`).then((v) => v.value, (e) => (e.status === 404 ? null : Promise.reject(e)));
     if (was === value) return;
     restores.push(was === null
-      ? { what: `variable ${key} removed`, undo: () => c.api(`repos/${repo}/actions/variables/${key}`, { method: "DELETE" }), manual: `gh variable delete ${key} -R ${repo}` }
-      : { what: `variable ${key} back to ${was}`, undo: () => c.api(`repos/${repo}/actions/variables/${key}`, { method: "PATCH", body: { name: key, value: was } }), manual: `gh variable set ${key} -R ${repo} --body '${was}'` });
+      ? { what: `variable ${key} removed`, undo: () => c.api(`repos/${repo}/actions/variables/${key}`, { method: "DELETE", cleanup: true }).catch((e) => (e.status === 404 ? null : Promise.reject(e))), manual: `gh variable delete ${key} -R ${repo}` }
+      : { what: `variable ${key} back to ${was}`, undo: () => c.api(`repos/${repo}/actions/variables/${key}`, { method: "PATCH", body: { name: key, value: was }, cleanup: true }), manual: `gh variable set ${key} -R ${repo} --body '${was}'` });
     if (was === null) await c.api(`repos/${repo}/actions/variables`, { method: "POST", body: { name: key, value } });
     else await c.api(`repos/${repo}/actions/variables/${key}`, { method: "PATCH", body: { name: key, value } });
     log(`variable ${key}: ${was ?? "(unset)"} -> ${value}`);
   };
   /** A PR of the operator's own off main: one file set to `edit(current text or "")`, through the contents API. */
   c.directPr = async ({ branch, path, edit, title, body }) => {
+    if (c.stopped) throw new Error(c.stopped);
     const base = (await ghApi(`repos/${repo}`)).default_branch;
     const sha = (await ghApi(`repos/${repo}/git/ref/heads/${base}`)).object.sha;
-    await c.api(`repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha } });
     c.branches.push(branch);
+    await c.api(`repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha } });
     const cur = await ghApi(`repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
     const text = cur ? Buffer.from(cur.content, "base64").toString("utf8") : "";
     await c.api(`repos/${repo}/contents/${path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(edit(text)).toString("base64"), ...(cur ? { sha: cur.sha } : {}) } });
     const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body } });
+    c.opened.prs.add(pr.number);
     log(`direct PR #${pr.number} (${branch})`);
     return pr;
   };
   /** Merges the operator's own PR the way the base allows: through the merge queue when the ruleset has one. */
   c.mergeQueued = async (pr) => {
     await c.waitFor(`PR #${pr.number}'s ${CHECK} check green`, () => c.checkGreen(pr.head.sha));
-    if (c.queueRule) await ghGraphql("mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}", { id: pr.node_id });
+    if (c.queueRule) await c.mutate("mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}", { id: pr.node_id });
     else await c.gh("pr", "merge", String(pr.number), "-R", repo, "--squash", "--delete-branch");
     await c.waitFor(`PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000 });
     log(`PR #${pr.number} merged`);
   };
 
   /**
-   * Leaves scratch as it was found: an aborted run first cancels the Pendulum runs it started; then every PR and issue
-   * opened since the scenario began is closed (scratch was idle at its start, so each is the scenario's or Pendulum's
-   * for it), and the scenario's branches go. Returns what it closed.
+   * Leaves scratch as it was found: an aborted run first cancels the Pendulum runs started since it began; then each PR
+   * and issue this run opened (c.opened: its filed Objectives, its own PRs, the pendulum/<issue> PRs it found) that is
+   * still open is closed, and the scenario's branches go. Nothing else is touched. Returns what it closed.
    */
   c.sweep = async (aborted) => {
     const closed = [];
     if (aborted) {
       for (const status of ["queued", "in_progress", "waiting", "pending", "requested"]) {
         const runs = (await ghApi(`repos/${repo}/actions/runs?status=${status}&created=${encodeURIComponent(`>=${c.startedAt}`)}&per_page=100`).catch(() => null))?.workflow_runs ?? [];
-        for (const r of runs) await c.api(`repos/${repo}/actions/runs/${r.id}/cancel`, { method: "POST" }).catch(() => {});
+        for (const r of runs) await c.api(`repos/${repo}/actions/runs/${r.id}/cancel`, { method: "POST", cleanup: true }).catch(() => {});
       }
     }
-    for (const p of (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).filter((x) => x.created_at >= c.startedAt)) {
-      await c.gh("pr", "close", String(p.number), "-R", repo, "--delete-branch", "--comment", "Closed by the bench scenario's cleanup (bench/drill.mjs).").catch((e) => log(`could not close PR #${p.number}: ${String(e.message).slice(0, 120)}`));
+    for (const n of c.opened.prs) {
+      const p = await c.pull(n).catch(() => null);
+      if (p?.state !== "open") continue;
+      await ghRun("pr", "close", String(p.number), "-R", repo, "--delete-branch", "--comment", "Closed by the bench scenario's cleanup (bench/drill.mjs).").catch((e) => log(`could not close PR #${p.number}: ${String(e.message).slice(0, 120)}`));
       closed.push(`PR #${p.number}`);
     }
-    for (const i of (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request && x.created_at >= c.startedAt)) {
-      await c.gh("issue", "close", String(i.number), "-R", repo, "--reason", "not planned", "--comment", "Closed by the bench scenario's cleanup (bench/drill.mjs).").catch((e) => log(`could not close #${i.number}: ${String(e.message).slice(0, 120)}`));
+    for (const n of c.opened.issues) {
+      const i = await ghApi(`repos/${repo}/issues/${n}`).catch(() => null);
+      if (i?.state !== "open") continue;
+      await ghRun("issue", "close", String(i.number), "-R", repo, "--reason", "not planned", "--comment", "Closed by the bench scenario's cleanup (bench/drill.mjs).").catch((e) => log(`could not close #${i.number}: ${String(e.message).slice(0, 120)}`));
       closed.push(`#${i.number}`);
     }
-    for (const b of c.branches) await c.api(`repos/${repo}/git/refs/heads/${b}`, { method: "DELETE" }).catch(() => {});
+    for (const b of c.branches) await c.api(`repos/${repo}/git/refs/heads/${b}`, { method: "DELETE", cleanup: true }).catch(() => {});
     return closed;
   };
   c.openCounts = async () => ({
@@ -633,8 +690,13 @@ async function preflight(s, c) {
  * Runs scenario `name` on `repo` (dry: preflight and plan only, no write). Never returns: it exits with EXIT's code once
  * the run is over and scratch is restored. `file(o)` is drill.mjs's filing; `out`, an optional file for the JSON report.
  */
-export async function runScenario(name, { repo, file, dryRun = false, out = null, writeOut = () => {} }) {
+export async function runScenario(name, { repo, file, dryRun = false, out = null, writeOut = () => {}, allowRepo = null }) {
   const s = SCENARIOS.find((x) => x.name === name);
+  // An allow-list of one, checked before any GitHub call: the scratch adopter, or the exact repository --allow-repo names.
+  if (!scenarioRepoAllowed(repo, allowRepo)) {
+    process.stdout.write(`NOT STARTED ${name}: scenarios run only on ${SCRATCH} (or the exact repository --allow-repo names); ${repo} is neither\n`);
+    process.exit(EXIT.notStarted);
+  }
   const log = (l) => process.stderr.write(`${new Date().toISOString().slice(11, 19)} ${l}\n`);
   const boundMs = s.minutes * 60_000;
   const c = kit(repo, { file, log, deadline: Date.now() + boundMs });
@@ -671,21 +733,30 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   const finish = (verdict, aborted) =>
     (ending ??= (async () => {
       clearTimeout(timer);
-      if (aborted) c.stopped = verdict.what;
+      // From here no scenario write starts (c.write refuses it); one already in flight is waited for, so that the
+      // restores below are complete and come after every change they undo.
+      c.stopped = verdict.what || "stopping";
+      await Promise.allSettled([...c.inflight]);
       const watchdog = setTimeout(() => {
-        process.stdout.write(`FAIL ${s.name}: the cleanup hung past 10 minutes; restore by hand: ${c.restores.map((r) => r.manual).join(" && ") || "nothing to restore"}\n`);
+        process.stdout.write(`FAIL ${s.name}: the cleanup hung past 10 minutes; restore by hand: ${[...c.restores, ...failed].map((r) => r.manual).join(" && ") || "nothing to restore"}\n`);
         process.exit(EXIT.fail);
       }, 10 * 60_000);
       const failed = [];
-      for (const r of [...c.restores].reverse()) {
-        try {
-          await r.undo();
-          log(`restored: ${r.what}`);
-        } catch (e) {
-          failed.push(r);
-          log(`RESTORE FAILED: ${r.what} (${String(e.message).slice(0, 160)}); by hand: ${r.manual}`);
+      // Drained, not iterated: a restore pushed while one is undone (a mutator mid-read when the stop came) is undone too.
+      const drain = async () => {
+        await Promise.allSettled([...c.inflight]);
+        while (c.restores.length) {
+          const r = c.restores.pop();
+          try {
+            await r.undo();
+            log(`restored: ${r.what}`);
+          } catch (e) {
+            failed.push(r);
+            log(`RESTORE FAILED: ${r.what} (${String(e.message).slice(0, 160)}); by hand: ${r.manual}`);
+          }
         }
-      }
+      };
+      await drain();
       let swept = [];
       let left = null;
       try {
@@ -694,21 +765,23 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
       } catch (e) {
         log(`sweep failed: ${String(e.message).slice(0, 160)}`);
       }
+      await drain();
       clearTimeout(watchdog);
       const clean = left && !left.issues && !left.prs && !failed.length;
       const ok = verdict.ok && clean;
+      const word = ok ? "PASS" : verdict.notExercised && clean ? "NOT EXERCISED" : "FAIL";
       const ev = c.evidence;
       const mergedAt = ev.pr ? await c.pull(ev.pr).then((p) => p.merged_at, () => null) : null;
-      if (ev.usd === undefined && ev.issue && verdict.ok) ev.usd = await c.finishUsd(ev.issue).catch(() => null);
+      if (ev.usd === undefined && ev.issue && verdict.ok) ev.usd = await c.finishUsd(ev.issue, { cleanup: true }).catch(() => null);
       const facts = [ev.issues ? `issues ${ev.issues.map((n) => `#${n}`).join(", ")}` : ev.issue && `issue #${ev.issue}`, ev.prs ? `PRs ${ev.prs.map((n) => `#${n}`).join(", ")}` : ev.pr && `PR #${ev.pr}`, mergedAt && `merged ${mergedAt}`, `$${ev.usd ?? "?"} (finish card)`].filter(Boolean).join(", ");
       const tail = [!left ? "scratch not re-read" : left.issues || left.prs ? `scratch left with ${left.issues} open issue(s), ${left.prs} open PR(s)` : null, failed.length ? `restore by hand: ${failed.map((r) => r.manual).join(" && ")}` : null, swept.length ? `swept ${swept.join(", ")}` : null].filter(Boolean).join("; ");
-      process.stdout.write(`${ok ? "PASS" : "FAIL"} ${s.name}: ${verdict.what}; ${facts}${tail ? `; ${tail}` : ""}\n`);
-      writeOut(out, { scenario: s.name, issues: s.issues, repo, pin: pre.facts.pin ?? null, verdict: ok ? "pass" : "fail", what: verdict.what, evidence: { ...ev, mergedAt }, swept, left, restoreFailed: failed.map((r) => r.manual), startedAt: c.startedAt, finishedAt: new Date().toISOString() });
-      process.exit(ok ? EXIT.pass : EXIT.fail);
+      process.stdout.write(`${word} ${s.name}: ${verdict.what}; ${facts}${tail ? `; ${tail}` : ""}\n`);
+      writeOut(out, { scenario: s.name, issues: s.issues, repo, pin: pre.facts.pin ?? null, verdict: word.toLowerCase().replace(" ", "-"), what: verdict.what, evidence: { ...ev, mergedAt }, swept, left, restoreFailed: failed.map((r) => r.manual), startedAt: c.startedAt, finishedAt: new Date().toISOString() });
+      process.exit(ok ? EXIT.pass : word === "NOT EXERCISED" ? EXIT.notExercised : EXIT.fail);
     })());
   const timer = setTimeout(() => finish({ ok: false, what: `past its ${s.minutes}-minute bound` }, true), boundMs);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => finish({ ok: false, what: `stopped by ${sig}` }, true));
-  process.on("unhandledRejection", (e) => finish({ ok: false, what: `crashed: ${String(e?.message || e).slice(0, 200)}` }, true));
+  for (const event of ["uncaughtException", "unhandledRejection"]) process.on(event, (e) => finish({ ok: false, what: `crashed: ${String(e?.message || e).slice(0, 200)}` }, true));
   log(`started; Objectives add ${c.names.join(", ")}; pinned ${pre.facts.pin}`);
   let verdict;
   try {
