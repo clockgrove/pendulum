@@ -642,13 +642,14 @@ After the start, a failed read keeps the last values read.
 - The file is repository content, and any other `PENDULUM_*` name is one Pendulum reads as its own control, so local mode leaves it out of every stage, names it in the log, and doctor warns.
   The other routes' own settings (`PENDULUM_SANDBOX_VCPUS`, `PENDULUM_ACCOUNTS`, `PENDULUM_AUTO_ACCOUNT`) are left out too, without a warning.
 
-**Your own environment** wins over both the workflow and the variables for these (`PENDULUM_PG_BIN` and `PENDULUM_TIME_ZONE` aside, below):
+**Your own environment** wins over both the workflow and the variables for these (`PENDULUM_PG_BIN` and `PENDULUM_TIME_ZONE` aside, below), except `PENDULUM_LOCAL_DOMAINS`, which adds to the workflow's:
 
 - **`PENDULUM_HARNESS`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_EFFORT`:** pick another harness or model; another harness drops the workflow's models for its own defaults.
   These are this machine's defaults: an Objective's harness and model labels override them for that Objective ([USAGE.md](USAGE.md), Choose the harness and models).
   One whose harness this machine cannot run (its CLI or its sandbox, or for Copilot its token) Blocks, and the loop's log names what is missing.
 - **`PENDULUM_RESUME_POLICY`, `PENDULUM_COMPACTION_WINDOW`, `PENDULUM_PROMPT_CACHE_TTL`:** the session settings, as on the Action.
 - **`PENDULUM_LOCAL_DOMAINS`:** more hosts every Objective's sandboxes may reach, space or comma separated (one Objective's own go in its `pendulum:host:` labels).
+  The workflow's env block and your environment each add theirs: the repository declares the hosts its work needs there, and your shell adds this machine's own, so neither hides the other.
   Write host names (`example.com`) or `*.` ones; Codex's and Copilot's sandboxes get only those (no port, IP address or `localhost`).
   Copilot drops its whole network policy for a `host:port` entry and Codex's proxy ignores the port, admitting every port of the host, so serve leaves any other entry out of their policies and logs it, and doctor warns.
 - **`PENDULUM_LOCAL_ENV`:** names of more variables the stage may see (the stage env is an allow-list, not your shell).

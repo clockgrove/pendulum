@@ -40,7 +40,7 @@ import { PLUGIN_ROOT, installCommand } from "./lib/checkout.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, logCallsHourly, ghLoginToken, activeWorkIssues, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, findProject, getIssue, getPr, getPrSettled, labeledAtIn, listComments, listIssuesByLabel, markReady, moveCard, postReview, prComment, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, setStateLabel, transientError, updatePrBranch, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { PENDULUM_VERSION, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
+import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, parseSecretValues, parseWorkerSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, dropSocketDir, handSocketDir, localRelayDir, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -448,7 +448,7 @@ export function settingsChanges(before = {}, after = {}, env = process.env, laye
   return [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((k) => before[k] !== after[k])
     .sort()
-    .map((k) => `${k}: ${show(before[k])} → ${show(after[k])}${layer(k)}${k in shell ? " (this shell sets it, and its value wins)" : ""}`);
+    .map((k) => `${k}: ${show(before[k])} → ${show(after[k])}${layer(k)}${k in shell ? (UNION_LOCAL_SETTINGS.includes(k) ? " (this shell adds its own to it)" : " (this shell sets it, and its value wins)") : ""}`);
 }
 
 export { repoFromRemote };
@@ -1318,11 +1318,12 @@ export class Local {
   }
 
   /**
-   * The hosts this machine's sandboxes allow: LOCAL_DOMAINS and PENDULUM_LOCAL_DOMAINS for every Objective, plus `hosts`,
+   * The hosts this machine's sandboxes allow: LOCAL_DOMAINS and PENDULUM_LOCAL_DOMAINS (the workflow's and this shell's
+   * together, #761) for every Objective, plus `hosts`,
    * those one Objective's approved host labels open for its own stage (harnessFor), never another's.
    */
   domains(hosts = []) {
-    return [...new Set([...LOCAL_DOMAINS, ...list(process.env.PENDULUM_LOCAL_DOMAINS || this.wf.PENDULUM_LOCAL_DOMAINS), ...hosts.filter(isSandboxHost)])];
+    return [...new Set([...LOCAL_DOMAINS, ...list(unionList(this.wf.PENDULUM_LOCAL_DOMAINS, process.env.PENDULUM_LOCAL_DOMAINS)), ...hosts.filter(isSandboxHost)])];
   }
 
   /** One clone per Objective, kept between stages so the dependencies and the transcript wait for the next one. Cloned without blocking heartbeats. */
@@ -1362,8 +1363,8 @@ export class Local {
     for (const k of MACHINE_SETTINGS) if (k !== "PENDULUM_HARNESS" && process.env[k] && !(wf[k] && MACHINE_FALLBACK_SETTINGS.includes(k))) wf[k] = process.env[k];
     // A worker secret's NAME or SOURCE never joins every stage's env through PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
     const env = { ...localBaseEnv(process.env, list(process.env.PENDULUM_LOCAL_ENV || this.wf.PENDULUM_LOCAL_ENV), { workerSecrets: wf.PENDULUM_WORKER_SECRETS || "" }), ...wf };
-    // The developer's own PENDULUM_LOCAL_* settings win over the workflow's.
-    for (const [k, v] of Object.entries(process.env)) if (k.startsWith("PENDULUM_LOCAL_") && !HOST_ONLY.includes(k)) env[k] = v;
+    // The developer's own PENDULUM_LOCAL_* settings win over the workflow's; a host list adds to it (UNION_LOCAL_SETTINGS).
+    for (const [k, v] of Object.entries(process.env)) if (k.startsWith("PENDULUM_LOCAL_") && !HOST_ONLY.includes(k)) env[k] = UNION_LOCAL_SETTINGS.includes(k) ? unionList(this.wf[k], v) : v;
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
     return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
