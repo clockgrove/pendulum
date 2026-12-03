@@ -2621,26 +2621,42 @@ export const JOB_TOKEN_LOGIN = "github-actions[bot]";
 export const SAFETY_ONLY = "safety-only";
 /** A finding's classes under SAFETY_ONLY: security, data safety or state safety, and everything else. */
 export const FINDING_CLASSES = Object.freeze(["blocking", "follow-up"]);
+/** What a `follow-up` finding may say it asks for alone, beside its class (#776): `test`, a missing test and nothing else. */
+export const FINDING_ASKS = Object.freeze(["test"]);
 /**
  * The class line Pendulum writes into each of its reviewer's findings under SAFETY_ONLY (handoff.mjs reviewPost), before
- * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`. findingClass reads the first one.
+ * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`, and for a follow-up finding
+ * whose only ask is a test (`asks`, FINDING_ASKS), `**Class: follow-up · asks: test.** <reason>`. findingClass and
+ * findingAsks read it only at the very start of the body: a class line quoted further down counts for nothing.
  */
-export const classLine = (cls, reason = "") => `**Class: ${cls}.**${reason ? ` ${reason}` : ""}`;
-const CLASS_LINE = /^\*\*Class: (blocking|follow-up)\.\*\*/m;
+export const classLine = (cls, reason = "", { asks = null } = {}) => `**Class: ${cls}${FINDING_ASKS.includes(asks) ? ` · asks: ${asks}` : ""}.**${reason ? ` ${reason}` : ""}`;
+const CLASS_LINE = /^\*\*Class: (blocking|follow-up)(?: · asks: (test))?\.\*\*/;
 
 /**
  * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
  * Pendulum's reviewer's findings from anyone else's by the marker on Pendulum's own reviews, never by login). Code
  * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` a login that is no
  * App's), are `blocking`. A third-party reviewer's (`from` one of the named reviewers, `thirdParty`, or another App's
- * `[bot]` login) is `follow-up`. Pendulum's own reviewer's is the class its first class line names (classLine), and
- * `blocking` when it has none.
+ * `[bot]` login) is `follow-up`. Pendulum's own reviewer's is the class its class line names (classLine, at the start
+ * of its body), and `blocking` when it has none.
  */
 export function findingClass(c, { thirdParty = [] } = {}) {
   const from = loginKey(c?.from);
   if (from === CODE_SCANNING || c?.writer) return "blocking";
   if (from) return thirdParty.map(loginKey).includes(from) || from.endsWith("[bot]") ? "follow-up" : "blocking";
   return CLASS_LINE.exec(String(c?.body ?? ""))?.[1] ?? "blocking";
+}
+
+/**
+ * What a finding asks for alone (#776): `test` when its class line (classLine, at the start of its body) is
+ * `follow-up` and says `asks: test`, else null. A `blocking` finding is never test-only, and only Pendulum's own
+ * reviewer's finding carries one: code scanning's, a person's and a reviewer's outside Pendulum (`from`, `writer`) never
+ * do, whatever their text says.
+ */
+export function findingAsks(c) {
+  if (c?.from || c?.writer) return null;
+  const m = CLASS_LINE.exec(String(c?.body ?? ""));
+  return m?.[1] === "follow-up" ? (m[2] ?? null) : null;
 }
 
 /**

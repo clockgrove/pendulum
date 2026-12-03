@@ -1,7 +1,8 @@
 // The finding check (#368): after a review stage's answer pass, each finding Pendulum answered (its own reviewer's, a named
 // reviewer's, code scanning's) is checked before any answer round is spent on it. An answer that says fixed and names a
 // test has that test run by the repository's validation command without the fix and with it (#516): failing without and
-// passing with is the exact check. Any other answer, and one whose test is no evidence, is judged by the decision model:
+// passing with is the exact check. Any other answer, and one whose test is no evidence, is judged by the decision model
+// (a follow-up finding whose only ask is a test, #776, with TEST_ONLY_NOTE and Pendulum's own facts on its named test):
 // does it resolve the finding, fixed in the code (or in the hand-over patch, the change under .github/ the PR leaves for
 // a person, which the model sees beside the code's when there is one, #705; or, for a reply that says so, in the PR body,
 // whose change since the finding was raised the model then sees beside the code's, #584), rebutted with an acceptance entry or repository rule that
@@ -26,7 +27,7 @@ import { openDecider } from "./decider.mjs";
 import { ensureLabel, listComments, postReply, rest, resolveThread, reviewThreads, upsertComment } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { scrubbedEnv } from "./harness.mjs";
@@ -70,6 +71,31 @@ export const BODY_FINDING_QUESTION = Object.freeze({
     FINDING_QUESTION.instructions.slice(FINDING_QUESTION.instructions.indexOf("Only the decisions part holds")),
   choices: FINDING_QUESTION.choices.map((c) => (c.value === "fixed" ? { ...c, description: "The change shown does what the finding asks: the defect it names is gone from the code, or, for a finding on what the pull request's body says, from the body." } : c)),
 });
+
+/**
+ * What the question for a follow-up finding whose only ask is a test (logic.mjs findingAsks, #776) says before its parts,
+ * outside the fenced data, followed by Pendulum's own facts on the test the answer named (testFactLines).
+ */
+export const TEST_ONLY_NOTE = "This finding asks only for a test or guard. A test that guards code that was already correct passes on the old code too, so passing without the change is no evidence against the fix; judge whether the test the answer added or extended now covers what the finding asked for.";
+
+/**
+ * Pendulum's own facts on the test a test-only finding's answer named (#776), as its question states them outside the
+ * fenced data, from `facts` ({before, head, titleAbsent, headGreen}, namedTestRunner's): whether the test's title was in
+ * no tracked file on the commit the finding was raised on (`git grep` over the whole tree: true, false, or null for no
+ * title or not read), and whether its command passed on the head (true, or null when it was not run to the end). None
+ * of the reply's text goes in a line: the test itself is shown as data.
+ */
+export function testFactLines({ before, head, titleAbsent = null, headGreen = null } = {}) {
+  const own = "Pendulum's own check, not the author's word:";
+  const title =
+    titleAbsent === true
+      ? `${own} the title the answer gives its named test (shown below) was in no tracked file on ${short(before)}, the commit the finding was raised on (git grep over the whole tree).`
+      : titleAbsent === false
+        ? `${own} the title the answer gives its named test (shown below) was already in a tracked file on ${short(before)}, the commit the finding was raised on.`
+        : `${own} whether the named test's title was in the tree on ${short(before) || "the commit the finding was raised on"} is not known (the answer gave no title, or it could not be read).`;
+  const green = headGreen === true ? `${own} the named test's command passed on the head, ${short(head)}.` : `${own} the named test's command was not run to the end on the head, so whether it passes there is not known.`;
+  return [title, green];
+}
 
 /** The verdicts that resolve a finding. */
 const RESOLVING = new Set(["fixed", "rebutted", "decided"]);
@@ -285,7 +311,9 @@ export function changeOf(diff, path, { reply = "", body = "", line = null } = {}
  * validation commands) and the maintainers' recorded decisions (`decisions`: session.mjs objectiveDecisions' only, by
  * authors with write access; decisionsPart). Each part is fenced by
  * markers with a random tag, so no text inside can close it. No held secret (inputs.mjs redactSecrets) goes to the
- * gateway in it.
+ * gateway in it. A follow-up finding whose only ask is a test (`finding.asks`, #776) gets TEST_ONLY_NOTE before its parts,
+ * outside them, then, when its answer named a test (`finding.testFacts`: {test, before, head, titleAbsent, headGreen}),
+ * Pendulum's own facts on it (testFactLines), with the test as the answer gave it in a fenced part.
  */
 export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, handover = null, issue = "", rules = "", decisions = [] }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text) => [title, `<<<BEGIN ${tag}>>>`, String(text).trimEnd(), `<<<END ${tag}>>>`, ""];
@@ -300,6 +328,8 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
       `Repository: ${repo}`,
       `Pull request: #${prNumber}`,
       "",
+      ...(finding.asks === "test" ? [TEST_ONLY_NOTE, ...(finding.testFacts ? testFactLines(finding.testFacts) : []), ""] : []),
+      ...(finding.asks === "test" && finding.testFacts?.test ? data("The test the answer named (its command, arguments and title, as the answer gives them):", JSON.stringify(finding.testFacts.test)) : []),
       ...data(`Finding by ${by}, at ${findingPlace(finding)}${finding.raisedAt ? `, raised ${when(finding.raisedAt)}` : ""}:`, cut(finding.body, INPUT_CAPS.finding)),
       ...data("The author's reply:", cut(reply, INPUT_CAPS.reply)),
       ...(finding.place && finding.path ? placeParts(finding.path, finding.place, data) : []),
@@ -318,7 +348,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
  * The finding check: `{model, off, judge}`, asked through the one decision interface (decider.mjs openDecider): the
  * AI Gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off` is why (the key's
  * code, or `route-off`) and there is no `judge`: a reply then answers its finding (checkAnswers). `judge(items, ctx)`
- * asks one question per item ({id, path, line, raisedLine, body, from?, raisedAt?, reply, place?, diff, bodyDiff?}, findingInput's), CONCURRENCY at a time, and
+ * asks one question per item ({id, path, line, raisedLine, body, asks?, testFacts?, from?, raisedAt?, reply, place?, diff, bodyDiff?}, findingInput's), CONCURRENCY at a time, and
  * returns `[{id, verdict, confidence, error}]` in their order (`ctx`: {repo, prNumber, issue, rules, decisions, handover}); a call
  * that fails is no verdict with its code, and once the decider refuses (`auth`, `billing`, or the stage harness's `rate_limited`), no further question is asked in this process.
  */
@@ -386,7 +416,10 @@ export const failedTail = (output) =>
  *   marker on it and no held red there), since a command that runs more than the test fails on a red `before` anyway.
  * Returns `{fixed: true, head, before, run}` (fails without the fix, passes with it), `{failed: true, head, run, code,
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
- * (the reply then goes to the decision model, checkAnswers):
+ * (the reply then goes to the decision model, checkAnswers). With `asks` "test" (a test-only finding, logic.mjs findingAsks,
+ * #776), a result that goes to the decision model also carries `facts` ({test, before, head, titleAbsent, headGreen}:
+ * testFactLines), Pendulum's own: whether the test's `name` is in no tracked file on `before` (`git grep -F` over the whole
+ * tree) and whether the command passed on the head. The reasons for `unchecked`:
  * not a validation command, no test argument, a `before` not known green, a dependency manifest or lockfile changed
  * since `before` (dependencyFile),
  * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
@@ -423,7 +456,13 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (r.failed?.timedOut) return { unchecked: `\`${line}\` timed out` };
     return { green: !!r.green, code: r.failed?.code ?? 0, output: r.failed?.output ?? "" };
   };
-  return async (test, { before = null } = {}) => {
+  // Whether a test's title is in no tracked file on `before` (#776): true, false, or null for no title or no read.
+  const titleAbsent = async (name, before) => {
+    if (!name || !before) return null;
+    const r = await git(["grep", "-q", "-F", "-e", name, before, "--"]);
+    return r.code === 1 ? true : r.code === 0 ? false : null;
+  };
+  const once = async (test, before, seen) => {
     if (broken) return { unchecked: broken };
     if (!known.has(test.command)) return { unchecked: `it names \`${test.command}\`, which is not one of the repository's validation commands` };
     if (!simpleCommand(test.command)) return { unchecked: `\`${test.command}\` is not one simple command, so a test's arguments would not be its own` };
@@ -437,6 +476,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     const after = await run(line);
     if (!after.unchecked && !(await atHead())) {
       if (!after.green) return { failed: true, head, run: line, code: after.code, output: after.output };
+      seen.headGreen = true;
     } else {
       const left = await back();
       return { unchecked: after.unchecked || left || "the test changed tracked files" };
@@ -458,6 +498,13 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     const left = await back();
     if (without.unchecked || left) return { unchecked: without.unchecked || left };
     return without.green ? { passes: true, before, run: line } : { fixed: true, head, before, run: line };
+  };
+  return async (test, { before = null, asks = null } = {}) => {
+    const seen = { headGreen: null };
+    const r = await once(test, before, seen);
+    // A test-only finding's answer the decision model judges carries Pendulum's own facts on its test (#776).
+    if (asks !== "test" || r.fixed || r.failed) return r;
+    return { ...r, facts: { test, before, head, titleAbsent: await titleAbsent(test.name, before), headGreen: seen.headGreen } };
   };
 }
 
@@ -482,7 +529,10 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  *   fix and with it (`runTest`, namedTestRunner, from `raisedOn`, else `since`): the exact check. Failing without the fix
  *   and passing with it resolves the finding; failing on the head leaves it open (`test-failed`) with no decision call.
  *   A test that passes without the fix too, or cannot be checked (no `runTest`, or namedTestRunner's `unchecked`), is no
- *   evidence: the reply goes to the decision model as below, and the Block's note says so too (`not-checkable`).
+ *   evidence: the reply goes to the decision model as below, and the Block's note says so too (`not-checkable`). A
+ *   follow-up finding whose only ask is a test (logic.mjs findingAsks, #776) always goes there too, unless its test fails
+ *   without the fix and passes with it or fails on the head: its question carries TEST_ONLY_NOTE and Pendulum's own facts
+ *   on the test (testFactLines), which the model weighs.
  * - Every other reply goes to the decision model (`check`, openFindingCheck): a verdict that `resolves` at the check's
  *   floor resolves the finding; any other verdict leaves it open (`not-fixed`); no verdict leaves it to be judged again
  *   (`unjudged`). A `decided` verdict never resolves code scanning's finding, nor any finding when a decision newer than
@@ -540,14 +590,17 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
   // the decision model judges that reply as any other, its note kept for the Block (`pre`).
   const tested = answered.filter((f) => replies.get(String(f.id)).test);
   const pre = new Map();
+  // Pendulum's own facts on a test-only finding's named test (#776), for its question.
+  const facts = new Map();
   for (const f of tested) {
     const test = replies.get(String(f.id)).test;
-    const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
+    const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since, asks: findingAsks(f) })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
     const id = String(f.id);
     if (r.fixed) how.set(id, "fixed-test");
     if (r.fixed) yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
     else if (r.failed) found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
     else pre.set(id, r.passes ? `not evidence: \`${r.run}\` passes without the fix too, on the tree of ${short(r.before)}` : `not checkable: ${r.unchecked}`);
+    if (r.facts) facts.set(id, r.facts);
     log(`finding check: ${findingPlace(f)} (comment ${f.id}): ${r.fixed ? `the named test fails without the fix and passes with it: ${r.run}` : r.failed ? found.at(-1).note : `${pre.get(id)}; the decision model judges the reply`}`);
   }
   if (tested.length) {
@@ -592,7 +645,7 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
     };
     const places = new Map();
     for (const f of judged) places.set(String(f.id), await placeOf(f));
-    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
+    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, body: f.body, ...(findingAsks(f) ? { asks: findingAsks(f) } : {}), ...(facts.has(String(f.id)) ? { testFacts: facts.get(String(f.id)) } : {}), ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
     const verdicts = await check.judge(items, { repo: repo.full, prNumber, issue: issueBody, rules, decisions, handover });
     // The question may have shown a decision a later one, left out for length, overruled: then `decided` settles nothing.
     const overruled = newerLeftOut(decisionsPart(decisions));

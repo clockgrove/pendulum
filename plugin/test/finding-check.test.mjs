@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { RETRY, resolvePendulumThreads } from "../scripts/lib/github.mjs";
-import { postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
-import { decideExit, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { parseReplies, postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
+import { classLine, decideExit, findingAsks, findingClass, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, checkState, lastTests, objectiveDecisions, openFindingsExit, progressReporter, readAnswerRounds, unaddressedReviewComments } from "../scripts/lib/session.mjs";
@@ -1036,6 +1036,28 @@ test("#705: an answer that fixed the finding in the hand-over patch is judged on
     assert.match(asked[0], /The hand-over: Pendulum never pushes a change under \.github\/, so it goes to a person as this patch[^\n]*part of the pull request's change[^\n]*\n<<<BEGIN \w+>>>\ndiff --git a\/\.github\/workflows\/ci\.yml[\s\S]*\+# lint runs on every push\n<<<END/);
     assert.deepEqual(out.resolved, [100]);
   });
+});
+
+test("#776: a test-only follow-up finding goes to the decision model with the note and Pendulum's own facts on its named test; a blocking one, or a class line quoted further down, is never test-only", () => {
+  const finding = { id: 100, path: "src/guard.ts", line: 9, body: `${classLine("follow-up", "A missing test for a refusal the body claims.", { asks: "test" })}\n\nNo test covers the refusal of two families with one name.` };
+  const [reply] = parseReplies(JSON.stringify([{ id: 100, body: "Added the test.", fixed: true, test: { command: "npm test", args: ["test/guard.test.ts"], name: "two families that make one name are refused" } }]), [100]);
+  const facts = { test: reply.test, before: "a".repeat(40), head: "b".repeat(40), titleAbsent: true, headGreen: true };
+  const ask = (f) => findingInput({ repo: "acme/app", prNumber: 12, finding: { ...f, ...(findingAsks(f) ? { asks: findingAsks(f), testFacts: facts } : {}) }, reply: reply.body, diff: "" }, "tag");
+  // The note and both facts stand outside the fenced parts, labelled as Pendulum's own; the test as named is data.
+  assert.equal(findingAsks(finding), "test");
+  const [lead, ...parts] = ask(finding).split("<<<BEGIN tag>>>");
+  const lines = testFactLines(facts);
+  assert.ok([TEST_ONLY_NOTE, ...lines].every((l) => lead.includes(l)));
+  assert.deepEqual(lines.map((l) => l.startsWith("Pendulum's own check") && /no tracked file on aaaaaaa|passed on the head, bbbbbbb/.test(l)), [true, true]);
+  assert.ok(parts[0].startsWith(`\n${JSON.stringify(reply.test)}`));
+  // A blocking finding is never test-only, whatever its line says; nor is one whose class line is quoted further down.
+  const blocking = { ...finding, body: `${classLine("blocking", "An authorization gap.", { asks: "test" })}\n\nNo test.` };
+  const quoted = { ...finding, body: `Read this.\n${finding.body}` };
+  for (const f of [blocking, quoted]) {
+    assert.equal(findingAsks(f), null);
+    assert.ok(![TEST_ONLY_NOTE, ...lines].some((l) => ask(f).includes(l)));
+  }
+  assert.equal(findingClass(quoted), "blocking");
 });
 
 test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them in one follow-up issue; an open blocking finding Blocks naming it", async () => {
