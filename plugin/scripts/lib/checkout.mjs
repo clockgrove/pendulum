@@ -240,11 +240,12 @@ export async function stageChanges(checkout, start, env = process.env) {
  * Actions, as the agent uid). `asRunner`: the repository's `setup`, which may need sudo, runs as the runner uid on a
  * clean default-branch tree Pendulum made, never on branch code.
  */
-export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true } = {}) {
+export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, extraEnv);
-  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv);
+  // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
+  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, probe ? { probe } : undefined);
   const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo });
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
   return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim() };
@@ -563,12 +564,13 @@ const REPAIR_PAUSE_MS = 20_000;
  * failed install whose program for one of them is not on PATH where the install runs names it (`absent`, the programs)
  * and is not reinstalled: only setup can bring the program.
  */
-export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [] } = {}) {
+export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null } = {}) {
   const started = now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (now() - started)) : timeoutMs);
   const deadlineAt = timeoutMs ? OUTAGE.now() + timeoutMs : Infinity;
   const attempt = async () => {
-    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left() }), { deadlineAt });
+    // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
+    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}) }), { deadlineAt });
     if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
     return { ok: !missing.length, code: 0, timedOut: false, missing };
