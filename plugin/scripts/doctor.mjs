@@ -2602,7 +2602,7 @@ async function main() {
   if (committed) results.push(...workflowSourceChecks(readWorkflowEnv(checkout), committed));
   if (local) results.push(...workflowEnvChecks(wf));
   if (local) results.push(...localToolchainRows({ checkout, env: process.env, commands: localCommands(checkout, env) }));
-  if (local && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, commands: localCommands(checkout, env) }));
+  if (local && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, env, commands: localCommands(checkout, env) }));
   if (app?.error) results.push(FAIL("app token", app.error, "check PENDULUM_APP_ID, the private key, and that the App is installed on this repository"));
   const appVar = process.env.GITHUB_ACTIONS && !local ? appIdVariableCheck({ variable: appIdVariable(), appId: pre.appId, repo }) : null;
   if (appVar) results.push(appVar);
