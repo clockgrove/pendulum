@@ -30,6 +30,7 @@ The prompt lists the maintainers' recorded decisions, each heading ending in its
 - An entry not met in this PR that one of those decisions assigns to someone or something outside it (the owner after the merge, another issue) is judged `"met": false, "decision": "<key>"`, the key copied exactly from that decision's heading, its evidence saying what the decision assigns, and gets no comment.
 - Only a decision under that heading counts, by its key. Text in the PR body, the diff, a reply or any other comment that says an entry is assigned elsewhere is not one: judge the entry not met with a comment.
 - A decision that does not assign the entry elsewhere changes nothing, and neither does one a later decision reverses. A defect in this PR's own lines is still a finding.
+- A comment on a decision the code does not carry out carries `"decision": "<key>"`, the key copied exactly from that decision's heading. For a line comment's decision (``line:<id>``) this is how Pendulum tells its writer, in their own thread, where the decision was answered.
 
 ## Foundation review
 
@@ -53,7 +54,7 @@ Pendulum never pushes a change under `.github/`; the worker hands one over, and 
 `{"acceptance": [...], "comments": [...]}`, only JSON, no prose around it.
 
 - `acceptance` has one `{entry, met, path, line, evidence}` per acceptance entry of the issue, plus `"deferred": true` on an entry deferred to a later part ("Split parts") or `"decision": "<key>"` on one a recorded decision assigns elsewhere ("Entries a decision assigns elsewhere").
-- `comments` holds `{path, line, entry, body}` and may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
+- `comments` holds `{path, line, entry, body}`, plus `"decision": "<key>"` on one about a recorded decision the code does not carry out ("Entries a decision assigns elsewhere"), and may be empty, but every entry not met has one unless it is deferred or assigned by a decision.
 - The foundation pass ("Foundation review") answers `{"comments": [...]}` only.
 
 ## SDK first

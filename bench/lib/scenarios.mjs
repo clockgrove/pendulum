@@ -218,13 +218,13 @@ export const SCENARIOS = [
   },
   {
     name: "person-thread",
-    issues: "#752",
+    issues: "#752, #780",
     minutes: 60,
-    proves: "a writer's open line comment holds the merge as a wait: the worker answers it and the finding check posts its judged reply, the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
+    proves: "a writer's open line comment taken as a decision holds the merge as a wait: once its answer is judged, Pendulum posts one handled reply in the writer's own thread, the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
     cost: "one small Objective with one answer pass and one finding-check decision; the hold window is wall clock, not spend",
     changes: "none (posts one line comment and resolves its thread as the operator's own login, a writer)",
     bases: ["leadingDigit"],
-    steps: ["file the Objective; when its PR opens, post a line comment on the new function as the operator", "wait for the worker's answer and the finding check's judged reply in the thread", "after the review stage ends and a merge pass runs with the check green: assert the PR is open, not queued, the thread unresolved", "resolve the thread, tick the dispatcher; assert it merges with no work or review job after the resolve and the head unchanged", "sweep"],
+    steps: ["file the Objective; when its PR opens, post a line comment on the new function as the operator", "wait for Pendulum's handled reply in the writer's thread", "after the review stage ends and a merge pass runs with the check green: assert the PR is open, not queued, the thread unresolved with one handled reply in it", "resolve the thread, tick the dispatcher; assert it merges with no work or review job after the resolve and the head unchanged", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the leading decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-4096)\` returns 4 and \`${fn}(90210)\` returns 9 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -239,10 +239,10 @@ export const SCENARIOS = [
       c.evidence.comment = comment.id;
       c.log(`line comment ${comment.id} on ${target.filename}:${line} as ${c.login}`);
       const replies = async () => (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((r) => r.in_reply_to_id === comment.id && r.user?.type === "Bot");
-      const judgedMark = marker(n, "judged", comment.id);
-      await c.waitFor(`the worker's answer in thread ${comment.id}`, async () => (await replies()).find((r) => !r.body.includes(judgedMark)));
-      const judged = await c.waitFor(`the finding check's judged reply (${judgedMark})`, async () => (await replies()).find((r) => r.body.includes(judgedMark)), { soft: true });
-      if (!judged) return c.fail(`no judged reply in thread ${comment.id}: the finding check resolved or skipped a person's thread`);
+      const handledMark = marker(n, "handled", comment.id);
+      const handled = await c.waitFor(`Pendulum's handled reply (${handledMark}) in thread ${comment.id}`, async () => (await replies()).find((r) => r.body.startsWith(handledMark)), { soft: true });
+      if (!handled) return c.fail(`no handled reply in thread ${comment.id}: the writer's own thread was never told where its decision was answered`);
+      c.evidence.handled = handled.id;
       // The hold: the review stage is over, the check is green on the head, and a merge pass ran after both; still open.
       const reviewEnd = await c.waitFor(`the review stage on PR #${pr.number} to end`, async () => {
         const js = await c.jobs((j) => j.name === `review (pendulum/${n})`);
@@ -264,6 +264,8 @@ export const SCENARIOS = [
       if (held.merged || held.state !== "open") return c.fail(`PR #${pr.number} merged while the person's thread was open`);
       if (!thread || thread.isResolved) return c.fail(`thread ${comment.id} was resolved by someone other than its author`);
       if (thread.queued) return c.fail(`PR #${pr.number} went into the merge queue while the person's thread was open`);
+      const handledCount = (await replies()).filter((r) => r.body.startsWith(handledMark)).length;
+      if (handledCount !== 1) return c.fail(`${handledCount} handled replies in thread ${comment.id}, not one`);
       c.log(`held: PR #${pr.number} open with ${CHECK} green, thread ${comment.id} unresolved after a merge pass`);
       const resolvedAt = new Date().toISOString();
       await c.mutate("mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}", { id: thread.id });
@@ -277,7 +279,7 @@ export const SCENARIOS = [
       const later = await c.ranJobs((j) => (j.name === `work (${n})` || j.name === `review (pendulum/${n})`) && j.started_at >= resolvedAt, { all: true });
       if (later.length) return c.fail(`${later.length} worker job(s) ran after the resolve: ${later.map((j) => `${j.name} run ${j.run_id}`).join(", ")}`);
       if (merged.head.sha !== head) return c.fail(`the head moved after the hold (${head.slice(0, 8)} to ${merged.head.sha.slice(0, 8)}): a worker pushed`);
-      return c.pass(`answered and judged, held while open, merged after the resolve with no worker run`);
+      return c.pass(`handled reply in the writer's thread, held while open, merged after the resolve with no worker run`);
     },
   },
   {

@@ -181,7 +181,9 @@ export function noReviewReason(recs, reviewOf) {
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
  * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` each line comment starts with its class line
  * (findingClass reads it): the class and reason the reviewer gave it (`class`, `reason`), else `blocking`; the comment
- * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge.
+ * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge. A comment
+ * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) ends with the decision
+ * marker, `<!-- pendulum:<issue>:decision:line:<id> -->` (logic.mjs findingDecision, #780).
  */
 export function reviewPost({ issue, review, diff, entries = [], ok = true, splitPart = false, foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
@@ -201,8 +203,12 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
   // No comment is added for an entry judged deferred on a split part that is not the last (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
   const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
+  // `decision`: the marker after its text lets the finding check reply in the writer's own thread once it is answered
+  // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
+  const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? `\n\n${marker(issue, "decision", c.decision.trim())}` : "");
   const comments = snapComments(
-    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? sanitize(policy === SAFETY_ONLY ? classed(c) : c.body) : c.body })),
+    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${decidedBy(c)}` : c.body })),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];

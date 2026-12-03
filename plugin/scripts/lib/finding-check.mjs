@@ -24,10 +24,10 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { openDecider } from "./decider.mjs";
-import { ensureLabel, listComments, postReply, rest, resolveThread, reviewThreads, upsertComment } from "./github.mjs";
+import { ensureLabel, listComments, listReviewComments, postReply, rest, resolveThread, reviewThreads, upsertComment } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, findingDecision, handledReply, isBodyFindingId, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { scrubbedEnv } from "./harness.mjs";
@@ -519,6 +519,45 @@ export const listedFindings = (list = []) =>
     return { id: c?.id, outcome: "open", ...(c?.from ? { from: c.from } : review ? { review } : {}) };
   });
 
+/**
+ * The handled replies (#780): each finding of Pendulum's own reviewer that the check just resolved (`findings`) and that
+ * carries out a writer's line comment taken as a recorded decision (logic.mjs findingDecision, among `decisions`, the
+ * trusted ones) gets one reply in that writer's own thread, once its verdict is known: where it was answered (the
+ * finding's thread), the commit the check judged (`head`), the verdict (`yes`, its evidence). Not when that thread is
+ * resolved, already carries the finding check's own verdict (`judged`, #752), or is itself among the findings judged now
+ * (`answered`). An existing handled reply is edited, never a second posted (logic.mjs handledReply); the thread is
+ * never resolved. A failed read or post is logged and changes nothing else.
+ */
+async function handledReplies({ repo, issue, prNumber, findings, answered, threads, yes, decisions, head, opts }) {
+  const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
+  const own = new Set(answered.map((f) => String(f.id)));
+  // One reply per writer comment: the first finding that carries it out answers it.
+  const due = new Map();
+  for (const f of findings) {
+    const writerId = findingDecision(f, issue);
+    const t = writerId ? threads.get(writerId) : null;
+    if (t && !t.resolved && !t.judged && byKey.has(`line:${writerId}`) && !own.has(writerId) && !due.has(writerId)) due.set(writerId, f);
+  }
+  if (!due.size) return;
+  let replies;
+  try {
+    replies = (await listReviewComments(repo, prNumber, opts)) || [];
+  } catch (e) {
+    log(`finding check: the PR's line comments could not be read (${e?.status ?? e?.code ?? "error"}); no handled reply goes up`);
+    return;
+  }
+  for (const [writerId, f] of due) {
+    const r = handledReply({ issue, writerId, decision: byKey.get(`line:${writerId}`), answerUrl: f.html_url || `https://github.com/${repo.full}/pull/${prNumber}#discussion_r${f.id}`, commit: head, verdict: yes.get(String(f.id)) ?? null, replies });
+    try {
+      if (r.update) await rest(`repos/${repo.full}/pulls/comments/${r.update}`, { ...opts, method: "PATCH", body: { body: r.body } });
+      else await postReply(repo, prNumber, writerId, r.body, opts);
+      log(`finding check: comment ${writerId}, a writer's decision answered at ${findingPlace(f)} (comment ${f.id}), has the handled reply in its own thread, which stays open for a person to resolve`);
+    } catch (e) {
+      log(`finding check: the handled reply in comment ${writerId}'s thread could not be posted (${e?.status ?? e?.code ?? "error"})`);
+    }
+  }
+}
+
 /** What the check found on a finding it leaves open, as a Block names it (session.mjs openFindingsExit). */
 export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-fixed", notCheckable: "not-checkable" });
 
@@ -545,7 +584,9 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * `<!-- pendulum:<issue>:judged:<id> -->`, and its thread is left open: only a person resolves it; so does one whose
  * opener is a member or collaborator whose push access no read settled (reviewThreads `unverified`). `thirdParty`: the
  * reviewers outside Pendulum the stage answers (third-party-review.mjs answeredReviewers), whose threads keep their rules
- * as named reviewers' whoever opened them. `diffOf(from)` gives
+ * as named reviewers' whoever opened them. A finding of Pendulum's own reviewer resolved here that carries out a writer's
+ * line comment taken as a recorded decision then gets the handled reply in that writer's own thread (handledReplies,
+ * #780), which stays open. `diffOf(from)` gives
  * git's diff of what the pull request changed from `from` to its head (session.mjs answerDiff), `from` the commit a
  * finding was raised on (`raisedOn`, else `since`). `bodyDiffOf(at)` gives what the PR body changed from the time a
  * finding was raised (`raisedAt`) to now (session.mjs bodyChanges, #584): a reply that says its fix is in the body
@@ -720,6 +761,7 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
     }
   }
   const done = new Set(resolved.map(String));
+  await handledReplies({ repo, issue, prNumber, findings: answered.filter((f) => done.has(String(f.id))), answered, threads, yes, decisions, head, opts });
   const settled = new Set([...done, ...judgedIds.map(String)]);
   // A finding left open: what the check found on it (a failed test or a no is not fixed; no verdict, not checkable), or
   // open when its resolution could not be posted.
