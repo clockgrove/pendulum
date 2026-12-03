@@ -195,3 +195,15 @@ test("a work job cancelled inside its grace is Blocked on the next tick, not rel
   assert.equal(block.cause, "pendulum");
   assert.equal(blockCauseOf(`x\n<!-- pendulum:block {"cause":"${block.cause}"} -->`), "pendulum");
 });
+
+test("the dispatcher's relaunch caps, vanished-stage relaunch, stopped pass and conditional wait reads stay wired (#769)", () => {
+  const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
+  const wait = readFileSync(new URL("../scripts/lib/wait.mjs", import.meta.url), "utf8");
+  const pass = src.slice(src.indexOf("let busy = issues.filter("), src.indexOf("relaunchesUsed.push(n);"));
+  assert.match(src, /const dayCapped = relaunchCapped\(spentNow, inputs\.dailyUsd\);/, "the day's cap is read");
+  assert.match(pass, /if \(!outageRelaunchable\(\{ local: hasLocalLabel\(issue\), restarting: !!restarting\[n\], state: stateOf\(issue, statuses\[n\] \?\? null\) \}\)\) continue;/, "only a relaunchable stage is relaunched");
+  assert.match(pass, /const slot = relaunchSlot\(\{ capped: dayCapped, busy, maxConcurrent: inputs\.maxConcurrent \}\);\s*if \(slot === "cap"\) \{\s*capHold\(n\);\s*continue;\s*\}\s*if \(slot === "full"\) \{[^]*?continue;\s*\}\s*if \(await relaunchLost\(issue, d, "outage"\)\) busy \+= 1;/, "a capped or full slot relaunches nothing, and each relaunch takes a slot");
+  assert.match(src, /if \(d\.block\) note = relaunchedNote\(d\.tries\);\s*else if \(capHold\(n\)\) continue;/, "a vanished stage is not relaunched past daily_usd");
+  assert.match(src, /const when = stopDue\(label, off, Date\.now\(\)\);\s*if \(when === "retry"\) retry\([^\n]*\);\s*if \(when !== "tidy"\) continue;\s*await applyStop\(/, "a stage still stopping itself is not tidied");
+  assert.equal(wait.match(/\{ \.\.\.opts, (paginate: true, )?cache \}/g)?.length, 2, "both of the wait's reads stay conditional");
+});
