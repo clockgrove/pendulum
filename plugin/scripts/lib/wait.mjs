@@ -5,7 +5,8 @@
 // conditional: an unchanged page is a 304, which GitHub's rate limit does not count. Blocks, Questions, In review and
 // closes are events, each told once by id; drained is the open Objectives' state. Decided on structure only: the
 // event's type, the label it names, the issue's labels and its PR's merge time.
-import { rest } from "./github.mjs";
+import { rest as restCall } from "./github.mjs";
+import { drive } from "./steps.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 
 /** What `pendulum wait` tells, in this order in its usage. */
@@ -102,15 +103,15 @@ export function drainedOf(open, watched = null) {
 }
 
 /**
- * The repository's issue events after `cursor`, oldest first, each page a conditional read (`cache`): pages back until
- * one reaches the cursor's window, at most WAIT_MAX_PAGES (`gap` when it was not reached). For an id cursor the window
- * is `seen` (the ids already read, the cursor's own included): an unseen event above its oldest id is new too, since
- * GitHub listed it after a newer one was read, so the pages go back to that oldest id, not to the first id seen. For a
- * time cursor, to an event at or before it. Deduplicated by id, since events arriving while pages are read shift older
- * ones onto the next page. `read` is every event read. A cursor newer than every event of the repository is no cursor
- * of it: an error with code `cursor-elsewhere`.
+ * The repository's issue events after `cursor`, oldest first, as steps (steps.mjs): each page a `{read: "events", page}`
+ * (newest first, WAIT_PAGE a page), back until one reaches the cursor's window, at most WAIT_MAX_PAGES (`gap` when it was
+ * not reached). For an id cursor the window is `seen` (the ids already read, the cursor's own included): an unseen event
+ * above its oldest id is new too, since GitHub listed it after a newer one was read, so the pages go back to that oldest
+ * id, not to the first id seen. For a time cursor, to an event at or before it. Deduplicated by id, since events
+ * arriving while pages are read shift older ones onto the next page. `read` is every event read. A cursor newer than
+ * every event of the repository (`repo`, its full name) is no cursor of it: an error with code `cursor-elsewhere`.
  */
-export async function eventsAfter(repo, cursor, { opts, cache, seen = null }) {
+export function* eventsAfterSteps(repo, cursor, seen = null) {
   const floor = cursor.id !== undefined ? Math.min(cursor.id, ...(seen?.keys() ?? [])) : null;
   const isNew = (e) => (cursor.id !== undefined ? e.id > cursor.id || (e.id > floor && !seen?.has(e.id)) : Date.parse(e.created_at) > cursor.at);
   const reaches = (e) => (cursor.id !== undefined ? e.id <= floor : !isNew(e));
@@ -118,9 +119,9 @@ export async function eventsAfter(repo, cursor, { opts, cache, seen = null }) {
   const read = [];
   for (let page = 1; ; page += 1) {
     if (page > WAIT_MAX_PAGES) return { events: sorted(found), read, gap: true };
-    const list = (await rest(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${page > 1 ? `&page=${page}` : ""}`, { ...opts, cache })) || [];
+    const list = (yield { read: "events", page }) || [];
     if (page === 1 && cursor.id !== undefined && list.length && list.every((e) => e.id < cursor.id)) {
-      throw Object.assign(new Error(`the cursor ${cursor.id} is newer than every event of ${repo.full}: it is no cursor of this repository`), { code: "cursor-elsewhere" });
+      throw Object.assign(new Error(`the cursor ${cursor.id} is newer than every event of ${repo}: it is no cursor of this repository`), { code: "cursor-elsewhere" });
     }
     let reached = list.length < WAIT_PAGE;
     for (const e of list) {
@@ -133,9 +134,8 @@ export async function eventsAfter(repo, cursor, { opts, cache, seen = null }) {
 }
 const sorted = (found) => [...found.values()].sort((a, b) => a.id - b.id);
 
-/** How a closed Objective ended: merged when the newest PR on its pendulum/<issue> branch is merged, else closed. */
-export async function closedAs(repo, issue, opts) {
-  const prs = await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=1`, opts);
+/** How a closed Objective ended, from its pendulum/<issue> branch's newest PR (`prs`, newest first): merged when it is merged, else closed. */
+export function closedAs(prs) {
   const pr = Array.isArray(prs) ? prs[0] : null;
   return pr?.merged_at ? { kind: "merged", pr: pr.number } : { kind: "closed", pr: pr?.number ?? null };
 }
@@ -157,13 +157,29 @@ export async function closedAs(repo, issue, opts) {
  * (events before the oldest read may be missing; the read's other lines follow it); a `timeout` line once `timeoutMs`
  * passed with nothing told, or `opts.signal` aborted a read (the command's deadline); an `error` line (with `message`)
  * before a failure is thrown. Returns {code, cursor}: 0 after the first read that told something (with `follow`, it
- * never returns so), WAIT_TIMEOUT_EXIT after the timeout line.
+ * never returns so), WAIT_TIMEOUT_EXIT after the timeout line. Its reads, each conditional (`cache`), are waitSteps'.
  */
-export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", issues = null, kinds = WAIT_KINDS, since = null, follow = false, intervalMs = WAIT_POLL_MS, timeoutMs = null, emit, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
+export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", ...rest }) {
   const cache = new Map();
+  return drive(waitSteps(repo.full, { objectiveLabel, ...rest, aborted: () => !!opts?.signal?.aborted }), (step) => {
+    if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
+    if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
+    return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
+  });
+}
+
+/**
+ * waitQueue as steps (steps.mjs) of the repository `repo` (its full name): `{read: "events", page}` (eventsAfterSteps;
+ * page 1 alone at the start), `{read: "open"}` (the open issues with the Objective label, every page) and
+ * `{read: "pulls", issue}` (the newest PR on pendulum/<issue>, closedAs); each sleep `{await}`. `aborted()` is whether
+ * the command's deadline ended a read that failed.
+ */
+export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues = null, kinds = WAIT_KINDS, since = null, follow = false, intervalMs = WAIT_POLL_MS, timeoutMs = null, emit, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), aborted = () => false }) {
   const watched = issues?.length ? new Set(issues) : null;
   const deadline = timeoutMs ? now() + timeoutMs : Infinity;
-  const openRead = async () => drainedOf((await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache })) || [], watched);
+  const openRead = function* () {
+    return drainedOf((yield { read: "open" }) || [], watched);
+  };
   let cursor = since;
   // Carried on only by a wait that keeps it current: one whose kinds leave drained out never reads it again.
   let wasDrained = kinds.includes("drained") ? (since?.drained ?? null) : null;
@@ -183,7 +199,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
   const text = () => (cursor ? cursorText(cursor, wasDrained, seen.keys()) : null);
   // A read cut off at the deadline ends as a timeout; any other failure gets its line, with the cursor to go on from.
   const failed = (e) => {
-    if (opts?.signal?.aborted) {
+    if (aborted()) {
       emit({ event: "timeout", issue: null, at: at(), cursor: text() });
       return { code: WAIT_TIMEOUT_EXIT, cursor: text() };
     }
@@ -192,7 +208,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
   };
   try {
     if (!cursor) {
-      const page = (await rest(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}`, { ...opts, cache })) || [];
+      const page = (yield { read: "events", page: 1 }) || [];
       const start = { id: page.reduce((m, e) => Math.max(m, e.id), 0) };
       // The cursor to go on from as soon as it is read, so a timeout or failure in the checks below still prints it.
       cursor = start;
@@ -201,8 +217,8 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
       // The queue's state at the cursor, when no event came between the two event reads (the second then a 304); else
       // it stays unknown, so a drain the events after the cursor make is told, never taken as the state at the start.
       if (kinds.includes("drained")) {
-        const d = (await openRead()).drained;
-        const again = (await rest(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}`, { ...opts, cache })) || [];
+        const d = (yield* openRead()).drained;
+        const again = (yield { read: "events", page: 1 }) || [];
         if (again.reduce((m, e) => Math.max(m, e.id), 0) === start.id) wasDrained = d;
       }
     }
@@ -212,7 +228,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
   for (;;) {
     let r;
     try {
-      r = await poll();
+      r = yield* poll();
     } catch (e) {
       return failed(e);
     }
@@ -227,12 +243,12 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
       emit({ event: "timeout", issue: null, at: at(), cursor: c });
       return { code: WAIT_TIMEOUT_EXIT, cursor: c };
     }
-    await sleep(Math.min(intervalMs, left));
+    yield { await: sleep(Math.min(intervalMs, left)) };
   }
 
   /** One read: its lines and the cursor, drained state and ids read it leads to, nothing changed until it all answered. */
-  async function poll() {
-    const { events, read, gap } = await eventsAfter(repo, cursor, { opts, cache, seen });
+  function* poll() {
+    const { events, read, gap } = yield* eventsAfterSteps(repo, cursor, seen);
     const next = events.length ? { id: Math.max(cursor.id ?? 0, events.at(-1).id) } : cursor;
     const lines = gap ? [{ event: "gap", issue: null, at: at() }] : [];
     for (const e of events) {
@@ -242,7 +258,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
       let pr;
       if (kind === "closed") {
         if (!kinds.includes("merged") && !kinds.includes("closed")) continue;
-        ({ kind, pr } = await closedAs(repo, e.issue.number, opts));
+        ({ kind, pr } = closedAs(yield { read: "pulls", issue: e.issue.number }));
         // An Objective's close: it has a PR on pendulum/<issue>, or its issue carries the Objective label.
         if (pr === null && !names(e.issue).includes(objectiveLabel)) continue;
       }
@@ -251,7 +267,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
     }
     let drained = wasDrained;
     if (events.length && kinds.includes("drained")) {
-      const d = await openRead();
+      const d = yield* openRead();
       if (d.drained && wasDrained !== true) lines.push({ event: "drained", issue: null, at: at(), blocked: d.blocked, question: d.question });
       drained = d.drained;
     }

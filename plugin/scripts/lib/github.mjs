@@ -899,19 +899,29 @@ export async function ensureLabel(repo, name, color, description, opts) {
  * oldest issue Pendulum's own login opened with the exact `title`. The `label` is only a hint (the first, cheap query);
  * without it, Pendulum's own issues are searched by creator (every page of them), unless `fallback` is false: then the
  * label's one query alone. On Actions the issue must be locked, as Pendulum leaves it, so an unlocked one (Pendulum's, but
- * not the record's) is not trusted.
+ * not the record's) is not trusted. Its reads are recordIssueSteps'.
  */
 export async function findRecordIssue(repo, { label, title }, opts, { actions = process.env.GITHUB_ACTIONS === "true", fallback = true } = {}) {
+  return drive(recordIssueSteps({ label, title }, { actions, fallback }), recordIssueRead(repo, opts));
+}
+
+/**
+ * findRecordIssue as steps (steps.mjs): `{read: "issues", creator, label}`, the issues Pendulum's own login (`creator`)
+ * opened, oldest first, with `label` (its one page), else (`label` null) every page of them; none without a login.
+ */
+export function* recordIssueSteps({ label, title }, { actions = process.env.GITHUB_ACTIONS === "true", fallback = true } = {}) {
   const self = selfLogin();
   if (!self) return null;
   const ok = (i) => !i.pull_request && isSelf(i) && i.title === title && (!actions || i.locked === true);
-  const query = (extra) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(self)}&state=all&sort=created&direction=asc&per_page=100${extra}`, { ...opts, paginate: !extra });
-  for (const extra of [`&labels=${encodeURIComponent(label)}`, ...(fallback ? [""] : [])]) {
-    const found = ((await query(extra)) || []).filter(ok).sort((a, b) => a.number - b.number)[0];
+  for (const labelled of [label, ...(fallback ? [null] : [])]) {
+    const found = ((yield { read: "issues", creator: self, label: labelled }) || []).filter(ok).sort((a, b) => a.number - b.number)[0];
     if (found) return found;
   }
   return null;
 }
+
+/** The read of a recordIssueSteps step. */
+export const recordIssueRead = (repo, opts) => ({ creator, label }) => rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(creator)}&state=all&sort=created&direction=asc&per_page=100${label ? `&labels=${encodeURIComponent(label)}` : ""}`, { ...opts, paginate: !label });
 
 /**
  * Open one of Pendulum's own record issues (findRecordIssue): `label` made when absent, the issue opened with `title` and
@@ -1877,9 +1887,11 @@ export async function getCommit(repo, sha, opts) {
 /** Whether `sha` is on the default branch (an ancestor of its tip, or the tip). */
 export async function onDefaultBranch(repo, sha, opts) {
   const branch = (await getRepo(repo, opts)).default_branch;
-  const c = await rest(`repos/${repo.full}/compare/${sha}...${encodeURIComponent(branch)}`, opts).catch(() => null);
-  return c?.status === "identical" || c?.status === "ahead";
+  return headOnBranch(await rest(`repos/${repo.full}/compare/${sha}...${encodeURIComponent(branch)}`, opts).catch(() => null));
 }
+
+/** Whether a compare of a head with a branch (`compare`, GitHub's, null when unread) has the head on it: identical, or the branch ahead. */
+export const headOnBranch = (compare) => compare?.status === "identical" || compare?.status === "ahead";
 
 // ---------------------------------------------------------------- projects
 
@@ -1899,7 +1911,15 @@ export const projectTitle = (repo) => `Pendulum: ${repo.name}`;
  * or one not linked to this repository, is no board: nothing else stands in.
  */
 export async function findProject(repo, opts) {
-  const id = String(opts?.project ?? process.env.PENDULUM_PROJECT ?? "").trim();
+  return drive(findProjectSteps(repo, String(opts?.project ?? process.env.PENDULUM_PROJECT ?? "").trim()), projectRead(repo, opts));
+}
+
+/**
+ * findProject as steps (steps.mjs) for the recorded board id `id` ("" with none): `{read: "board", id, after}`, the board
+ * and its linked repositories from `after` (with this repository's id); else `{read: "projects"}`, the repository's
+ * linked boards, and `{read: "owner projects"}`, the board found from its owner's side (null when not found).
+ */
+export function* findProjectSteps(repo, id) {
   if (id) {
     // Only a board linked to this repository: a workflow copied from another repository names that one's board. Its
     // linked repositories are read page by page (100 a page) until this one shows or none are left.
@@ -1907,7 +1927,7 @@ export async function findProject(repo, opts) {
     let board = null;
     let rid = null;
     for (;;) {
-      const byId = await graphql(`query($id: ID!, $owner: String!, $name: String!, $after: String) { node(id: $id) { ... on ProjectV2 { ${PROJECT_FIELDS} repositories(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } } } } repository(owner: $owner, name: $name) { id } }`, { id, owner: repo.owner, name: repo.name, after }, opts);
+      const byId = yield { read: "board", id, after };
       rid ??= byId?.repository?.id ?? null;
       if (!byId?.node?.id || !rid) return null;
       const { repositories, ...fields } = byId.node;
@@ -1917,18 +1937,27 @@ export async function findProject(repo, opts) {
       after = repositories.pageInfo.endCursor;
     }
   }
-  const data = await graphql(
-    `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id projectsV2(first: 20) { nodes { ${PROJECT_FIELDS} } } } }`,
-    { owner: repo.owner, name: repo.name },
-    opts,
-  );
+  const data = yield { read: "projects" };
   const nodes = data?.repository?.projectsV2?.nodes || [];
   let project = nodes.find((p) => p.title === projectTitle(repo)) || null;
   // A repository's own list of linked projects can stay empty for a while after the link (seen on a new repository
   // for over an hour, while the project listed the repository): look the board up from its owner's side too.
-  if (!project && data?.repository?.id) project = await ownerSideProject(repo, opts).catch(() => null);
+  if (!project && data?.repository?.id) {
+    try {
+      project = yield { read: "owner projects" };
+    } catch {
+      project = null;
+    }
+  }
   return project ? { ...project, repositoryId: data.repository.id } : null;
 }
+
+/** The read of a findProjectSteps step. */
+export const projectRead = (repo, opts) => (step) => {
+  if (step.read === "board") return graphql(`query($id: ID!, $owner: String!, $name: String!, $after: String) { node(id: $id) { ... on ProjectV2 { ${PROJECT_FIELDS} repositories(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id } } } } repository(owner: $owner, name: $name) { id } }`, { id: step.id, owner: repo.owner, name: repo.name, after: step.after }, opts);
+  if (step.read === "projects") return graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id projectsV2(first: 20) { nodes { ${PROJECT_FIELDS} } } } }`, { owner: repo.owner, name: repo.name }, opts);
+  return ownerSideProject(repo, opts);
+};
 
 async function ownerSideProject(repo, opts) {
   const list = `projectsV2(first: 20, query: $q) { nodes { ${PROJECT_FIELDS} repositories(first: 50) { nodes { name owner { login } } } } }`;

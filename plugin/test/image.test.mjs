@@ -4,8 +4,10 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { IMAGE_LABEL, IMAGE_TITLE, NIGHTLY_CRON, findImageIssue, currentImage, imageDecision, imageMade, imageOwed, imageEntry, imageMarkerLine, imageRecordOf, imageTags, todaysBuildMs, verifiedRecords } from "../scripts/lib/image.mjs";
+import { IMAGE_LABEL, IMAGE_TITLE, NIGHTLY_CRON, currentImageSteps, imageDecision, imageMade, imageOwed, imageEntry, imageMarkerLine, imageRecordOf, imageTags, todaysBuildMs, verifiedRecords } from "../scripts/lib/image.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
+import { headOnBranch, recordIssueSteps } from "../scripts/lib/github.mjs";
+import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 import { changePath, imageTrigger, privilegedChanges, unexplainedChanges } from "../scripts/image.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { setupRuns } from "../scripts/doctor.mjs";
@@ -41,29 +43,21 @@ test("verified builds: only what the vendor's listing in Pendulum's project conf
 
 test("current image: Pendulum's own record on its own issue, confirmed by the vendor, ready, its head on the default branch", async () => {
   setSelf("pendulum-app[bot]");
-  const realActions = process.env.GITHUB_ACTIONS;
-  process.env.GITHUB_ACTIONS = "true";
-  const realFetch = globalThis.fetch;
-  const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   const self = { login: "pendulum-app[bot]" };
   const stranger = { login: "someone" };
   const body = (builds) => `${marker(5, "image")}\n${imageMarkerLine(builds)}\nhuman line`;
-  const asked = [];
-  globalThis.fetch = async (url) => {
-    const u = String(url);
-    asked.push(u);
-    if (u.includes("/issues?creator=pendulum-app%5Bbot%5D") && u.includes(`labels=${encodeURIComponent(IMAGE_LABEL)}`)) {
-      return json([{ number: 2, user: self, title: "something else", locked: true }, { number: 3, user: stranger, title: IMAGE_TITLE, locked: true }, { number: 4, user: self, title: IMAGE_TITLE, locked: false }, { number: 5, user: self, title: IMAGE_TITLE, locked: true }]);
-    }
-    if (u.includes("/issues/5/comments")) {
-      return json([
-        { id: 1, user: stranger, body: body([build({ snapshot: "snap_forged", source: "pendulum-forged" })]) },
-        { id: 2, user: self, body: body([build({ sha: OTHER, snapshot: "snap_gone", source: "pendulum-gone", builtAt: "2026-11-08T12:00:00Z" }), build()]) },
-      ]);
-    }
-    if (u.includes("/compare/")) return json({ status: "ahead" });
-    return json({ id: 7, default_branch: "main" });
+  const issues = [{ number: 2, user: self, title: "something else", locked: true }, { number: 3, user: stranger, title: IMAGE_TITLE, locked: true }, { number: 4, user: self, title: IMAGE_TITLE, locked: false }, { number: 5, user: self, title: IMAGE_TITLE, locked: true }];
+  // GitHub's answers: the repository, Pendulum's issues with the image label, #5's comments, the head on the default branch.
+  const github = {
+    repo: { id: 7, default_branch: "main" },
+    "issues pendulum-app[bot] pendulum:image": [issues],
+    "comments 5": [[
+      { id: 1, user: stranger, body: body([build({ snapshot: "snap_forged", source: "pendulum-forged" })]) },
+      { id: 2, user: self, body: body([build({ sha: OTHER, snapshot: "snap_gone", source: "pendulum-gone", builtAt: "2026-11-08T12:00:00Z" }), build()]) },
+    ]],
+    [`on default ${SHA}`]: true,
   };
+  const key = (s) => [s.read, s.creator, s.label, s.issue, s.sha].filter((x) => x != null).join(" ");
   const adapter = {
     name: "vercel",
     list: async () => [
@@ -73,16 +67,21 @@ test("current image: Pendulum's own record on its own issue, confirmed by the ve
     snapshots: async (id) => [{ snapshot: id === "pendulum-gone" ? "snap_gone" : "snap_abc", state: id === "pendulum-gone" ? "deleted" : "ready" }],
   };
   try {
-    const img = await currentImage(adapter, { full: "o/r", owner: "o", name: "r" }, { token: "t" });
+    const { value: img, asked } = await stepsOf(currentImageSteps(adapter, { full: "o/r", owner: "o", name: "r" }, { actions: true }), inOrder(github, key));
     assert.deepEqual(img, { snapshot: "snap_abc", sha: SHA, builtAt: "2026-11-08T10:00:00.000Z", checkout: "/opt/pendulum/r", envFile: "/opt/pendulum/setup-env.json" }, "an expired snapshot is skipped; a stranger's issue and comment are not read");
-    assert.ok(!asked.some((u) => /\/issues\/[234]\//.test(u)), "a stranger's issue, another title and an unlocked one are never read");
-    assert.equal((await findImageIssue({ full: "o/r" }, { token: "t" }, { actions: false })).number, 4, "off Actions the lock is not required");
+    assert.deepEqual(asked.map(key), ["repo", "issues pendulum-app[bot] pendulum:image", "comments 5", `on default ${SHA}`], "a stranger's issue, another title and an unlocked one are never read; the creator list is not read once the label found it");
+    const off = await stepsOf(recordIssueSteps({ label: IMAGE_LABEL, title: IMAGE_TITLE }, { actions: false }), inOrder(github, key));
+    assert.equal(off.value.number, 4, "off Actions the lock is not required");
+    // Nothing under the label: every page of Pendulum's own issues; none there either is no issue.
+    const none = await stepsOf(recordIssueSteps({ label: IMAGE_LABEL, title: IMAGE_TITLE }, { actions: true }), inOrder({ "issues pendulum-app[bot] pendulum:image": [[]], "issues pendulum-app[bot]": [[issues[3]]] }, key));
+    assert.deepEqual([none.value.number, none.asked.map(key)], [5, ["issues pendulum-app[bot] pendulum:image", "issues pendulum-app[bot]"]]);
+    assert.equal((await stepsOf(recordIssueSteps({ label: IMAGE_LABEL, title: IMAGE_TITLE }, { fallback: false }), inOrder({ "issues pendulum-app[bot] pendulum:image": [[]] }, key))).value, null, "without the fallback, the label's query alone");
+    assert.deepEqual(["identical", "ahead", "behind", "diverged"].map((status) => headOnBranch({ status })), [true, true, false, false]);
+    assert.equal(headOnBranch(null), false, "an unread compare is not on the branch");
   } finally {
-    globalThis.fetch = realFetch;
     setSelf(null);
-    if (realActions === undefined) delete process.env.GITHUB_ACTIONS;
-    else process.env.GITHUB_ACTIONS = realActions;
   }
+  assert.equal((await stepsOf(recordIssueSteps({ label: IMAGE_LABEL, title: IMAGE_TITLE }), () => assert.fail("no read without Pendulum's login"))).value, null);
 });
 
 test("triggers, privileged config changes and the setup script", async () => {

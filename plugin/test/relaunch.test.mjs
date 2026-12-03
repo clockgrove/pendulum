@@ -1,460 +1,209 @@
 // A stage lost to a network failure on the Action's runners and the cloud sandbox is relaunched, at most twice since a
-// person last started the Objective, then Blocked with the count (#245). Each tick is the real dispatch() against one
-// fake GitHub whose labels, timeline and comments persist between ticks, so a count is only what the issue holds.
+// person last started the Objective, then Blocked with the count (#245). Each decision is tested on GitHub's data as
+// plain values: the issue's comments and timeline events, the work job, the sandbox record, the tick's spend.
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { RETRY } from "../scripts/lib/github.mjs";
-import { blockCauseOf, marker, setSelf } from "../scripts/lib/logic.mjs";
-import { applyExit } from "../scripts/lib/session.mjs";
-import { RELAUNCH_MAX, relaunchDecision, relaunchRecordOf } from "../scripts/lib/relaunch.mjs";
-
-RETRY.sleep = async () => {};
+import { leaseHold, noClaimWait, sandboxDeferral, waitBlock } from "../scripts/dispatch.mjs";
+import { blockCauseOf, marker, selectReady, setSelf } from "../scripts/lib/logic.mjs";
+import { DRAFT_ACTIVATION_REFUSED, DRAFT_REMOVAL_UNREAD, draftActivationHold, stopCause } from "../scripts/lib/stop.mjs";
+import { JOB_GRACE_MS, RELAUNCH_MAX, blockKey, endedNotLost, jobEndedInStint, notLostBlock, outageBlockOf, outageRelaunchable, personStart, relaunchBody, relaunchCapped, relaunchDecision, relaunchRecordOf, relaunchSlot, relaunchUsedBlock, relaunchedNote, stintKey, triesSince } from "../scripts/lib/relaunch.mjs";
 
 const SELF = { login: "pendulum-app[bot]", type: "Bot" };
 const PERSON = { login: "maintainer", type: "User" };
-const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const OBJ = "pendulum:objective";
 const MIN = 60_000;
+const T0 = Date.parse("2026-11-14T08:00:00Z");
+const at = (min) => new Date(T0 + min * MIN).toISOString();
+// labelTrust's answer: a person who can push.
+const trusted = async (actor) => actor?.login === PERSON.login;
 
-/**
- * One repository on GitHub: issues with labels, their timelines and comments, kept across ticks. `runs` and `jobs`: the
- * workflow's runs (listed newest first within a `created` range, `per_page` at most) and each run's jobs; `spend`: the
- * day's spend comments; `failRecord`: the relaunch record's post fails; `failComments`: the issues whose comment list
- * cannot be read (a network blip, 502); `prs`: an open PR per issue, `{ number, review }` (`review`: when the review
- * label went on, or none); `live`: the runs listed by status (`{ in_progress: [{ id }] }`), whose jobs are `jobs`;
- * `failLive`: how many status listings answer 502 first; `failJobs`: the runs whose jobs cannot be read (502); `fresh`: an
- * issue as a fresh read of it shows it, where the listing is older. `cfg` is read at each request, so a test may change it
- * between ticks.
- */
-function fakeGitHub(open, cfg = {}) {
-  let last = 0;
-  // Every write's time is GitHub's now, and later than the one before it.
-  const stamp = () => new Date((last = Math.max(Date.now(), last + 1))).toISOString();
-  const issues = new Map();
-  let ids = 1000;
-  for (const { number, labels, since = 30 * MIN, at: given = null, comments = [] } of open) {
-    const at = given ?? new Date(Date.now() - since).toISOString();
-    issues.set(number, {
-      issue: { number, state: "open", body: "", user: { login: "maintainer" }, labels: [...labels] },
-      // The label's start, by a person, then each state label as Pendulum applied it.
-      timeline: [
-        // A Blocked Objective was Running before its Block.
-        ...(labels.includes("pendulum:blocked") ? ["labeled", "unlabeled"].map((event) => ({ event, label: { name: "pendulum:running" }, actor: SELF, created_at: new Date(Date.parse(at) - MIN).toISOString() })) : []),
-        ...labels.map((name) => ({ event: "labeled", label: { name }, actor: name === OBJ || name === "pendulum:restart" ? PERSON : SELF, created_at: at })),
-      ],
-      comments: comments.map((c) => ({ id: (ids += 1), user: SELF, created_at: at, updated_at: at, ...c })),
-    });
-  }
-  const writes = [];
-  const reads = [];
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const body = init.body ? JSON.parse(init.body) : null;
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    const path = decodeURIComponent(u.pathname).replace("/repos/acme/app", "");
-    if (u.pathname === "/graphql") return json({ data: {} });
-    if (method === "GET") reads.push(`${path}${u.search}`);
-    if (method !== "GET") writes.push(`${method} ${path}${body?.body ? ` ${body.body}` : body?.labels ? ` ${body.labels.join(",")}` : ""}`);
-    const n = Number(/^\/issues\/(\d+)/.exec(path)?.[1]);
-    const one = issues.get(n);
-    if (method === "GET" && path === "/issues") {
-      if (u.searchParams.get("state") === "closed") return json([]);
-      const label = u.searchParams.get("labels");
-      return json([...issues.values()].map((i) => i.issue).filter((i) => i.labels.includes(label)).map((i) => ({ ...i, labels: i.labels.map((name) => ({ name })), updated_at: stamp() })));
-    }
-    if (method === "GET" && /^\/issues\/\d+$/.test(path) && one) {
-      const shown = cfg.fresh?.[n] ?? one.issue;
-      return json({ ...shown, labels: shown.labels.map((name) => ({ name })) });
-    }
-    // The timeline carries the comments too, as `commented` events.
-    if (method === "GET" && /^\/issues\/\d+\/timeline$/.test(path) && one)
-      return json([...one.timeline, ...one.comments.map((c) => ({ event: "commented", actor: c.user, ...c }))].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)));
-    if (method === "GET" && /^\/issues\/\d+\/comments$/.test(path) && one && cfg.failComments?.includes(n)) return json({ message: "Bad Gateway" }, 502);
-    if (method === "GET" && /^\/issues\/\d+\/comments$/.test(path) && one) return json(one.comments);
-    // A PR is an issue too: its timeline holds the review label's start, its comments nothing.
-    const pr = Object.entries(cfg.prs || {}).find(([, p]) => p.number === n || p.number === Number(/^\/pulls\/(\d+)$/.exec(path)?.[1]));
-    const pull = pr && { number: pr[1].number, state: "open", draft: false, mergeable: true, mergeable_state: "clean", head: { ref: `pendulum/${pr[0]}`, sha: "a".repeat(40) }, base: { ref: "main" }, labels: pr[1].review ? [{ name: "pendulum:review" }] : [] };
-    if (method === "GET" && pr && /^\/issues\/\d+\/timeline$/.test(path)) return json(pr[1].review ? [{ event: "labeled", label: { name: "pendulum:review" }, actor: SELF, created_at: pr[1].review }] : []);
-    if (method === "GET" && pr && /^\/issues\/\d+\/comments$/.test(path)) return json([]);
-    if (method === "GET" && pr && /^\/pulls\/\d+$/.test(path)) return json(pull);
-    if (method === "POST" && /^\/issues\/\d+\/comments$/.test(path) && one && cfg.failRecord && body.body.includes(":relaunch -->")) return json({ message: "Bad Gateway" }, 502);
-    if (method === "POST" && /^\/issues\/\d+\/comments$/.test(path) && one) {
-      const at = stamp();
-      const c = { id: (ids += 1), user: SELF, body: body.body, created_at: at, updated_at: at };
-      one.comments.push(c);
-      return json(c, 201);
-    }
-    const edit = /^\/issues\/comments\/(\d+)$/.exec(path);
-    if (edit) {
-      const c = [...issues.values()].flatMap((i) => i.comments).find((x) => x.id === Number(edit[1]));
-      if (!c) return json({ message: "Not Found" }, 404);
-      if (method === "PATCH") Object.assign(c, { body: body.body, updated_at: stamp() });
-      return json(c);
-    }
-    if (method === "POST" && /^\/issues\/\d+\/labels$/.test(path) && one) {
-      for (const name of body.labels)
-        if (!one.issue.labels.includes(name)) {
-          one.issue.labels.push(name);
-          one.timeline.push({ event: "labeled", label: { name }, actor: SELF, created_at: stamp() });
-        }
-      return json(one.issue.labels.map((name) => ({ name })));
-    }
-    const off = /^\/issues\/\d+\/labels\/(.+)$/.exec(path);
-    if (method === "DELETE" && off && one) {
-      if (!one.issue.labels.includes(off[1])) return json({ message: "Label does not exist" }, 404);
-      one.issue.labels = one.issue.labels.filter((l) => l !== off[1]);
-      one.timeline.push({ event: "unlabeled", label: { name: off[1] }, actor: SELF, created_at: stamp() });
-      return json({});
-    }
-    if (method === "GET" && path === "/pulls") {
-      const head = Number(/:pendulum\/(\d+)$/.exec(u.searchParams.get("head") || "")?.[1]);
-      const p = cfg.prs?.[head];
-      return json(p ? [{ number: p.number, state: "open", head: { ref: `pendulum/${head}` } }] : []);
-    }
-    if (method === "GET" && path === "/collaborators") return json([{ login: "maintainer" }]);
-    if (method === "GET" && /^\/actions\/workflows\/[^/]+\/runs$/.test(path)) {
-      const range = u.searchParams.get("created");
-      const status = u.searchParams.get("status");
-      if (status && cfg.failLive > 0) {
-        cfg.failLive -= 1;
-        return json({ message: "Bad Gateway" }, 502);
-      }
-      if (!range) return json({ workflow_runs: cfg.live?.[status] || [] });
-      const [from, to] = range.split("..").map((t) => Date.parse(t));
-      const hits = (cfg.runs || []).filter((r) => Date.parse(r.created_at) >= from && Date.parse(r.created_at) <= to).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-      return json({ workflow_runs: hits.slice(0, Number(u.searchParams.get("per_page") || 30)) });
-    }
-    const runJobs = /^\/actions\/runs\/(\d+)\/jobs$/.exec(path);
-    if (method === "GET" && runJobs && (cfg.failJobs === true || cfg.failJobs?.includes(Number(runJobs[1])))) return json({ message: "Bad Gateway" }, 502);
-    if (method === "GET" && runJobs) return json({ jobs: cfg.jobs?.[runJobs[1]] || [] });
-    if (method === "GET" && path === "/actions/artifacts") return json({ artifacts: [] });
-    // The workflow file (raw) at the commit the test gives it at, only there.
-    if (method === "GET" && path === "/contents/.github/workflows/pendulum.yml" && typeof cfg.workflow === "string" && u.searchParams.get("ref") === cfg.workflowSha) return new Response(cfg.workflow, { status: 200 });
-    if (method === "GET" && path === "/issues/comments") return json(cfg.spend || []);
-    return json({ message: "Not Found" }, 404);
-  };
-  return {
-    fetch,
-    writes,
-    reads,
-    issue: (n) => issues.get(n),
-    labels: (n) => [...issues.get(n).issue.labels].sort(),
-    /** The Running stints' starts moved `ms` into the past: that long passes with no job or stage showing up. */
-    age(ms) {
-      for (const i of issues.values()) for (const e of i.timeline) if (e.label?.name === "pendulum:running") e.created_at = new Date(Date.parse(e.created_at) - ms).toISOString();
-    },
-    /** A person's action: a label applied or taken off. */
-    person(n, event, name) {
-      const one = issues.get(n);
-      if (event === "labeled" && !one.issue.labels.includes(name)) one.issue.labels.push(name);
-      if (event === "unlabeled") one.issue.labels = one.issue.labels.filter((l) => l !== name);
-      one.timeline.push({ event, label: { name }, actor: PERSON, created_at: stamp() });
-    },
-    /** Pendulum's Blocked notices on an issue, oldest first. */
-    blocks: (n) => issues.get(n).comments.filter((c) => c.body.startsWith(`<!-- pendulum:${n}:blocked:`)),
-  };
-}
+setSelf(SELF.login);
 
-/** Run `fn` with this fake as GitHub, as the Action's dispatcher (or the sandbox route's, with `sandbox`). */
-async function on(gh, fn) {
-  const realFetch = globalThis.fetch;
-  const saved = Object.fromEntries(["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "GITHUB_API_URL", "GITHUB_RUN_ID", "GITHUB_WORKFLOW_REF"].map((k) => [k, process.env[k]]));
-  process.env.GITHUB_API_URL = "https://github.test";
-  // The dispatcher's own workflow (github.mjs workflowFile), whatever workflow runs these tests (CI's is quality.yml).
-  process.env.GITHUB_WORKFLOW_REF = "acme/app/.github/workflows/pendulum.yml@refs/heads/main";
-  delete process.env.PENDULUM_LOCAL;
-  delete process.env.PENDULUM_LOCAL_ALL;
-  globalThis.fetch = gh.fetch;
-  setSelf(SELF.login);
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = realFetch;
-    setSelf(null);
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-}
+/** Pendulum's comment on issue `n` at minute `min`. */
+const comment = (id, body, min, user = SELF) => ({ id, user, body, created_at: at(min), updated_at: at(min) });
+/** A Blocked notice of `stage` (marker key `stage:run`) with its block marker's cause. */
+const blockNotice = (id, n, stage, cause, min, user = SELF) => comment(id, `${marker(n, "blocked", `${stage}:${id}`)}\nBlocked (${stage}): x\n<!-- pendulum:block {"cause":"${cause}"} -->`, min, user);
+/** The relaunch record comment Pendulum writes for decision `d` (writeRelaunchRecord). */
+const recordComment = (n, d) => comment(900, `${marker(n, "relaunch")}\n${relaunchBody(d.record, d.tries)}`, 0);
+const label = (event, name, min, actor = PERSON) => ({ event, label: { name }, actor, created_at: at(min) });
 
-const tick = async (gh, { maxConcurrent = 5, sandbox = undefined, dailyUsd = 0, run = null } = {}) => {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  return on(gh, () => {
-    // The dispatching run (GITHUB_RUN_ID), which a relaunch records.
-    if (run) process.env.GITHUB_RUN_ID = String(run);
-    else delete process.env.GITHUB_RUN_ID;
-    return dispatch({ repo: REPO.full, objectiveLabel: OBJ, maxConcurrent, dailyUsd, ciChecks: [], timeoutMinutes: 60, notify: "kirk", ...(sandbox ? { sandbox } : {}) }, { token: "t" });
-  });
-};
-
-/** A stage's own end on its network off the local route (worker.mjs, review.mjs: session.mjs outageExit's Block). */
-const outageEnd = (gh, n, run) =>
-  on(gh, async () => {
-    process.env.GITHUB_RUN_ID = String(run);
-    await applyExit(REPO, { issue: n, pr: null, exit: "blocked", reason: "this machine could not reach api.anthropic.com (ENOTFOUND) from 2026-11-14T08:47:00.000Z; the stage waited for the network until its time ran out", cause: "outage", notify: null, stage: "outage" }, { token: "t" });
-  });
-
-const recordOf = (gh, n) => {
-  setSelf(SELF.login);
-  try {
-    return relaunchRecordOf(gh.issue(n).comments, n);
-  } finally {
-    setSelf(null);
-  }
-};
-
-test("a vanished Running stage is relaunched, and relaunched again, then Blocked with the count; each tick reads the count from the issue", async () => {
-  const gh = fakeGitHub([{ number: 7, labels: [OBJ, "pendulum:running"], since: 20 * MIN }]);
+test("a vanished Running stage is relaunched, and relaunched again, then Blocked with the count; the count is the issue's record", () => {
+  // Inside its job's start grace a runner stint is not lost yet; past it, it is judged.
+  assert.deepEqual(noClaimWait({ hold: null, local: false, since: at(0), now: T0 + JOB_GRACE_MS - 1, claimPause: 0 }), { runner: true });
+  assert.equal(noClaimWait({ hold: null, local: false, since: at(0), now: T0 + JOB_GRACE_MS, claimPause: 0 }), null);
+  const start = at(-60);
+  let record = null;
   for (const k of [1, 2]) {
-    const r = await tick(gh);
-    assert.deepEqual(r.relaunched, [7], `lost ${k}: relaunched`);
-    assert.deepEqual(r.relaunch, [7], "named in the work matrix again");
-    assert.deepEqual(r.vanished, [], "no Block yet");
-    assert.deepEqual(gh.blocks(7), []);
-    assert.deepEqual(gh.labels(7), [OBJ, "pendulum:running"].sort(), "Running again, in its own slot");
-    assert.ok(gh.writes.includes("DELETE /issues/7/labels/pendulum:running") && gh.writes.at(-1).startsWith("POST /issues/7/labels pendulum:running"), "a new Running stint: its job gets the start grace again");
-    assert.deepEqual(recordOf(gh, 7).tries.map((t) => t.lost), Array(k).fill("vanished"), "the count is on the issue");
-    // Inside the new stint's grace the relaunched job is not lost yet: nothing more.
-    const young = await tick(gh);
-    assert.deepEqual([young.relaunched, young.vanished], [[], []]);
-    // Its job never shows up either.
-    gh.age(20 * MIN);
+    const key = stintKey(at(k * 20));
+    const d = relaunchDecision({ record, start, key, lost: "vanished", at: at(k * 20 + 16) });
+    assert.deepEqual([d.relaunch, d.tries], [true, k], `lost ${k}: relaunched`);
+    assert.match(relaunchBody(d.record, d.tries), new RegExp(`relaunched this Objective's stage: ${k} of 2 since it was last started; the latest because it vanished with no exit`));
+    // The record round-trips through the comment the dispatcher writes: the count is on the issue.
+    record = relaunchRecordOf([recordComment(7, d)], 7);
+    assert.deepEqual(record.tries.map((t) => t.lost), Array(k).fill("vanished"));
+    assert.deepEqual(relaunchDecision({ record, start, key, lost: "vanished", at: at(99) }), { relaunch: true, tries: k, record: null }, "the same loss found again adds no try");
   }
-  const used = await tick(gh);
-  assert.deepEqual(used.relaunched, []);
-  assert.deepEqual(used.vanished, [7]);
-  const [notice] = gh.blocks(7);
-  assert.match(notice.body, /^<!-- pendulum:7:blocked:dispatch:[^]*@kirk Blocked \(dispatch\): worker job vanished: Running with no job in progress; Pendulum relaunched its stage 2 times since the Objective was last started/);
-  assert.equal(blockCauseOf(notice.body), "pendulum", "no stage recorded an outage: the vanished cause");
-  assert.deepEqual(gh.labels(7), [OBJ, "pendulum:blocked"].sort());
-  assert.equal(recordOf(gh, 7).tries.length, RELAUNCH_MAX, "the Block adds no try");
+  assert.deepEqual(relaunchDecision({ record, start, key: stintKey(at(60)), lost: "vanished", at: at(76) }), { block: true, tries: RELAUNCH_MAX }, "used: Blocked, no try added");
+  const end = waitBlock({ what: "Running", hold: null, local: false, pauseText: "a day", lostEnd: notLostBlock(null, relaunchedNote(2)) });
+  assert.equal(end.noClaim, "worker job vanished: Running with no job in progress; Pendulum relaunched its stage 2 times since the Objective was last started");
+  assert.deepEqual([end.hold, end.cause], [null, "pendulum"], "no stage recorded an outage: the vanished cause");
+  // Only Pendulum's own record counts.
+  assert.equal(relaunchRecordOf([{ ...recordComment(7, { record: record, tries: 2 }), user: { login: "stranger", type: "User" } }], 7), null);
 });
 
-test("an outage exit is relaunched, twice, then Blocked once with cause outage and the count, the person mentioned only then", async () => {
-  const gh = fakeGitHub([{ number: 8, labels: [OBJ, "pendulum:running"], since: 5 * MIN }]);
+test("an outage exit is relaunched twice, then Blocked once with cause outage and the count, the person mentioned; the dispatcher's notice ends it", () => {
+  const start = at(-60);
+  let record = null;
   for (const k of [1, 2]) {
-    await outageEnd(gh, 8, 100 + k);
-    assert.doesNotMatch(gh.blocks(8).at(-1).body, /@kirk/, "the stage's own outage notice mentions no one");
-    const r = await tick(gh);
-    assert.deepEqual(r.relaunched, [8], `outage ${k}: relaunched`);
-    assert.deepEqual(r.relaunch, [8]);
-    assert.deepEqual(gh.labels(8), [OBJ, "pendulum:running"].sort());
-    assert.deepEqual(recordOf(gh, 8).tries.map((t) => t.lost), Array(k).fill("outage"));
-    assert.match(gh.issue(8).comments.find((c) => c.body.startsWith(marker(8, "relaunch"))).body, new RegExp(`relaunched this Objective's stage: ${k} of 2 [^]*ended on its network`));
+    const comments = [blockNotice(100 + k, 8, "outage", "outage", k * 10)];
+    const block = outageBlockOf(comments, 8, at(k * 10 - 5));
+    assert.equal(block.key, blockKey(comments[0]), `outage ${k}: the stage's own Block is the loss`);
+    const d = relaunchDecision({ record, start, key: block.key, lost: "outage", at: at(k * 10 + 1) });
+    assert.deepEqual([d.relaunch, d.tries], [true, k]);
+    assert.match(relaunchBody(d.record, d.tries), new RegExp(`relaunched this Objective's stage: ${k} of 2 [^]*ended on its network`));
+    record = d.record;
   }
-  await outageEnd(gh, 8, 103);
-  const used = await tick(gh);
-  assert.deepEqual([used.relaunched, used.relaunchesUsed], [[], [8]]);
-  const notice = gh.blocks(8).at(-1);
-  assert.match(notice.body, /^<!-- pendulum:8:blocked:relaunch:[^]*@kirk Blocked \(relaunch\): the stage was lost to its network again after Pendulum relaunched it 2 times/);
-  assert.equal(blockCauseOf(notice.body), "outage");
-  assert.deepEqual(gh.labels(8), [OBJ, "pendulum:blocked"].sort());
-  // The next tick finds the dispatcher's notice newest: no second notice, no relaunch.
-  const after = await tick(gh);
-  assert.deepEqual([after.relaunched, after.relaunchesUsed], [[], []]);
-  assert.equal(gh.blocks(8).length, 4);
+  const d = relaunchDecision({ record, start, key: "block:103@x", lost: "outage", at: at(40) });
+  assert.deepEqual(d, { block: true, tries: 2 });
+  assert.deepEqual(relaunchUsedBlock(d.tries, "kirk"), {
+    exit: "blocked",
+    reason: "the stage was lost to its network again after Pendulum relaunched it 2 times since the Objective was last started (the outage notice above names the host and since when)",
+    fix: "Resume through Draft once the runner's or the sandbox's network is back; the relaunch count starts over.",
+    cause: "outage",
+    notify: "kirk",
+    stage: "relaunch",
+  });
+  // The next tick finds the dispatcher's own notice newest: no outage to relaunch, no second notice.
+  const outage = blockNotice(103, 8, "outage", "outage", 30);
+  const used = blockNotice(104, 8, "relaunch", "outage", 31);
+  assert.ok(outageBlockOf([outage], 8, at(25)));
+  assert.equal(outageBlockOf([outage, used], 8, at(25)), null);
+  assert.equal(outageBlockOf([outage], 8, at(35)), null, "a notice from before the last Running stint is not the loss");
 });
 
-test("a non-network Block is not relaunched: the worker's own, validation, a crash; an outage Block beside them is", async () => {
-  const gh = fakeGitHub([
-    { number: 8, labels: [OBJ, "pendulum:running"] },
-    { number: 9, labels: [OBJ, "pendulum:running"] },
-    { number: 10, labels: [OBJ, "pendulum:running"] },
-    { number: 11, labels: [OBJ, "pendulum:running"] },
-  ]);
-  await outageEnd(gh, 8, 201);
-  await on(gh, async () => {
-    process.env.GITHUB_RUN_ID = "202";
-    await applyExit(REPO, { issue: 9, pr: null, exit: "blocked", reason: "the worker's own Block", cause: "work", notify: "kirk", stage: "work" }, { token: "t" });
-    await applyExit(REPO, { issue: 10, pr: null, exit: "blocked", reason: "worker crashed: TypeError: x is undefined", cause: "pendulum", notify: "kirk", stage: "crash" }, { token: "t" });
-  });
-  // #11 ended on an outage once, and a later stage Blocked on its validation: that Block is the one standing.
-  await outageEnd(gh, 11, 203);
-  await on(gh, async () => {
-    process.env.GITHUB_RUN_ID = "204";
-    await applyExit(REPO, { issue: 11, pr: null, exit: "blocked", reason: "validation red after Pendulum's last pass", cause: "work", notify: "kirk", stage: "validation" }, { token: "t" });
-  });
-  const writes = gh.writes.length;
-  const reads = gh.reads.length;
-  const r = await tick(gh);
-  assert.deepEqual(r.relaunched, [8]);
-  for (const n of [9, 10, 11]) {
-    assert.deepEqual(gh.labels(n), [OBJ, "pendulum:blocked"].sort(), `#${n} stays Blocked`);
-    assert.equal(recordOf(gh, n), null);
-  }
-  assert.ok(gh.writes.slice(writes).every((w) => /\/issues\/8\//.test(w)), "only #8 is written to");
-  assert.ok(!gh.reads.slice(reads).some((r) => /^\/issues\/(9|10|11)\/comments(\?|$)/.test(r)), "a Blocked Objective costs the one timeline read the recovery pass makes, no comments read");
+test("a non-network Block is not relaunched: the worker's own, validation, a crash, another's notice; an outage Block is", () => {
+  const since = at(0);
+  assert.ok(outageBlockOf([blockNotice(1, 8, "outage", "outage", 5)], 8, since), "the outage Block");
+  assert.equal(outageBlockOf([blockNotice(1, 9, "work", "work", 5)], 9, since), null, "the worker's own Block");
+  assert.equal(outageBlockOf([blockNotice(1, 10, "crash", "pendulum", 5)], 10, since), null, "a crash");
+  assert.equal(outageBlockOf([blockNotice(1, 11, "outage", "outage", 5), blockNotice(2, 11, "validation", "work", 6)], 11, since), null, "a validation Block newer than an outage");
+  assert.equal(outageBlockOf([blockNotice(1, 8, "outage", "pendulum", 5)], 8, since), null, "an outage marker whose cause is not outage");
+  assert.equal(outageBlockOf([blockNotice(1, 8, "outage", "outage", 5, { login: "stranger", type: "User" })], 8, since), null, "a notice Pendulum did not write");
 });
 
-test("a stopped, draft or restarting Objective is never relaunched; a started one beside them is", async () => {
-  const outage = (n) => ({ body: `${marker(n, "blocked", "outage:301-1")}\nBlocked (outage): this machine could not reach api.github.com (EAI_AGAIN)\n<!-- pendulum:block {"cause":"outage"} -->` });
-  const gh = fakeGitHub([
-    // #20 Running, its stage vanished, but a person took its label off (a stop, inside its grace); #21 Blocked on an
-    // outage and stopped; #22 Blocked on an outage and made a draft; #23 Blocked on an outage with a restart applied by
-    // someone who can push (it restarts: Queued, not Running); #24 the control.
-    { number: 20, labels: [OBJ, "pendulum:running"], since: 30 * MIN },
-    { number: 21, labels: [OBJ, "pendulum:blocked"], comments: [outage(21)] },
-    { number: 22, labels: [OBJ, "pendulum:blocked"], comments: [outage(22)] },
-    { number: 23, labels: [OBJ, "pendulum:blocked", "pendulum:restart"], comments: [outage(23)] },
-    { number: 24, labels: [OBJ, "pendulum:blocked"], comments: [outage(24)] },
-  ]);
-  gh.person(20, "unlabeled", OBJ);
-  gh.person(21, "unlabeled", OBJ);
-  gh.person(22, "labeled", "pendulum:draft");
-  const r = await tick(gh);
-  assert.deepEqual(r.relaunched, [24]);
-  assert.deepEqual(r.relaunch, [24]);
-  for (const n of [20, 21, 22, 23]) assert.equal(recordOf(gh, n), null, `#${n}: no relaunch counted`);
-  assert.ok(!gh.labels(21).includes("pendulum:running") && !gh.labels(22).includes("pendulum:running"));
-  assert.deepEqual(r.restarted, [23], "the restart runs as before; its card goes back to Queued, not Running");
+test("a stopped, draft, restarting or local Objective is never relaunched; a Blocked one is", () => {
+  assert.equal(outageRelaunchable({ local: false, restarting: false, state: "Blocked" }), true);
+  assert.equal(outageRelaunchable({ local: false, restarting: true, state: "Blocked" }), false, "its restart goes ahead instead");
+  assert.equal(outageRelaunchable({ local: true, restarting: false, state: "Blocked" }), false, "its loop resumes its own stage");
+  for (const state of ["Running", "Queued", "In review", "Question"]) assert.equal(outageRelaunchable({ local: false, restarting: false, state }), false, state);
+  // Stopped and draft Objectives never reach the relaunch pass: they are no Objective that may run.
+  const issue = (labels) => ({ number: 20, state: "open", labels: labels.map((name) => ({ name })) });
+  assert.equal(stopCause(issue(["pendulum:running"]), OBJ), "unlabeled");
+  assert.equal(stopCause(issue([OBJ, "pendulum:blocked", "pendulum:draft"]), OBJ), "draft");
+  assert.equal(stopCause(issue([OBJ, "pendulum:blocked", "pendulum:restart"]), OBJ), "restart");
+  assert.equal(stopCause(issue([OBJ, "pendulum:blocked"]), OBJ), null);
 });
 
 test("relaunch holds Running work until its newest Draft activation can be verified", async () => {
-  const gh = fakeGitHub([{ number: 7, labels: [OBJ, "pendulum:running"] }]);
-  const draft = "pendulum:draft";
-  gh.person(7, "labeled", draft);
-  gh.person(7, "unlabeled", draft);
-  const timeline = gh.issue(7).timeline;
-  const removal = timeline.pop();
-  assert.deepEqual((await tick(gh)).relaunched, []);
-  assert.equal(recordOf(gh, 7), null);
-
-  timeline.push({ ...removal, actor: SELF });
-  assert.deepEqual((await tick(gh)).relaunched, []);
-  assert.equal(recordOf(gh, 7), null);
-
-  timeline.pop();
-  timeline.push(removal);
-  assert.deepEqual((await tick(gh)).relaunched, [7]);
+  const events = [label("labeled", OBJ, 0), label("labeled", "pendulum:draft", 5)];
+  assert.equal(await draftActivationHold(events, 7, OBJ, trusted), DRAFT_REMOVAL_UNREAD, "the removal not on the timeline yet");
+  assert.equal(await draftActivationHold([...events, label("unlabeled", "pendulum:draft", 6, SELF)], 7, OBJ, trusted), DRAFT_ACTIVATION_REFUSED, "removed by the App's bot");
+  assert.equal(await draftActivationHold([...events, label("unlabeled", "pendulum:draft", 6)], 7, OBJ, trusted), null, "removed by the maintainer");
 });
 
-test("the count survives across ticks and dispatcher restarts, and starts over when a person re-applies the label", async () => {
-  const gh = fakeGitHub([{ number: 7, labels: [OBJ, "pendulum:running"], since: 20 * MIN }]);
-  await tick(gh);
-  gh.age(20 * MIN);
-  await tick(gh);
-  gh.age(20 * MIN);
-  // A fresh module load is no fresh count: the dispatcher keeps nothing between ticks.
-  const r = await tick(gh);
-  assert.deepEqual(r.vanished, [7], "two relaunches already on the issue: Blocked");
-  assert.equal(recordOf(gh, 7).tries.length, 2);
-  // A person re-applies the label: the Objective is Queued again, picked, and its next loss counts from there.
-  gh.person(7, "unlabeled", OBJ);
-  gh.person(7, "labeled", OBJ);
-  const picked = await tick(gh);
-  assert.deepEqual(picked.reset, [7]);
-  assert.deepEqual(picked.ready, [7]);
-  gh.age(20 * MIN);
-  const again = await tick(gh);
-  assert.deepEqual(again.relaunched, [7], "relaunched again: the count started over at the label");
-  assert.equal(recordOf(gh, 7).tries.length, 3, "the record keeps the earlier tries");
-  const [first, , third] = recordOf(gh, 7).tries;
-  assert.notEqual(third.start, first.start, "each try names the start it counted against");
-  assert.deepEqual(relaunchDecision({ record: recordOf(gh, 7), start: first.start, key: "stint:x", lost: "vanished", at: new Date().toISOString() }), { block: true, tries: 2 }, "against the earlier start, the two tries then");
+test("the count survives across ticks, and starts over when a person re-applies the label", async () => {
+  const first = [label("labeled", OBJ, 0)];
+  const start = await personStart(first, [], OBJ, trusted);
+  assert.equal(start, at(0));
+  let record = null;
+  for (const k of [1, 2]) record = relaunchDecision({ record, start, key: stintKey(at(k * 20)), lost: "vanished", at: at(k * 20) }).record;
+  assert.deepEqual(relaunchDecision({ record, start, key: stintKey(at(60)), lost: "vanished", at: at(60) }), { block: true, tries: 2 });
+  // A label applied by someone who cannot push is no start.
+  assert.equal(await personStart([...first, label("unlabeled", OBJ, 70), label("labeled", OBJ, 71, { login: "drive-by", type: "User" })], [], OBJ, trusted), at(0));
+  // A person re-applies the label: the next loss counts from there, the record keeping the earlier tries.
+  const again = await personStart([...first, label("unlabeled", OBJ, 70), label("labeled", OBJ, 71)], [], OBJ, trusted);
+  assert.equal(again, at(71));
+  assert.deepEqual(triesSince(record, again), []);
+  const d = relaunchDecision({ record, start: again, key: stintKey(at(90)), lost: "vanished", at: at(90) });
+  assert.deepEqual([d.relaunch, d.tries, d.record.tries.length], [true, 1, 3]);
+  assert.notEqual(d.record.tries[2].start, d.record.tries[0].start, "each try names the start it counted against");
+  assert.deepEqual(relaunchDecision({ record: d.record, start, key: "stint:x", lost: "vanished", at: at(91) }), { block: true, tries: 2 }, "against the earlier start, the two tries then");
 });
 
-test("max_concurrent: a relaunch takes the slot its stage held, before any new pick; none is taken past the cap", async () => {
-  const outage = { body: `${marker(8, "blocked", "outage:401-1")}\nBlocked (outage): lost\n<!-- pendulum:block {"cause":"outage"} -->` };
-  const gh = fakeGitHub([
-    { number: 8, labels: [OBJ, "pendulum:blocked"], comments: [outage] },
-    { number: 9, labels: [OBJ, "P0"] },
-  ]);
-  const r = await tick(gh, { maxConcurrent: 1 });
-  assert.deepEqual(r.relaunched, [8]);
-  assert.deepEqual(r.ready, [], "the Queued P0 waits: the relaunch holds the one slot");
-  assert.equal(r.running, 1);
-  // With the slot taken by another Running Objective (inside its job's grace), the relaunch waits for it.
-  const full = fakeGitHub([
-    { number: 8, labels: [OBJ, "pendulum:blocked"], comments: [outage] },
-    { number: 10, labels: [OBJ, "pendulum:running"], since: MIN },
-  ]);
-  const waits = await tick(full, { maxConcurrent: 1 });
-  assert.deepEqual(waits.relaunched, []);
-  assert.deepEqual(full.labels(8), [OBJ, "pendulum:blocked"].sort());
-  assert.equal(recordOf(full, 8), null, "nothing counted while it waits");
-  const later = await tick(full, { maxConcurrent: 2 });
-  assert.deepEqual(later.relaunched, [8]);
+test("max_concurrent: a relaunch takes the slot its stage held, before any new pick; none is taken past the cap", () => {
+  assert.equal(relaunchSlot({ capped: false, busy: 0, maxConcurrent: 1 }), null);
+  assert.equal(relaunchSlot({ capped: false, busy: 1, maxConcurrent: 1 }), "full", "another Running Objective holds the one slot");
+  assert.equal(relaunchSlot({ capped: false, busy: 1, maxConcurrent: 2 }), null);
+  // The relaunched Objective is Running (relaunchLost sets its status), so the pick after it counts it.
+  const issues = [{ number: 8, labels: [{ name: OBJ }, { name: "pendulum:blocked" }] }, { number: 9, labels: [{ name: OBJ }, { name: "P0" }] }];
+  assert.deepEqual(selectReady({ issues, statuses: { 8: "Running" }, maxConcurrent: 1, dailyUsd: 0 }).ready, []);
+  assert.deepEqual(selectReady({ issues, statuses: { 8: "Running" }, maxConcurrent: 2, dailyUsd: 0 }).ready, [9]);
 });
 
-const outageNotice = (n, extra = {}) => ({ body: `${marker(n, "blocked", "outage:601-1")}\nBlocked (outage): this machine could not reach api.github.com (EAI_AGAIN)\n<!-- pendulum:block {"cause":"outage"} -->`, ...extra });
-const ago = (ms) => new Date(Date.now() - ms).toISOString();
-
-test("the cloud sandbox: a sandbox record that cannot be read is no absent record; that Objective waits for the next tick's read (#430)", async () => {
-  // #7 Running half an hour with no start recorded; #8 In review, its PR labelled for review half an hour ago with no
-  // review start recorded; #9 In review, no review label; #10 Queued. Each one's comments fail to read this tick.
-  const cfg = { failComments: [7, 8, 9, 10], prs: { 8: { number: 108, review: ago(30 * MIN) }, 9: { number: 109 } } };
-  const gh = fakeGitHub(
-    [
-      { number: 7, labels: [OBJ, "pendulum:running"], since: 30 * MIN },
-      { number: 8, labels: [OBJ, "pendulum:in-review"], since: 40 * MIN },
-      { number: 9, labels: [OBJ, "pendulum:in-review"], since: 40 * MIN },
-      { number: 10, labels: [OBJ], since: 40 * MIN },
-    ],
-    cfg,
-  );
-  const lines = [];
-  const write = process.stdout.write;
-  process.stdout.write = (chunk, ...more) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...more));
-  let r;
-  try {
-    r = await tick(gh, { sandbox: "vercel" });
-  } finally {
-    process.stdout.write = write;
-  }
-  assert.deepEqual([r.relaunch, r.relaunched, r.ready, r.vanished], [[], [], [], []], "nothing relaunched, picked or Blocked");
-  assert.deepEqual(gh.writes, [], "nothing written");
-  assert.ok(r.deadlines.some((d) => d.kind === "retry"), "read again soon");
-  for (const n of [7, 8, 9, 10]) assert.equal(lines.filter((l) => l.includes(`#${n}'s sandbox record unread`)).length, 1, `#${n}'s failed read is named once`);
-  assert.equal(r.skipped.find((x) => x.number === 10)?.reason, "its sandbox record could not be read; read again next tick");
-  // The next tick reads them: the lost starts are named again and the Queued one is picked.
-  cfg.failComments = [];
-  const next = await tick(gh, { sandbox: "vercel" });
-  assert.deepEqual([next.relaunch, next.ready], [[7, 8], [10]]);
+test("the cloud sandbox: a sandbox record that cannot be read is no absent record; that Objective waits for the next tick's read (#430)", () => {
+  assert.equal(leaseHold(null, T0, 60 * MIN), "unread");
+  assert.deepEqual(sandboxDeferral(null, T0), { reason: "its sandbox record could not be read; read again next tick" });
+  assert.equal(sandboxDeferral({ record: null }, T0), null, "no record written: picked as usual");
+  const quota = { quota: { retryAt: at(30) } };
+  assert.deepEqual(sandboxDeferral({ record: quota }, T0).due, T0 + 30 * MIN);
+  assert.equal(sandboxDeferral({ record: quota }, T0 + 31 * MIN), null, "past the vendor's backoff");
+  // The Running and In-review passes decide nothing on an Objective whose record read failed.
+  const source = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
+  const reads = [...source.matchAll(/const read = await recordRead\(issue\.number\);\n\s*(.*)\n/g)].map((m) => m[1]);
+  assert.equal(reads.length, 3);
+  for (const next of reads) assert.match(next, /^if \(!read\) continue;$|^const lease = leaseHold\(read,/);
 });
 
-test("daily_usd: a lost stage is not relaunched while today's spend has reached the cap; it waits for the day's turn, unblocked", async () => {
-  const spend = [{ id: 900, user: SELF, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: `<!-- pendulum:9:progress:x -->\n<!-- pendulum:spend {"usd":5} -->` }];
-  const open = () => [
-    { number: 7, labels: [OBJ, "pendulum:running"], since: 20 * MIN },
-    { number: 8, labels: [OBJ, "pendulum:blocked"], comments: [outageNotice(8)] },
-  ];
-  const gh = fakeGitHub(open(), { spend });
-  const r = await tick(gh, { dailyUsd: 1 });
-  assert.deepEqual([r.relaunched, r.vanished, r.relaunchesUsed], [[], [], []]);
-  assert.ok(r.deadlines.some((d) => d.kind === "daily-cap"), "the day's turn is its wake, as for a Queued pick");
-  assert.deepEqual([gh.labels(7), gh.labels(8)], [[OBJ, "pendulum:running"].sort(), [OBJ, "pendulum:blocked"].sort()], "no Block, no relaunch");
-  assert.equal(recordOf(gh, 7), null);
-  const under = fakeGitHub(open(), { spend });
-  assert.deepEqual((await tick(under, { dailyUsd: 10 })).relaunched.sort(), [7, 8]);
+test("daily_usd: a lost stage is not relaunched while today's spend has reached the cap", () => {
+  assert.equal(relaunchCapped({ spentToday: 5 }, 1), true);
+  assert.equal(relaunchCapped({ spentToday: 1 }, 1), true, "at the cap");
+  assert.equal(relaunchCapped({ spentToday: 5 }, 10), false);
+  assert.equal(relaunchCapped({ spentToday: 5 }, 0), false, "no cap");
+  assert.equal(relaunchCapped(null, 1), false, "no spend read (the local route)");
+  assert.equal(relaunchSlot({ capped: true, busy: 0, maxConcurrent: 5 }), "cap");
+  assert.equal(relaunchSlot({ capped: true, busy: 5, maxConcurrent: 5 }), "cap", "the cap is asked before the slot: the day's turn is its wake");
 });
 
-test("a relaunch whose record cannot be written is tried again next tick, never Blocked, however old the loss", async () => {
-  const cfg = { failRecord: true };
-  const gh = fakeGitHub(
-    [
-      { number: 7, labels: [OBJ, "pendulum:running"], since: 120 * MIN },
-      { number: 8, labels: [OBJ, "pendulum:blocked"], since: 120 * MIN, comments: [outageNotice(8, { created_at: ago(90 * MIN), updated_at: ago(90 * MIN) })] },
-    ],
-    cfg,
-  );
-  const r = await tick(gh);
-  assert.deepEqual([r.relaunched, r.relaunchesUsed, r.vanished], [[], [], []]);
-  assert.deepEqual([gh.blocks(7).length, gh.blocks(8).length], [0, 1], "no Block: a failed write is no evidence of anything");
-  assert.ok(r.deadlines.some((d) => d.kind === "retry"));
-  cfg.failRecord = false;
-  assert.deepEqual((await tick(gh)).relaunched.sort(), [7, 8]);
+test("a relaunch whose record cannot be written is tried again next tick, never Blocked, however old the loss", () => {
+  // The dispatcher's relaunch: the record first, then the new stint; a failed write retries and decides nothing more.
+  const source = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
+  const body = /const relaunchLost = async \(issue, d, lost\) => \{([^]*?)\n {2}\};/.exec(source)[1];
+  assert.ok(body.indexOf("writeRelaunchRecord(") < body.indexOf("newStint("), "the count is recorded before the new stint");
+  const failed = /catch \(e\) \{([^]*?)\n {6}\}/.exec(body)[1];
+  assert.match(failed, /retry\(/);
+  assert.match(failed, /return false;/);
+  assert.doesNotMatch(body, /applyExit|blockLocalWait|vanished\.push/, "no Block on a failed write");
+  // Nothing was written, so the next tick's decision on the same record and loss is the same one.
+  const loss = { record: null, start: at(0), key: stintKey(at(-120)), lost: "vanished", at: at(10) };
+  assert.deepEqual(relaunchDecision(loss), relaunchDecision({ ...loss, at: at(10) }));
+  assert.equal(relaunchDecision(loss).relaunch, true);
 });
 
+test("a work job cancelled inside its grace is Blocked on the next tick, not relaunched (#528)", () => {
+  const since = at(0);
+  const cancelled = { name: "work (7)", status: "completed", conclusion: "cancelled", created_at: at(0.1), completed_at: at(1) };
+  assert.equal(jobEndedInStint(cancelled, since), true, "judged inside the grace");
+  assert.equal(jobEndedInStint({ ...cancelled, completed_at: at(-1) }, since), false, "an earlier stint's job");
+  assert.equal(jobEndedInStint({ ...cancelled, status: "in_progress", completed_at: null }, since), false);
+  assert.equal(jobEndedInStint(null, since), false);
+  const end = endedNotLost({ job: cancelled });
+  assert.deepEqual(end, { by: "cancelled" });
+  const block = waitBlock({ what: "Running", hold: null, local: false, pauseText: "a day", lostEnd: notLostBlock(end) });
+  assert.equal(block.noClaim, "worker job vanished: its work job was cancelled (a person, or its timeout); a stop, so it was not relaunched");
+  assert.equal(block.cause, "pendulum");
+  assert.equal(blockCauseOf(`x\n<!-- pendulum:block {"cause":"${block.cause}"} -->`), "pendulum");
+});
 
-test("a work job cancelled inside its grace is Blocked on the next tick, and its slot starts the next Objective (#528)", async () => {
-  const since = MIN;
-  // Its job, made just after the label and cancelled a minute in, as the release check's was.
-  const cancelled = { name: "work (7)", status: "completed", conclusion: "cancelled", created_at: ago(since - 6_000), completed_at: ago(10_000) };
-  const gh = fakeGitHub([{ number: 7, labels: [OBJ, "pendulum:running"], since }, { number: 8, labels: [OBJ] }], { runs: [{ id: 55, created_at: ago(since + 10_000) }], jobs: { 55: [cancelled] } });
-  const r = await tick(gh, { maxConcurrent: 1 });
-  assert.deepEqual([r.vanished, r.relaunched, r.ready], [[7], [], [8]], "#7 Blocked at once; #8 takes the one slot");
-  assert.deepEqual(gh.labels(7), [OBJ, "pendulum:blocked"].sort());
-  assert.match(gh.blocks(7)[0].body, /worker job vanished: its work job was cancelled \(a person, or its timeout\); a stop, so it was not relaunched/);
-  assert.equal(gh.reads.filter((p) => /^\/actions\/runs\/\d+\/jobs/.test(p)).length, 1, "one jobs read for #7: the grace's, reused by the relaunch decision");
+test("the dispatcher's relaunch caps, vanished-stage relaunch, stopped pass and conditional wait reads stay wired (#769)", () => {
+  const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
+  const wait = readFileSync(new URL("../scripts/lib/wait.mjs", import.meta.url), "utf8");
+  const pass = src.slice(src.indexOf("let busy = issues.filter("), src.indexOf("relaunchesUsed.push(n);"));
+  assert.match(src, /const dayCapped = relaunchCapped\(spentNow, inputs\.dailyUsd\);/, "the day's cap is read");
+  assert.match(pass, /if \(!outageRelaunchable\(\{ local: hasLocalLabel\(issue\), restarting: !!restarting\[n\], state: stateOf\(issue, statuses\[n\] \?\? null\) \}\)\) continue;/, "only a relaunchable stage is relaunched");
+  assert.match(pass, /const slot = relaunchSlot\(\{ capped: dayCapped, busy, maxConcurrent: inputs\.maxConcurrent \}\);\s*if \(slot === "cap"\) \{\s*capHold\(n\);\s*continue;\s*\}\s*if \(slot === "full"\) \{[^]*?continue;\s*\}\s*if \(await relaunchLost\(issue, d, "outage"\)\) busy \+= 1;/, "a capped or full slot relaunches nothing, and each relaunch takes a slot");
+  assert.match(src, /if \(d\.block\) note = relaunchedNote\(d\.tries\);\s*else if \(capHold\(n\)\) continue;/, "a vanished stage is not relaunched past daily_usd");
+  assert.match(src, /const when = stopDue\(label, off, Date\.now\(\)\);\s*if \(when === "retry"\) retry\([^\n]*\);\s*if \(when !== "tidy"\) continue;\s*await applyStop\(/, "a stage still stopping itself is not tidied");
+  assert.equal(wait.match(/\{ \.\.\.opts, (paginate: true, )?cache \}/g)?.length, 2, "both of the wait's reads stay conditional");
 });

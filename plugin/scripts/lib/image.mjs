@@ -8,7 +8,8 @@
 // Paths inside the image are constants, never read from a record.
 import { createHash } from "node:crypto";
 import { SNAPSHOT_TAG } from "./adapters/sandbox.mjs";
-import { findRecordIssue, getRepo, listComments, onDefaultBranch, openRecordIssue, rest, upsertComment } from "./github.mjs";
+import { getRepo, listComments, onDefaultBranch, openRecordIssue, recordIssueRead, recordIssueSteps, rest, upsertComment } from "./github.mjs";
+import { drive } from "./steps.mjs";
 import { IMAGE_MAX_AGE_DAYS } from "./inputs.mjs";
 import { WAKE_SLACK_MS, dependencyFile, guardCovers, isSelf, marker, toolchainFile } from "./logic.mjs";
 
@@ -125,17 +126,28 @@ export function imageRecordOf(body) {
   }
 }
 
-/** Pendulum's image issue, or null (github.mjs findRecordIssue: its own, with the exact title, locked on Actions). */
-export const findImageIssue = (repo, opts, { actions = process.env.GITHUB_ACTIONS === "true" } = {}) => findRecordIssue(repo, { label: IMAGE_LABEL, title: IMAGE_TITLE }, opts, { actions });
+/** The builds Pendulum recorded, newest first: its own marker comment on its own image issue only (listImagesSteps). */
+export const listImages = (repo, opts) => drive(listImagesSteps(), imageRead(repo, opts));
 
-/** The builds Pendulum recorded, newest first: its own marker comment on its own image issue only. */
-export async function listImages(repo, opts) {
-  const issue = await findImageIssue(repo, opts);
+/**
+ * listImages as steps (steps.mjs): the image issue's (github.mjs recordIssueSteps: Pendulum's own, with the exact title,
+ * locked on Actions), then `{read: "comments", issue}`, its comments (listComments: authors verified).
+ */
+export function* listImagesSteps({ actions = process.env.GITHUB_ACTIONS === "true" } = {}) {
+  const issue = yield* recordIssueSteps({ label: IMAGE_LABEL, title: IMAGE_TITLE }, { actions });
   if (!issue) return { issue: null, builds: [] };
   const head = marker(issue.number, "image");
-  const c = (await listComments(repo, issue.number, opts)).filter((x) => isSelf(x) && (x.body || "").startsWith(head)).sort((a, b) => a.id - b.id)[0];
+  const c = ((yield { read: "comments", issue: issue.number }) || []).filter((x) => isSelf(x) && (x.body || "").startsWith(head)).sort((a, b) => a.id - b.id)[0];
   return { issue: issue.number, builds: c ? imageRecordOf(c.body) : [] };
 }
+
+/** The read of a step of listImagesSteps, currentBuildSteps or currentImageSteps. */
+const imageRead = (repo, opts) => (step) => {
+  if (step.read === "issues") return recordIssueRead(repo, opts)(step);
+  if (step.read === "comments") return listComments(repo, step.issue, opts);
+  if (step.read === "on default") return onDefaultBranch(repo, step.sha, opts);
+  return getRepo(repo, opts);
+};
 
 /**
  * Record a build (failed ones too, with no snapshot), newest first, on Pendulum's image issue: made the first time,
@@ -193,8 +205,11 @@ export const imageReady = async (adapter, b) => (await adapter.snapshots(b.sourc
  * The build stages start from now (`verified`: verifiedRecords' list, newest first), or null: the newest whose snapshot
  * is ready and whose head is on the default branch. The launcher (currentImage), the build and the prune read it alike.
  */
-export async function currentBuild(adapter, repo, verified, opts) {
-  for (const b of verified) if ((await imageReady(adapter, b)) && (await onDefaultBranch(repo, b.sha, opts))) return b;
+export const currentBuild = (adapter, repo, verified, opts) => drive(currentBuildSteps(adapter, verified), imageRead(repo, opts));
+
+/** currentBuild as steps (steps.mjs): the vendor's answer `{await}`, then `{read: "on default", sha}` (github.mjs onDefaultBranch). */
+export function* currentBuildSteps(adapter, verified) {
+  for (const b of verified) if ((yield { await: imageReady(adapter, b) }) && (yield { read: "on default", sha: b.sha })) return b;
   return null;
 }
 
@@ -205,9 +220,21 @@ export async function currentBuild(adapter, repo, verified, opts) {
  * `opts` carries the Pendulum App's token (Pendulum's login must be known: setSelf), `repoId` the repository's id.
  */
 export async function currentImage(adapter, repo, { repoId = null, ...opts }) {
-  const id = repoId ?? (await getRepo(repo, opts)).id;
-  const [{ builds }, { images }] = await Promise.all([listImages(repo, opts), vendorImages(adapter, id)]);
-  const b = await currentBuild(adapter, repo, verifiedRecords(builds, images, adapter.name), opts);
+  return drive(currentImageSteps(adapter, repo, { repoId }), imageRead(repo, opts));
+}
+
+/**
+ * currentImage as steps (steps.mjs): `{read: "repo"}` without `repoId`, then listImagesSteps' while the vendor lists its
+ * images, then currentBuildSteps'.
+ */
+export function* currentImageSteps(adapter, repo, { repoId = null, actions = process.env.GITHUB_ACTIONS === "true" } = {}) {
+  const id = repoId ?? (yield { read: "repo" }).id;
+  const listed = vendorImages(adapter, id);
+  // Read beside the record; a failure is taken where it is awaited, never left unhandled while the record is read.
+  listed.catch(() => {});
+  const { builds } = yield* listImagesSteps({ actions });
+  const { images } = yield { await: listed };
+  const b = yield* currentBuildSteps(adapter, verifiedRecords(builds, images, adapter.name));
   return b ? { snapshot: b.snapshot, sha: b.sha, builtAt: b.builtAt, ...imagePaths(repo) } : null;
 }
 
