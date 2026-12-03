@@ -4,7 +4,6 @@
 // guard keeps every estimate, bound and fallback price out of the code.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -13,7 +12,8 @@ import { runHarness, seedSessionTotal } from "../scripts/lib/harness.mjs";
 import { writeUsage } from "../scripts/lib/session.mjs";
 import { capReached, harnessActivity, harnessMarker, selectReady, spendMarker, stageSpendLine, sumSpend, usdText } from "../scripts/lib/logic.mjs";
 import { CODEX_PRICES, UNKNOWN_WHY, claudeRunningTotals } from "../scripts/lib/usage.mjs";
-import { todaysSpend } from "../scripts/dispatch.mjs";
+import { artifactRecord, localSpendOf } from "../scripts/lib/github.mjs";
+import { daySpend } from "../scripts/dispatch.mjs";
 import { costOf } from "../../bench/lib/cost.mjs";
 import { spendRecords, withLines } from "../../bench/lib/objective.mjs";
 
@@ -55,16 +55,6 @@ const BIN = fakeBin();
 const pass = (harness, model, mode, { resume = null, timeoutMs = 60_000, version = "", usd = "", session = "", input = "", thread = "" } = {}) =>
   runHarness({ harness, model, prompt: "p", maxUsd: 25, resume, cwd: BIN, env: { HOME: process.env.HOME, PATH: `${BIN}:${process.env.PATH}`, CODEX_HOME: join(BIN, "codex-home"), FAKE_MODE: mode, FAKE_VERSION: version, FAKE_USD: String(usd), FAKE_SESSION: session, FAKE_INPUT: String(input), FAKE_THREAD: thread }, timeoutMs, label: "work-1" });
 
-/** A fake GitHub that lists `comments` as the repository's comments updated today, and no usage artifact. */
-async function fakeGitHub(comments) {
-  const server = createServer((req, res) => {
-    res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify(/\/issues\/comments/.test(req.url) ? comments : []));
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
-}
-
 /**
  * One stage of a known $2.00 pass and `rec` (a run of unknown cost, `why`) followed end to end: its result.json, spend
  * line, exit line, cap, the day's total and the scorecard all carry it as one run of unknown cost beside the $2.00.
@@ -94,17 +84,8 @@ async function endToEnd(rec, why, { harness, model }) {
   assert.equal(capReached(knownUsd + 0.01, records), false, `${why}: the stage goes on under its cap`);
   // daily_usd's total: the spend line's known dollars plus one run of unknown cost, and the gate's words say so.
   const body = `<!-- pendulum:7:progress:work:1 -->\nPendulum work.\n${spendMarker(line.usd, line.parts)}`;
-  const gh = await fakeGitHub([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: new Date().toISOString(), body }]);
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = gh.url;
-  let day;
-  try {
-    day = await todaysSpend({ owner: "o", name: "r", full: "o/r" }, { sandbox: true }, { token: "t" });
-  } finally {
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-    gh.close();
-  }
+  const today = new Date().toISOString();
+  const day = daySpend([], localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
   assert.deepEqual([day.spentToday, day.unknownToday], [knownUsd, 1], `${why}: daily_usd's total`);
   const gate = selectReady({ issues: [{ number: 9, labels: [] }], maxConcurrent: 3, dailyUsd: 0.01, spentToday: Math.max(day.spentToday, 0.01), unknownToday: day.unknownToday });
   assert.match(gate.skipped[0].reason, /plus 1 run of unknown cost of \$0\.01\)$/, `${why}: daily_usd's words`);
@@ -202,28 +183,12 @@ console.log(JSON.stringify({ type: "result", sessionId: "s" + n, exitCode: 0, us
   }
 });
 
-test("an Actions stage killed before it wrote result.json counts toward daily_usd as a run of unknown cost, never dropped", async () => {
-  const { todaysUsage } = await import("../scripts/lib/github.mjs");
-  const today = new Date().toISOString();
-  const artifact = (id, name) => ({ id, name, expired: false, created_at: today, workflow_run: { id: 1000 + id, repository_id: 1, head_repository_id: 1 } });
-  const server = createServer((req, res) => {
-    res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ total_count: 2, artifacts: [artifact(1, "pendulum-usage-7"), artifact(2, "pendulum-usage-8")] }));
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = `http://127.0.0.1:${server.address().port}`;
-  try {
-    // #7 wrote its result.json; #8's stage was killed first, so its artifact (the upload runs always) has none.
-    const download = async (_repo, a) => (a.name === "pendulum-usage-7" ? { harness: "claude", usd: 2, runs: 1 } : null);
-    const records = await todaysUsage({ owner: "o", name: "r", full: "o/r" }, { token: "t", download });
-    assert.deepEqual(records.map((r) => [r.artifact, r.usd, r.usdUnknown ?? 0]), [["pendulum-usage-7", 2, 0], ["pendulum-usage-8", null, 1]]);
-    assert.deepEqual(sumSpend(records), { usd: 2, unknown: 1 });
-  } finally {
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-    server.close();
-  }
+test("an Actions stage killed before it wrote result.json counts toward daily_usd as a run of unknown cost, never dropped", () => {
+  // #7 wrote its result.json; #8's stage was killed first, so its artifact (the upload runs always) has none.
+  const records = [artifactRecord({ id: 1, name: "pendulum-usage-7" }, { harness: "claude", usd: 2, runs: 1 }), artifactRecord({ id: 2, name: "pendulum-usage-8" }, null)];
+  assert.deepEqual(records.map((r) => [r.artifact, r.usd, r.usdUnknown ?? 0]), [["pendulum-usage-7", 2, 0], ["pendulum-usage-8", null, 1]]);
+  assert.deepEqual(sumSpend(records), { usd: 2, unknown: 1 });
+  assert.deepEqual(daySpend(records, { usd: 0, unknown: 0 }), { spentToday: 2, unknownToday: 1, billingToday: {} }, "daily_usd's total");
 });
 
 test("#483 review: the smaller cases of unknown spend each read as unknown, and the day's unread spend is no $0", async () => {

@@ -1515,6 +1515,16 @@ export const FINISH_RETRY_MS = 24 * 3600_000;
 /** The card's marker: one card per Objective. */
 export const finishMarker = (n) => marker(n, "finish");
 
+/** The workflow runs of the stages asked for on `stage` (`want`, each {stage, key}), from their progress keys (`<run id>` or `<run id>-<attempt>`). */
+export const stageRuns = (want, stage) => new Set(want.filter((w) => w.stage === stage).map((w) => /^(\d{1,20})(?:-\d{1,3})?$/.exec(w.key)?.[1]).filter(Boolean).map(Number));
+
+/**
+ * Of the artifacts listed under `name` (objectiveRecords), those to read for `runs` (stageRuns): unexpired, of one of
+ * those workflow runs, and of this repository's own code (github.mjs ownRunArtifact: a fork's run can upload an artifact
+ * of this name).
+ */
+export const artifactsToRead = (artifacts, name, runs) => artifacts.filter((a) => !a.expired && a.name === name && Number.isSafeInteger(a.workflow_run?.id) && runs.has(a.workflow_run.id) && ownRunArtifact(a));
+
 /**
  * The usage records of an Objective's stages asked for (`want`, each {stage, key}: unlinedStages, and on the finish card
  * modellessStages too): of its `pendulum-usage-<n>` (work) and `pendulum-usage-<n>-review` artifacts (the job token's actions: read; a token that
@@ -1528,18 +1538,14 @@ export const finishMarker = (n) => marker(n, "finish");
 export async function objectiveRecords(repo, n, { token, download, want = [] }) {
   const out = [];
   for (const [stage, name] of [["work", `pendulum-usage-${n}`], ["review", `pendulum-usage-${n}-review`]]) {
-    const runs = new Set(want.filter((w) => w.stage === stage).map((w) => /^(\d{1,20})(?:-\d{1,3})?$/.exec(w.key)?.[1]).filter(Boolean).map(Number));
+    const runs = stageRuns(want, stage);
     if (!runs.size) continue;
     // A token that may not read artifacts (403, 404) reads none; any other failure throws, for a later tick to read again.
     const page = await rest(`repos/${repo.full}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, { token }).catch((e) => {
       if (e?.status === 403 || e?.status === 404) return null;
       throw e;
     });
-    for (const a of page?.artifacts || []) {
-      const run = a.workflow_run;
-      if (a.expired || a.name !== name || !Number.isSafeInteger(run?.id) || !runs.has(run.id)) continue;
-      // A fork's run can upload an artifact of this name: only this repository's own runs are read (ownRunArtifact).
-      if (!ownRunArtifact(a)) continue;
+    for (const a of artifactsToRead(page?.artifacts || [], name, runs)) {
       const rec = await download(a).catch(() => null);
       if (rec && typeof rec === "object") out.push({ ...rec, artifact: name });
     }

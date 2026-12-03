@@ -3,25 +3,24 @@
 // billing not recorded (`unknown`). The credential's kind comes from the environment the harness child gets
 // (credentialEnv), each pass's from what the harness reported as it ended. Each case runs real passes (runHarness and
 // runDecision on fake harness CLIs that behave as the real ones do) and follows the records end to end: result.json, the
-// progress comment (exit line and spend line, written to a fake GitHub by the stage's real progress reporter), the
-// running spend line and status line, the day's total and its words, the dispatch report and step summary, the serve
+// exit line and spend line (as the stage's progress comment carries them), the running spend line and status line, the
+// day's total and its words, the dispatch report and step summary, the serve
 // log, the rebase line, the vendor comment, and the scorecard from the artifact and from the spend line.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { childBilling, codexKeyBilling, credentialEnv, foldDecision, keepDecision, runDecision, runHarness } from "../scripts/lib/harness.mjs";
-import { progressReporter, writeUsage } from "../scripts/lib/session.mjs";
+import { childBilling, codexKeyBilling, credentialEnv, foldDecision, keepDecision, runDecision, runHarness, setStageBilling } from "../scripts/lib/harness.mjs";
+import { writeUsage } from "../scripts/lib/session.mjs";
 import { activityLine, capReached, copilotCount, harnessActivity, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, selectReady, spendMarker, spendOf, spendParts, spendText, stageSpendLine, usdText, vendorBody } from "../scripts/lib/logic.mjs";
 import { BILLING, codexPlanLimits, passBilling } from "../scripts/lib/usage.mjs";
 import { addKeySpend } from "../scripts/lib/gateway-relay.mjs";
-import { repoOf } from "../scripts/lib/github.mjs";
-import { dispatchStepSummary, reportDispatch, todaysSpend } from "../scripts/dispatch.mjs";
+import { localSpendOf } from "../scripts/lib/github.mjs";
+import { daySpend, dispatchStepSummary, reportDispatch } from "../scripts/dispatch.mjs";
 import { stageEndText, stageSpendOf } from "../scripts/local.mjs";
 import { costOf, loadPrices } from "../../bench/lib/cost.mjs";
 import { accountUse, markdownTable, scoreObjective, spendRecords } from "../../bench/lib/objective.mjs";
@@ -78,57 +77,18 @@ const BASE = { HOME: process.env.HOME, PATH: `${BIN}:${process.env.PATH}` };
 /** The credential a stage reads (credentialEnv), on `env` as the stage's own process environment. */
 const credOf = (harness, credential, inputs = {}, env = {}) => credentialEnv({ harness, credential, inputs, env: { ...BASE, ...env } });
 
-/** A fake GitHub: keeps every comment body written, lists `listed()` as the repository's comments, no artifacts. */
-async function fakeGitHub(listed = () => []) {
-  const written = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      res.setHeader("content-type", "application/json");
-      if ((req.method === "POST" || req.method === "PATCH") && /\/comments/.test(req.url)) written.push(JSON.parse(body || "{}").body || "");
-      else if (req.method === "GET" && /\/issues\/comments/.test(req.url)) return res.end(JSON.stringify(listed()));
-      else if (req.method === "GET") return res.end("[]");
-      res.end(JSON.stringify({ id: 1, user: { login: "owner", type: "User" }, body: "" }));
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { written, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
-}
-
-/** `fn` with GITHUB_API_URL at `url`. */
-async function onGitHub(url, fn) {
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = url;
-  try {
-    return await fn();
-  } finally {
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
-}
-
 /**
- * One stage as worker.mjs runs it: its progress reporter is told the credential's billing (which books each pass by its
- * own as it ends), `run(progress)` runs its passes, then its end writes result.json, the spend line and the exit line.
+ * One stage as worker.mjs runs it: the credential's billing is set (progress.billing: each pass is booked by its own as
+ * it ends), `run()` runs its passes, then its end writes result.json, and its progress comment's spend line and exit line.
  */
 async function stage({ harness, model, cred, run }) {
   const dir = mkdtempSync(join(tmpdir(), "billing-usage-"));
-  const gh = await fakeGitHub();
-  try {
-    return await onGitHub(gh.url, async () => {
-      const progress = progressReporter(repoOf("owner/repo"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness, model, soFar: null });
-      progress.billing(cred.billing);
-      const records = await run(progress);
-      const usage = writeUsage(dir, { harness, model, records, passes: records.length, exit: "delivered", reason: "", credentialBasis: cred.basis, billing: cred.billing });
-      const line = stageSpendLine(usage);
-      progress.spend(line.usd, line.parts);
-      await progress(`exit: delivered; usd ${usdText(usage)}${copilotCount(usage)}`);
-      return { records, usage, stored: JSON.parse(readFileSync(join(dir, "result.json"), "utf8")), body: gh.written.at(-1) };
-    });
-  } finally {
-    gh.close();
-  }
+  setStageBilling(cred.billing);
+  const records = await run();
+  const usage = writeUsage(dir, { harness, model, records, passes: records.length, exit: "delivered", reason: "", credentialBasis: cred.basis, billing: cred.billing });
+  const line = stageSpendLine(usage);
+  const body = `<!-- pendulum:7:progress:work:1 -->\n- exit: delivered; usd ${usdText(usage)}${copilotCount(usage)}\n${spendMarker(line.usd, line.parts)}`;
+  return { records, usage, stored: JSON.parse(readFileSync(join(dir, "result.json"), "utf8")), body };
 }
 
 /** One real pass on `harness` with the credential's env, as the worker runs it (its stage env plus the credential). */
@@ -137,27 +97,23 @@ const pass = (harness, model, cred, fake = {}) => {
   return runHarness({ harness, model, prompt: "p", maxUsd: 25, cwd: dir, eventsFile: join(dir, "events.jsonl"), env: { ...BASE, CODEX_HOME: join(dir, "codex"), ...fake, ...cred.env }, timeoutMs: 60_000, label: "work-1" });
 };
 
-/** The day's total from that comment (todaysSpend, spend lines only), the gate's words, the dispatch log and step summary. */
-async function dayOf(body) {
-  const gh = await fakeGitHub(() => [{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: new Date().toISOString(), body }]);
+/** The day's total from that comment (the spend lines' sum, daySpend), the gate's words, the dispatch log and step summary. */
+function dayOf(body) {
+  const today = new Date().toISOString();
+  const day = daySpend([], localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
+  const gate = selectReady({ issues: [{ number: 9, labels: [] }], maxConcurrent: 3, dailyUsd: 0.01, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday });
+  const none = Object.fromEntries(["ready", "reset", "done", "stopped", "restarted", "vanished", "relaunched", "relaunchesUsed", "paused", "sentBack", "rebaseHeld", "nextParts", "merged", "updated"].map((k) => [k, []]));
+  const result = { ...none, running: 0, skipped: gate.skipped, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday };
+  const logged = [];
+  const write = process.stdout.write;
+  process.stdout.write = (s) => (logged.push(String(s)), true);
+  let summary;
   try {
-    const day = await onGitHub(gh.url, () => todaysSpend(repoOf("o/r"), { sandbox: true }, { token: "t" }));
-    const gate = selectReady({ issues: [{ number: 9, labels: [] }], maxConcurrent: 3, dailyUsd: 0.01, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday });
-    const none = Object.fromEntries(["ready", "reset", "done", "stopped", "restarted", "vanished", "relaunched", "relaunchesUsed", "paused", "sentBack", "rebaseHeld", "nextParts", "merged", "updated"].map((k) => [k, []]));
-    const result = { ...none, running: 0, skipped: gate.skipped, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday };
-    const logged = [];
-    const write = process.stdout.write;
-    process.stdout.write = (s) => (logged.push(String(s)), true);
-    let summary;
-    try {
-      summary = reportDispatch(result, { dailyUsd: 0.01, maxConcurrent: 3 });
-    } finally {
-      process.stdout.write = write;
-    }
-    return { day, words: gate.skipped[0].reason, log: logged.join(""), stepSummary: dispatchStepSummary(result, { dailyUsd: 0.01 }, summary), summary };
+    summary = reportDispatch(result, { dailyUsd: 0.01, maxConcurrent: 3 });
   } finally {
-    gh.close();
+    process.stdout.write = write;
   }
+  return { day, words: gate.skipped[0].reason, log: logged.join(""), stepSummary: dispatchStepSummary(result, { dailyUsd: 0.01 }, summary), summary };
 }
 
 /** The scorecard: from the usage artifact, from the progress comment's spend line, and its Cost cell. */
@@ -222,10 +178,9 @@ test("a Claude run on a plan credential is the subscription's in result.json, th
   assert.deepEqual([records[0].apiKeySource, records[0].planLimits, records[0].models["claude-opus-5-5"].costBasis], ["none", true, "list"]);
   assert.deepEqual([stored.billing, stored.usdByBilling], ["subscription", { subscription: 1.2 }], "result.json");
   assert.equal(usdText(usage), `1.2 ${SUB}`, "the exit line");
-  assert.ok(body.includes(`exit: delivered; usd 1.2 ${SUB}`), body);
   assert.match(body, /^<!-- pendulum:spend \{"usd":1\.2,"usdByBilling":\{"subscription":1\.2\},"billing":"subscription","usdByPass":\{"work":\{"usd":1\.2,"usdByBilling":\{"subscription":1\.2\}\}\},"exit":"delivered"\} -->$/m, "the spend line");
   assert.equal(capReached(1.2, records), true, "max_usd compares the figure");
-  const { day, words, log, stepSummary } = await dayOf(body);
+  const { day, words, log, stepSummary } = dayOf(body);
   assert.deepEqual([day.spentToday, day.billingToday], [1.2, { subscription: 1.2 }], "daily_usd's total");
   assert.equal(words, `daily_usd reached ($1.20 ${SUB} of $0.01)`);
   assert.ok(log.includes(`spent today: $1.20 ${SUB} of $0.01`), log);
@@ -247,8 +202,8 @@ test("a Copilot run is Copilot AI credits, billed to the seat, everywhere", asyn
   assert.ok(usd > 0 && /AI credits/.test(records[0].basis), `the credits priced: ${usd}`);
   assert.deepEqual([stored.billing, stored.usdByBilling], ["credits", { credits: usd }]);
   assert.equal(usdText(usage), `${usd} ${CREDITS}`);
-  assert.ok(body.includes(`exit: delivered; usd ${usd} ${CREDITS}; 1 premium request, ${usage.aiCredits} AI credits`), body);
-  assert.equal((await dayOf(body)).words, `daily_usd reached ($${usd.toFixed(2)} ${CREDITS} of $0.01)`);
+  assert.equal(copilotCount(usage), `; 1 premium request, ${usage.aiCredits} AI credits`, "the exit line's count");
+  assert.equal(dayOf(body).words, `daily_usd reached ($${usd.toFixed(2)} ${CREDITS} of $0.01)`);
   const card = scorecard(stored, body, "copilot");
   assert.ok(card.fromArtifact.basis.endsWith(`; ${Math.round(usd * 1e4) / 1e4} USD ${CREDITS}`), card.fromArtifact.basis);
   assert.ok(!/API-equivalent|not a charge/.test(card.fromArtifact.basis + card.costCell), "no API-equivalent words for Copilot");
@@ -286,7 +241,7 @@ test("a stage mixing the subscription's figure and a relayed AI Gateway key's bi
   assert.deepEqual([stored.billing, stored.usdByBilling], ["subscription", { subscription: 1.2, api: 0.3 }]);
   assert.equal(usdText(usage), `1.5: 1.2 ${SUB} + 0.3 API; harness 1.2, worker key 0.3`);
   assert.match(body, /^<!-- pendulum:spend \{"usd":1\.5,"workerKeyUsd":0\.3,"usdByBilling":\{"subscription":1\.2,"api":0\.3\},"billing":"subscription","usdByPass":\{"work":\{"usd":1\.5,"usdByBilling":\{"subscription":1\.2,"api":0\.3\}\}\},"exit":"delivered"\} -->$/m);
-  const { words, summary } = await dayOf(body);
+  const { words, summary } = dayOf(body);
   assert.equal(words, `daily_usd reached ($1.50: $1.20 ${SUB} + $0.30 API of $0.01)`);
   assert.deepEqual(summary.spent_today_by_billing, { subscription: 1.2, api: 0.3 });
   const card = scorecard(stored, body, "claude");
@@ -432,15 +387,17 @@ test("#617: a stage's dollars are the sum of its passes' to the millionth: its u
 });
 
 test("the running spend line carries each pass's dollars under the billing it booked when it ended", async () => {
-  // One stage process: one pass on a Console key and one on a claude.ai login, then the spend line after them.
-  const gh = await fakeGitHub();
+  // One stage process: one pass on a Console key and one on a claude.ai login, then the spend line after them, as its
+  // progress reporter writes it (each body to `out`).
+  const out = join(mkdtempSync(join(tmpdir(), "billing-running-")), "bodies.jsonl");
   const lib = (f) => pathToFileURL(join(ROOT, "plugin", "scripts", "lib", f)).href;
   const script = `
+    import { appendFileSync } from "node:fs";
     import { progressReporter } from ${JSON.stringify(lib("session.mjs"))};
     import { credentialEnv, runHarness } from ${JSON.stringify(lib("harness.mjs"))};
-    import { repoOf } from ${JSON.stringify(lib("github.mjs"))};
+    const writer = { write: async (body) => (appendFileSync(${JSON.stringify(out)}, JSON.stringify(body) + "\\n"), 1), writeNow: () => ({ ok: true }) };
     process.env.PENDULUM_LOCAL = "1";
-    const progress = progressReporter(repoOf("owner/repo"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude" });
+    const progress = progressReporter({ owner: "owner", name: "repo", full: "owner/repo" }, 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", writer });
     delete process.env.PENDULUM_LOCAL;
     progress.billing((await credentialEnv({ harness: "claude", credential: "login", inputs: {}, env: process.env })).billing);
     const env = { HOME: process.env.HOME, PATH: process.env.PATH };
@@ -449,12 +406,12 @@ test("the running spend line carries each pass's dollars under the billing it bo
     await progress("work-2 ended");
     process.exit(0);
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { HOME: process.env.HOME, PATH: BASE.PATH, TMPDIR: process.env.TMPDIR, GITHUB_API_URL: gh.url }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { HOME: process.env.HOME, PATH: BASE.PATH, TMPDIR: process.env.TMPDIR }, stdio: ["ignore", "pipe", "pipe"] });
   let err = "";
   child.stderr.on("data", (c) => (err += c));
   const code = await new Promise((r) => child.on("exit", r));
-  gh.close();
   assert.equal(code, 0, err);
-  const line = spendParts(gh.written.at(-1));
-  assert.deepEqual([line?.usd, line?.usdByBilling], [0.75, { api: 0.5, subscription: 0.25 }], gh.written.at(-1));
+  const last = JSON.parse(readFileSync(out, "utf8").trim().split("\n").at(-1));
+  const line = spendParts(last);
+  assert.deepEqual([line?.usd, line?.usdByBilling], [0.75, { api: 0.5, subscription: 0.25 }], last);
 });

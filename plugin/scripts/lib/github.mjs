@@ -1950,6 +1950,15 @@ export async function localSpendToday(repo, { dateIso = new Date().toISOString()
   // One paged read of the repository's comments updated since (issues and PRs alike), not one per Objective.
   // Only Pendulum's marked comments count, so only their authors' push access is verified.
   const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
+  return localSpendOf(comments, dateIso);
+}
+
+/**
+ * localSpendToday's sum over the repository's `comments` (their authors verified, verifyAuthors) on day `dateIso`:
+ * every decision-spend line dated that day in a Pendulum comment, and the spend line of each progress or vendor comment
+ * updated that day, by Pendulum or someone who can push (trustedAuthor), as `{usd, unknown, byBilling}`.
+ */
+export function localSpendOf(comments, dateIso) {
   let usd = 0;
   let unknown = 0;
   const lines = [];
@@ -1970,6 +1979,12 @@ export async function localSpendToday(repo, { dateIso = new Date().toISOString()
 }
 
 /**
+ * One usage artifact's record: its result.json (`rec`) with the artifact's name, or, with none (a stage killed before it
+ * wrote one), one run of unknown cost (NO_RESULT), never dropped and never $0.
+ */
+export const artifactRecord = (a, rec) => (rec ? { artifact: a.name, ...rec } : { artifact: a.name, ...NO_RESULT });
+
+/**
  * Usage artifacts uploaded today (UTC), as parsed result.json records. An artifact with no result.json (a stage killed
  * before it wrote one; the upload runs whatever happened) is one run of unknown cost (usage.mjs UNKNOWN_WHY), never
  * dropped and never priced from its raw stream.
@@ -1984,9 +1999,9 @@ export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dat
     try {
       const rec = usageCache.has(a.id) ? usageCache.get(a.id) : await (download ?? downloadArtifactResult)(repo, a, token);
       if (!download) usageCache.set(a.id, rec);
-      return rec ? { artifact: a.name, ...rec } : { artifact: a.name, ...NO_RESULT };
+      return artifactRecord(a, rec);
     } catch (e) {
-      return { artifact: a.name, ...NO_RESULT, basis: `unknown: the artifact could not be read (${e.message.slice(0, 120)})` };
+      return { ...artifactRecord(a, null), basis: `unknown: the artifact could not be read (${e.message.slice(0, 120)})` };
     }
   };
   return (await pooled(today, USAGE_DOWNLOADS, one)).filter(Boolean);

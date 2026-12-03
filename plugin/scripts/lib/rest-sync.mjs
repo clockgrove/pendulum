@@ -21,8 +21,7 @@ export function restSync(path, { method = "GET", body, token }, { ms = 5_000 } =
   const { port1, port2 } = new MessageChannel();
   let worker;
   try {
-    const t = typeof token === "function" ? token() : token;
-    const data = { restSync: true, path, method, body: body === undefined ? undefined : redactSecrets(body), token: t || undefined, state, port: port2 };
+    const data = { restSync: true, ...restSyncCall(path, { method, body, token }), state, port: port2 };
     // No node options of this process (`--input-type=module -e` would keep the thread from loading this file).
     worker = new Worker(new URL(import.meta.url), { workerData: data, transferList: [port2], execArgv: [], stdout: true, stderr: true });
   } catch (e) {
@@ -40,20 +39,39 @@ export function restSync(path, { method = "GET", body, token }, { ms = 5_000 } =
   return { ok: false, error: last === DONE ? "the call ended with no answer" : `no answer in ${ms} ms`, sent: last !== IDLE };
 }
 
+/**
+ * The request restSync's thread makes: `token` read now (a getter's, TokenKeeper's; one that throws throws here), `body`
+ * with this process's held secrets redacted (inputs.mjs holdSecrets: the thread's own module state holds none), and
+ * rest's options for one try: a deadline that is already here leaves rest no wait to retry in, so the answer says what
+ * this request did.
+ */
+export function restSyncCall(path, { method = "GET", body, token }) {
+  const t = typeof token === "function" ? token() : token;
+  return { path, method, body: body === undefined ? undefined : redactSecrets(body), token: t || undefined, deadlineAt: Date.now(), noRateWait: true };
+}
+
+/**
+ * Whether a failed request may have landed: it was on its way (`sending`) and GitHub neither refused it (a 4xx) nor
+ * did it certainly never leave this machine (`unsent`); `fromGitHub`, whether `e` is github.mjs's GitHubError.
+ */
+export const mayHaveLanded = (e, sending, fromGitHub) => {
+  const status = Number(e?.status) || 0;
+  const refused = status > 0 && status < 500;
+  return sending && !(fromGitHub && (e.unsent === true || refused));
+};
+
 if (!isMainThread && workerData?.restSync) {
-  const { path, method, body, token, state, port } = workerData;
+  const { path, method, body, token, deadlineAt, noRateWait, state, port } = workerData;
   let answer;
   let github = null;
   try {
     github = await import("./github.mjs");
     Atomics.store(state, 0, SENDING);
     Atomics.notify(state, 0);
-    // One try: a deadline that is already here leaves rest no wait to retry in, so the answer says what this request did.
-    answer = { ok: true, data: await github.rest(path, { method, body, token, deadlineAt: Date.now(), noRateWait: true }) };
+    // One try (restSyncCall).
+    answer = { ok: true, data: await github.rest(path, { method, body, token, deadlineAt, noRateWait }) };
   } catch (e) {
-    const status = Number(e?.status) || 0;
-    const refused = status > 0 && status < 500;
-    const sent = Atomics.load(state, 0) === SENDING && !(github && e instanceof github.GitHubError && (e.unsent === true || refused));
+    const sent = mayHaveLanded(e, Atomics.load(state, 0) === SENDING, !!github && e instanceof github.GitHubError);
     answer = { ok: false, error: String(e?.message || e).slice(0, 200), sent };
   }
   port.postMessage(answer);

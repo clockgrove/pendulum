@@ -98,11 +98,19 @@ export async function todaysSpend(repo, inputs, { token, now = new Date(), cache
     usageError = usageError || e.message.slice(0, 200);
     log(`today's local spend could not be read (${e.message.slice(0, 120)}); treating daily_usd as reached`);
   }
+  return { ...daySpend(records, local, usageError), records, usageError };
+}
+
+/**
+ * The day's total as daily_usd compares it (todaysSpend), from the usage artifacts' `records` and the spend lines' sum
+ * (`local`, github.mjs localSpendOf): a failed read (`usageError`) is the cap reached.
+ */
+export function daySpend(records, local, usageError = null) {
   // A record whose stage also wrote a spend line (a cloud sandbox stage) is counted there, once.
   const artifacts = sumSpend(records.filter((r) => !r?.spendInProgress));
   // The known dollars by what they are (usage.mjs BILLING): said beside the day's figure, which daily_usd compares whole.
   const billingToday = usageError ? {} : addBilling(artifacts.byBilling, local.byBilling);
-  return { spentToday: usageError ? Number.POSITIVE_INFINITY : artifacts.usd + local.usd, unknownToday: usageError ? 0 : artifacts.unknown + local.unknown, billingToday, records, usageError };
+  return { spentToday: usageError ? Number.POSITIVE_INFINITY : artifacts.usd + local.usd, unknownToday: usageError ? 0 : artifacts.unknown + local.unknown, billingToday };
 }
 
 /** Why a tick starts nothing while GitHub's primary rate limit is spent (reset at `resetAt`, ms). */

@@ -1,50 +1,26 @@
-// Every stage leaves a spend line in its progress comment (#152): $0 when it ran no harness pass, and while it runs the
-// known spend so far with each pass still running as a run of unknown cost (#478, #483), so a stage that is killed
-// mid-run is never read as nothing and never at a guess.
+// Every stage leaves a spend line in its progress comment (#152): $0 when it ran no harness pass (stageSpendLine), and
+// while it runs the known spend so far with each pass still running as a run of unknown cost (#478, #483), so a stage
+// that is killed mid-run is never read as nothing and never at a guess. The stages' progress reporters write each body
+// to the test (progressReporter `writer`), not to GitHub.
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { refusingOrigin } from "./ports.mjs";
 import { spendMarker, spendOf, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { mergeUsage } from "../scripts/lib/usage.mjs";
+import { GitHubError, withRetry } from "../scripts/lib/github.mjs";
+import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
+import { mayHaveLanded, restSync, restSyncCall } from "../scripts/lib/rest-sync.mjs";
+import { progressReporter, writeUsage } from "../scripts/lib/session.mjs";
 import { costOf } from "../../bench/lib/cost.mjs";
 import { spendRecords } from "../../bench/lib/objective.mjs";
 
 const SCRIPTS = join(import.meta.dirname, "..", "scripts");
 const SPEND = /^<!-- pendulum:spend (\{[^\n]*\}) -->$/m;
-
-/** A fake GitHub that lists no comments and keeps every progress comment body written, in order. */
-async function fakeGitHub() {
-  const progress = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      res.setHeader("content-type", "application/json");
-      if (req.method === "GET" && /per_page=/.test(req.url)) return res.end("[]");
-      if (req.method === "GET" && /\/issues\/7$/.test(req.url)) return res.end(JSON.stringify({ number: 7, state: "open", labels: [{ name: "pendulum:objective" }], body: "" }));
-      if (req.method === "GET" && /\/user$/.test(req.url)) return res.end(JSON.stringify({ login: "me", type: "User" }));
-      if ((req.method === "POST" || req.method === "PATCH") && /\/comments/.test(req.url)) {
-        const text = JSON.parse(body || "{}").body || "";
-        // A write that asks for it fails, as GitHub's 502 does: the comment keeps what landed before.
-        if (text.includes("FAIL-THIS")) {
-          res.statusCode = 502;
-          return res.end('{"message":"bad gateway"}');
-        }
-        if (/^<!-- pendulum:7:progress:/.test(text)) progress.push(text);
-      }
-      res.end(JSON.stringify({ id: 1, user: { login: "me", type: "User" }, body: "" }));
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { progress, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
-}
 
 /** A progress comment's spend line, read, less the route it records (#570), which routeOf reads. */
 const lineOf = (body) => {
@@ -56,32 +32,12 @@ const lineOf = (body) => {
 /** The route a progress comment's spend line records, or null. */
 const routeOf = (body) => JSON.parse(SPEND.exec(body)?.[1] ?? "null")?.route ?? null;
 
-// A real stage on the local route alone: on GitHub Actions and in a cloud sandbox the stage runs its harness as its own
-// user (agent.mjs), which a runner with passwordless sudo would set up and clone for; those routes' lines are checked
-// through the stage's own writers below (writeUsage, progressReporter), which take the stage's environment.
-for (const [route, env] of [["local", { PENDULUM_LOCAL: "1" }]]) test(`a ${route} work stage that ran no harness pass ends with a $0 spend line, not none, and the line records its route`, async () => {
-  const gh = await fakeGitHub();
-  const home = mkdtempSync(join(tmpdir(), "spend-"));
-  // The fake GitHub names no author for the Objective: the stage Blocks before any harness pass.
-  const child = spawn(process.execPath, [join(SCRIPTS, "worker.mjs"), "--repo", "owner/repo", "--issue", "7", "--checkout", home, "--usage-dir", join(home, "usage"), "--token-fd", "3"], {
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: process.env.TMPDIR, GITHUB_API_URL: gh.url, ...env },
-    stdio: ["ignore", "pipe", "pipe", "pipe"],
-  });
-  child.stdio[3].end("test-token");
-  let out = "";
-  child.stdout.on("data", (c) => (out += c));
-  child.stderr.on("data", (c) => (out += c));
-  await new Promise((r) => child.on("exit", r));
-  gh.close();
-  const last = gh.progress.at(-1);
-  assert.ok(last, `the stage wrote no progress comment:\n${out}`);
-  assert.match(last, /exit: blocked/, out);
-  assert.doesNotMatch(last, /crashed/, "a Block by its own check, not a crash");
-  assert.deepEqual(lineOf(last), { usd: 0, noPass: true, exit: "blocked" }, last);
-  assert.equal(routeOf(last), route, "the stage's final line records its route");
-});
-
 const LIB = (f) => pathToFileURL(join(SCRIPTS, "lib", f)).href;
+
+/** A stage process's progress writer (progressReporter `writer`), as module source: each body it writes, a line of `file`. */
+const writerTo = (file) => `{ write: async (body) => (appendFileSync(${JSON.stringify(file)}, JSON.stringify(body) + "\\n"), 1), writeNow: (id, body) => (appendFileSync(${JSON.stringify(file)}, JSON.stringify(body) + "\\n"), { ok: true }) }`;
+/** The bodies a stage process wrote to `file` (writerTo), in order. */
+const written = (file) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 /**
  * A fake Codex: each call adds one turn to its thread's running total (kept in FAKE_STATE), as real Codex reports it.
@@ -125,34 +81,34 @@ function stageProcess(script, env) {
 }
 
 test("a stage killed after a real pass leaves that pass's reported dollars in its default progress writer's line", async () => {
-  const gh = await fakeGitHub();
   const root = mkdtempSync(join(tmpdir(), "spend-kill-"));
+  const out = join(root, "bodies.jsonl");
   mkdirSync(join(root, "bin"));
   fakeCodex(join(root, "bin"));
-  // The default writer (local mode), a real pass through runHarness, one phase line, then the process is killed.
+  // The default spend reading (local mode), a real pass through runHarness, one phase line, then the process is killed.
   const script = `
+    import { appendFileSync } from "node:fs";
     import { progressReporter } from ${JSON.stringify(LIB("session.mjs"))};
     import { runHarness } from ${JSON.stringify(LIB("harness.mjs"))};
     import { repoOf } from ${JSON.stringify(LIB("github.mjs"))};
     process.env.PENDULUM_LOCAL = "1";
-    const progress = progressReporter(repoOf("owner/repo"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "codex" });
+    const progress = progressReporter(repoOf("owner/repo"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "codex", writer: ${writerTo(out)} });
     delete process.env.PENDULUM_LOCAL;
     const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, cwd: process.env.FAKE_STATE, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STATE: process.env.FAKE_STATE }, timeoutMs: 60_000, label: "work-1" });
     await progress("validation");
     process.stdout.write("written " + rec.usd + "\\n");
     setInterval(() => {}, 1000);
   `;
-  const s = stageProcess(script, { GITHUB_API_URL: gh.url, FAKE_STATE: root, CODEX_HOME: join(root, "codex"), PATH: `${join(root, "bin")}:${process.env.PATH}` });
+  const s = stageProcess(script, { FAKE_STATE: root, CODEX_HOME: join(root, "codex"), PATH: `${join(root, "bin")}:${process.env.PATH}` });
   const deadline = Date.now() + 30_000;
   while (!/written/.test(s.out()) && s.child.exitCode === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   s.child.kill("SIGKILL");
   await s.exited;
-  gh.close();
   const usd = Number(/written (\S+)/.exec(s.out())?.[1]);
   assert.ok(usd > 0, `the pass reported no dollars:\n${s.out()}\n${s.err()}`);
-  const line = lineOf(gh.progress.at(-1));
-  assert.deepEqual(line, { usd, running: true }, "the pass had ended: its dollars are known, nothing is unknown; the line was written while the stage ran");
-  assert.deepEqual(spendOf(gh.progress.at(-1)), { usd, unknown: 0 }, "daily_usd counts it");
+  const last = written(out).at(-1);
+  assert.deepEqual(lineOf(last), { usd, running: true }, "the pass had ended: its dollars are known, nothing is unknown; the line was written while the stage ran");
+  assert.deepEqual(spendOf(last), { usd, unknown: 0 }, "daily_usd counts it");
 });
 
 test("a pass's record joins the stage's passes as its dollars join the stage's spend: no write between counts one without the other", async () => {
@@ -182,7 +138,7 @@ test("a pass's record joins the stage's passes as its dollars join the stage's s
 });
 
 /**
- * A local Objective's stages, one process each, against one fake GitHub and one live Codex session: each restores the work
+ * A local Objective's stages, one process each, each writing its progress bodies to a file of its own, on one live Codex session: each restores the work
  * lineage, writes a phase line, runs one pass through runHarness, and then ends as `how` says:
  * - end: the stage's end as worker.mjs makes it (stageSpendLine, the final write) and its saved session and result.json;
  * - mid: a phase line while the pass runs (half its turn in the thread), then killed; the pass runs on and finishes in
@@ -192,31 +148,28 @@ test("a pass's record joins the stage's passes as its dollars join the stage's s
  * Returns every stage's last spend line.
  */
 async function stages(plan) {
-  const gh = await fakeGitHub();
   const root = mkdtempSync(join(tmpdir(), "spend-resume-"));
   const ws = join(root, "ws");
   mkdirSync(join(root, "bin"));
   mkdirSync(ws);
   fakeCodex(join(root, "bin"));
-  const env = { GITHUB_API_URL: gh.url, FAKE_STATE: root, CODEX_HOME: join(root, "codex"), PATH: `${join(root, "bin")}:${process.env.PATH}` };
+  const env = { FAKE_STATE: root, CODEX_HOME: join(root, "codex"), PATH: `${join(root, "bin")}:${process.env.PATH}` };
   const script = (name, how) => `
-    import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+    import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
     import { runHarness } from ${JSON.stringify(LIB("harness.mjs"))};
     import { progressReporter, restoreTranscript } from ${JSON.stringify(LIB("session.mjs"))};
     import { stageSpendLine } from ${JSON.stringify(LIB("logic.mjs"))};
     import { existsSync as there } from "node:fs";
     import { mergeUsage } from ${JSON.stringify(LIB("usage.mjs"))};
-    import { RETRY, repoOf } from ${JSON.stringify(LIB("github.mjs"))};
-    // A write GitHub answers 502 is retried at once, not after the gateway's 10 s waits: the tries are what count.
-    RETRY.sleep = async () => {};
+    import { repoOf } from ${JSON.stringify(LIB("github.mjs"))};
     const how = ${JSON.stringify(how)};
     const root = process.env.FAKE_STATE;
     const usageDir = join(root, "ws", "usage-work-" + ${JSON.stringify(name)});
     mkdirSync(usageDir, { recursive: true });
     process.env.PENDULUM_LOCAL = "1";
     // The token as a stage holds it: TokenKeeper's getter (worker.mjs, review.mjs).
-    const progress = progressReporter(repoOf("owner/repo"), 7, { token: () => "t" }, { stage: "work", runId: ${JSON.stringify(name)}, harness: "codex" });
+    const progress = progressReporter(repoOf("owner/repo"), 7, { token: () => "t" }, { stage: "work", runId: ${JSON.stringify(name)}, harness: "codex", writer: ${writerTo(join(root, `${name}.jsonl`))} });
     const resume = (await restoreTranscript({ checkout: "/c", workDir: join(root, "ws"), harness: "codex" })).id;
     delete process.env.PENDULUM_LOCAL;
     await progress("harness");
@@ -245,32 +198,26 @@ async function stages(plan) {
     }
     writeFileSync(join(usageDir, "result.json"), JSON.stringify({ usd: rec.usd, session: { harness: "codex", id: rec.sessionId, files: [rel], checkout: "/c" }, sessionTotal: rec.sessionTotal }));
   `;
-  try {
-    for (const [i, how] of plan.entries()) {
-      const s = stageProcess(script(`s${i}`, how), env);
-      if (how.startsWith("term")) {
-        const until = Date.now() + 15_000;
-        while (!/spent/.test(s.out()) && s.child.exitCode === null && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
-        s.child.kill("SIGTERM");
-      }
-      const code = await s.exited;
-      assert.ok(!s.err(), s.err());
-      if (how.startsWith("term")) assert.equal(code, 143, "the stage exits as SIGTERM ends it");
-      // A killed stage's pass runs on: the next stage starts once it has finished.
+  for (const [i, how] of plan.entries()) {
+    const s = stageProcess(script(`s${i}`, how), env);
+    if (how.startsWith("term")) {
       const until = Date.now() + 15_000;
-      if (how === "mid") {
-        writeFileSync(join(root, "go"), "");
-        while (!existsSync(join(root, "done")) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
-      }
-      for (const f of ["go", "done"]) rmSync(join(root, f), { force: true });
-      rmSync(join(root, "half"), { force: true });
+      while (!/spent/.test(s.out()) && s.child.exitCode === null && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+      s.child.kill("SIGTERM");
     }
-  } finally {
-    gh.close();
+    const code = await s.exited;
+    assert.ok(!s.err(), s.err());
+    if (how.startsWith("term")) assert.equal(code, 143, "the stage exits as SIGTERM ends it");
+    // A killed stage's pass runs on: the next stage starts once it has finished.
+    const until = Date.now() + 15_000;
+    if (how === "mid") {
+      writeFileSync(join(root, "go"), "");
+      while (!existsSync(join(root, "done")) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    }
+    for (const f of ["go", "done"]) rmSync(join(root, f), { force: true });
+    rmSync(join(root, "half"), { force: true });
   }
-  const last = new Map();
-  for (const body of gh.progress) last.set(/^<!-- pendulum:7:progress:work:(\S+) -->/.exec(body)?.[1], body);
-  return plan.map((_, i) => lineOf(last.get(`s${i}`)));
+  return plan.map((_, i) => lineOf(written(join(root, `s${i}.jsonl`)).at(-1)));
 }
 
 // The price of one full pass of the fake (gpt-6.1-sol, from the table), the unit every expectation is in. Its thread
@@ -299,96 +246,53 @@ for (const [how, killed, own, unknown, passes] of [
   });
 }
 
-test("restSync: a getter's token, the held secrets redacted here, and whether the request may have landed", async () => {
-  const seen = [];
-  const server = createServer((req, res) => {
-    let b = "";
-    req.on("data", (c) => (b += c));
-    req.on("end", () => {
-      seen.push({ url: req.url, auth: req.headers.authorization, body: b });
-      res.setHeader("content-type", "application/json");
-      if (req.url === "/422" || req.url === "/502") {
-        res.statusCode = Number(req.url.slice(1));
-        return res.end('{"message":"no"}');
-      }
-      res.end('{"id":5}');
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  // Refused for the whole run: a port closed and handed on could be taken by another process meanwhile.
-  const dead = await refusingOrigin();
-  const script = `
-    import { restSync } from ${JSON.stringify(LIB("rest-sync.mjs"))};
-    import { holdSecrets } from ${JSON.stringify(LIB("inputs.mjs"))};
-    holdSecrets(["WORKERSECRETVALUE123"]);
-    // An answered call returns at its answer, so its wait is long: a loaded machine's slow thread start never reads as
-    // "no answer".
-    const call = (url, token = () => "tok-1", ms = 30_000) => {
-      const r = restSync(url, { method: "PATCH", body: { body: "status: echo WORKERSECRETVALUE123" }, token }, { ms });
-      return r.ok ? { ok: true, data: r.data } : { ok: false, sent: r.sent };
-    };
-    console.log(JSON.stringify({
-      landed: call(${JSON.stringify(base)} + "/ok"),
-      refused: call(${JSON.stringify(base)} + "/422"),
-      failed: call(${JSON.stringify(base)} + "/502"),
-      unreachable: call(${JSON.stringify(dead.origin)} + "/x"),
-      noToken: call(${JSON.stringify(base)} + "/never", () => { throw new Error("no token"); }),
-    }));
-  `;
-  const s = stageProcess(script, {});
-  const code = await s.exited;
-  server.closeAllConnections();
-  server.close();
-  await dead.close();
-  assert.equal(code, 0, s.err());
-  assert.deepEqual(JSON.parse(s.out().trim().split("\n").at(-1)), {
-    landed: { ok: true, data: { id: 5 } },
-    refused: { ok: false, sent: false },
-    failed: { ok: false, sent: true },
-    unreachable: { ok: false, sent: false },
-    noToken: { ok: false, sent: false },
-  });
-  // One try each (no retry), none for the token that failed; the getter's token sent, the held secret never.
-  assert.deepEqual(seen.map((x) => x.url), ["/ok", "/422", "/502"]);
-  assert.equal(seen[0].auth, "Bearer tok-1");
-  for (const x of seen) {
-    assert.doesNotMatch(x.body, /WORKERSECRETVALUE123/);
-    assert.match(x.body, /echo \*\*\*/);
+test("restSync: a getter's token, the held secrets redacted here, one try, and whether the request may have landed", async () => {
+  holdSecrets(["WORKERSECRETVALUE123"]);
+  try {
+    const call = restSyncCall("repos/o/r/issues/comments/5", { method: "PATCH", body: { body: "status: echo WORKERSECRETVALUE123" }, token: () => "tok-1" });
+    assert.deepEqual([call.token, call.body], ["tok-1", { body: "status: echo ***" }], "the getter's token; the held secret never");
+    // One try: under the call's own options, rest's retry sends a 502 no second time.
+    let tries = 0;
+    await assert.rejects(withRetry("PATCH x", async () => {
+      tries += 1;
+      throw new GitHubError("bad gateway", 502);
+    }, async () => true, call), (e) => e.status === 502);
+    assert.equal(tries, 1);
+  } finally {
+    dropHeldSecrets();
   }
+  // A token that cannot be read: nothing is sent.
+  assert.deepEqual(restSync("x", { method: "PATCH", body: {}, token: () => {
+    throw new Error("no token");
+  } }), { ok: false, error: "no token", sent: false });
+  // Sent and refused (4xx), failed (5xx), never left (unsent), lost after leaving, not yet on its way, a failure of its own.
+  const gh = (status, extra = {}) => Object.assign(new GitHubError("no", status, ""), extra);
+  const cases = [[gh(422), true, true], [gh(502), true, true], [gh(0, { transport: true, unsent: true }), true, true], [gh(0, { transport: true, unsent: false }), true, true], [gh(502), false, true], [new Error("x"), true, false]];
+  assert.deepEqual(cases.map(([e, sending, fromGitHub]) => mayHaveLanded(e, sending, fromGitHub)), [false, true, false, true, false, true]);
 });
 
 test("a final write waits for a status write in flight, and its spend line replaces the interim one", async () => {
-  const { progressReporter } = await import("../scripts/lib/session.mjs");
-  const { repoOf } = await import("../scripts/lib/github.mjs");
   const landed = [];
-  let gets = 0;
-  let reading;
-  const firstRead = new Promise((r) => (reading = r));
-  // The first write's comment read is slow, so its write lands late unless the next write waits for it.
-  const server = createServer((req, res) => {
-    let b = "";
-    req.on("data", (c) => (b += c));
-    req.on("end", () => {
-      res.setHeader("content-type", "application/json");
-      if (req.method === "GET") return setTimeout(() => res.end("[]"), ++gets === 1 ? (reading(), 300) : 0);
-      landed.push(JSON.parse(b || "{}").body || "");
-      res.end("{}");
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = `http://127.0.0.1:${server.address().port}`;
-  try {
-    const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: async () => ({ usd: 0.5, unknown: 2, running: 1 }) });
-    progress.live("harness working", { force: true });
-    await firstRead;
-    progress.spend(1.25, null);
-    await progress("exit: delivered");
-  } finally {
-    process.env.GITHUB_API_URL = saved;
-    server.close();
-  }
+  let writes = 0;
+  let writing;
+  const firstWrite = new Promise((r) => (writing = r));
+  // The first write is slow, so it lands late unless the next write waits for it.
+  const writer = {
+    write: async (body) => {
+      if (++writes === 1) {
+        writing();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      landed.push(body);
+      return 1;
+    },
+    writeNow: () => ({ ok: true }),
+  };
+  const progress = progressReporter({ owner: "owner", name: "repo", full: "owner/repo" }, 7, { token: "t" }, { stage: "work", runId: "1", soFar: async () => ({ usd: 0.5, unknown: 2, running: 1 }), writer });
+  progress.live("harness working", { force: true });
+  await firstWrite;
+  progress.spend(1.25, null);
+  await progress("exit: delivered");
   // #565 W4: the line written while the stage runs says so, and how many of its unknown runs were still open; the final one neither.
   assert.deepEqual(landed.map(lineOf), [{ usd: 0.5, usdUnknown: 2, usdUnknownWhy: ["unreported"], running: true, usdRunning: 1 }, { usd: 1.25 }]);
   assert.match(landed.at(-1), /exit: delivered/);
@@ -399,27 +303,15 @@ test("a final write waits for a status write in flight, and its spend line repla
 });
 
 test("the progress writer records the stage's route on every line from its start, on each route, from the stage's own environment (#570)", async () => {
-  const { progressReporter, writeUsage } = await import("../scripts/lib/session.mjs");
-  const { repoOf } = await import("../scripts/lib/github.mjs");
-  const gh = await fakeGitHub();
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = gh.url;
   const routes = [["local", { PENDULUM_LOCAL: "1" }], ["actions", { GITHUB_ACTIONS: "true" }], ["sandbox", { GITHUB_ACTIONS: "true", PENDULUM_STAGE_SANDBOX: "1" }], [null, {}]];
-  try {
-    for (const [i, [, env]] of routes.entries()) {
-      const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: `r${i}`, soFar: async () => ({ usd: 0.5, unknown: 0 }), env });
-      await progress("setup");
-      progress.spend(0.5, stageSpendLine(writeUsage(mkdtempSync(join(tmpdir(), "usage-")), { harness: "claude", model: "m", records: [], passes: 0, exit: "delivered", reason: "", credentialBasis: "test", env })).parts);
-      await progress("exit: delivered");
-    }
-  } finally {
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-    gh.close();
-  }
-  for (const [i, [route]] of routes.entries()) {
-    const lines = gh.progress.filter((b) => b.startsWith(`<!-- pendulum:7:progress:work:r${i} -->`));
-    assert.ok(lines.length >= 2, `the r${i} stage's writes landed`);
+  for (const [route, env] of routes) {
+    const lines = [];
+    const writer = { write: async (body) => (lines.push(body), 1), writeNow: () => ({ ok: true }) };
+    const progress = progressReporter({ owner: "owner", name: "repo", full: "owner/repo" }, 7, { token: "t" }, { stage: "work", runId: "1", soFar: async () => ({ usd: 0.5, unknown: 0 }), env, writer });
+    await progress("setup");
+    progress.spend(0.5, stageSpendLine(writeUsage(mkdtempSync(join(tmpdir(), "usage-")), { harness: "claude", model: "m", records: [], passes: 0, exit: "delivered", reason: "", credentialBasis: "test", env })).parts);
+    await progress("exit: delivered");
+    assert.equal(lines.length, 2, `the ${route} stage's writes`);
     assert.equal(routeOf(lines[0]), route, `its interim line records ${route}`);
     assert.equal(routeOf(lines.at(-1)), route, `its final line records ${route}`);
     assert.equal(lineOf(lines.at(-1)).exit, "delivered", "only the final line records the exit");

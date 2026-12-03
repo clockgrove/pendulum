@@ -1050,6 +1050,16 @@ export const PROGRESS_LEDGER_ROOM = 60_000;
 export const GITHUB_COMMENT_MAX = 65_536;
 
 /**
+ * The progress comment on GitHub as progressReporter writes it: `write(body)` puts `body` under `key` (upsertComment)
+ * and resolves to the comment's id; `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process that is
+ * stopping) and returns restSync's answer.
+ */
+export const progressWriter = (repo, issue, key, { token }) => ({
+  write: async (body) => (await upsertComment(repo, issue, key, body, { token }))?.id,
+  writeNow: (id, body) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }, { ms: STOP_WRITE_MS }),
+});
+
+/**
  * `soFar`: the stage's spend so far (harness.mjs stageSpendSoFar), written as a spend line with every write until
  * progress.spend records the final figure, so a stage that dies (killed, the machine restarted) still leaves the spend
  * Pendulum last knew: its known dollars, and each pass that had not reported (one still running included) as a run of
@@ -1058,8 +1068,10 @@ export const GITHUB_COMMENT_MAX = 65_536;
  * `soFarNow`: the same read at once (harness.mjs stageSpendNow). A stage stopped by a signal (proc.mjs atStop: its
  * harness's group already killed) writes it into the comment one last time, within STOP_WRITE_MS, when it differs from
  * what the comment's line shows, so a pass that ended before the next status write is not left at the last line's figure.
+ * `writer`: where each body goes, `{write(body), writeNow(id, body)}`; by default the progress comment on GitHub
+ * (progressWriter).
  */
-export function progressReporter(repo, issue, { token }, { stage, runId = progressRunId(), harness = null, model = "", soFar = spendInProgress() ? stageSpendSoFar : null, soFarNow = soFar === stageSpendSoFar ? stageSpendNow : null, passesOf = stage === "merge" ? null : stagePasses, env = process.env }) {
+export function progressReporter(repo, issue, { token }, { stage, runId = progressRunId(), harness = null, model = "", soFar = spendInProgress() ? stageSpendSoFar : null, soFarNow = soFar === stageSpendSoFar ? stageSpendNow : null, passesOf = stage === "merge" ? null : stagePasses, env = process.env, writer = null }) {
   // The route the stage runs on (backend.mjs stageRoute), known from its start: every spend line it writes records it.
   const route = stageRoute(env);
   // Each line's time and text, written out at each write in the zone in force then (clock.mjs timeZone: the Objective's
@@ -1079,6 +1091,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   const live = stage !== "merge";
   const started = Date.now();
   const key = marker(issue, "progress", `${stage}:${runId}`);
+  const out = writer ?? progressWriter(repo, issue, key, { token });
   let status = "";
   let spend = null;
   let spendParts = null;
@@ -1184,7 +1197,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // A rebase line set since the last write that landed (progress.rebase) is written now too, the spend part kept.
     const withRebase = rebase !== null;
     if (!more && !(withRebase && !rebaseShown)) return;
-    const r = restSync(`repos/${repo.full}/issues/comments/${commentId}`, { method: "PATCH", body: { body: `${key}\n${bodyOf(more ? interimOf(live, { stopped: true }) : shownInterim)}` }, token }, { ms: STOP_WRITE_MS });
+    const r = out.writeNow(commentId, bodyOf(more ? interimOf(live, { stopped: true }) : shownInterim));
     if (!r.ok) log(`progress: the stopped stage's ${more ? `spend line ($${live.usd})` : "rebase line"} ${r.sent ? "may not have landed" : "was not written"}: ${r.error}`);
     if (r.ok && withRebase) rebaseShown = true;
     if (more && (r.ok || r.sent)) live.commit?.();
@@ -1196,9 +1209,9 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const body = bodyOf(interim);
     const withRebase = rebase !== null;
     lastWrite = Date.now();
-    const wrote = await upsertComment(repo, issue, key, body, { token }).then(
-      (c) => {
-        if (Number.isInteger(c?.id)) commentId = c.id;
+    const wrote = await out.write(body).then(
+      (id) => {
+        if (Number.isInteger(id)) commentId = id;
         shown = { usd: Number(interim.spend) || 0, unknown: interim.spendParts?.usdUnknown ?? 0 };
         shownInterim = interim;
         if (withRebase) rebaseShown = true;
@@ -1304,7 +1317,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const withRebase = rebase !== null;
     const differs = spend !== shown.usd || (spendParts?.usdUnknown ?? 0) !== shown.unknown;
     if (commentId === null || (!differs && !(withRebase && !rebaseShown))) return;
-    const r = restSync(`repos/${repo.full}/issues/comments/${commentId}`, { method: "PATCH", body: { body: `${key}\n${bodyOf({ spend, spendParts })}` }, token }, { ms: STOP_WRITE_MS });
+    const r = out.writeNow(commentId, bodyOf({ spend, spendParts }));
     if (r.ok) {
       shown = { usd: spend, unknown: spendParts?.usdUnknown ?? 0 };
       if (withRebase) rebaseShown = true;
