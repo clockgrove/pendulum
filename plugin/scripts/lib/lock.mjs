@@ -12,7 +12,7 @@
 // launch.mjs takes one per stage start and releases it, the dispatcher's tick (sweepLocks) clears stale and foreign ones.
 // Each operation's control flow is a generator of steps (steps.mjs): takeSteps, releaseSteps, sweepLockSteps yield the
 // git reads and writes they need (`lock`: commit, create, ref, object, swap, base) and decide on the answers; lockStep
-// makes them on GitHub.
+// makes them on GitHub, each as the request lockRequest describes.
 import { randomBytes } from "node:crypto";
 import { graphql, rest } from "./github.mjs";
 import { logTime } from "./clock.mjs";
@@ -42,29 +42,34 @@ export async function lockBase(repo, opts) {
 }
 
 /**
- * One lock step made on GitHub (`step.lock`): `commit` (POST a commit, `body`), `create` (POST the ref `ref` at `sha`;
- * an existing ref is refused, 422), `ref` (GET the ref; a missing one is 404), `object` (GET the commit `oid`), `swap`
- * (updateRefs: `ref` from `before` to `after`, ZERO deletes; refused when it is not at `before`), `base` (lockBase).
+ * The GitHub request one lock step (`step.lock`) is, as a plain description sendRequest sends as is: `commit` (POST a
+ * commit, `body`), `create` (POST the ref `ref` at `sha`; an existing ref is refused, 422), `ref` (GET the ref; a
+ * missing one is 404), `object` (GET the commit `oid`), `swap` (updateRefs: `ref` from `before` to `after`, ZERO
+ * deletes; refused when it is not at `before`). `{method, path, body}` for REST, `{query, variables}` for GraphQL.
  */
-export const lockStep = (repo, opts) => (step) => {
+export function lockRequest(repo, step) {
   const git = `repos/${repo.full}/git`;
   switch (step.lock) {
     case "commit":
-      return rest(`${git}/commits`, { ...opts, method: "POST", body: step.body });
+      return { method: "POST", path: `${git}/commits`, body: step.body };
     case "create":
-      return rest(`${git}/refs`, { ...opts, method: "POST", body: { ref: step.ref, sha: step.sha } });
+      return { method: "POST", path: `${git}/refs`, body: { ref: step.ref, sha: step.sha } };
     case "ref":
-      return rest(`${git}/${step.ref.replace(/^refs\//, "ref/")}`, opts);
+      return { method: "GET", path: `${git}/${step.ref.replace(/^refs\//, "ref/")}` };
     case "object":
-      return rest(`${git}/commits/${step.oid}`, opts);
+      return { method: "GET", path: `${git}/commits/${step.oid}` };
     case "swap":
-      return graphql(SWAP, { repositoryId: step.repositoryId, refUpdates: [{ name: step.ref, beforeOid: step.before, afterOid: step.after, force: true }] }, opts);
-    case "base":
-      return lockBase(repo, opts);
+      return { query: SWAP, variables: { repositoryId: step.repositoryId, refUpdates: [{ name: step.ref, beforeOid: step.before, afterOid: step.after, force: true }] } };
     default:
       throw new Error(`not a lock step: ${JSON.stringify(step)}`);
   }
-};
+}
+
+/** Send a request lockRequest (or launch.mjs recordRequest) describes, with `opts` (the token and the like). */
+export const sendRequest = (req, opts) => (req.query ? graphql(req.query, req.variables, opts) : rest(req.path, { ...opts, ...(req.method === "GET" ? {} : { method: req.method, body: req.body }), ...(req.paginate ? { paginate: true } : {}) }));
+
+/** One lock step made on GitHub: lockRequest's, or `base` (lockBase). */
+export const lockStep = (repo, opts) => (step) => (step.lock === "base" ? lockBase(repo, opts) : sendRequest(lockRequest(repo, step), opts));
 
 /**
  * Who holds the lock whose ref points at `object` (GitHub's `{sha, type}`): `{oid, at, foreign}`, the commit `c` read
@@ -107,7 +112,7 @@ const swapStep = (base, ref, before, after) => ({ lock: "swap", repositoryId: ba
  * error is thrown.
  */
 export function* takeSteps(ref, { base, staleMs = LOCK_STALE_MS, now = () => Date.now() }) {
-  if (!base?.tree || !base?.repositoryId) throw new Error("takeLock needs lockBase(repo)");
+  if (!base?.tree || !base?.repositoryId) throw new Error("takeSteps needs lockBase(repo)");
   const commit = yield { lock: "commit", body: { message: `${ref}\n\n${randomBytes(8).toString("hex")}`, tree: base.tree, parents: [], author: { ...AUTHOR, date: new Date(now()).toISOString() } } };
   const oid = commit?.sha;
   let refused = null;
@@ -135,18 +140,13 @@ export function* takeSteps(ref, { base, staleMs = LOCK_STALE_MS, now = () => Dat
   throw refused;
 }
 
-/** takeSteps made on GitHub. `opts`: the token and the like, besides takeSteps' own `base`, `staleMs`, `now`. */
-export function takeLock(repo, ref, { base, staleMs, now, ...opts }) {
-  return drive(takeSteps(ref, { base, staleMs, now }), lockStep(repo, opts));
-}
-
 /**
  * Release the lock taken as `oid`, as steps: a compare-and-swap delete, so a lock someone else holds now (it was taken
  * over) stays. True when it was ours and is gone, false when it was gone or another's; throws when it is still ours (the
  * next launcher takes it over once stale).
  */
 export function* releaseSteps(ref, { oid, base }) {
-  if (!oid || !base?.repositoryId) throw new Error("releaseLock needs the oid takeLock returned and lockBase(repo)");
+  if (!oid || !base?.repositoryId) throw new Error("releaseSteps needs the oid takeSteps returned and lockBase(repo)");
   let failed = null;
   try {
     yield swapStep(base, ref, oid, ZERO);
@@ -156,11 +156,6 @@ export function* releaseSteps(ref, { oid, base }) {
   const held = yield* readSteps(ref);
   if (held?.oid === oid) throw failed || new Error(`${ref} is still held`);
   return !failed;
-}
-
-/** releaseSteps made on GitHub. */
-export function releaseLock(repo, ref, { oid, base, ...opts }) {
-  return drive(releaseSteps(ref, { oid, base }), lockStep(repo, opts));
 }
 
 /** Every lock in the repository, or those of Objective `n`: `[{ ref, issue, object }]`. */

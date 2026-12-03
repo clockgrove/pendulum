@@ -38,7 +38,7 @@ import { clockText, whenText } from "./lib/clock.mjs";
 import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stateOf, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
 import { currentImage, imagePaths } from "./lib/image.mjs";
-import { lockBase, lockRef, lockStep, releaseSteps, takeSteps } from "./lib/lock.mjs";
+import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
 import { drive } from "./lib/steps.mjs";
 import { applyExit, doctorBlock, objectiveDecisions } from "./lib/session.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -192,17 +192,22 @@ export function recordWrite(comments, n, next, nowMs) {
 }
 
 /**
- * One record step made on GitHub: `pause` (ms), `read: "comments"` (Objective `n`'s, every page), `write: "comment"`
- * (PATCH comment `id`, or POST one on `n`, with `body`), else a lock step (lib/lock.mjs lockStep).
+ * The GitHub request one record step is, as a plain description (lib/lock.mjs sendRequest sends it as is):
+ * `read: "comments"` (Objective `n`'s, every page), `write: "comment"` (PATCH comment `id`, or POST one on `n`, with
+ * `body`), else a lock step's (lib/lock.mjs lockRequest).
  */
-export const recordStep = (repo, opts) => {
-  const lock = lockStep(repo, opts);
-  return async (step) => {
-    if ("pause" in step) return pause(step.pause);
-    if (step.read === "comments") return (await rest(`repos/${repo.full}/issues/${step.n}/comments?per_page=100`, { ...opts, paginate: true })) || [];
-    if (step.write === "comment") return step.id ? rest(`repos/${repo.full}/issues/comments/${step.id}`, { ...opts, method: "PATCH", body: { body: step.body } }) : rest(`repos/${repo.full}/issues/${step.n}/comments`, { ...opts, method: "POST", body: { body: step.body } });
-    return lock(step);
-  };
+export function recordRequest(repo, step) {
+  if (step.read === "comments") return { method: "GET", path: `repos/${repo.full}/issues/${step.n}/comments?per_page=100`, paginate: true };
+  if (step.write === "comment") return step.id ? { method: "PATCH", path: `repos/${repo.full}/issues/comments/${step.id}`, body: { body: step.body } } : { method: "POST", path: `repos/${repo.full}/issues/${step.n}/comments`, body: { body: step.body } };
+  return lockRequest(repo, step);
+}
+
+/** One record step made on GitHub: `pause` (ms), `lock: "base"` (lockBase), else recordRequest's; a list read as none is empty. */
+export const recordStep = (repo, opts) => async (step) => {
+  if ("pause" in step) return pause(step.pause);
+  if (step.lock === "base") return lockBase(repo, opts);
+  const answer = await sendRequest(recordRequest(repo, step), opts);
+  return step.read === "comments" ? answer || [] : answer;
 };
 
 /**
@@ -252,8 +257,8 @@ export function* recordSteps(n, next, { base, now = Date.now }) {
  * Returns {ok, record}, {refused, record} (next said no: the caller reports) or {contended} (the lock stayed held on
  * every try).
  */
-export function writeSandboxRecord(repo, n, opts, next, { base, now } = {}) {
-  return drive(recordSteps(n, next, { base, now }), recordStep(repo, opts));
+export function writeSandboxRecord(repo, n, opts, next, { base } = {}) {
+  return drive(recordSteps(n, next, { base }), recordStep(repo, opts));
 }
 
 /** Whether two reads of the record say the same (the comment's own id and time aside); none and an unreadable one are the same. */

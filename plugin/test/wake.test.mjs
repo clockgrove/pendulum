@@ -169,11 +169,11 @@ test("dispatch: a starting marker is settled by its launch job as GitHub lists i
   /** markerSteps for issue `n`'s record, the run's jobs and the run itself as GitHub lists them; `write`: the record write's answer. */
   const settle = (n, record, { jobs, run = null, write = (s) => ({ ok: true, record: s.next(record) }), dryRun = false, at: t = now } = {}) =>
     stepsOf(markerSteps(n, record, since, { claimPause, dryRun, ownRun: "70", now: () => t }), inOrder({ jobs, run, retry: null, base: { repositoryId: "R_1", tree: "t" }, record: write }, (s) => s.read ?? s.lock ?? ("retry" in s ? "retry" : "record")));
-  const relaunch = (settled, t = now) => relaunchAfter(settled, since, t);
+  const relaunch = (settled, t = now, failed = false) => relaunchAfter(settled, since, t, { grace: "launch-grace", failed });
   // #41's launch job still waits for a runner: in flight, no strike, not named again; its own end ticks (no wake).
   const r41 = await settle(41, named("71"), { jobs: { value: [dispatchJob, job("launch (41)", "queued", { started_at: null })] } });
   assert.deepEqual([r41.value.flight, r41.value.record.launches.at(-1).ok], [Infinity, null]);
-  assert.deepEqual(relaunch(r41.value), { at: Infinity }, "a launch waiting for a runner is not named again");
+  assert.deepEqual(relaunch(r41.value), { due: "start-retry", at: Infinity }, "a launch waiting for a runner is not named again");
   assert.ok(!r41.asked.some((s) => s.record), "no strike for a launch in flight");
   const running = await settle(41, named("71"), { jobs: { value: [dispatchJob, job("launch (41)", "in_progress", { started_at: iso(now - 2 * min) })] } });
   assert.equal(running.value.flight, now - 2 * min + LAUNCH_JOB_MS + 1000, "a running job: looked at again once its own limit is past");
@@ -206,7 +206,7 @@ test("dispatch: a starting marker is settled by its launch job as GitHub lists i
   const failedAt = iso(now - 30_000);
   const r45 = await settle(45, named("75"), { jobs: { value: [dispatchJob, job("launch (45)", "completed", { completed_at: iso(now - HOUR + 2 * min) })] }, write: () => ({ refused: true, record: { vendor: "vercel", stage: "work", state: "failed", at: failedAt, launches: [{ stage: "work", event: "dispatch", ok: false, run: "75", at: failedAt, code: "error" }] } }) });
   assert.deepEqual(r45.value.record.launches.map((l) => l.code), ["error"], "the launcher's own failure, not a lost start an hour ago");
-  assert.deepEqual(relaunch(r45.value), { at: now - 30_000 + START_RETRY_MS }, "it waits its pause");
+  assert.deepEqual(relaunch(r45.value), { due: "start-retry", at: now - 30_000 + START_RETRY_MS }, "it waits its pause");
   // A write that does not go in stores nothing: read again on a retry.
   const unwritten = await settle(42, named("72"), { jobs: { value: [dispatchJob, job("launch (42)", "completed", { completed_at: iso(now - HOUR + 5 * min) })] }, write: refusal(502) });
   assert.deepEqual([unwritten.value.flight, unwritten.value.record.launches.at(-1).ok, unwritten.asked.at(-1).retry], [Infinity, null, "#42's lost launch"]);
@@ -216,8 +216,19 @@ test("dispatch: a starting marker is settled by its launch job as GitHub lists i
   assert.deepEqual([runless.value.record.launches.at(-1).code, runless.asked.map((s) => s.read ?? s.lock ?? "record")], ["lost", ["base", "record"]]);
   // Before any start: the stint's first launch gets its grace, then is named again.
   const none = { record: { vendor: "vercel", launches: [] }, flight: null };
-  assert.deepEqual(relaunch(none, Date.parse(since) + 60_000), { at: Date.parse(since) + 3 * 60_000 + 1000, grace: true });
+  assert.deepEqual(relaunch(none, Date.parse(since) + 60_000), { due: "launch-grace", at: Date.parse(since) + 3 * 60_000 + 1000 });
+  assert.deepEqual(relaunch(none, Date.parse(since) + 60_000, true), { due: "start-retry", at: Date.parse(since) + 3 * 60_000 + 1000 }, "its launch job just failed: a wake of its own, not the cron's");
   assert.deepEqual(relaunch(none, Date.parse(since) + 4 * 60_000), { relaunch: true });
+  assert.deepEqual(relaunch({ ...none, flight: now + min }, Date.parse(since) + 4 * 60_000), { due: "start-retry", at: now + min }, "in flight, past the grace: never named again (two launchers)");
+  // The dispatcher's wiring of these: both stage starts follow relaunchAfter; a dry run writes no lost start; each run's
+  // jobs read before the run itself; the starting marker written under the record lock as startingRecord says.
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
+  for (const [since2, grace] of [["since", "launch-grace"], ["labelledAt", "review-grace"]]) {
+    assert.ok(src.includes(`const next = relaunchAfter(settled, ${since2}, Date.now(), { grace: "${grace}", failed: issue.number === failedLaunch });\n            if (next.relaunch) relaunch.push(issue.number);\n            else due(issue.number, next.due, next.at);`), grace);
+  }
+  assert.ok(src.includes("drive(markerSteps(n, record, since, { claimPause, dryRun }), async (step) => {"), "the tick's dry run reaches the steps");
+  assert.match(src, /if \(step\.read === "jobs"\) return readOnce\(step\.what, \(\) => runJobs\(repo, step\.run, readToken\)\);\n\s+if \(step\.read === "run"\) return readOnce\(step\.what, \(\) => actionsRun\(repo, step\.run, readToken\)\);/);
+  assert.ok(src.includes('writeSandboxRecord(repo, n, opts, (cur) => startingRecord(cur, { vendor: inputs.sandbox, stage, at: markedAt, run: process.env.GITHUB_RUN_ID || "" }), { base })'), "the starting marker, under the record lock");
 });
 
 test("every kind a wake is armed for is read back from its job name and its tick: an armed start-retry covers its deadline", async () => {

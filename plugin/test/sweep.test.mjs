@@ -52,7 +52,7 @@ test("sweep: only Pendulum's Objective sandboxes for this repository are listed;
 async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}), seal = undefined }) {
   const { recordBody, recordWrite } = await import("../scripts/launch.mjs");
   const { sweepSteps } = await import("../scripts/sweep.mjs");
-  const { stepsOf } = await import("./fixtures/steps.mjs");
+  const { noAnswer, stepsOf } = await import("./fixtures/steps.mjs");
   const { VERCEL_RATES } = await import("../scripts/lib/adapters/sandbox-vercel.mjs");
   const { marker, sandboxRecordOf, setSelf } = await import("../scripts/lib/logic.mjs");
   const N = 7;
@@ -90,7 +90,7 @@ async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}
       if (w.result.ok) written.push(w.result.record);
       return w.result;
     }
-    throw new Error(`no answer for ${JSON.stringify(step)}`);
+    throw noAnswer(step);
   };
   setSelf(BOT.login);
   try {
@@ -163,7 +163,7 @@ test("sweep: a sandbox stage's uncollected usage goes up with its stream and ses
   assert.deepEqual(readdirSync(priv.r.usage[0].dir).sort(), ["events.jsonl", "result.json", "transcript"]);
 });
 
-test("sweep: a Question whose card sits in In review is stopped and booked like a Block (#57)", async () => {
+test("sweep: a Question whose card sits in In review is stopped and booked like a Block, then destroyed after its idle days (#57)", async () => {
   const ago = (m) => new Date(Date.now() - m * 60_000).toISOString();
   // the scratch repository's #372/#397: pendulum:question, no pendulum:in-review, the card still In review (applyExit puts a Question there).
   const question = { state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:question" }] };
@@ -177,6 +177,11 @@ test("sweep: a Question whose card sits in In review is stopped and booked like 
   // The answer resumes the stage from the stopped sandbox: the answer requeues it, and the next start picks that sandbox.
   assert.ok(launchDecision({ ev: { kind: "comment", issue: 7, human: true }, state: stateOf(question, "In review"), trusted: true }).requeue);
   assert.equal(pickSandbox([{ id: "pendulum-aaa", state: "stopped", tags: sandboxTags("1", 7) }], { repoId: "1", issue: 7, recordedId: q.rec.id }), "pendulum-aaa");
+
+  // Its idle days past, already booked: destroyed, its cost never booked twice.
+  const idle = await sweepOne({ issue: question, record: { ...ended, state: "stopped", at: ago(8 * 1440), leaseUntil: null, vendorBooked: true }, sandbox: { state: "stopped" }, card: "In review" });
+  assert.deepEqual(idle.r.results.map((x) => [x.action, x.reason]), [["destroyed", "stopped 8 days, the Objective Question"]]);
+  assert.deepEqual(idle.calls, ["record", "record", "destroy pendulum-aaa", "record"], "no second booking");
 });
 
 test("sweep review fixes: its claim holds against a launcher, a lost claim stops nothing, a stop error clears, an interrupted sweep's stage is never restored as the stage's", async () => {

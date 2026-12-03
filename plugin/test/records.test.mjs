@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { VERCEL_RATES } from "../scripts/lib/adapters/sandbox-vercel.mjs";
 import { marker, sandboxRecord, sandboxRecordOf, setSelf, spendOf } from "../scripts/lib/logic.mjs";
-import { claimCommentOf, recordBody, recordSteps, recordWrite, sameRecord, vendorComment, vendorRecord, vendorSteps } from "../scripts/launch.mjs";
-import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
+import { claimCommentOf, recordBody, recordRequest, recordSteps, recordWrite, sameRecord, vendorComment, vendorRecord, vendorSteps } from "../scripts/launch.mjs";
+import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const BOT = { login: "pendulum-app[bot]", type: "Bot" };
 const BASE = { repositoryId: "R_1", tree: "t".repeat(40) };
@@ -64,6 +64,11 @@ test("claim comment: the oldest of Pendulum's own, read back until the list show
   const add = (cue) => (cur) => ({ ...(cur || {}), launches: [...(cur?.launches || []), { cue }] });
   assert.deepEqual(recordWrite(comments, N, add("w0"), NOW).write.id, 3);
   assert.equal(recordWrite([], N, add("w0"), NOW).write.id, null, "none yet: one is posted");
+  // The requests those writes are: the claim comment updated in place, a new one posted on the issue; the list read whole.
+  const repo = { full: "acme/widgets" };
+  assert.deepEqual(recordRequest(repo, { write: "comment", n: N, id: 3, body: "b" }), { method: "PATCH", path: "repos/acme/widgets/issues/comments/3", body: { body: "b" } });
+  assert.deepEqual(recordRequest(repo, { write: "comment", n: N, id: null, body: "b" }), { method: "POST", path: `repos/acme/widgets/issues/${N}/comments`, body: { body: "b" } });
+  assert.deepEqual(recordRequest(repo, { read: "comments", n: N }), { method: "GET", path: `repos/acme/widgets/issues/${N}/comments?per_page=100`, paginate: true });
   // Writers in turn, each over the record as the one before it left it: every change is in, in one comment.
   let now = [];
   for (const w of ["w0", "w1", "w2", "w3", "w4"]) {
@@ -115,7 +120,9 @@ test("vendor booking: one booker writes the stage's vendor comment, keyed by its
   assert.deepEqual([one.asked[3].id, one.asked[3].body], [null, keyed.body]);
   const second = await book({ comments: [[progress]], commit: { sha: "c2" }, create: refusal(422), ref: (s) => ({ ref: s.ref, object: { sha: "c1", type: "commit" } }), object: (s) => ({ message: `refs/pendulum-launch/${N}/work-book-${claim}`, author: { name: "Pendulum", email: "pendulum@users.noreply.github.com", date: new Date().toISOString() } }) });
   assert.ok(!second.asked.some((s) => s.write), "a second booker writes nothing");
-  assert.deepEqual((await stepsOf(vendorSteps({ ...args, record: { ...rec, claim: "c1" } }), () => assert.fail("no step"))).asked, [], "a record with no stage claim: the usage record only");
+  assert.deepEqual((await stepsOf(vendorSteps({ ...args, record: { ...rec, claim: "c1" } }), (s) => {
+    throw noAnswer(s);
+  })).asked, [], "a record with no stage claim: the usage record only");
   const unbased = await stepsOf(vendorSteps(args), inOrder({ comments: [[progress]], base: BASE, commit: { sha: "c1" }, create: {}, comment: {} }, kind));
   assert.deepEqual(unbased.asked.map(kind), ["comments", "base", "commit", "create", "comment"], "the lock's base read when the caller has none");
 });

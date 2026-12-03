@@ -19,7 +19,6 @@ import { activePendulumJobs, addLabels, blockedByRelations, checksOn, downloadAr
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { clockText, logTime, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
-import { drive } from "./lib/steps.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
 import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, selfLogin, setSelf, trustedAuthor, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, stateOf, spendText, stopwatch, sumSpend, timingLine, REBASE_LIMIT } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
@@ -419,16 +418,17 @@ export function* markerSteps(n, record, since, { claimPause, dryRun = false, own
 
 /**
  * What a tick does with a stage start not seen since `since` once its markers are settled (markerSteps' `{record,
- * flight}`): `{relaunch: true}` (name it again now), or `{at, grace}` (look again at `at`, ms; `grace`: the launch
- * grace a stint's first start gets, else a start-retry). A launch in flight is not named again before its marker
- * turns into an outcome; a failed start is tried again after its pause (logic.mjs startRetryAt); one that never ran
- * gets RELAUNCH_GRACE_MS for its own launch first.
+ * flight}`), at `now` (ms): `{relaunch: true}` (name it again now), or `{due: kind, at}` (a wake of that kind at `at`).
+ * A launch in flight is not named again before its marker turns into an outcome (a start-retry at its flight, Infinity
+ * arming none); a failed start is tried again after its pause (logic.mjs startRetryAt); one that never ran gets
+ * RELAUNCH_GRACE_MS for its own launch first, a wake of kind `grace`, or a start-retry when its launch job just failed
+ * (`failed`: the tick names it), since that launch will not come.
  */
-export function relaunchAfter({ record, flight }, since, now) {
-  if (flight !== null) return { at: flight };
+export function relaunchAfter({ record, flight }, since, now, { grace, failed = false }) {
+  if (flight !== null) return { due: "start-retry", at: flight };
   const again = startRetryAt(record, since, now);
-  if (again !== null) return now >= again ? { relaunch: true } : { at: again };
-  return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000, grace: true };
+  if (again !== null) return now >= again ? { relaunch: true } : { due: "start-retry", at: again };
+  return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
 export async function dispatch(inputs, { token, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null }) {
@@ -494,9 +494,6 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     log(`  #${n}: its ${stage} launch (dispatcher run ${run}) unread for over a day (${read}: ${code}); Blocked`);
     if (!dryRun) await blockLocalWait(n, null, `its ${stage} launch, named by dispatcher run ${run}, has been unknown for over a day: ${read} could not be read (${code}), so Pendulum cannot tell whether it started; resume through Draft once GitHub answers that read`, "pendulum");
   };
-  // A launch grace for the Objective whose launch job just failed (its tick names it): the grace's end is a wake of
-  // its own, not a wait for the cron, since that launch will not come.
-  const graceDue = (n, kind, ms) => due(n, n === failedLaunch ? "start-retry" : kind, ms);
   const retry = (what) => {
     if (!deadlines.some((d) => d.kind === "retry")) due(null, "retry", now.getTime() + RETRY_WAKE_MS);
     log(`${what} unread this tick; a retry is due`);
@@ -1137,10 +1134,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
             relaunchStage[issue.number] = "work";
             // A launch whose job GitHub still lists queued or running is in flight (it may wait for a runner, or threw
             // before it could record anything): it is not named again before its marker turns into an outcome.
-            const next = relaunchAfter(settled, since, Date.now());
+            const next = relaunchAfter(settled, since, Date.now(), { grace: "launch-grace", failed: issue.number === failedLaunch });
             if (next.relaunch) relaunch.push(issue.number);
-            else if (next.grace) graceDue(issue.number, "launch-grace", next.at);
-            else due(issue.number, "start-retry", next.at);
+            else due(issue.number, next.due, next.at);
             continue;
           }
         }
@@ -1554,10 +1550,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
             }
             boxRecords.set(issue.number, settled.record);
             if (transientHold(settled.record, labelledAt)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, labelledAt), flight: settled.flight !== null });
-            const next = relaunchAfter(settled, labelledAt, Date.now());
+            const next = relaunchAfter(settled, labelledAt, Date.now(), { grace: "review-grace", failed: issue.number === failedLaunch });
             if (next.relaunch) relaunch.push(issue.number);
-            else if (next.grace) graceDue(issue.number, "review-grace", next.at);
-            else due(issue.number, "start-retry", next.at);
+            else due(issue.number, next.due, next.at);
             relaunchStage[issue.number] = "review";
           }
         }

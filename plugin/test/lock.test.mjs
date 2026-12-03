@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { LOCK_STALE_MS, lockOfCommit, lockRef, releaseSteps, sweepLockSteps, takeSteps } from "../scripts/lib/lock.mjs";
+import { LOCK_STALE_MS, lockOfCommit, lockRef, lockRequest, releaseSteps, sweepLockSteps, takeSteps } from "../scripts/lib/lock.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const ZERO = "0".repeat(40);
@@ -52,6 +52,7 @@ test("lock: a stale lock is taken over by a compare-and-swap from the oid read, 
   for (const age of [LOCK_STALE_MS - 60_000, LOCK_STALE_MS]) {
     const fresh = await take({ commit: { sha: "c1" }, create: refusal(422), ref: at("h1"), object: taken(age) });
     assert.deepEqual(fresh.value, { taken: false, at: iso(T0 - age) }, "a lock no older than the bound is never taken over");
+    assert.ok(!fresh.asked.some((s) => s.lock === "swap"), "no swap asked");
   }
   const stale = LOCK_STALE_MS + 60_000;
   const won = await take({ commit: { sha: "c1" }, create: refusal(422), ref: [at("h1"), at("c1")], object: [taken(stale), taken(0)], swap: {} });
@@ -152,4 +153,19 @@ test("launcher: a second launcher of one stage start, hand-over or end does noth
   const fromEnd = launchCue({ kind: "stage", issue: 9 }, "review", { review });
   assert.equal(fromEnd, launchCue({ kind: "review", issue: 9 }, "review", { review }));
   assert.equal(launchCue({ kind: "stage", issue: 9 }, "work", { runningSince: "2026-11-08T21:00:00Z" }), "stint-1794171600", "a work start after an end is the Running stint's cue, as the sweep's is");
+});
+
+test("lock: each step is the GitHub request it names: create carries the commit, a takeover swaps from the stale oid to ours, a release from ours to nothing", async () => {
+  const repo = { full: "acme/widgets" };
+  const stale = LOCK_STALE_MS + 60_000;
+  const won = await take({ commit: { sha: "c1" }, create: refusal(422), ref: [at("h1"), at("c1")], object: [taken(stale), taken(0)], swap: {} });
+  const [commit, create, ref, object, swap] = won.asked.map((s) => lockRequest(repo, s));
+  assert.deepEqual([commit.method, commit.path, commit.body], ["POST", "repos/acme/widgets/git/commits", won.asked[0].body]);
+  assert.deepEqual(create, { method: "POST", path: "repos/acme/widgets/git/refs", body: { ref: REF, sha: "c1" } });
+  assert.deepEqual(ref, { method: "GET", path: "repos/acme/widgets/git/ref/pendulum-launch/7/review-asked-1794175200" });
+  assert.deepEqual(object, { method: "GET", path: "repos/acme/widgets/git/commits/h1" });
+  assert.match(swap.query, /updateRefs\(input: \{ repositoryId: \$repositoryId, refUpdates: \$refUpdates \}\)/);
+  assert.deepEqual(swap.variables, { repositoryId: "R_1", refUpdates: [{ name: REF, beforeOid: "h1", afterOid: "c1", force: true }] });
+  const released = await stepsOf(releaseSteps(REF, { oid: "c1", base }), byLock({ swap: {}, ref: refusal(404) }));
+  assert.deepEqual(lockRequest(repo, released.asked[0]).variables.refUpdates, [{ name: REF, beforeOid: "c1", afterOid: ZERO, force: true }]);
 });
