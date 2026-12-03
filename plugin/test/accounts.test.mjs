@@ -212,7 +212,7 @@ test("#318: a token Pendulum reads through a folder link under tokens/ is still 
 });
 
 test("#318: a clone that cannot be prepared Blocks with git's cause, never a path outside the home; the log has the path", { skip: process.platform === "win32" }, async () => {
-  const { logTo } = await import("../scripts/lib/inputs.mjs");
+  const { logTo, postedError } = await import("../scripts/lib/inputs.mjs");
   const { exec } = await import("../scripts/lib/proc.mjs");
   const { prepareClone } = await import("../scripts/lib/local.mjs");
   const h = fakeHome();
@@ -226,30 +226,23 @@ test("#318: a clone that cannot be prepared Blocks with git's cause, never a pat
     throw new Error("the test's own end");
   };
   const lines = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    if (/\/issues\/8$/.test(String(url))) return new Response(JSON.stringify({ number: 8, labels: [{ name: "pendulum:running" }] }), { status: 200, headers: { "content-type": "application/json" } });
-    throw new Error(`unexpected ${url}`);
-  };
   logTo({ write: (s) => lines.push(s) });
+  let failed;
   try {
     // The clone's sandbox, its command failing as git does, with the clone's path on its last line.
     const run = () => exec("sh", ["-c", `echo "fatal: Unable to create '${outside}/.git/index.lock': File exists." >&2; exit 3`]);
-    const failed = await prepareClone(outside, [], run, { fresh: true }).then(() => assert.fail("the set-up should fail"), (e) => e);
+    failed = await prepareClone(outside, [], run, { fresh: true }).then(() => assert.fail("the set-up should fail"), (e) => e);
     await withHome(h, {}, async () => {
-      // A review stage's set-up failing twice (lapse), and a work stage's start failing a third time (unstart).
+      // A review stage's set-up failing twice (lapse); a work stage's failed start Blocks with postedError's line too (unstart).
       failed.stageSetup = "review";
       await local.lapse(8, null, failed);
       await local.lapse(8, null, failed);
-      local.startFailures = new Map([[8, { count: 2, retryAt: 0 }]]);
-      await local.unstart(8, Object.assign(failed, { startFailed: "work" }));
     });
   } finally {
     logTo(null);
-    globalThis.fetch = real;
   }
-  assert.equal(blocked.length, 2);
-  for (const [, , reason] of blocked) {
+  assert.equal(blocked.length, 1);
+  for (const reason of [blocked[0][2], postedError(failed)]) {
     assert.match(reason, /the clone could not be prepared in its sandbox \(exit 3\): fatal: Unable to create '<path>': File exists\.; (this machine's|the job) log has its output/, "git's cause, its path replaced");
     assert.ok(!reason.includes(outside) && !reason.includes("srv-"), `no path: ${reason}`);
   }

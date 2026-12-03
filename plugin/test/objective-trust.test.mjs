@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setMaintainers } from "../scripts/lib/logic.mjs";
 import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
-import { AUTHOR_FIX, authorExit, authorGate, issueTrust, objectiveTrusted, startsOf, trustVerdict } from "../scripts/lib/objective-trust.mjs";
+import { AUTHOR_FIX, authorExit, authorGate, issueTrust, startsOf, trustAsked, trustVerdict } from "../scripts/lib/objective-trust.mjs";
 import { DRAFT_ACTIVATION_REFUSED, draftActivationHold } from "../scripts/lib/stop.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
 import { inFiles } from "../scripts/lib/handoff.mjs";
@@ -68,7 +68,7 @@ test("objective trust: a stranger's body Blocks, naming the stranger, and no tex
   // The read: each permission asked for as the verdict needs it, none past the first who cannot vouch.
   const read = async (n, permission) => {
     const asked = [];
-    const t = await objectiveTrusted(repo, 7, {}, { gh: { graphql: async () => ({ repository: { issue: n } }), permission: async (_, login) => (asked.push(login), permission(login)) } });
+    const t = await trustAsked(repo, n, async (login) => (asked.push(login), permission(login)));
     return { ok: t.ok, asked };
   };
   assert.deepEqual(await read(node({ author: user("stranger"), editor: user("dev") }), (l) => perms[l] ?? null), { ok: false, asked: ["stranger"] });

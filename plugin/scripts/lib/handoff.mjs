@@ -644,6 +644,16 @@ export async function currentPlan(repo, issue, opts) {
 
 // ------------------------------------------------------------- what Pendulum posts
 
+/** The plan comment's text for the harness's plan.md `text`: trimmed and sanitised, or null when it holds no plan. */
+export const planBody = (text) => (typeof text !== "string" || !text.trim() ? null : sanitize(text.trim()));
+
+/**
+ * The plan comment's head (after the marker on its first line) for plan text `body`, given `now`, the head the comment
+ * has now (null with no comment): `record`'s (recordHead), or with no record the one it has, so a stage that knows no
+ * record never erases it.
+ */
+export const planHead = (issue, body, record, now) => (record ? recordHead(issue, body, record)(now) : (now ?? ""));
+
 /**
  * Post plan.md as the issue's plan comment when it changed since the last post. `record` (planTextMarker) goes on the
  * marker line: the text this stage works from, or null when the stage knows none. Returns a function to call per read.
@@ -651,11 +661,9 @@ export async function currentPlan(repo, issue, opts) {
 export function planSync(repo, issue, opts, record = null) {
   let last = null;
   return async (text) => {
-    if (typeof text !== "string" || !text.trim()) return false;
-    const body = sanitize(text.trim());
-    if (body === last) return false;
-    // A stage that knows no record keeps the one the comment has: it never erases it.
-    await upsertComment(repo, issue, marker(issue, "plan"), body, opts, record ? { head: recordHead(issue, body, record) } : { keepHead: true });
+    const body = planBody(text);
+    if (body === null || body === last) return false;
+    await upsertComment(repo, issue, marker(issue, "plan"), body, opts, { head: (now) => planHead(issue, body, record, now) });
     last = body;
     return true;
   };

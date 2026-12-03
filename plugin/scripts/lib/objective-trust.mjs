@@ -113,18 +113,23 @@ export function trustVerdict(repo, node, permission, what = "Pendulum acts on no
 }
 
 /**
- * trustVerdict on the issue as read now: the node in one GraphQL read, then each permission it asks for, one at a time
- * in its order, so no one is asked about past the first who cannot vouch. `gh` (graphql, permission) is a test's own.
+ * trustVerdict on issue node `node`, each permission it asks for read through `permission(login)` (the collaborator
+ * permission, as GitHub gives it) one at a time in its order, so no one is asked about past the first who cannot vouch,
+ * and no one twice: a permission that could not be read is a refusal.
  */
-export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum acts on none of its text", gh = { graphql, permission: collaboratorPermission } } = {}) {
-  const d = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts);
-  const node = d?.repository?.issue;
+export async function trustAsked(repo, node, permission, what) {
   const known = new Map();
   for (;;) {
     const v = trustVerdict(repo, node, (login) => known.get(login), what);
     if (!v.ask) return v;
-    known.set(v.ask.login, (await gh.permission(repo, v.ask.login, opts)) ?? null);
+    known.set(v.ask.login, (await permission(v.ask.login)) ?? null);
   }
+}
+
+/** trustAsked on the issue as read now: the node in one GraphQL read, then each permission it asks for. */
+export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum acts on none of its text" } = {}) {
+  const d = await graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts);
+  return trustAsked(repo, d?.repository?.issue, (login) => collaboratorPermission(repo, login, opts), what);
 }
 
 /**
@@ -287,7 +292,7 @@ const sameRecord = (a, b) => !!a && !!b && planTextMarker(a) === planTextMarker(
  * a re-applied label between the two reads then count as after the plan), and writes it at once on a plan made from the
  * same text (or an edit judged wording only, the record then keeping the plan's text), so a later edit with no new label
  * is told from one the person re-applied the label after; the review stage keeps the plan's record. `read`
- * (planComment, labeledAt, changedAt) is a test's own.
+ * (planComment, labeledAt, changedAt, stamp: handoff.mjs stampPlan) is a test's own.
  */
 export async function planGate({ repo, issue, sha, text = null, editedAt = null, labeledAt, work = false, pr = null, objectiveLabel = "pendulum:objective", notify, opts, apply, before = null, stage, check = null, progress = null, read = {} }) {
   await knowSelf(opts);
@@ -300,7 +305,7 @@ export async function planGate({ repo, issue, sha, text = null, editedAt = null,
   if (judged.said && progress) await progress(judged.said, { step: "edit", kept: judged.kept === true });
   // The plan's record as it stands now: with a verdict newly asked, written with the plan's text.
   const planned = judged.record ?? posted?.record ?? null;
-  const stamp = (record) => (posted?.text !== null && posted?.text !== undefined ? stampPlan(repo, issue, posted, record, opts) : null);
+  const stamp = (record) => (posted?.text !== null && posted?.text !== undefined ? (read.stamp ?? stampPlan)(repo, issue, posted, record, opts) : null);
   if (state === "changed") {
     if (judged.record) await stamp(judged.record);
     if (before) await before();
@@ -335,35 +340,47 @@ export async function planStateNow(repo, issue, { sha, editedAt = null, issueDat
 }
 
 /**
- * Whether the Objective's text changed since its plan was made (the merge's check, session.mjs mergeReadyOne): its
- * title, body and harness and model labels now against the plan comment, as planTextState decides for a review, an edit
- * judged by `check` (judgedEdit: the merge pass's process has no stage harness, so the AI Gateway's model when this
- * process holds the key and the route allows), its verdict written on the plan comment and a kept edit's line through
- * `progress`. "same" (no plan comment, the same text, or an edit judged wording only), "changed", or "unjudged": an edit
- * no decider here can judge and another process may (the caller hands it to a review stage, whose start judges it).
- * `gh` (graphql, permission, timeline), `read` and `changed` are a test's own.
+ * The merge's check (editedSincePlan) on what it read: `node` (GitHub's issue node), `posted` (the plan comment, planOf),
+ * `editedAt` (textEditedAt, read only when the plan has no record) and `trust`, objectiveTrusted's verdict on the issue
+ * as read again, called only when an edit is to be judged: judged (judgedEdit by `check`) only on text read with its
+ * author, last editor and latest title renamer vouched for, else decided as ever. Returns {state, record, said, kept}:
+ * `state` "same" (the same text, or an edit judged wording only), "changed", or "unjudged" (an edit no decider here can
+ * judge and another process may); `record` the plan's record with a verdict newly asked (to be written on the plan
+ * comment) and `said` a kept edit's progress line (judgedEdit's).
  */
-export async function editedSincePlan(repo, issue, opts, { gh = { graphql }, read = planComment, changed = issueTextChangedAt, check = null, progress = null } = {}) {
-  await knowSelf(opts);
-  const posted = await read(repo, issue, opts);
-  if (!posted) return "same";
-  const node = (await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts))?.repository?.issue;
-  if (!node) throw new Error(`#${issue} could not be read`);
+export async function mergeEditState({ repo, issue, node, posted, editedAt = null, trust, check = null }) {
   let sha = objectiveSha(typeof node.title === "string" ? node.title : null, typeof node.body === "string" ? node.body : "", labelNames(node));
-  const editedAt = posted.record ? null : await textEditedAt(repo, issue, node.lastEditedAt ?? null, opts, changed);
   let judged = { kept: false, record: null, unjudged: false, said: null };
   if (posted.record?.text && posted.record.sha256 !== sha) {
-    // Judged only on text read with its author, last editor and latest title renamer vouched for (objectiveTrusted): else as ever.
-    const t = await objectiveTrusted(repo, issue, opts, { gh: { graphql: gh.graphql, permission: gh.permission ?? collaboratorPermission } });
+    const t = await trust();
     if (t.ok) {
       sha = t.sha;
       judged = await judgedEdit({ repo, issue, record: posted.record, now: { sha, title: t.title, body: t.body, labels: t.labels }, check });
     }
   }
-  if (judged.record && posted.text !== null) await stampPlan(repo, issue, posted, judged.record, opts);
-  if (judged.said && progress) await progress(judged.said, { step: "edit", kept: judged.kept === true });
-  if (planTextState({ sha, plan: posted, editedAt, kept: judged.kept }) !== "changed") return "same";
-  return judged.unjudged ? "unjudged" : "changed";
+  const state = planTextState({ sha, plan: posted, editedAt, kept: judged.kept }) !== "changed" ? "same" : judged.unjudged ? "unjudged" : "changed";
+  return { state, record: judged.record, said: judged.said, kept: judged.kept };
+}
+
+/**
+ * Whether the Objective's text changed since its plan was made (the merge's check, session.mjs mergeReadyOne): its
+ * title, body and harness and model labels now against the plan comment, as mergeEditState decides for a review, an edit
+ * judged by `check` (judgedEdit: the merge pass's process has no stage harness, so the AI Gateway's model when this
+ * process holds the key and the route allows), its verdict written on the plan comment and a kept edit's line through
+ * `progress`. "same" (no plan comment, the same text, or an edit judged wording only), "changed", or "unjudged": an edit
+ * no decider here can judge and another process may (the caller hands it to a review stage, whose start judges it).
+ */
+export async function editedSincePlan(repo, issue, opts, { check = null, progress = null } = {}) {
+  await knowSelf(opts);
+  const posted = await planComment(repo, issue, opts);
+  if (!posted) return "same";
+  const node = (await graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts))?.repository?.issue;
+  if (!node) throw new Error(`#${issue} could not be read`);
+  const editedAt = posted.record ? null : await textEditedAt(repo, issue, node.lastEditedAt ?? null, opts);
+  const m = await mergeEditState({ repo, issue, node, posted, editedAt, check, trust: () => objectiveTrusted(repo, issue, opts) });
+  if (m.record && posted.text !== null) await stampPlan(repo, issue, posted, m.record, opts);
+  if (m.said && progress) await progress(m.said, { step: "edit", kept: m.kept === true });
+  return m.state;
 }
 
 /** What a Blocked notice tells a person to do about a harness, model or foundation label Pendulum did not act on. */

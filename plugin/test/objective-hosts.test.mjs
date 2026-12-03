@@ -8,11 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { HOST_PREFIX, LABEL_MAX, choiceLabels, choiceOf, hostsOf } from "../scripts/lib/choice.mjs";
-import { CHOICE_FIX, EDITED_REASON, choiceGate, choiceTrusted, editedSincePlan, objectiveInputs, objectiveSha, planTextState } from "../scripts/lib/objective-trust.mjs";
+import { CHOICE_FIX, EDITED_REASON, choiceGate, choiceTrusted, mergeEditState, objectiveInputs, objectiveSha, planTextState } from "../scripts/lib/objective-trust.mjs";
 import { claudeRunner, codexRunner, copilotRunner, harnessCommand } from "../scripts/lib/harness.mjs";
 import { LOCAL_DOMAINS, gitPinFile, isSandboxHost, suffixRuleUnder, openStageHosts, openedStageHosts, pinGitDir, runnerDomains } from "../scripts/lib/local.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
-import { setSelf } from "../scripts/lib/logic.mjs";
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
 const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude", PENDULUM_MODEL: "claude-opus-5-5", PENDULUM_SUBAGENT_MODEL: "claude-sonnet-5-5", PENDULUM_REVIEWER_MODEL: "claude-fable-5-2" };
@@ -90,11 +89,10 @@ test("a host label added, removed or changed after the plan is an edit", async (
   assert.notEqual(objectiveSha("Objective", "Build the thing.", ["pendulum:host:*.hf.co"]), hf);
   assert.equal(planTextState({ sha: hf, plan: { at: "2026-11-14T10:00:00Z", record: { sha256: plain, label: "2026-11-14T09:00:00Z" } }, labeledAt: "2026-11-14T09:00:00Z" }), "changed");
   assert.match(EDITED_REASON, /`pendulum:host:`/);
-  setSelf("pendulum-app[bot]");
-  const plan = async () => ({ at: "2026-11-14T10:00:00Z", own: true, text: "## Plan", record: { sha256: plain, label: null } });
-  const read = (labels) => ({ gh: { graphql: async () => ({ repository: { issue: { title: "Objective", body: "Build the thing.", labels: { nodes: labels.map((name) => ({ name })) } } } }) }, read: plan });
-  assert.equal(await editedSincePlan(repo, 7, {}, read(["pendulum:objective"])), "same");
-  assert.equal(await editedSincePlan(repo, 7, {}, read(["pendulum:objective", HF])), "changed", "the merge's check sees it too");
+  const posted = { at: "2026-11-14T10:00:00Z", own: true, text: "## Plan", record: { sha256: plain, label: null } };
+  const merge = async (labels) => (await mergeEditState({ repo, issue: 7, node: { title: "Objective", body: "Build the thing.", labels: { nodes: labels.map((name) => ({ name })) } }, posted })).state;
+  assert.equal(await merge(["pendulum:objective"]), "same");
+  assert.equal(await merge(["pendulum:objective", HF]), "changed", "the merge's check sees it too");
 });
 
 test("Actions and the cloud sandbox: every harness's runner sandbox adds the opened hosts, and only once the stage opened them", () => {

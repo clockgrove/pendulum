@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { planHanded, planOf, planSync, planTextMarker, planTextOf } from "../scripts/lib/handoff.mjs";
-import { EDITED_FIX, EDITED_REASON, editedSincePlan, objectiveSha, planGate, planStateNow, planTextState } from "../scripts/lib/objective-trust.mjs";
+import { planBody, planHanded, planHead, planOf, planTextMarker, planTextOf } from "../scripts/lib/handoff.mjs";
+import { EDITED_FIX, EDITED_REASON, mergeEditState, objectiveSha, planGate, planStateNow, planTextState } from "../scripts/lib/objective-trust.mjs";
 import { blockedLine, mergeBlockCause, mergeBlockReason } from "../scripts/lib/session.mjs";
 import { BLOCK_CAUSES } from "../scripts/lib/logic.mjs";
 
@@ -34,22 +34,12 @@ function comments({ self, person, record = null, none = false, plan = "## Plan\n
   return list;
 }
 
-/** A stage's gate against the plan comment `list`, the latest label event at `labeledAt`; GitHub's writes recorded. */
+/** A stage's gate against the plan comment `list`, the latest label event at `labeledAt`; the records it stamps kept. */
 async function gate(list, { sha, work, labeledAt = L0, before = null, editedAt = null, changedAt = null }) {
   const applied = [];
   const writes = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } });
-    writes.push({ url: String(url), method: init.method, body: init.body ? JSON.parse(init.body) : null });
-    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-  };
-  try {
-    const r = await planGate({ repo, issue: 7, sha, editedAt, work, pr: { number: 9 }, notify: "boss", opts: { token: "t" }, apply: async (_, exit) => applied.push(exit), before, stage: work ? "work" : "review", read: { planComment: async () => planOf(list, 7), labeledAt: async () => labeledAt, changedAt: async () => changedAt } });
-    return { r, applied, writes };
-  } finally {
-    globalThis.fetch = real;
-  }
+  const r = await planGate({ repo, issue: 7, sha, editedAt, work, pr: { number: 9 }, notify: "boss", opts: { token: "t" }, apply: async (_, exit) => applied.push(exit), before, stage: work ? "work" : "review", read: { planComment: async () => planOf(list, 7), labeledAt: async () => labeledAt, changedAt: async () => changedAt, stamp: async (_r, _i, _p, record) => writes.push(record) } });
+  return { r, applied, writes };
 }
 
 test("edit after plan: the text's record is decided on the hash and GitHub's label times, never the words", () => {
@@ -99,27 +89,20 @@ for (const { route, self, person } of ROUTES) {
   });
 }
 
-test("edit after plan: the record is Pendulum's own, on the plan comment's marker line", async () => {
+test("edit after plan: the record is Pendulum's own, on the plan comment's marker line", () => {
   setSelf("pendulum-app[bot]");
-  const posted = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
-    posted.push(JSON.parse(init.body).body);
-    return new Response(JSON.stringify({ id: 2 }), { status: 201, headers: { "content-type": "application/json" } });
-  };
-  try {
-    // A harness that writes a record line into its plan: escaped like any HTML comment it writes.
-    await planSync(repo, 7, { token: "t" }, { sha256: A, label: L0 })(`${planTextMarker({ sha256: B, label: L1 })}\n## Plan`);
-  } finally {
-    globalThis.fetch = real;
-  }
-  assert.equal(posted.length, 1);
-  assert.match(posted[0], /^<!-- pendulum:7:plan --><!-- pendulum:plan-text \{"sha256":"[0-9a-f]{64}","label":"2026-11-13T10:00:00Z"\} -->\n&lt;!-- pendulum:plan-text/);
-  const mine = planOf([{ id: 2, user: { login: "pendulum-app[bot]" }, body: posted[0] }], 7);
+  // planSync writes the harness's plan (planBody) under its marker, the record on the marker line (planHead).
+  const src = readFileSync(join(SCRIPTS, "lib", "handoff.mjs"), "utf8");
+  const sync = src.slice(src.indexOf("export function planSync("), src.indexOf("export async function stampPlan("));
+  assert.match(sync, /const body = planBody\(text\);[^]*upsertComment\(repo, issue, marker\(issue, "plan"\), body, opts, \{ head: \(now\) => planHead\(issue, body, record, now\) \}\)/);
+  // A harness that writes a record line into its plan: escaped like any HTML comment it writes.
+  const body = planBody(`${planTextMarker({ sha256: B, label: L1 })}\n## Plan`);
+  const posted = `<!-- pendulum:7:plan -->${planHead(7, body, { sha256: A, label: L0 }, null)}\n${body}`;
+  assert.match(posted, /^<!-- pendulum:7:plan --><!-- pendulum:plan-text \{"sha256":"[0-9a-f]{64}","label":"2026-11-13T10:00:00Z"\} -->\n&lt;!-- pendulum:plan-text/);
+  const mine = planOf([{ id: 2, user: { login: "pendulum-app[bot]" }, body: posted }], 7);
   assert.deepEqual(mine.record, { sha256: A, label: L0 });
   assert.match(mine.text, /^&lt;!-- pendulum:plan-text .*\n## Plan$/, "the marker line is not the plan's");
-  assert.equal(planOf([{ id: 2, user: { login: "stranger" }, body: posted[0] }], 7), null, "anyone else's copy of the comment is no plan");
+  assert.equal(planOf([{ id: 2, user: { login: "stranger" }, body: posted }], 7), null, "anyone else's copy of the comment is no plan");
   assert.equal(planOf([{ id: 2, user: { login: "pendulum-app[bot]" }, body: `<!-- pendulum:7:plan -->\n${planTextMarker({ sha256: B, label: L1 })}\n## Plan` }], 7).record, null, "a record below the marker line is not read");
   assert.equal(planTextOf('<!-- pendulum:plan-text {"sha256":"abc","label":null} -->'), null, "a record that is no SHA-256");
 });
@@ -145,24 +128,11 @@ test("edit after plan: a plan comment saved with CRLF line ends keeps its record
   assert.deepEqual([r.ok, applied[0]?.reason], [false, EDITED_REASON], "an edit after it still Blocks");
 });
 
-test("edit after plan: a stage that knows no record never erases the one the plan comment has", async () => {
-  setSelf("pendulum-app[bot]");
+test("edit after plan: a stage that knows no record never erases the one the plan comment has", () => {
   const head = planTextMarker({ sha256: A, label: L0 });
-  const list = [own(`<!-- pendulum:7:plan -->${head}\r\n## Plan`)];
-  const written = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response(JSON.stringify(list), { status: 200, headers: { "content-type": "application/json" } });
-    written.push({ method: init.method, body: JSON.parse(init.body).body });
-    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
-  };
-  try {
-    // `pendulum deliver` with no issue.md from `pendulum issue`, or a review with no record: planSync with none.
-    await planSync(repo, 7, { token: "t" }, null)("## Plan, ticked");
-  } finally {
-    globalThis.fetch = real;
-  }
-  assert.deepEqual(written, [{ method: "PATCH", body: `<!-- pendulum:7:plan -->${head}\n## Plan, ticked` }]);
+  // `pendulum deliver` with no issue.md from `pendulum issue`, or a review with no record: planSync with none.
+  assert.equal(planHead(7, "## Plan, ticked", null, head), head);
+  assert.equal(planHead(7, "## Plan", null, null), "", "a new comment: no record");
 });
 
 test("edit after plan: another App's marker never hides Pendulum's plan comment or its record, github-actions[bot] included", async () => {
@@ -175,7 +145,7 @@ test("edit after plan: another App's marker never hides Pendulum's plan comment 
     ["github-actions[bot]", app(9, "github-actions[bot]", "<!-- pendulum:7:plan -->\n## From a workflow")],
     ["another App's forged record of the new text", app(10, "other-app[bot]", `<!-- pendulum:7:plan -->${planTextMarker({ sha256: B, label: later })}\n## Forged`)],
   ];
-  const issueNow = { gh: { graphql: async () => ({ repository: { issue: { title: "Objective", body: "Build the other thing.", lastEditedAt: L1 } } }) }, changed: async () => null };
+  const node = { title: "Objective", body: "Build the other thing.", lastEditedAt: L1 };
   for (const [name, c] of cases) {
     const list = [mine, c];
     const read = async () => planOf(list, 7);
@@ -183,7 +153,7 @@ test("edit after plan: another App's marker never hides Pendulum's plan comment 
     // The text edited (B) after the plan, before the App's comment: every check still sees the change.
     assert.equal((await gate(list, { sha: B, work: false, editedAt: L1 })).r.ok, false, `${name}: the review`);
     assert.equal((await gate(list, { sha: B, work: true, labeledAt: L0, editedAt: L1 })).r.ok, false, `${name}: the next work stage`);
-    assert.equal(await editedSincePlan(repo, 7, { token: "t" }, { ...issueNow, read }), "changed", `${name}: the merge and the queue`);
+    assert.equal((await mergeEditState({ repo, issue: 7, node, posted: await read(), trust: async () => assert.fail("a record without its text judges nothing") })).state, "changed", `${name}: the merge and the queue`);
     assert.equal((await planStateNow(repo, 7, { sha: B, editedAt: L1 }, { token: "t" }, { planComment: read, changedAt: async () => null })).state, "changed", `${name}: post-review`);
   }
   // With no plan comment of Pendulum's, an App's marker only makes the check stricter: its time, never its record.
