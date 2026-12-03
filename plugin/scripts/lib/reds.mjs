@@ -21,6 +21,34 @@ export const BASE_LOOKBACK = 5;
 /** What a probe needs at least, when the base run it reruns has no duration to go by. */
 const PROBE_FLOOR_MS = 5 * 60_000;
 const PASSED = ["success", "neutral", "skipped"];
+/** Check runs newest first: by `completed_at`, a tie by the higher id. */
+const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
+
+/**
+ * The default branch's probe of one red job (#727, redDetail freshBase), before any rerun: `{no}` why there is none
+ * (the steady rule decides); `{newer}` the base's newest run of it (`runs`, newest first, each {run, sha}) when that
+ * started at or after the red `red` did, read rather than made again; else `{going, last, until}`, the run on the
+ * branch's head (`head`, its check runs `headRuns`) to wait for (`going`) or rerun (`last`), by `until` (the stage's
+ * `until`, at most BASE_PROBE_MS from `now`). No probe when what is left by then is under what `last` took (or
+ * PROBE_FLOOR_MS). A skipped run is no evidence: never read as the fresh run, never rerun.
+ */
+export function probeTarget({ red, runs, branch, head, headRuns, until: stageUntil, now }) {
+  const short = (s) => String(s).slice(0, 7);
+  const redAt = Date.parse(red.started_at);
+  if (!Number.isFinite(redAt)) return { no: "the red run's start is not known" };
+  // GitHub's own state first: a base run that started at or after the red (another stage's probe) is read, not made again.
+  if (runs[0] && Date.parse(runs[0].run.started_at) >= redAt) return runs[0].run.conclusion === "skipped" ? { no: `${branch}'s newest run of it was skipped` } : { newer: runs[0] };
+  const mine = head ? headRuns.filter((x) => x.name === red.name) : [];
+  const going = mine.find((x) => x.status !== "completed");
+  const last = mine.filter((x) => x.status === "completed").sort(newestFirst)[0];
+  if (!going && !last) return { no: `${branch}@${short(head || "")} has no run of it to rerun` };
+  if (!going && last.conclusion === "skipped") return { no: `${branch}@${short(head)}'s newest run of it was skipped, so a rerun says nothing` };
+  // Not rerun at all when what is left of the stage's time is under what the run took last (or PROBE_FLOOR_MS).
+  const until = Math.min(Number.isFinite(stageUntil) ? stageUntil : 0, now + BASE_PROBE_MS);
+  const need = Math.max(0, Date.parse(last?.completed_at) - Date.parse(last?.started_at)) || PROBE_FLOOR_MS;
+  if (until - now < need) return { no: `${Math.max(0, Math.round((until - now) / 60_000))} min of the stage is left, under the ${Math.round(need / 60_000)} min its run takes` };
+  return { going, last, until };
+}
 
 /** `text` within `cap` characters: the tail kept, with a first line that says what was cut. */
 export function capped(text, cap = RED_FILE_CAP) {
@@ -151,7 +179,6 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     if (!runsOn.has(s)) runsOn.set(s, await checkRuns(repo, s, opts, { all: true }).catch(() => []));
     return runsOn.get(s);
   };
-  const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.completed_at)) || (b.id ?? 0) - (a.id ?? 0);
   const baseRunsOf = async (name) => {
     const out = [];
     for (const s of baseCommits) {
@@ -178,20 +205,13 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // The probe (#727): the one base run read beside the red, {run, sha, how}, or null for the steady rule. `runs` are the
   // base's newest completed runs of the job. A skipped run is no evidence: never read as the fresh run, never rerun.
   const freshBase = async (r, runs) => {
-    const redAt = Date.parse(r.started_at);
-    if (!Number.isFinite(redAt)) return no(r, "the red run's start is not known");
-    // GitHub's own state first: a base run that started at or after the red (another stage's probe) is read, not made again.
-    if (runs[0] && Date.parse(runs[0].run.started_at) >= redAt) return runs[0].run.conclusion === "skipped" ? no(r, `${branch}'s newest run of it was skipped`) : { ...runs[0], how: "newer" };
     const head = baseCommits[0];
-    const mine = head ? (await onCommit(head)).filter((x) => x.name === r.name) : [];
-    let going = mine.find((x) => x.status !== "completed");
-    const last = mine.filter((x) => x.status === "completed").sort(newestFirst)[0];
-    if (!going && !last) return no(r, `${branch}@${short(head || "")} has no run of it to rerun`);
-    if (!going && last.conclusion === "skipped") return no(r, `${branch}@${short(head)}'s newest run of it was skipped, so a rerun says nothing`);
-    // Not rerun at all when what is left of the stage's time is under what the run took last (or PROBE_FLOOR_MS).
-    const until = Math.min(Number.isFinite(probe.until) ? probe.until : 0, Date.now() + BASE_PROBE_MS);
-    const need = Math.max(0, Date.parse(last?.completed_at) - Date.parse(last?.started_at)) || PROBE_FLOOR_MS;
-    if (until - Date.now() < need) return no(r, `${Math.max(0, Math.round((until - Date.now()) / 60_000))} min of the stage is left, under the ${Math.round(need / 60_000)} min its run takes`);
+    // The head's runs were read with the base's newest runs (baseRunsOf starts at the head), so this reads no more.
+    const t = probeTarget({ red: r, runs, branch, head, headRuns: head ? await onCommit(head) : [], until: probe.until, now: Date.now() });
+    if (t.no) return no(r, t.no);
+    if (t.newer) return { ...t.newer, how: "newer" };
+    let going = t.going;
+    const { last, until } = t;
     const waitFor = { token: actionsToken, until, signal: probe.signal, ...(probe.pollMs !== undefined ? { pollMs: probe.pollMs } : {}) };
     logLine(`base probe of ${r.name}: ${branch}'s newest run of it started before this red; ${going ? "waiting for its run already going" : "rerunning it"} on ${branch}@${short(head)}`);
     let p = await rerunJob(repo, (going ?? last).id, { ...waitFor, running: !!going });
@@ -262,14 +282,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // A red required check whose run has other failing jobs: its workflow file at the run's head says which of them it
   // needs and which may fail without failing the run (triage.mjs workflowJobs), so the Block's lead (leadJobs) quotes a
   // roll-up from the right job and calls no job a required check counts "not required".
-  for (const suite of new Set(jobs.filter((j) => j.required && j.suite != null && jobs.some((o) => !o.required && o.suite === j.suite)).map((j) => j.suite))) {
-    const inSuite = jobs.filter((j) => j.suite === suite);
-    const said = workflowJobs(await workflowAt(repo, suite, opts, actions).catch(() => ""), inSuite);
-    for (const j of inSuite) {
-      j.coe = said.coe.get(j.id) ?? null;
-      if (j.required) j.gathers = said.needs.get(j.id) ?? null;
-    }
-  }
+  for (const suite of rollupSuites(jobs)) placeJobs(jobs.filter((j) => j.suite === suite), await workflowAt(repo, suite, opts, actions).catch(() => ""));
   // Not for a commit that is no head of the PR (the merge queue's: `sinceGreen` false): no diff from the PR's green head.
   if (!sinceGreen) return { jobs, truncated, branch, green: null, diff: null, diffError: "" };
   const comments = await listComments(repo, prNumber, opts).catch(() => []);
@@ -298,6 +311,23 @@ async function workflowAt(repo, suite, opts, actions) {
   const path = String(run?.path || "").replace(/@.*$/, "");
   if (!path || !/^[0-9a-f]{40,64}$/.test(run?.head_sha || "")) return "";
   return String(await rest(`repos/${repo.full}/contents/${path}?ref=${run.head_sha}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }));
+}
+
+/** The check suites of a red's failing `jobs` (redDetail's) whose workflow file is read to place them: each with a required job and a job not required. */
+export const rollupSuites = (jobs) => [...new Set(jobs.filter((j) => j.required && j.suite != null && jobs.some((o) => !o.required && o.suite === j.suite)).map((j) => j.suite))];
+
+/**
+ * One check suite's failing jobs (`inSuite`, redDetail's) placed by its workflow file (`text`, triage.mjs workflowJobs):
+ * each job's `coe`, whether it may fail without failing the run (null: unknown), and each required job's `gathers`,
+ * the jobs it needs (null: unknown). Sets them on the jobs and returns them.
+ */
+export function placeJobs(inSuite, text) {
+  const said = workflowJobs(text, inSuite);
+  for (const j of inSuite) {
+    j.coe = said.coe.get(j.id) ?? null;
+    if (j.required) j.gathers = said.needs.get(j.id) ?? null;
+  }
+  return inSuite;
 }
 
 /**

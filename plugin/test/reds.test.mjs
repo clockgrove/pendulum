@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch } from "../scripts/lib/reds.mjs";
+import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch, placeJobs, rollupSuites } from "../scripts/lib/reds.mjs";
 import { failureLead } from "../scripts/lib/session.mjs";
 import { failureSignature } from "../scripts/lib/triage.mjs";
 
@@ -93,4 +93,56 @@ test("leadJobs: every red required check first and named, even when an optional 
   // Jobs of the same name in another workflow's run are not the roll-up's.
   const twoRuns = leadJobs([j("test", "other run's test broke", { suite: 2, coe: false }), j("test", "this run's test broke", { coe: null }), j("ci", "", { required: true, aggregate: true, gathers: ["test"] })]);
   assert.deepEqual(twoRuns.map((x) => `${x.name}: ${x.line}`), ["ci (required check), from test: this run's test broke", "test (not required): other run's test broke"]);
+});
+
+// A roll-up `ci` (the one required check) needs `check` and the `test` matrix; the macOS and Windows legs are finders
+// that may fail without failing the run, and `reuse` is required by nothing.
+const ROLLUP_YML = `on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    steps:
+      - run: pnpm check
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26, windows-2025]
+    runs-on: \${{ matrix.os }}
+    continue-on-error: \${{ matrix.os != 'ubuntu-26.04' }}
+    steps:
+      - run: pnpm test
+  ci:
+    needs: [check, test]
+    if: always()
+    runs-on: ubuntu-26.04
+    steps:
+      - run: test "\${{ needs.test.result }}" = success
+  reuse:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: fsfe/reuse-action@v6
+`;
+
+test("rollupSuites and placeJobs: a red required roll-up's run is placed by its workflow file, so its Block leads with the job it needs that cannot fail without failing the run (#280)", () => {
+  const j = (id, name, line, more = {}) => ({ id, name, sig: { line, lines: line ? [line] : [] }, required: false, aggregate: false, suite: 9, ...more });
+  // GitHub lists the Windows leg first, as on the post-mortem's red.
+  const jobs = () => [j(51, "test (windows-2025)", "C:\\tmp\\x is not a POSIX path"), j(52, "test (macos-26)", "the cache key differs on APFS"), j(53, "test (ubuntu-26.04)", "the manifest lists 3 assets, expected 4"), j(54, "reuse", "2 files have no licence"), j(55, "ci", "", { required: true, aggregate: true })];
+  const red = jobs();
+  assert.deepEqual(rollupSuites(red), [9]);
+  assert.deepEqual(rollupSuites(red.filter((x) => x.required)), [], "a run of required jobs alone needs no file");
+  assert.deepEqual(rollupSuites([...red.slice(0, 4), { ...red[4], suite: null }]), [], "a check with no suite cannot be placed");
+  placeJobs(red, ROLLUP_YML);
+  assert.deepEqual(red.map((x) => x.coe), [true, true, false, false, false]);
+  assert.deepEqual(red.find((x) => x.name === "ci").gathers, ["test (windows-2025)", "test (macos-26)", "test (ubuntu-26.04)"], "the failing jobs it needs; reuse is not one");
+  assert.equal(red[0].gathers, undefined, "only a required job gathers");
+  const lead = failureLead(leadJobs(red)).split("\n").filter((l) => l.startsWith("--- "));
+  assert.equal(lead[0], "--- ci (required check), from test (ubuntu-26.04): the manifest lists 3 assets, expected 4", lead.join("\n"));
+  assert.ok(lead.includes("--- test (macos-26) (not required: continue-on-error): the cache key differs on APFS"), lead.join("\n"));
+  assert.ok(lead.includes("--- reuse (not required): 2 files have no licence"), "a job the roll-up does not need is no required check's");
+  // An unread file places nothing: every job of the run may count, none called not required.
+  const unread = placeJobs(jobs(), "");
+  assert.deepEqual(unread.map((x) => [x.coe, x.gathers ?? null]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
+  // redDetail places each such run from its workflow file at the run's head before the Block's lead is read.
+  assert.match(readFileSync(new URL("../scripts/lib/reds.mjs", import.meta.url), "utf8"), /for \(const suite of rollupSuites\(jobs\)\) placeJobs\(jobs\.filter\(\(j\) => j\.suite === suite\), await workflowAt\(repo, suite, opts, actions\)/);
 });

@@ -1725,10 +1725,10 @@ export async function validationLoop({ checkout, commands, harness, model, effor
       // set-up or checkout on a server or network failure (triage.mjs infra). A head rerun once already shows its red
       // after that rerun.
       const isInfra = async (runs) => !!runs?.length && !!(await triage?.infra?.({ sha, failedRuns: runs, required: checks.names }).catch(() => false));
-      const infra = a.rerun ? (await isInfra(before)) && (await isInfra(r.failedRuns)) : !!a.already && (await isInfra(before));
+      const unchanged = await drive(unchangedSteps(a, { sha, before, after: r.failedRuns }), (s) => isInfra(s.runs));
       // The rerun's own red, when one was made: it can fail another way than the red the fix pass had (a checkout that
       // got through, then a test), and a fresh worker pass is handed that one.
-      return { green: false, again: true, unchanged: { ...a, sha, red: !!a.rerun, infra }, command, ...(a.rerun ? { rerunRed: { fromChecks: true, sha, failedRuns: r.failedRuns, runs: r.runs, failed: { command, ok: false, code: r.failedNames.length ? 1 : null, timedOut: r.timedOut, output: r.output } } } : {}) };
+      return { green: false, again: true, unchanged, command, ...(a.rerun ? { rerunRed: { fromChecks: true, sha, failedRuns: r.failedRuns, runs: r.runs, failed: { command, ok: false, code: r.failedNames.length ? 1 : null, timedOut: r.timedOut, output: r.output } } } : {}) };
     }
     // A required check whose job GitHub never started (no step, no runner: a billing lock, a spending limit, a runner
     // label nothing serves) is infrastructure no change can fix: no triage, no rerun, no fix pass; the stage Blocks.
@@ -1955,7 +1955,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
         }
         // Read after the rerun's red (its reads can wait on a rate limit): what is left now.
         const runMs = Math.max(0, Date.parse(lastFix.rec?.ended) - Date.parse(lastFix.rec?.started)) || 0;
-        const denied = freshPassDenied({ cause: block.cause, head, tried: freshHeads, maxUsd, leftUsd: maxUsd > 0 ? maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart) : 0, needUsd: sumSpend([lastFix.rec]).usd, leftMs: remainingMs(deadlineAt), needMs: Math.max(60_000, runMs + (lastFix.checksMs || 0) + 120_000) });
+        const denied = freshPassDenied({ cause: block.cause, head, tried: freshHeads, maxUsd, ...freshPassUsd({ maxUsd, spentUsd, usage, decisionsUsd: passDecisions() - decisionsAtStart, fixRec: lastFix.rec }), leftMs: remainingMs(deadlineAt), needMs: Math.max(60_000, runMs + (lastFix.checksMs || 0) + 120_000) });
         const said = denied ? `the fix pass changed nothing on ${head.slice(0, 7)}; no fresh worker pass (${denied})` : `the fix pass changed nothing on ${head.slice(0, 7)}; one fresh worker pass, a new session with the failing checks' output, before Blocking`;
         log(`${label}: ${said}`);
         if (onPhase) await onPhase(`${label}: ${said}`, { step: "fix", why: denied ? "no-fresh" : "fresh", denied: denied || null, pass: false });
@@ -1969,14 +1969,11 @@ export async function validationLoop({ checkout, commands, harness, model, effor
             // Whether it committed, read on the checkout's HEAD before and after it: a commit is the stage's to push
             // (worker.mjs, review.mjs) and not validated, and its session carries it; none hands the worker's thread back.
             const after = before ? await checkoutHead() : null;
-            const moved = !!after && after !== before;
-            if (!moved && after) session.id = freshHeads.get(head).session;
-            const reason = moved
-              ? `the fix pass changed nothing on ${head.slice(0, 7)}${lastLead ? ` (${String(lastLead).split("\n")[0].replace(/^--- /, "")})` : ""}; the fresh worker pass committed ${after.slice(0, 7)} and reached the ${ended.capped} cap; not validated`
-              : `${block.reason}; the fresh worker pass after it reached the ${ended.capped} cap${after ? "" : " (whether it committed could not be read)"}`;
-            log(`${label}: ${reason}`);
-            if (onPhase) await onPhase(`${label}: ${reason}`, { step: "fix", why: "capped", capped: ended.capped, pass: false });
-            return { green: false, passes, lastOutput: red.tail, command: v.command, usage, unchanged: { reason, cause: "work" } };
+            const end = cappedFreshEnd({ block, head, lastLead, before, after, capped: ended.capped });
+            if (end.sessionBack) session.id = freshHeads.get(head).session;
+            log(`${label}: ${end.unchanged.reason}`);
+            if (onPhase) await onPhase(`${label}: ${end.unchanged.reason}`, { step: "fix", why: "capped", capped: ended.capped, pass: false });
+            return { green: false, passes, lastOutput: red.tail, command: v.command, usage, unchanged: end.unchanged };
           }
           if (ended) return ended;
           if (returnAfterFix && (await moved(head))) return { green: false, fixed: true, passes, lastOutput: "", command: v.command, usage, handed };
@@ -2037,8 +2034,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // A red after a fix pass goes on only when that pass made progress on the red it was handed (fix-progress.mjs); a
     // red on a merge Pendulum made itself is not the change's, so it gets its fix pass unjudged.
     const caught = !!validated && !!outbox?.caughtUp?.(validated);
-    const back = !handed && !caught && recurOnFirst ? seen.find((r) => sameRed(r, shape, { seen: true })) : null;
-    const judged = handed && !caught ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head) }) : back ? { progress: false, why: `it brought back the red of ${back.at ? `${back.at}: ` : ""}${redNames(back).join(", ")}, failing the same way, after the passes that committed since` } : null;
+    const how = redJudged({ handed: !!handed, caught, recurOnFirst });
+    const back = how === "recur" ? seen.find((r) => sameRed(r, shape, { seen: true })) : null;
+    const judged = how === "progress" ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head) }) : back ? { progress: false, why: `it brought back the red of ${back.at ? `${back.at}: ` : ""}${redNames(back).join(", ")}, failing the same way, after the passes that committed since` } : null;
     seen.push(shape);
     // The stage harness's usage limit stopped the question: the stage ends on it as a pass meeting it does, never as no progress.
     if (judged?.limited) throw new UsageLimitReached(judged.limited, { since: Date.now(), label: "fix-progress check" });
@@ -2187,6 +2185,50 @@ export function unchangedBlock(u, lead = "") {
   const side = u?.infra ? ", again in their set-up or checkout (GitHub's side)" : "";
   const what = u?.red ? `its failed jobs were rerun once and failed again${side}` : u?.already ? `its failed jobs were already rerun once on this head${side}` : `its failed jobs were not rerun (${u?.skipped || "no rerun"})`;
   return { reason: `${head}; ${what}; read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };
+}
+
+/**
+ * The unchanged red unchangedBlock reads (validationLoop), as steps (steps.mjs): `a` is triage.mjs again's answer on
+ * head `sha`, `before` its failed runs, `after` the rerun's. `{check: "infra", runs}` asks whether every failed job of
+ * `runs` failed on GitHub's side (triage.mjs infra): after a rerun, `before` and then, only when yes, `after`; with no
+ * rerun, `before` only when the head was already rerun once (`a.already`). Returns `{...a, sha, red, infra}`.
+ */
+export function* unchangedSteps(a, { sha, before, after }) {
+  const infra = a.rerun ? (yield { check: "infra", runs: before }) && (yield { check: "infra", runs: after }) : !!a.already && (yield { check: "infra", runs: before });
+  return { ...a, sha, red: !!a.rerun, infra: !!infra };
+}
+
+/**
+ * What max_usd leaves a fresh worker pass and what that pass needs (logic.mjs freshPassDenied `leftUsd`, `needUsd`):
+ * max_usd less what the stage spent before the loop (`spentUsd`), its passes' `usage` records and its decision calls
+ * since the loop began (`decisionsUsd`), 0 with no max_usd; and the fix pass's own cost (`fixRec`, its usage record).
+ */
+export const freshPassUsd = ({ maxUsd, spentUsd = 0, usage = [], decisionsUsd = 0, fixRec = null }) => ({ leftUsd: maxUsd > 0 ? maxUsd - spentUsd - sumSpend(usage).usd - decisionsUsd : 0, needUsd: sumSpend([fixRec]).usd });
+
+/**
+ * Which judgement a red after a pass gets (validationLoop): "progress" (fix-progress.mjs) when a fix pass was handed a
+ * red (`handed`); "recur" (the exact recurrence check, `recurOnFirst`) when none was; null, no judgement, on a catch-up
+ * merge of Pendulum's own (`caught`: not the change's, so its fix pass is unjudged) or with neither.
+ */
+export function redJudged({ handed, caught, recurOnFirst }) {
+  if (caught) return null;
+  if (handed) return "progress";
+  return recurOnFirst ? "recur" : null;
+}
+
+/**
+ * The end when the fresh worker pass after an unchanged red reached its `capped` ("dollar" or "time") cap
+ * (validationLoop): `{unchanged: {reason, cause}, sessionBack}`, always the work's. The checkout's HEAD `before` and
+ * `after` the pass say whether it committed: a commit is named, not validated; none says the red stands
+ * (`block.reason`, unchangedBlock) and hands the worker's own thread back (`sessionBack`); an unread `after` says so.
+ * `lastLead` is the red's failure lead.
+ */
+export function cappedFreshEnd({ block, head, lastLead, before, after, capped }) {
+  const moved = !!after && after !== before;
+  const reason = moved
+    ? `the fix pass changed nothing on ${head.slice(0, 7)}${lastLead ? ` (${String(lastLead).split("\n")[0].replace(/^--- /, "")})` : ""}; the fresh worker pass committed ${after.slice(0, 7)} and reached the ${capped} cap; not validated`
+    : `${block.reason}; the fresh worker pass after it reached the ${capped} cap${after ? "" : " (whether it committed could not be read)"}`;
+  return { unchanged: { reason, cause: "work" }, sessionBack: !moved && !!after };
 }
 
 /** The longest a stage waits, past its first wait, for required checks GitHub has not started (validationLoop). */
@@ -2751,6 +2793,18 @@ export function nextStep({ issue, pr = null, next = "resume", delivered = false 
 export const nextOf = (cause) => (cause === "work" ? "work" : "resume");
 
 /**
+ * The Block a Question exit makes when GitHub would not draft its PR (`error`, setDraft's): `{reason, fix}`, naming the
+ * PR and the question `reason` asked, so the Question is not asked beside a ready PR serve would review as its answer.
+ */
+export function undraftedBlock(pr, error, reason) {
+  const code = Number.isInteger(error.status) && error.status > 0 ? `HTTP ${error.status}` : error.transport ? "network" : String(error.message || "error").slice(0, 160);
+  return {
+    reason: `PR #${pr.number} could not be made a draft for its Question (${code}), so the Question is not asked; the question was: ${reason.replace(/^question:\s*/i, "")}`,
+    fix: `Fix by letting Pendulum's token convert PR #${pr.number} to a draft, or by making it one by hand, then resume through Draft.`,
+  };
+}
+
+/**
  * The Blocked notice's line: the stage, the reason, what fixes it, which is `fix` when the stage knows better than a
  * push or an edit (objective-trust.mjs AUTHOR_FIX: an untrusted author is fixed by no edit), and whether to resume or
  * restart (nextStep; `next` defaults to the cause's, nextOf).
@@ -2819,12 +2873,9 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     // so a PR GitHub kept ready would be asked again on every tick. One it would not draft Blocks once instead, naming it.
     const undrafted = pr ? await setDraft(repo, pr.number, true, { token }).then(() => null, (e) => e || new Error("draft failed")) : null;
     if (undrafted) {
-      const code = Number.isInteger(undrafted.status) && undrafted.status > 0 ? `HTTP ${undrafted.status}` : undrafted.transport ? "network" : String(undrafted.message || "error").slice(0, 160);
       log(`draft: ${String(undrafted.message || undrafted).slice(0, 120)}`);
-      const why = `PR #${pr.number} could not be made a draft for its Question (${code}), so the Question is not asked; the question was: ${reason.replace(/^question:\s*/i, "")}`;
       // No PR to the Block: it would try the same draft again, and say the PR is one.
-      const fix = `Fix by letting Pendulum's token convert PR #${pr.number} to a draft, or by making it one by hand, then resume through Draft.`;
-      return applyExit(repo, { issue, pr: null, exit: "blocked", reason: why, notify, stage, cause: "pendulum", fix }, { token, notice });
+      return applyExit(repo, { issue, pr: null, exit: "blocked", ...undraftedBlock(pr, undrafted, reason), notify, stage, cause: "pendulum" }, { token, notice });
     }
     await setStateLabel(repo, issue, "question", { token });
     await moveCard(project, repo, issue, "In review", { token }).catch((e) => log(`card: ${e.message.slice(0, 120)}`));
