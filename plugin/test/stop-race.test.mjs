@@ -12,6 +12,9 @@ import { after, test } from "node:test";
 import { confirmRunning } from "../scripts/lib/stop.mjs";
 import { mergeGate, progressReporter } from "../scripts/lib/session.mjs";
 import { refusingOrigin } from "./ports.mjs";
+import { SELF, mergeOf } from "./fixtures/merge-steps.mjs";
+import { refusal } from "./fixtures/steps.mjs";
+import { setSelf } from "../scripts/lib/logic.mjs";
 
 const SCRIPTS = join(import.meta.dirname, "..", "scripts");
 const LIB = (f) => pathToFileURL(join(SCRIPTS, "lib", f)).href;
@@ -102,9 +105,17 @@ test("confirmRunning and the merge pass: a stopped Objective asks for the stop a
   assert.equal(mergeGate(issue([OBJ]), OBJ), null);
   assert.equal(mergeGate(null, OBJ), "pending", "an issue that cannot be read merges nothing now");
   // The merge pass: the dispatcher's listed issue costs no read, and the gate decides before anything else of the pass.
-  const src = readFileSync(join(SCRIPTS, "lib", "session.mjs"), "utf8");
-  const pass = src.slice(src.indexOf("export async function mergeReadyOne("));
-  assert.match(pass, /^[^\n]*\n\s+const pr = await getPr\([^\n]*\n[^\n]*"not-open";\n(?:\s+\/\/[^\n]*\n)*\s+const issueNow = issueData \?\? \(await getIssue\([^\n]*\n\s+const gate = mergeGate\(issueNow, objectiveLabel\);\n\s+if \(gate\) return gate;\n/);
+  setSelf(SELF);
+  try {
+    const listed = await mergeOf({ issueData: issue([]) });
+    assert.deepEqual([listed.value, listed.names], ["stopped", ["pr"]]);
+    const read = await mergeOf({}, { issue: issue([OBJ], "closed") });
+    assert.deepEqual([read.value, read.names], ["stopped", ["pr", "issue"]]);
+    const unread = await mergeOf({}, { issue: refusal(502) });
+    assert.deepEqual([unread.value, unread.names], ["pending", ["pr", "issue"]]);
+  } finally {
+    setSelf(null);
+  }
 });
 
 test("stopStage: a stop racing the stage's own exit (being applied, or its merge) ends nothing", async () => {

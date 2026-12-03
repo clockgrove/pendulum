@@ -245,6 +245,18 @@ const twoAccounts = (issue) => backend().name !== "local" && routeAccounts(proce
 const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], reviewHeld: [], reviewResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
+ * Whether a stale PR's send-back decision (logic.mjs staleDecision) is held this tick: "accounts" when it would go back
+ * for a rebase with two account labels on these routes (`twoAccounts`, #267: no work stage could start on it, so nothing
+ * is sent back to one; a GitHub update of the branch runs no stage and goes ahead), "retry" when the send-backs could not
+ * be counted (session.mjs rebaseMarkers `unread`): no update, send-back or Block this tick, so no old marker counts as
+ * new; else null, and the decision goes ahead.
+ */
+export function sendBackStep({ decision, unread, twoAccounts }) {
+  if (decision === "rebase" && twoAccounts) return "accounts";
+  return unread && decision !== "ignore" ? "retry" : null;
+}
+
+/**
  * Whether an unlabelled PR's comments, unread this tick (`unread`), hold it: with third-party reviewers named (`named`)
  * it may be waiting for one (third-party-review.mjs waitState), so nothing else runs on it this tick. A PR under review
  * (`reviewing`) is its stage's.
@@ -1586,14 +1598,12 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // record ends as `over` and its issue's note goes; a later conflict starts a bound of its own (overlap.mjs waitStart).
         if (!dryRun && rebaseWait && !rebaseWait.released && (pr?.draft || decision === "stuck" || decision === "limit" || (pr?.mergeable_state && !["dirty", "unknown"].includes(pr.mergeable_state))))
           await clearRebaseWait(repo, { issue, prNumber: open.number, record: rebaseWait, how: "over" }, opts, { log }).catch((e) => log(`  #${issue.number}: its rebase wait could not be released (${String(e.message).slice(0, 120)})`));
-        // Two account labels on these routes (#267): no work stage could start on it, so nothing is sent back to one (a
-        // GitHub update of the branch runs no stage and goes ahead); it waits In review until one label or none is left.
-        if (decision === "rebase" && twoAccounts(issue)) {
+        const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) });
+        if (sendHeld === "accounts") {
           log(`  #${issue.number}: PR #${open.number} needs a rebase, but ${routeTwoLine(accountPin(issue.labels).two)}`);
           continue;
         }
-        // The send-backs could not be counted (session.mjs rebaseMarkers `unread`): no update, send-back or Block this tick.
-        if (unread && decision !== "ignore") {
+        if (sendHeld === "retry") {
           retry(`#${issue.number}'s send-backs`);
           continue;
         }
@@ -1685,7 +1695,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     const needsStage = async (s) => stateOf(s, statuses[s.number] ?? null) === "Running" || backToReview.has(mergeHow[s.number]) || ((await (prOfTick ??= prFinder(repo, opts, prsSeen))(s.number))?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
     const mergesLate = async (s) => twoAccounts(s) || personHeld.has(s.number) || cannotMerge.has(mergeHow[s.number]) || ((!!localHold?.(s) || (await routeHeld(s))) && (await needsStage(s)));
     const sendOrder = dirty.length ? await sendBackOrder(repo, { dirty, issues, statuses, landed, held: new Set([...reviewHeld.map((h) => h.issue.number), ...holdDeferred]), released: holdReleased, stuck: mergesLate, prOf: (prOfTick ??= prFinder(repo, opts, prsSeen)), memo: siblingsRead, trials: trialsOf(), waitMaxMs: siblingWait }, opts, { log }) : [];
-    for (const { issue, pr, open, recent, already, rebaseWait, wait, since } of sendOrder) {
+    for (const { issue, pr, open, recent, already, rebaseWait, wait, since, gaveUp } of sendOrder) {
       if (wait) {
         rebaseHeld.push(issue.number);
         log(`  #${issue.number}: PR #${open.number} conflicts; ${rebaseWaitReason(wait)}`);
@@ -1698,7 +1708,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         continue;
       }
       sentBack.push(issue.number);
-      if (!dryRun && rebaseWait && !rebaseWait.released) await clearRebaseWait(repo, { issue, prNumber: open.number, record: rebaseWait, how: Date.now() - since >= siblingWait ? "gaveUp" : "sent" }, opts, { log, waitMaxMs: siblingWait }).catch((e) => log(`  #${issue.number}: its rebase wait could not be released (${String(e.message).slice(0, 120)})`));
+      if (!dryRun && rebaseWait && !rebaseWait.released) await clearRebaseWait(repo, { issue, prNumber: open.number, record: rebaseWait, how: gaveUp ? "gaveUp" : "sent" }, opts, { log, waitMaxMs: siblingWait }).catch((e) => log(`  #${issue.number}: its rebase wait could not be released (${String(e.message).slice(0, 120)})`));
       if (!dryRun && !already) await prComment(repo, open.number, rebaseNotice(issue.number, pr, recent, inputs.rebaseLimit), opts);
     }
   } finally {

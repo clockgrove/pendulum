@@ -4,8 +4,6 @@
 // for the review stage's answer pass, as before.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
 import { COMMENT_QUESTION, INPUT_CAPS, commentInput, judgeUnread, openCommentCheck } from "../scripts/lib/comment-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
@@ -13,6 +11,7 @@ import { decisionsReadOf, maintainerDecisions, marker, setSelf, setWriters, unre
 import { decisionWriter, progressReporter, unreadClearSteps } from "../scripts/lib/session.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { runSteps } from "./fixtures/review-steps.mjs";
+import { mergeOf } from "./fixtures/merge-steps.mjs";
 
 const SELF = "pendulum-app[bot]";
 const repo = { full: "o/r", owner: "o", name: "r" };
@@ -91,9 +90,22 @@ test("#416: a writer's comment that asks nothing no longer holds the merge: the 
   const read = decisionsReadOf([comment], { issue: 7, self: SELF });
   assert.deepEqual(Object.keys(read), ["comment:11"]);
   assert.deepEqual(unreadOf({ comments: [writer("LGTM, thanks!")] }, read), []);
-  // mergeReadyOne merges on "clear" (session.mjs): the comment check runs only when something is unread.
-  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "session.mjs"), "utf8");
-  assert.match(src, /const cleared = unread\.length \? await unreadCleared\(repo, \{ issue, prNumber, pr, issueData: issueNow, unread, check: commentCheck, objectiveLabel, self \}, opts\) : "clear";\n\s+if \(cleared === "unread"\) \{\n\s+await removeLabel\(repo, prNumber, REVIEW_LABEL, opts\)\.catch\(\(\) => \{\}\);\n\s+await addLabels\(repo, prNumber, \[REVIEW_LABEL\], opts\);\n\s+return "unread";\n\s+\}\n\s+if \(cleared !== "clear"\) return cleared;/);
+  // The merge pass (session.mjs mergeSteps) merges on "clear": the comment check runs only when something is unread.
+  setSelf(SELF);
+  try {
+    const comment = [{ key: "comment:11" }];
+    const none = await mergeOf();
+    assert.deepEqual([none.value, none.names.includes("cleared")], ["queued", false]);
+    const cleared = await mergeOf({}, { unread: [comment], cleared: "clear" });
+    assert.equal(cleared.value, "queued");
+    assert.ok(cleared.names.indexOf("merge") > cleared.names.indexOf("cleared"));
+    const held = await mergeOf({}, { unread: [comment], cleared: "unread", unlabel: null, label: null });
+    assert.deepEqual([held.value, held.names.slice(-3)], ["unread", ["cleared", "unlabel", "label"]], "the review label back on, no merge");
+    const stopped = await mergeOf({}, { unread: [comment], cleared: "stopped" });
+    assert.deepEqual([stopped.value, stopped.names.at(-1)], ["stopped", "cleared"]);
+  } finally {
+    setSelf(null);
+  }
 });
 
 test("#416: `asks`, a confidence under the floor, no answer, no decider or a comment too long to show whole holds the merge for the review stage", async () => {

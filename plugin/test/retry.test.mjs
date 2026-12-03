@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { REFUSED_PROBE, after401, tokenMiss, tokenStep } from "../scripts/local.mjs";
 import { RETRY, againFor, answerError, commentCreate, createAgain, goneOnRetry, graphqlError, isMutation, landedComment, repeatable, transientError, transportError, withRetry } from "../scripts/lib/github.mjs";
-import { gitTransport, openOutbox } from "../scripts/lib/outbox.mjs";
+import { gitTransport, openOutbox, refusedPushLog, serverRefusal } from "../scripts/lib/outbox.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 
 // #168: a transient GitHub or git transport failure is retried within a bound; a create is never duplicated; a
@@ -232,17 +232,32 @@ test("outbox: a refused push (a hook's rejection, a rejected ref) is never retri
 });
 
 test("#670: a refused push logs GitHub's message (the ref's reason and its remote: lines, secrets redacted) on the outbox's own path, which the review stage's push takes", async () => {
+  // GitHub's refusal as git prints it, a plain value: the porcelain line with its reason, and GitHub's remote: lines.
+  holdSecrets(["s3cret-value-670"]);
+  try {
+    const gh013 = { code: 1, stdout: "To https://github.com/o/r.git\n!\trefs/heads/incoming:refs/heads/pendulum/1\t[remote rejected] (push declined due to repository rule violations)\nDone\n", stderr: "remote: error: GH013: Repository rule violations found (s3cret-value-670)\nremote: - Cannot update this protected ref.\n" };
+    const line = refusedPushLog("pendulum/1", gh013);
+    assert.equal(line, "git push of refs/heads/pendulum/1 refused (exit 1): !\trefs/heads/incoming:refs/heads/pendulum/1\t[remote rejected] (push declined due to repository rule violations) | remote: error: GH013: Repository rule violations found (***) | remote: - Cannot update this protected ref.");
+    // Redacted before it is cut: a secret across the cut leaves no part of it.
+    const long = refusedPushLog("pendulum/1", { code: 1, stdout: "", stderr: `${"x".repeat(1990)}s3cret-value-670` });
+    assert.ok(!long.includes("s3cret"), long.slice(-40));
+    assert.equal(refusedPushLog("pendulum/1", { code: 128, stdout: "Done\n", stderr: "" }), "git push of refs/heads/pendulum/1 refused (exit 128): git printed nothing");
+  } finally {
+    dropHeldSecrets();
+  }
+  // On the outbox's own path, a real refusal (a hook's) is logged so, secrets redacted, and never retried.
   const r = repos();
   const clock = fakeClock();
   holdSecrets(["s3cret-value-670"]);
   try {
     const box = await open(r);
-    writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'GH013: Repository rule violations found (s3cret-value-670)' >&2\nexit 1\n", { mode: 0o755 });
+    writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'declined (s3cret-value-670)' >&2\nexit 1\n", { mode: 0o755 });
     const log = await logged(async () => assert.equal(await box.push(), false));
     assert.match(box.error, /its message is in (this machine's|the job) log$/);
     assert.match(log, /git push of refs\/heads\/pendulum\/1 refused \(exit 1\): .*refs\/heads\/pendulum\/1\t\[remote rejected\] \(pre-receive hook declined\)/);
-    assert.match(log, /remote: GH013: Repository rule violations found \(\*\*\*\)/);
+    assert.match(log, /remote: declined \(\*\*\*\)/);
     assert.ok(!log.includes("s3cret-value-670"));
+    assert.deepEqual(clock.waits, []);
     box.close();
   } finally {
     dropHeldSecrets();
@@ -250,39 +265,21 @@ test("#670: a refused push logs GitHub's message (the ref's reason and its remot
   }
 });
 
-test("#670: a push GitHub rejects with a server error (remote rejected, Internal Server Error) is retried as an outage and goes through", async () => {
-  const r = repos();
-  const clock = fakeClock();
-  try {
-    const box = await open(r);
-    // GitHub failing on its side once: the ref refused with "Internal Server Error" (a proc-receive hook speaks for the
-    // branch, as GitHub's backend does), then a normal push.
-    r.run(r.origin, "config", "receive.procReceiveRefs", "refs/heads");
-    writeFileSync(
-      join(r.origin, "hooks", "proc-receive"),
-      `#!${process.execPath}
-const fs = require("node:fs");
-let buf = Buffer.alloc(0);
-const more = () => { const b = Buffer.alloc(65536); const n = fs.readSync(0, b); if (!n) process.exit(1); buf = Buffer.concat([buf, b.subarray(0, n)]); };
-const pkt = () => { while (buf.length < 4) more(); const len = parseInt(buf.subarray(0, 4).toString(), 16); if (!len) { buf = buf.subarray(4); return null; } while (buf.length < len) more(); const s = buf.subarray(4, len).toString(); buf = buf.subarray(len); return s; };
-const send = (s) => fs.writeSync(1, s === null ? "0000" : (s.length + 4).toString(16).padStart(4, "0") + s);
-while (pkt() !== null);
-send("version=1\\0"); send(null);
-const refs = [];
-for (let l; (l = pkt()) !== null; ) refs.push(l.trim().split(" ")[2]);
-for (const ref of refs) send(\`ng \${ref} Internal Server Error\\n\`);
-send(null);
-require("node:child_process").execFileSync("git", ["config", "--unset", "receive.procReceiveRefs"]);
-`,
-      { mode: 0o755 },
-    );
-    assert.equal(await box.push(), true, box.error);
-    assert.deepEqual(clock.waits, [2000], "one retry");
-    assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), r.run(r.work, "rev-parse", "HEAD"));
-    box.close();
-  } finally {
-    clock.restore();
-  }
+test("#670: a push GitHub rejects with a server error (remote rejected, Internal Server Error) is retried as an outage", () => {
+  // The ref's porcelain line as git prints GitHub's answer, a plain value.
+  const ref = "refs/heads/pendulum/1";
+  const rejected = (why, to = ref) => ({ code: 1, stdout: `To https://github.com/o/r.git\n!\trefs/heads/incoming:${to}\t[remote rejected] (${why})\nDone\n`, stderr: "" });
+  assert.equal(serverRefusal(rejected("Internal Server Error"), ref), "HTTP 500");
+  assert.equal(serverRefusal(rejected("Service Unavailable"), ref), "HTTP 503");
+  assert.equal(serverRefusal(rejected("HTTP 502"), ref), "HTTP 502");
+  assert.equal(serverRefusal(rejected("500 Internal Server Error"), ref), "HTTP 500");
+  // Any other reason is GitHub's answer: a rule, a hook, a 4xx, or a phrase that only contains a 5xx's words.
+  for (const why of ["pre-receive hook declined", "push declined due to repository rule violations", "HTTP 404", "Internal Server Error, then a rule"]) assert.equal(serverRefusal(rejected(why), ref), null, why);
+  assert.equal(serverRefusal(rejected("Internal Server Error", "refs/heads/other"), ref), null, "another ref's line");
+  assert.equal(serverRefusal({ code: 1, stdout: `!\trefs/heads/incoming:${ref}\t[rejected] (stale info)\n`, stderr: "" }, ref), null, "git's own refusal");
+  // So the push goes again, as on no answer at all; GitHub's refusal does not.
+  assert.equal(gitTransport(rejected("Internal Server Error"), ref), true);
+  assert.equal(gitTransport(rejected("push declined due to repository rule violations"), ref), false);
 });
 
 test("#420 gitTransport: a failure goes again unless the remote answered: the ref's porcelain line or an HTTP 4xx refusal", () => {

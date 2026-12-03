@@ -140,6 +140,16 @@ export function serverRefusal(r, ref) {
 }
 
 /**
+ * The log line of a push of `branch` that `r` ({code, stdout, stderr}) refused: GitHub's own text (its `remote:` lines,
+ * the ref's porcelain line with its reason, git's errors), secrets redacted (log) before it is cut, so a cut never
+ * leaves part of a held secret.
+ */
+export function refusedPushLog(branch, r) {
+  const said = String(`${r.stdout}\n${r.stderr}`).split("\n").map((l) => l.trim()).filter((l) => l && l !== "Done" && !/^To /.test(l));
+  return `git push of refs/heads/${branch} refused (exit ${r.code}): ${said.length ? redactSecrets(said.join(" | ")).slice(0, 2000) : "git printed nothing"}`;
+}
+
+/**
  * The bound on one git network command's retries: four tries (waits of 2, 4, 8 s, each spread by up to 30%) within a
  * minute and the stage's real end. The outbox's `deadlineAt` is the work's deadline; the stage keeps 15 minutes after it
  * for its exit (session.mjs deadline), and a push made then (a timed-out stage's last) is a normal one.
@@ -1933,12 +1943,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const done = String(r.stdout).split("\n").some((l) => /^[ +*=-]\t/.test(l) && l.split("\t")[1]?.endsWith(`:refs/heads/${branch}`)) || (r.code !== 0 && (await serverHead(branch).catch(() => "")) === head);
     if (r.code !== 0 && !done) {
       const out = String(`${r.stdout}\n${r.stderr}`).split("\n");
-      // GitHub's own text (its `remote:` lines, the ref's porcelain line with its reason, git's errors) goes to the log
-      // here, on every stage's path, secrets redacted (log): the Blocked reason is Pendulum's fixed text and codes
-      // (pushRefusal), which points at this line.
-      const said = out.map((l) => l.trim()).filter((l) => l && l !== "Done" && !/^To /.test(l));
-      // Redacted before it is cut, so a cut never leaves part of a held secret.
-      log(`git push of refs/heads/${branch} refused (exit ${r.code}): ${said.length ? redactSecrets(said.join(" | ")).slice(0, 2000) : "git printed nothing"}`);
+      // GitHub's own text goes to the log here, on every stage's path (refusedPushLog): the Blocked reason is Pendulum's
+      // fixed text and codes (pushRefusal), which points at this line.
+      log(refusedPushLog(branch, r));
       // GitHub failing on its side (a 5xx on the ref's line) past the retries is its outage, not a refusal: the stage
       // ends on it as on a GitHub API 5xx past the client's retries (github.mjs outlasted), paused locally, and Blocks
       // only past the outage bounds (network.mjs).

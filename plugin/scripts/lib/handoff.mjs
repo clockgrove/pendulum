@@ -14,6 +14,7 @@ import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handove
 import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
+import { drive } from "./steps.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -1002,17 +1003,46 @@ export async function mergedParts(repo, issue, opts) {
  * Objective is not a split waiting on its next part.
  */
 export async function nextPart(repo, issue, opts, { maxParts = MAX_PARTS } = {}) {
-  if (await findPr(repo, `pendulum/${issue}`, opts)) return null;
-  const rec = await partsRecord(repo, issue, opts);
+  const branch = `pendulum/${issue}`;
+  return drive(partSteps(issue, { maxParts }), (s) =>
+    s.read === "open"
+      ? findPr(repo, branch, opts)
+      : s.read === "parts"
+        ? partsRecord(repo, issue, opts)
+        : s.read === "pr"
+          ? getPr(repo, s.number, opts)
+          : s.read === "closed"
+            ? closedPrsFor(repo, branch, opts)
+            : rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(branch).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }),
+  );
+}
+
+/**
+ * nextPart's reads and its one write as steps (steps.mjs), its whole decision: `{read: "open"}`, the open PR of the
+ * Objective's branch (none, or the split is not between parts); `{read: "parts"}`, its parts record (handoff.mjs
+ * partsRecord); `{read: "pr", number}`, the record's last PR, which must have merged (a failed read: not due);
+ * `{read: "closed"}`, the branch's closed PRs, newest first, whose newest merged one must be that PR; then, under the
+ * cap, `{write: "deleteBranch"}`, the branch's ref (GitHub's 404 or 422: already gone).
+ */
+export function* partSteps(issue, { maxParts = MAX_PARTS } = {}) {
+  if (yield { read: "open" }) return null;
+  const rec = yield { read: "parts" };
   if (!rec?.remaining || !rec.prs.length) return null;
-  const last = await getPr(repo, rec.prs.at(-1), opts).catch(() => null);
+  let last = null;
+  try {
+    last = yield { read: "pr", number: rec.prs.at(-1) };
+  } catch {
+    return null;
+  }
   if (!last?.merged_at) return null;
-  const merged = (await closedPrsFor(repo, `pendulum/${issue}`, opts)).filter((p) => p.merged_at);
+  const merged = (yield { read: "closed" }).filter((p) => p.merged_at);
   if (merged[0] && merged[0].number !== last.number) return null;
   if (rec.prs.length >= maxParts) return "cap";
-  await rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }).catch((e) => {
+  try {
+    yield { write: "deleteBranch" };
+  } catch (e) {
     if (![404, 422].includes(e.status)) throw e;
-  });
+  }
   return "next";
 }
 

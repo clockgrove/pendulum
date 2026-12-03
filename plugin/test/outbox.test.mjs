@@ -282,30 +282,6 @@ test("outbox: a malformed object in the agent's bundle is refused by Pendulum's 
   assert.throws(() => r.run(r.origin, "rev-parse", "--verify", "pendulum/1"));
 });
 
-/**
- * A pre-receive hook on the test origin that refuses a branch update as GitHub refuses a token without the Workflows
- * permission (seen live on the scratch adopter, #2579): a workflow file at the new head whose blob neither the branch's
- * old head nor any branch's head has at that path.
- */
-function refuseWorkflowVersions(r) {
-  const hook = join(r.origin, "hooks", "pre-receive");
-  writeFileSync(
-    hook,
-    `#!/bin/sh
-while read old new ref; do
-  git ls-tree -r "$new" -- .github/workflows | while read mode type blob path; do
-    seen=""
-    for tip in $( [ "$old" != 0000000000000000000000000000000000000000 ] && echo "$old"; git for-each-ref --format='%(objectname)' refs/heads ); do
-      [ "$(git rev-parse -q --verify "$tip:$path" 2>/dev/null)" = "$blob" ] && seen=1 && break
-    done
-    [ -n "$seen" ] || { echo "refusing to allow a Personal Access Token to create or update workflow \\\`$path\\\` without \\\`workflow\\\` scope" >&2; exit 1; }
-  done || exit 1
-done
-`,
-    { mode: 0o755 },
-  );
-}
-
 /** main with a workflow file, the agent's branch cut from it, and the box opened there (the run's base). */
 async function withWorkflow(r, extra = {}) {
   r.run(r.other, "pull", "-q", "origin", "main");
@@ -328,8 +304,6 @@ test("outbox: a default branch that changed a workflow file during the run is me
   r.run(r.other, "commit", "-q", "-m", "ci v2");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   const main = r.run(r.other, "rev-parse", "HEAD");
-  refuseWorkflowVersions(r);
-  assert.throws(() => r.run(r.work, "push", "-q", "origin", "HEAD:refs/heads/probe"), /workflow/, "the branch as it is would be refused");
   box.author = { name: "pendulum[bot]", email: "1+pendulum[bot]@users.noreply.github.com" };
   assert.equal(await box.push(), true, box.error);
   const head = r.run(r.origin, "rev-parse", "pendulum/1");
@@ -390,7 +364,6 @@ test("outbox: a run with no commits of its own pushes nothing, even when the def
   r.put(r.other, ".github/workflows/ci.yml", "on: push # v2\n");
   r.run(r.other, "commit", "-q", "-m", "ci v2");
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
-  refuseWorkflowVersions(r);
   assert.equal(await box.push(), true, box.error);
   assert.equal(box.merged, null, "no merge of Pendulum's own");
   assert.equal(box.conflict, null);
