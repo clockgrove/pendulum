@@ -197,7 +197,7 @@ jobs:
     timeout-minutes: {{timeout_minutes}}
     strategy: { fail-fast: false, matrix: { issue: "${{ fromJSON(needs.dispatch.outputs.issues) }}" } } # the dispatcher picks at most max_concurrent less the ones running, a repository variable's included
     permissions: { contents: read, issues: write, actions: write } # actions: write for the tick at the end, triage's rerun of failed CI jobs and cross-OS CI's dispatch
-    concurrency: { group: "pendulum-${{ matrix.issue }}", cancel-in-progress: false } # one job per issue; a repeat waits, siblings keep running
+    concurrency: { group: "pendulum-pendulum/${{ matrix.issue }}", cancel-in-progress: false } # one job per Objective, with its review job (which merges): a repeat waits, siblings keep running
     steps:
       - uses: {{action}}
         id: account # several accounts (PENDULUM_ACCOUNTS): the one this stage runs on, so the step below gets only its secrets
@@ -238,7 +238,7 @@ jobs:
     runs-on: {{runs_on}}
     timeout-minutes: {{timeout_minutes}}
     permissions: { contents: read, issues: write, actions: write } # actions: write here, for the tick below and triage's rerun of failed CI jobs
-    concurrency: { group: "pendulum-review-${{ github.event.pull_request.number }}", cancel-in-progress: false }
+    concurrency: { group: "pendulum-${{ github.head_ref }}", cancel-in-progress: false } # the Objective's one group, with its work job (pendulum/<issue>)
     steps:
       - uses: {{action}}
         id: account # several accounts (PENDULUM_ACCOUNTS): the one this stage runs on, so the step below gets only its secrets

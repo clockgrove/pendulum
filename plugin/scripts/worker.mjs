@@ -24,7 +24,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, lastMessage, liveActivity, markRunning, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective } from "./lib/stop.mjs";
@@ -41,7 +41,9 @@ import { SRT_GONE, agentUser, exec } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
-import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, isSplitPart, openHandoff, reviewsCover, partLeft, partOnExit, partsRecord, postNote, publishPr, recordPart } from "./lib/handoff.mjs";
+import { beginStage, endLease, keepLease } from "./lib/act.mjs";
+import { EXIT_KINDS, closesWith, exitsOf, settle as settleState, writeExit } from "./lib/reconcile.mjs";
+import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, ownRemaining, reviewsCover, postNote, publishPr } from "./lib/handoff.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -331,6 +333,9 @@ async function main() {
   // Automatic account choice on GitHub Actions and the cloud sandbox (lib/route-holds.mjs routeLimits, #268): a usage
   // limit holds this stage's account in Pendulum's records on GitHub, and the Objective goes on on a free one.
   let limits = null;
+  // The Objective's lease this stage holds once it began (act.mjs beginStage), and its renewals' stop.
+  let leased = null;
+  let stopLease = async () => {};
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null) => {
     watch?.stop();
@@ -403,6 +408,16 @@ async function main() {
     if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
     stopWaiting();
+    // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
+    // here, the state drawn from it, and the lease released. A stage that never began holds nothing and records nothing.
+    if (leased) {
+      await stopLease();
+      if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, event: usageLimit ? "usage-limit" : null }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+      }
+      await endLease(repo, issue, leased, token);
+    }
     setOutput("exit", exit);
     setOutput("reason", reason || "");
     setOutput("pr", pr ? String(pr.number) : "");
@@ -475,12 +490,16 @@ async function main() {
     return;
   }
 
-  // A local loop holds this Objective (pendulum run / serve on a developer box): the Actions job steps aside.
-  if (await backend().trigger.stepsAside(repo, issue, token, issueData)) {
-    log(`#${issue} is held by a local loop; nothing to do here`);
-    await finish("skipped", "held by a local loop");
+  // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
+  // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
+  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel } });
+  if (!begun.ok) {
+    log(`#${issue}: ${begun.skip}; nothing to do here`);
+    await finish("skipped", begun.skip);
     return;
   }
+  leased = begun.who;
+  stopLease = keepLease(repo, issue, leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
 
   // The dispatcher's admission can be stale by the time a queued job begins. Use the same fresh timeline for admission
   // and for the plan clock, before reading the text's author and starting any work.
@@ -831,7 +850,6 @@ async function main() {
   const written = await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await holdIfStopped();
-  await markRunning(repo, issue, token);
 
   // 4. setup and the lockfile's install (checkout.mjs installCommand): the model secrets never reach these.
   // A local Objective's first stage on a machine: a fresh clone and a cold install, reported apart from the run's own
@@ -1174,8 +1192,8 @@ async function main() {
   const hits = protectedTouched(delta.files, protectedList);
   // A split part's PR says `Refs #N`, every other one `Closes #N`. The exit record's `part` decides when the pass wrote
   // one; a pass that wrote none (a clean rebase, a conflict or fix pass) keeps the part Pendulum recorded.
-  const priorParts = await partsRecord(repo, issue, token).catch(() => null);
-  const splitNow = () => partLeft([exitFromOut(io.files())], priorParts, (pr || found)?.number) > 0;
+  const priorExits = exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? [];
+  const splitNow = () => !closesWith(priorExits, (pr || found)?.number, ownRemaining([exitFromOut(io.files())]));
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
   const handover = handoverChecker(() => io.files(), outbox);
   const handoverNow = handover.now;
@@ -1300,22 +1318,19 @@ async function main() {
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
   if (decision.handoverOnly) await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
-  // A split Objective: every exit that leaves a PR (a delivery, a base failure's wait, a Question, a Block) puts its part
-  // on the record, with the items left for the next part (none for the last), so the stage that goes on with the PR
-  // reads it as the split part it is (handoff.mjs partOnExit). Its items are the exit record's, else those of the
-  // exit.json this stage's publishes read, so the record says what the PR body says.
-  const part = partOnExit({ exit: decision.exit, prNumber: pr?.number, records: [asked.record, exitFromOut(io.files())], prior: priorParts });
-  if (part) {
-    const { remaining } = part;
-    const writePart = async () => {
-      const rec = await recordPart(repo, issue, pr.number, remaining, token);
-      pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: isSplitPart(rec, pr.number), pr }, token);
-      if (rec) log(remaining ? `split: PR #${pr.number} is part ${rec.prs.length}; ${remaining} item(s) remain for the next part` : `split: PR #${pr.number} is the last of ${rec.prs.length} part(s)`);
+  // A split Objective: the items this part leaves for the next (the exit record's, else those of the exit.json this
+  // stage's publishes read) go on the exit's record (reconcile.mjs writeExit), and the PR's footer says what they say:
+  // Refs while items are left, Closes for the last part (reconcile.mjs closesWith).
+  const remaining = pr ? ownRemaining([asked.record, exitFromOut(io.files())]) : null;
+  if (remaining !== null) {
+    const refoot = async () => {
+      pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: remaining > 0, pr }, token);
+      log(remaining ? `split: PR #${pr.number} leaves ${remaining} item(s) for the next part` : `split: PR #${pr.number} is the last part`);
     };
     // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst);
-    // a Block already keeps its own reason, and its resume writes the record again.
-    if (decision.exit === "blocked") await writePart().catch((e) => log(`the split record could not be written: ${String(e?.message || e).slice(0, 160)}`));
-    else await exitStep(decision, "the split record could not be written", writePart);
+    // a Block already keeps its own reason.
+    if (decision.exit === "blocked") await refoot().catch((e) => log(`the split part's PR could not be updated: ${String(e?.message || e).slice(0, 160)}`));
+    else await exitStep(decision, "the split part's PR could not be updated", refoot);
   }
   if (decision.exit === "delivered" && pr && conflict) {
     // Ready, unvalidated and unlabelled: the dispatcher sends a ready In-review PR that conflicts back to a worker.
@@ -1408,7 +1423,7 @@ async function main() {
   // A Block that came from an outage (an exit step that met it) ends the stage on that outage instead (session.mjs
   // outageFirst, outageExit); any other Block stands.
   outageFirst(decision);
-  const applied = await applyExit(repo, { issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? validation?.lastOutput : "", notify: inputs.notify, stage: "work", askOnIssue: askedAtPlan, fix, cause: decision.cause }, token);
+  const applied = await applyExit(repo, { issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? validation?.lastOutput : "", notify: inputs.notify, stage: "work", askOnIssue: askedAtPlan, fix, cause: decision.cause, remaining }, token);
   await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
   }
 }

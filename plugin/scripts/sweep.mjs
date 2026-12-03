@@ -16,6 +16,7 @@
 // the record lock as a launcher claims it, so a launch starting meanwhile wins and the sweep leaves it. Then this
 // repository's images: the current one stays, and an older one until no stage can still be starting from it
 // (lib/image.mjs prunableImages); the rest go.
+import { factsOf, reconcile } from "./lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,12 +28,12 @@ import { appToken, armSweepWake, firedByWake } from "./dispatch.mjs";
 import { SECRET_ENV } from "./image.mjs";
 import { eventPayload, sealCollected, sealKey, sealKeyProblem, usageSeal } from "./lib/seal.mjs";
 import { CLAIM_LEASE_MS, bookVendor, sameRecord, writeSandboxRecord } from "./launch.mjs";
-import { findProject, getIssue, getRepo, listComments, projectStatuses, repoOf } from "./lib/github.mjs";
+import { getIssue, getRepo, listComments, repoOf } from "./lib/github.mjs";
 import { lockBase } from "./lib/lock.mjs";
 import { drive } from "./lib/steps.mjs";
 import { IMAGE_TAG, pruneImages } from "./lib/image.mjs";
 import { log, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
-import { WAKE_SLACK_MS, pendulumSandboxId, sandboxRecord, settleStale, stageHolds, stateOf, sweepDecision } from "./lib/logic.mjs";
+import { WAKE_SLACK_MS, pendulumSandboxId, sandboxRecord, settleStale, stageHolds, sweepDecision } from "./lib/logic.mjs";
 
 /** Usage tarballs collected per run: the workflow's sweep job has this many upload steps. */
 export const COLLECT_SLOTS = 3;
@@ -121,14 +122,12 @@ export function sweep({ adapter, repo, repoId, opts, harness = null, ...o }) {
 }
 
 /**
- * One sweep step made on GitHub (steps.mjs): `read` project, statuses (`project`, `numbers`), issue (`n`), comments
+ * One sweep step made on GitHub (steps.mjs): `read` issue (`n`), comments
  * (`n`); `lock: "base"`; `record` (writeSandboxRecord on Objective `record` with `next` and `base`); `book` (bookVendor
  * with these fields); `prune` (this repository's images, lib/image.mjs pruneImages). The vendor's calls are the
  * steps' own promises (`await`).
  */
 export const sweepStep = ({ adapter, repo, repoId, opts, harness, now, dryRun }) => (step) => {
-  if (step.read === "project") return findProject(repo, opts);
-  if (step.read === "statuses") return projectStatuses(step.project, repo, step.numbers, opts);
   if (step.read === "issue") return getIssue(repo, step.n, opts);
   if (step.read === "comments") return listComments(repo, step.n, opts);
   if (step.lock === "base") return lockBase(repo, opts);
@@ -139,23 +138,9 @@ export const sweepStep = ({ adapter, repo, repoId, opts, harness, now, dryRun })
 };
 
 /** sweep's control flow as steps (sweepStep): every decision on what GitHub and the vendor answer is here. */
-export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, collectRoot, now = Date.now(), dryRun = false, collectSlots = COLLECT_SLOTS, images = true, seal = null }) {
+export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, collectRoot, now = Date.now(), dryRun = false, collectSlots = COLLECT_SLOTS, images = true, seal = null, objectiveLabel = "pendulum:objective" }) {
   const mine = objectiveSandboxes(yield { await: adapter.list({ tag: ["pendulum-repo", String(repoId)] }) }, repoId);
-  let project = null;
-  try {
-    project = yield { read: "project" };
-  } catch {
-    project = null;
-  }
   const numbers = [...new Set(mine.map((s) => Number(s.tags["pendulum-issue"])))];
-  let statuses = {};
-  if (project) {
-    try {
-      statuses = yield { read: "statuses", project, numbers };
-    } catch {
-      statuses = {};
-    }
-  }
   const out = [];
   const slots = [];
   let destroyed = 0;
@@ -176,7 +161,8 @@ export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, c
     const record = sandboxRecord(comments, n);
     // The record as written, without the comment's own id and time that sandboxRecord adds.
     const written = record && Object.fromEntries(Object.entries(record).filter(([k]) => k !== "commentId" && k !== "updatedAt"));
-    const state = issue ? stateOf(issue, statuses[n] ?? null) : null;
+    // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs).
+    const state = issue ? reconcile(factsOf({ issue, comments, now, label: objectiveLabel })).state : null;
     for (const s of mine.filter((x) => x.tags["pendulum-issue"] === String(n))) {
       const d = sweepDecision({ sandbox: s, issue, state, record, holds: stageHolds(record, now, staleMs), now, idleMs: idleDays * 86_400_000, graceMs: GRACE_MS });
       if (d.keep) {
@@ -352,7 +338,7 @@ async function main() {
   const storage = () => storageReport(adapter, repoId).catch((e) => (log(`sweep: storage not read (${e.code ?? "error"})`), null));
   const before = await storage();
   if (before) log(`sweep: storage before: ${storageLine(before)}`);
-  const { results, usage, images, imagesUntil, imagesFailed } = await sweep({ adapter, repo, repoId, opts, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot, dryRun: args.dry_run === "true", harness: inputs.harness, seal });
+  const { results, usage, images, imagesUntil, imagesFailed } = await sweep({ adapter, repo, repoId, opts, objectiveLabel: inputs.objectiveLabel, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot, dryRun: args.dry_run === "true", harness: inputs.harness, seal });
   for (const r of results) log(`sweep: #${r.issue} ${r.id}: ${r.action} (${r.reason})${r.usage ? `; usage collected as ${r.usage}` : ""}`);
   for (const i of images) log(`sweep: image ${i.source} (${i.snapshot}): ${i.action} (${i.reason})`);
   const after = await storage();

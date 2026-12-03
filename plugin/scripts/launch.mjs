@@ -20,6 +20,9 @@
 //           in the same sandbox, or the sandbox stops
 //   requeue an answered Question goes back to Queued for the dispatcher, the one place caps are decided
 // The vendor SDK runs in this process. GitHub comments carry codes and times only, never a command's or a vendor's words.
+import { LOCAL_LABEL, hasLocalLabel } from "./lib/local.mjs";
+import { githubNow } from "./lib/github.mjs";
+import { exitsOf, factsOf, project as draw, reconcile, releaseLease, self, writeExit } from "./lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -31,11 +34,11 @@ import { mintInstallationToken } from "./lib/app-token.mjs";
 import { harnessBudgetUsd, openSandbox, sessionCeilingUsd, stageVendorCost, storedUsd } from "./lib/adapters/sandbox.mjs";
 import { installVercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
-import { checksOn, findPr, findProject, getIssue, getPr, getRepo, graphql, listComments, moveCard, objectiveLabeledAt, primeWriters, projectStatuses, repoOf, requiredChecks, rest, setStateLabel, upsertComment, verifyAuthors } from "./lib/github.mjs";
+import { checksOn, findPr, findProject, getIssue, getPr, getRepo, graphql, listComments, primeWriters, projectStatuses, repoOf, requiredChecks, rest, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
 import { DEFAULTS, SECRET_INPUTS, input, log, mask, parseArgs, resolveInputs, setOutput, workflowHarness } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
-import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stateOf, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
+import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
 import { currentImage, imagePaths } from "./lib/image.mjs";
 import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
@@ -323,9 +326,12 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   // pending (pendulum:restart) starts nothing either; the dispatcher restarts the latter first.
   const cause = issueData.pull_request ? "pull request" : stopCause(issueData, inputs.objectiveLabel);
   if (cause && ev.kind !== "stage") return { skip: cause === "restart" ? `#${n} waits for its restart (${RESTART_LABEL})` : cause === "draft" ? `#${n} is a draft (${DRAFT_LABEL}): never run` : `#${n} is not an open ${inputs.objectiveLabel} issue` };
-  if (ev.kind !== "stage" && (await backend().trigger.stepsAside(repo, n, opts, issueData))) return { skip: `#${n} is held by a local loop` };
+  // Routing is a person's (the pendulum:local label): a local loop runs those. Who holds any other is its lease's to
+  // say, read by the stage as it begins (act.mjs beginStage).
+  if (ev.kind !== "stage" && hasLocalLabel(issueData)) return { skip: `#${n} is a local loop's (${LOCAL_LABEL})` };
   const [{ project, card }, comments, events, review, headSha, at] = await reads;
-  const state = stateOf(issueData, card);
+  // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs): never a label's.
+  const state = reconcile(factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder })).state;
   // A stage's own cleanup can still collect usage and stop its sandbox when the Objective is held.
   let hold = null;
   if (!cause && (ev.kind !== "stage" || ev.want === "ended")) {
@@ -335,7 +341,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
     hold = await draftActivationHold(events, n, inputs.objectiveLabel, trusted);
     if (hold && ev.kind !== "stage") return { skip: `#${n}: ${hold}` };
     if (draft && ev.kind === "review" && ev.ready && state === "Question") {
-      const go = await requeuedIn(events, inputs.objectiveLabel, goTrust(events, n, trusted));
+      const go = await requeuedIn(events, inputs.objectiveLabel, goTrust(events, n, trusted), exitsOf(comments, n).records?.at(-1)?.at ?? null);
       if (go.requeued) return { skip: `#${n}: Draft activation since the Question requeues the work stage` };
     }
   }
@@ -861,7 +867,7 @@ async function launchInner({ inputs, eventName, payload = {}, gate = false, runI
     // The answer check (lib/answer-check.mjs) on the AI Gateway, when this job has a key: a comment that gives no
     // decision on the Question keeps it open, with one notice; one judged no decision before never resumes it; a
     // decision is recorded for the work stage. A read that fails requeues it, as before: the work stage judges it.
-    const asked = await objectiveLabeledAt(repo, n, "pendulum:question", opts).catch(() => null);
+    const asked = exitsOf(ctx.comments, n).records?.findLast((x) => x.kind === "question")?.at ?? null;
     const pr = asked ? await findPr(repo, `pendulum/${n}`, opts).then((p) => ({ p: p ?? null }), () => null) : null;
     const decisions = pr ? await objectiveDecisions(repo, { issue: n, prNumber: pr.p?.number ?? null }, opts, { strict: true, quiet: true }).catch(() => null) : null;
     if (decisions) {
@@ -871,6 +877,8 @@ async function launchInner({ inputs, eventName, payload = {}, gate = false, runI
       if (!screen.requeue) return out({ exit: "skipped", reason: `#${n} (comment): the Question stays open: ${screen.why}` });
     }
   }
+  // The answer taken is a record (reconcile.mjs: `answered`): every later pass reads the Objective as Queued for its answer pass.
+  if (decision.requeue && ev.kind === "comment") await writeExit(repo, n, { kind: "answered", stage: "launch", reason: decision.requeue }, opts);
   if (decision.requeue) return out(await requeue(run, ctx.project, decision.requeue));
   if (decision.tick) return out({ exit: "tick", reason: `#${n}: ${decision.tick}` });
 
@@ -966,8 +974,8 @@ async function block({ repo, n, inputs, opts }, reason, cause = "pendulum", fix 
 
 /** Back to Queued: caps live under the dispatcher's own group, and the launch job's last step ticks the dispatcher. */
 async function requeue({ repo, n, opts }, project, why) {
-  await setStateLabel(repo, n, null, opts);
-  await moveCard(project, repo, n, "Queued", opts).catch(() => {});
+  await releaseLease(repo, n, self().holder, opts).catch(() => {});
+  await draw(repo, n, "Queued", opts, { board: project });
   return { exit: "queued", reason: `#${n}: ${why}; Queued for the dispatcher` };
 }
 

@@ -10,7 +10,7 @@
 // Without --repo, the repository is the clone's origin remote (lib/local.mjs cloneRepo).
 // Routing: an Objective labelled pendulum:local is the local loop's and the Actions path leaves it alone;
 // serve takes only those unless --all (PENDULUM_LOCAL_ALL=1). Where no Action runs (GitHub lists no active pendulum.yml
-// workflow), serve labels each Objective it picks pendulum:local first. A claim comment with a heartbeat marks one in flight.
+// workflow), serve labels each Objective it picks pendulum:local first. A lease comment with a heartbeat marks one in flight.
 // Needs git, gh, the harness CLI (claude or codex logged in; copilot with a Copilot Requests token in
 // COPILOT_GITHUB_TOKEN or ~/.config/pendulum/copilot-token, plus slirp4netns and iptables on Linux), srt 0.0.83
 // or newer (npm i -g @anthropic-ai/sandbox-runtime@latest), ripgrep and, on Linux and WSL2, bubblewrap and socat; and a
@@ -39,8 +39,10 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand } from "./lib/checkout.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, logCallsHourly, ghLoginToken, activeWorkIssues, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, findProject, getIssue, getPr, getPrSettled, labeledAtIn, listComments, listIssuesByLabel, markReady, moveCard, postReview, prComment, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, setStateLabel, transientError, updatePrBranch, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
+import { act } from "./lib/act.mjs";
+import { LEASE_RENEW_MS, closesWith, exitsOf, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, parseSecretValues, parseWorkerSecrets } from "./lib/worker-secrets.mjs";
@@ -48,10 +50,10 @@ import { RELAY_SOCKET_DIR_ENV, dropSocketDir, handSocketDir, localRelayDir, read
 import { RELAYED_NAME } from "./lib/gateway-relay.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { HEARTBEAT_MS, parseClaim, LOCAL_DOMAINS, LOCAL_LABEL, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaim, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, localClaim, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, writeClaim, beatClaim, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, REVIEW_LABEL, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, staleDecision, marker } from "./lib/logic.mjs";
-import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, isSplitPart, nextPart, partLeft, partOnExit, partsRecord, planSync, postNote, postReplies, publishPr, readOut, recordPart, reviewMissed, reviewPost } from "./lib/handoff.mjs";
-import { applyExit, noticePost, servedSilent, commitAuthor, gitIdentity, mergeBlockCause, mergeBlockReason, mergeReadyOne, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, rebaseNotice, rebaseBlock, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { JOB_TOKEN_LOGIN, REVIEW_LABEL, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker } from "./lib/logic.mjs";
+import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, ownRemaining, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost } from "./lib/handoff.mjs";
+import { applyExit, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
@@ -70,14 +72,14 @@ import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
 import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveInputs, planStateNow, recordText, settled, startTime, trustedIssue } from "./lib/objective-trust.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
-import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, requeuedIn, stopCause } from "./lib/stop.mjs";
+import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
 import { loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitRecord } from "./lib/base-wait.mjs";
 import { reviewNow, reviewWaitOf } from "./lib/overlap.mjs";
-import { runningStint, timelineOf } from "./lib/relaunch.mjs";
+import { timelineOf } from "./lib/relaunch.mjs";
 import { AUTO_ACCOUNT_ENV, HARNESS_NAMES, STAGE_AUTO_ENV, accountEnv, accountLabels, accountPin, accountReason, accountToken, autoAccountSetting, chooseAccount, defaultAccount, harnessAccounts, implicitAccount, loadAccounts, pinLabelText, pinnedAccount, sandboxRoots, validAccountName } from "./lib/accounts.mjs";
 import { lastStage } from "./lib/continue.mjs";
 import { PROBE_EVERY_MS, accountHolds, holdsDir, windowOf } from "./lib/holds.mjs";
@@ -138,13 +140,13 @@ export function pauseNoticeBody({ stage = "work", harness, account, reset, windo
 }
 
 /**
- * How often a loop writes again the claim of an Objective it holds paused (Local.beatPaused): well inside the dispatcher's
- * bound for a claim gone quiet (claim_pause_hours, at least two hours), at one write an hour (the API quota is shared).
+ * How often a loop writes again the lease of an Objective it holds paused (Local.beatPaused): well inside the dispatcher's
+ * bound for a lease gone quiet (claim_pause_hours, at least two hours), at one write an hour (the API quota is shared).
  */
 export const PAUSED_BEAT_MS = 60 * 60_000;
 
-/** Whether a paused Objective's claim (`claim`, localClaim's read: its heartbeat is GitHub's update time) is written again at `now`: once it is `everyMs` old (beatPaused). */
-export const beatDue = (claim, now, everyMs = PAUSED_BEAT_MS) => !!claim?.heartbeat && now - Date.parse(claim.heartbeat) >= everyMs;
+/** Whether a paused Objective's lease (`lease`, reconcile.mjs leaseOf: `renewed` is GitHub's update time) is renewed at `now`: once that is `everyMs` old (beatPaused). */
+export const beatDue = (lease, now, everyMs = PAUSED_BEAT_MS) => !!lease?.renewed && now - lease.renewed >= everyMs;
 
 /** How often `run --wait` asks whether a stage paused on an outage may resume (waitPaused): serve's default tick. */
 export const RESUME_POLL_MS = 30_000;
@@ -168,15 +170,14 @@ const whereFlags = (flags, local) => [flags.repo ? ` --repo ${shellWord(flags.re
 export const runExit = (r) => (r?.exit === "delivered" ? 0 : r?.exit === "paused" ? PAUSED_EXIT : 1);
 
 /**
- * Local.followMerge as steps (steps.mjs), its whole decision, `inputs` the resolved inputs, `now` the loop's clock and
- * `stopping` whether the loop stops. Steps: `{read: "has-queue"}` and `{read: "queue-timeout"}` (once, at the start),
- * then each poll `{read: "merge", queue, report, hungMs, queueTimeout}` (session.mjs mergeReadyOne, which fills
- * `report`) and `{write: "flush"}` (the decisions spend), or with auto_merge off `{read: "entry"}` (the PR's queue
- * entry); on a merge Block `{read: "block-pr"}` and `{write: "block", exit}` (applyExit); `{run: "review"}` (the review
- * stage, waiting), `{run: "send-back"}` (Local.sendBack), `{write: "update-branch"}`; `{read: "pr"}` (the PR now), on its
- * merge `{read: "project"}`, `{read: "next-part"}` (handoff.mjs nextPart), `{write: "state-label", label}` and `{write:
- * "card", project, column}`; `{read: "queue-heads", base}` while it waits for the queue ahead; `{wait: ms}` (the poll's
- * pause), and at a bound `{read: "pending-line"}` (Local.pendingMergeLine). Returns followMerge's answer.
+ * Local.followMerge as steps (steps.mjs): how long it follows, `inputs` the resolved inputs, `now` the loop's clock and
+ * `stopping` whether the loop stops. What is done to the PR at each poll is not decided here: `{read: "merge", queue,
+ * hungMs, queueTimeout}` is one pass on the Objective (Local.mergePass: reconcile.mjs, act.mjs), whose answer says
+ * what happened. Steps: `{read: "has-queue"}` and `{read: "queue-timeout"}` (once, at the start), then each poll that
+ * pass and `{write: "flush"}` (the decisions spend), or with auto_merge off `{read: "entry"}` (the PR's queue entry);
+ * `{run: "review"}` (the review stage, waiting), `{run: "send-back"}` (the worker's rebase); `{read: "pr"}` (the PR
+ * now); `{read: "queue-heads", base}` while it waits for the queue ahead; `{wait: ms}` (the poll's pause), and at a
+ * bound `{read: "pending-line"}` (Local.pendingMergeLine). Returns followMerge's answer.
  */
 export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = Date.now, stopping = () => false }) {
   let queue = true;
@@ -211,25 +212,27 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
   while (!stopping()) {
     let phase;
     if (inputs.autoMerge) {
-      const report = {};
-      let how;
+      // One pass on the Objective, as the dispatcher's and a review stage's end (act.mjs): its facts read, reconciled,
+      // and the action done under the lease this loop holds: the merge, a behind branch updated by GitHub (#744), a
+      // rebase asked for, a Block. `m` is that pass's answer; `how`, what the merge call said.
+      let m = {};
       try {
-        how = yield { read: "merge", queue, report, hungMs, queueTimeout };
+        m = (yield { read: "merge", queue, hungMs, queueTimeout }) ?? {};
       } catch (e) {
         log(`#${issue} merge: ${e.message.slice(0, 160)}`);
       }
+      const { how = null, report = {} } = m;
       yield { write: "flush" };
-      const why = mergeBlockReason(how, report);
-      if (why) {
-        let pr = null;
-        try {
-          pr = yield { read: "block-pr" };
-        } catch {
-          pr = null;
-        }
-        yield { write: "block", exit: { issue, pr, exit: "blocked", reason: why, cause: mergeBlockCause(how, report), notify: inputs.notify, stage: "merge" } };
-        return false;
+      // Merged and followed: the next part queued, the split's cap Blocked, or the Objective finished.
+      if (m.action === "next part") {
+        log(`#${issue}: PR #${prNumber} merged; the next part is queued`);
+        return "next";
       }
+      if (m.action === "finish") {
+        log(`#${issue}: PR #${prNumber} merged; Done`);
+        return true;
+      }
+      if (m.applied) return false;
       if (how === "stopped") {
         log(`#${issue}: the Objective was stopped; PR #${prNumber} is not merged`);
         return false;
@@ -238,25 +241,15 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         log(`#${issue}: a person took PR #${prNumber} out of the merge queue; Pendulum leaves it to them`);
         return false;
       }
-      if (how === "re-review" || how === "unread" || how === "answer-threads" || how === "queue-red" || how === "text-edit") {
+      if (m.action === "start review") {
         const r = yield { run: "review" };
         return r.exit === "paused" ? r : r.next ? "next" : r.exit === "delivered";
       }
-      if (how === "conflict") {
+      if (m.sentBack) {
         const sent = yield { run: "send-back" };
         if (sent !== "retry") return sent;
       }
-      // No merge queue and it fell behind (#744): GitHub updates its branch, as the dispatcher's tick does (logic.mjs
-      // staleDecision "update"), its checks run again and a later poll merges that update. A refusal is said; the next
-      // poll reads the PR again (a conflict now goes to the send-back above).
-      if (how === "behind") {
-        try {
-          yield { write: "update-branch" };
-          log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`);
-        } catch (e) {
-          log(`#${issue}: PR #${prNumber} is behind and update-branch failed (${String(e?.message || e).slice(0, 120)}); the next poll reads it again`);
-        }
-      }
+      if (m.updated) log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`);
       // A thread a person started holds the merge (#752): the follow waits for that person within the out-of-queue bound.
       if (how === "person-threads") phase = { kind: "person", text: report.reason };
       else if (how === "queue-wait") phase = { kind: "wait", text: "out of the merge queue, waiting for the queue ahead of it to move" };
@@ -286,33 +279,15 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       pr = null;
     }
     if (pr?.merged_at) {
-      let project = null;
+      // Merged by a person or the queue since the pass above: its merge is followed now, the same way.
+      let m = {};
       try {
-        project = yield { read: "project" };
-      } catch {
-        project = null;
+        m = (yield { read: "merge", queue, hungMs, queueTimeout }) ?? {};
+      } catch (e) {
+        log(`#${issue}: PR #${prNumber} merged; its merge is followed by the next tick (${String(e?.message || e).slice(0, 120)})`);
       }
-      // A split part: the issue stays open and the next part starts from the default branch (handoff.mjs nextPart).
-      let next = null;
-      try {
-        next = yield { read: "next-part" };
-      } catch {
-        next = null;
-      }
-      try {
-        yield { write: "state-label", label: next === "cap" ? "blocked" : null };
-      } catch {
-        // The Done pass's tidy takes it later.
-      }
-      if (project) {
-        try {
-          yield { write: "card", project, column: next === "next" ? "Queued" : next === "cap" ? "Blocked" : "Done" };
-        } catch {
-          // The board catches up on the next tick's move.
-        }
-      }
-      log(`#${issue}: PR #${prNumber} merged; ${next === "next" ? "the next part is queued" : next === "cap" ? `split into ${inputs.maxParts} PRs with work left: Blocked` : "card Done"}`);
-      return next === "next" ? "next" : true;
+      log(`#${issue}: PR #${prNumber} merged; ${m.action === "next part" ? "the next part is queued" : m.applied ? `split into ${inputs.maxParts} PRs with work left: Blocked` : "Done"}`);
+      return m.action === "next part" ? "next" : true;
     }
     if (pr?.state === "closed") {
       log(`#${issue}: PR #${prNumber} closed without a merge`);
@@ -448,12 +423,12 @@ export const START_DISK_FLOOR = 2 * 1024 ** 3;
 export const startBackoffMs = (count) => Math.min(START_BACKOFF_MS * 2 ** (Math.max(count, 1) - 1), START_BACKOFF_MAX_MS);
 /** A failed start's count in a row (unstart): the earlier count (`prev`), plus this one unless a machine hold charges it to the machine (`machine`). */
 export const startCount = (prev, machine) => prev + (machine ? 0 : 1);
-/** Whether who holds a failed start's claim is unknown (unstart): its claim could not be read, or was another loop's. */
-export const holderUnknown = (e) => e.startFailed === "claim-read" || !!e.othersClaim;
+/** Whether who holds a failed start's lease is unknown (unstart): its lease could not be read, or was another loop's. */
+export const holderUnknown = (e) => e.startFailed === "lease-read" || !!e.othersLease;
 /**
  * What unstart does with a failed start, its Objective read just now (`running`: still labelled Running), its `count`
  * in a row (startCount) and whether its holder is `unknown`: "forget" (no longer Running: a person moved it, nothing to
- * undo), "block" (START_FAILURES_BLOCK in a row), "recheck" (who holds it is unknown: it stays as it is, its claim read
+ * undo), "block" (START_FAILURES_BLOCK in a row), "recheck" (who holds it is unknown: it stays as it is, its lease read
  * again after the backoff), else "requeue" (back to Queued).
  */
 export function unstartStep({ running, count, unknown }) {
@@ -542,9 +517,9 @@ export function serverVerdictOf(s, off) {
 }
 
 /**
- * What `run --wait` does with its paused Objective on a read of its issue (`data`, null when unread) and its claim
- * (`claim`: undefined when unread or not read, null for none) (waitPaused): "stopped" when the Objective was stopped
- * (its claim goes, if this run's), "taken" when the claim is no longer this run's (`holder`; left to its holder); else
+ * What `run --wait` does with its paused Objective on a read of its issue (`data`, null when unread) and its lease
+ * (`lease`: undefined when unread or not read, null for none) (waitPaused): "stopped" when the Objective was stopped
+ * (its lease goes, if this run's), "taken" when the lease is no longer this run's (`holder`; left to its holder); else
  * null: it waits on, or resumes.
  */
 export function pausedRead({ data, claim, holder, objectiveLabel }) {
@@ -562,7 +537,7 @@ export const mergeEnd = (merged) => (merged?.exit ? merged : { exit: merged ? "d
 const DISK_CODES = new Set(["ENOSPC", "EDQUOT"]);
 
 /**
- * A failed start's cause, on structure only. `kind`: the claim's read or write (`claim-read`, `claim`), else the step of
+ * A failed start's cause, on structure only. `kind`: the lease's read or write (`lease-read`, `lease`), else the step of
  * the stage's set-up that failed (`clone`, `prepare`: the clone's preparation in its sandbox, `setup`: any other).
  * `code`: a system or network code (ENOSPC, ECONNREFUSED), GitHub's HTTP status, a command's exit, or Pendulum's own
  * code; null when the error carries none, and such a failure is never put down to the machine.
@@ -575,10 +550,10 @@ export function startCause(e) {
 
 /**
  * What tells that a machine's start fault is gone (Local.machineProbe), by its cause: free disk space for a full disk,
- * the repository read with the local token for a clone (git) or a claim (the API), the sandbox starting for the clone's
+ * the repository read with the local token for a clone (git) or a lease (the API), the sandbox starting for the clone's
  * preparation; with no probe of its own (`retry`), one start is tried again once the backoff ends.
  */
-const probesOf = ({ kind, code }) => (DISK_CODES.has(code) ? ["disk"] : kind === "clone" ? ["clone", "disk"] : kind === "prepare" ? ["sandbox", "disk"] : kind === "claim-read" || kind === "claim" ? ["api"] : ["retry"]);
+const probesOf = ({ kind, code }) => (DISK_CODES.has(code) ? ["disk"] : kind === "clone" ? ["clone", "disk"] : kind === "prepare" ? ["sandbox", "disk"] : kind === "lease-read" || kind === "lease" ? ["api"] : ["retry"]);
 const PROBE_FIX = {
   disk: "free disk space on this machine (the error above names the path)",
   clone: "check this machine's network to github.com, and that the local token still reads the repository",
@@ -707,7 +682,7 @@ let bootRead = null;
 export const thisBoot = () => (bootRead ??= { id: bootId() }).id;
 
 /**
- * Who this machine is and which boot it is on, for claim holders: a host name alone is not unique (a devcontainer on
+ * Who this machine is and which boot it is on, for lease holders: a host name alone is not unique (a devcontainer on
  * host networking, two laptops called the same), and a pid is only meaningful within one boot. Linux gives both ids;
  * elsewhere the machine is its host name and the boot is proc.mjs bootId's (macOS: the boot time's exact second, as
  * liveStage and the slots read it), or none where that is unreadable: a holder's pid is then probed alone.
@@ -717,7 +692,7 @@ export function machineIdentity({ boot = thisBoot } = {}) {
   return { host: hostname(), machine, boot: String(boot() ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12) };
 }
 
-/** A loop's claim holder: `host:pid:nonce:machine:boot`. */
+/** A loop's lease holder: `host:pid:nonce:machine:boot`. */
 export const holderId = (id = machineIdentity(), pid = process.pid) => `${id.host}:${pid}:${randomBytes(3).toString("hex")}:${id.machine}:${id.boot}`;
 
 const parseHolder = (holder) => {
@@ -732,7 +707,7 @@ export function sameMachineHolder(holder, id = machineIdentity()) {
 }
 
 /**
- * A claim left by a loop on this machine whose process is gone (serve stopped, crashed, the machine restarted): its
+ * A lease left by a loop on this machine whose process is gone (serve stopped, crashed, the machine restarted): its
  * Objective is this machine's to resume at once, fresh heartbeat or not.
  */
 export function deadHereHolder(holder, { id = machineIdentity(), self = process.pid, own = null } = {}) {
@@ -752,58 +727,16 @@ export function deadHereHolder(holder, { id = machineIdentity(), self = process.
   }
 }
 
-/** Whether a claim read on an Objective (`held`, null for none) is another loop's than `holder`'s, and not a dead loop of this machine. */
-export const othersClaim = (held, holder) => !!held && held.holder !== holder && !deadHereHolder(held.holder, { own: holder });
+/** Whether a lease read on an Objective (`held`, null for none) is another holder's live one, and not a dead loop's of this machine. */
+export const othersLease = (held, holder) => !!held && held.live && held.holder !== holder && !deadHereHolder(held.holder, { own: holder });
 
 /**
- * Whether a start writes its claim (withClaim), from the claim read first (`held`, null for none), whether it is
- * `others` (othersClaim) and whether this loop is `stopping`: "other" when another live loop holds it fresh; "stop" when
- * stopping with a claim on the issue (it stays, for the loop that resumes it); "unpick" when stopping with none at all
- * (the start puts a Running Objective back to Queued, its `onStop`); else null.
- */
-export function claimStart({ held, others, stopping }) {
-  if (others && held.fresh) return "other";
-  if (stopping) return held ? "stop" : "unpick";
-  return null;
-}
-
-/**
- * Whether a start that wrote its claim goes on (withClaim), from the claim read back (`mine`; undefined when unread) and
- * its Running stint read before the write (`picked`) and after it (`after`: undefined when unread, `picked` when not
- * read again): {stay} when either read got no answer (the claim written carries this loop's id, so it stays, goes
- * stale, and pausedHere resumes it); {aside} when another loop's name came back or the stint changed; null when the
- * claim is this loop's.
- */
-export function claimAside({ mine, holder, picked, after }) {
-  if (mine === undefined || after === undefined) return { stay: true };
-  if (mine?.holder !== holder) return { aside: "another local loop claimed it first" };
-  if (after !== picked) return { aside: "its Running stint changed while this start claimed it (another loop queued or picked it again)" };
-  return null;
-}
-
-/**
- * One heartbeat of `holder`'s claim (withClaim): it reads who holds the claim first (`read`; a read that fails is no
- * other holder) and returns the other live loop's id when the claim names one fresh (that loop's now: the stage ends,
- * nothing is written); else it rewrites its own claim in place (`rewrite(commentId)`) or writes it afresh (`write`),
- * then runs `after` (backfillMark). Ended by `signal` (the stage's end): a read that settles after it writes nothing.
- */
-export async function claimBeat({ read, rewrite, write, after, holder, signal }) {
-  const now = await read().catch(() => undefined);
-  if (signal.aborted) return null;
-  if (now && now.fresh && othersClaim(now, holder)) return now.holder;
-  if (now?.holder === holder && now.commentId) await rewrite(now.commentId);
-  else await write();
-  await after();
-  return null;
-}
-
-/**
- * What becomes of a claim when its stage ends under withClaim: "ceded" (another live loop took it, at a heartbeat),
+ * What becomes of the lease when its stage ends under withLease: "ceded" (another holder took it, read at a renewal),
  * "kept" (serve stopping pauses the work; a failed start is unstart's to settle), "paused" (an outage, a usage limit or a
  * wait ended the stage: outagePaused), "lapse" (the stage's own end, or a throw, with no exit record), else "drop" (an
  * exit record, or anything else that ends, such as a merge followed and not merged yet).
  */
-export function claimEnd({ lost, stopping, failure, result }) {
+export function leaseEnd({ lost, stopping, failure, result }) {
   if (lost) return "ceded";
   if (stopping || failure?.startFailed) return "kept";
   if (result?.exit === "paused") return "paused";
@@ -811,22 +744,22 @@ export function claimEnd({ lost, stopping, failure, result }) {
   return "drop";
 }
 
-/** Whether `holder`'s loop may resume an Objective from its claim `c` at all (pausedHere): a claim of this machine, and not one this loop stepped aside from (`ceded`). */
-export const claimHere = (c, { holder, ceded }) => !!c && sameMachineHolder(c.holder) && !(c.holder === holder && ceded);
+/** Whether `holder`'s loop may resume an Objective from its lease `c` at all (pausedHere): a local loop's of this machine, and not one this loop stepped aside from (`ceded`). */
+export const leaseHere = (c, { holder, ceded }) => !!c && c.route === "local" && sameMachineHolder(c.holder) && !(c.holder === holder && ceded);
 
 /**
- * Whether `holder`'s loop resumes an Objective from its claim `c` (pausedHere, with no outage pause of its own): its own
- * claim at once when its stage ended here with no exit record (`lapsed`, its one resume), else once stale; another loop's
+ * Whether `holder`'s loop resumes an Objective from its lease `c` (pausedHere, with no outage pause of its own): its own
+ * lease at once when its stage ended here with no exit record (`lapsed`, its one resume), else once stale; another loop's
  * of this machine once stale or its process gone.
  */
-export const claimResumable = (c, { holder, lapsed }) => (c.holder === holder ? lapsed || !c.fresh : !c.fresh || deadHereHolder(c.holder, { own: holder }));
+export const leaseResumable = (c, { holder, lapsed }) => (c.holder === holder ? lapsed || !c.live : !c.live || deadHereHolder(c.holder, { own: holder }));
 
 /**
- * What a stopping serve does with a pick its dispatch marked Running, from the claim read then (`read`: {claim}, null for
- * none; null when unread): "unpick" (back to Queued) only with no claim on it; a claim (another loop picked it too and
+ * What a stopping serve does with a pick its dispatch marked Running, from the lease read then (`read`: {lease}, null for
+ * none; null when unread): "unpick" (back to Queued) only with no lease on it; a lease (another loop picked it too and
  * holds it) or an unread one leaves it as it is.
  */
-export const stopAfterMark = (read) => (read && !read.claim ? "unpick" : null);
+export const stopAfterMark = (read, holder) => (read && (!read.lease || read.lease.holder === holder) ? "unpick" : null);
 
 /** The stops a dispatch released (`released`) that serve forgets: the entries it was `given`, never a newer stop recorded while it ran. */
 export function releaseStops(stopped, given, released) {
@@ -881,7 +814,7 @@ export { repoFromRemote };
 /**
  * Why local mode cannot start here, one line each. `outer` is lib/local.mjs outerProbe: Copilot runs locally only inside
  * the outer sandbox, since its own sandbox applies its file policy only best-effort, so on a host where that does not
- * start (macOS, or Linux without what its sandbox's network needs) local Copilot is refused before any claim.
+ * start (macOS, or Linux without what its sandbox's network needs) local Copilot is refused before any lease.
  * `wf` is the workflow's settings and `env` this shell's, which wins (as in baseEnv); `os` is the platform; `account` the
  * one the loop starts on (lib/accounts.mjs), whose probe result outerProbe keeps apart from every other account's.
  */
@@ -1070,64 +1003,25 @@ export function* tokenCheckSteps(repoFull, token, max) {
 /** The issue a PR is a review trigger for: on pendulum/<issue>, labelled pendulum:review, not a draft; else 0. */
 export const reviewIssue = (pr) => (pr?.draft || !(pr?.labels || []).some((l) => l.name === REVIEW_LABEL) ? 0 : Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0);
 /**
- * The issue a PR may be an answered Question's review cue for (#339): on pendulum/<issue>, open, out of draft and not
- * labelled for review (that is reviewIssue's); else 0. pendingReviews checks the issue is a Question and a ready mark.
+ * serve's pendingReviews on one open PR of an Objective, from what reconcile decided on its facts (`decision`): the
+ * review it is due, or null. Due when the review is the Objective's next action: its PR's review label is on, or it is
+ * the answer pass of a Question its PR asks, marked ready (#339). `routed`: the Objective is this route's; `hold`: an
+ * activation of a draft that does not count (stop.mjs draftActivationHold).
  */
-export const readyIssue = (pr) => (!pr || pr.draft || pr.state === "closed" || labelled(pr, REVIEW_LABEL) ? 0 : Number(/^pendulum\/(\d+)$/.exec(pr.head?.ref || "")?.[1]) || 0);
-/**
- * Whether the PR was marked ready after the issue last became a Question (`askedAt`, its last pendulum:question label):
- * a Question's exit drafts the PR before it labels the issue, so a PR GitHub kept out of draft then has no mark after it.
- */
-export const readyAfter = (prEvents, askedAt) => !!askedAt && (prEvents || []).some((e) => e?.event === "ready_for_review" && Date.parse(e.created_at) > Date.parse(askedAt));
-/** An issue labelled pendulum:blocked. */
-export const isBlocked = (issue) => (issue?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:blocked");
+export const reviewDue = ({ decision, routed, hold }) => routed && !hold && (decision.action === "start review" || (decision.action === "answer pass" && decision.stage === "review"));
 
 /**
- * serve's pendingReviews on one open PR, as steps (steps.mjs): the review it is due, `{issue, pr, labels, updatedAt}`,
- * or null. `asked`: the Question issue `pr` may answer (readyIssue's, from the Questions listed), else null; `label` the
- * Objective label, `env` the loop's (its route), `trusted` the go checks (stop.mjs labelTrust) for the Draft fence
- * (`hold`) and for an activation since the Question (`go`). Steps: `{read: "issue", issue}` (only without `asked`),
- * `{read: "timeline", number}` (the issue's, then the PR's for its ready mark), `{read: "claim", issue}` (lib/local.mjs
- * localClaim); a failed read is none.
+ * The stage an Objective's state calls for when a loop takes it up (serve's resume, `pendulum run`), from reconcile's
+ * decision on its facts: "review" when its review (or a Question's answer pass on its PR) is next; "work" when its work
+ * is (a start, an answer pass, a send-back's rebase, a lost stage this machine resumes); "merge" while it is In review
+ * with nothing to run (reviewed, waiting for its merge); else null.
  */
-export function* pendingReview(pr, asked, { label, env, trusted }) {
-  const issue = reviewIssue(pr) || asked?.number || 0;
-  if (!issue) return null;
-  const read = function* (step, failed) {
-    try {
-      return yield step;
-    } catch {
-      return failed;
-    }
-  };
-  const data = asked ?? (yield* read({ read: "issue", issue }, null));
-  // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review.
-  if (!data || isBlocked(data) || stopCause(data, label) || !BACKENDS.local.trigger.routes(data, env)) return null;
-  const events = yield* read({ read: "timeline", number: issue }, null);
-  if (yield { await: draftActivationHold(events, issue, label, trusted.hold) }) return null;
-  if (asked) {
-    // An activation since the Question by a person who can push runs its work stage again. Wait while Draft removal
-    // or the activation actor cannot be verified, as the dispatcher does.
-    const go = yield { await: requeuedIn(events, label, goTrust(events, issue, trusted.go)) };
-    if (go.requeued || go.unread) return null;
-    const askedAt = labeledAtIn(events, "pendulum:question");
-    if (!readyAfter(askedAt ? yield* read({ read: "timeline", number: pr.number }, []) : [], askedAt)) return null;
-  }
-  if ((yield* read({ read: "claim", issue }, null))?.fresh) return null;
-  return { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null };
-}
-const labelled = (item, name) => (item?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === name);
-
-/**
- * The stage an Objective's state calls for when a loop takes it up (serve's resume, `pendulum run`): "review" for its open,
- * non-draft PR labelled for review; "work" while the issue is Running; "merge" while it is In review with an open,
- * non-draft PR (reviewed, waiting for its merge); else null. `pr` is the open PR on pendulum/<issue>, or null.
- */
-export function stageFor({ pr, issue }) {
-  const open = pr && pr.state !== "closed" && !pr.draft;
-  if (open && labelled(pr, REVIEW_LABEL)) return "review";
-  if (labelled(issue, "pendulum:running")) return "work";
-  if (open && labelled(issue, "pendulum:in-review")) return "merge";
+export function stageFor(decision) {
+  const a = decision?.action;
+  if (a === "start review" || (a === "answer pass" && decision.stage === "review")) return "review";
+  if (a === "start work" || a === "send back" || (a === "answer pass" && decision.stage === "work")) return "work";
+  if (decision?.state === "Running") return "work";
+  if (decision?.state === "In review") return "merge";
   return null;
 }
 
@@ -1330,7 +1224,7 @@ export class Local {
   /**
    * Pendulum's mark of the pendulum:local label this process itself put on `issue` (serve's pick or `pendulum run`, left in
    * `unmarked` when its own write could not be made: a failed post, a timeline that did not show the event yet), written
-   * at the claim's start and its heartbeats (lib/local.mjs markLocalRoute), so the scorer counts the label as Pendulum's.
+   * at the lease's start and its heartbeats (lib/local.mjs markLocalRoute), so the scorer counts the label as Pendulum's.
    * Only those: Pendulum posts as the developer here, so any other pendulum:local label of this login may be their own,
    * and stays a person's action. Ends when the mark is there, a person put the label on now, or after MARK_TRIES reads
    * that show no such label event; an adoption whose loop stopped first stays unmarked, a person's action in the score.
@@ -1339,7 +1233,7 @@ export class Local {
     if (!this.unmarked?.has(issue)) return;
     const tries = (this.markTries ??= new Map());
     const r = await markLocalRoute(this.repo, issue, opts, { check: true, timeline: (repo, n, opts) => timelineOf(repo, n, { ...opts, cache: (this.timelines ??= new ReadCache()) }) });
-    // Ended by its caller (withClaim's heartbeat at its stage's end): no try.
+    // Ended by its caller (withLease's heartbeat at its stage's end): no try.
     if (opts.stopSignal?.aborted) return;
     const tried = (tries.get(issue) ?? 0) + 1;
     tries.set(issue, tried);
@@ -1404,10 +1298,12 @@ export class Local {
         return settings().PENDULUM_PROJECT || "";
       },
     };
-    // One holder id per loop: two loops (two boxes, or run beside serve) never share or clear each other's claim. A serve
-    // that started again on its workflow's pinned release, in its own process, gets a new one: the claims of the loop it
+    // One holder id per loop: two loops (two boxes, or run beside serve) never share or clear each other's lease. A serve
+    // that started again on its workflow's pinned release, in its own process, gets a new one: the leases of the loop it
     // was are a dead loop's (deadHereHolder), resumed at once as after any restart.
     this.holder = holderId();
+    // Every pass this process makes (its ticks, its stages' children) takes the Objective's lease as this loop.
+    setHolder(this.holder);
     // This machine's usage-limit holds, per account (lib/holds.mjs): shared with every serve here and kept across restarts.
     this.holds = accountHolds({ dir: holdsDir(homedir()), onError: (e) => log(`a usage-limit hold could not be kept in ${holdsDir(homedir())} for the machine's other serves (${String(e?.message || e).slice(0, 160)}); this loop still holds it`) });
     // When this process last switched releases (restartOn), if it did, within the last day: the next switch waits SWITCH_GAP_MS.
@@ -1871,7 +1767,7 @@ export class Local {
     for (const [k, v] of Object.entries(process.env)) if (k.startsWith("PENDULUM_LOCAL_") && !HOST_ONLY.includes(k)) env[k] = UNION_LOCAL_SETTINGS.includes(k) ? unionList(this.wf[k], v) : v;
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
@@ -2138,7 +2034,7 @@ export class Local {
   }
 
   async startStage(issue, name, script, args, setUp = () => {}) {
-    // Stopping: nothing new starts (the claim stays and this machine's next serve resumes the Objective).
+    // Stopping: nothing new starts (the lease stays and this machine's next serve resumes the Objective).
     if (this.stopping) return { code: null, exit: null, usd: null, usageDir: null };
     // A harness a dead stage of this Objective left running (a killed loop, a SIGKILL) goes before a new one starts.
     this.reapHere(issue);
@@ -2227,9 +2123,9 @@ export class Local {
     }
     // Its env is made: the settings may change from here on.
     setUp();
-    // Stopping, or another loop took the claim meanwhile (withClaim's heartbeat): no process starts.
+    // Stopping, or another loop took the lease meanwhile (withLease's heartbeat): no process starts.
     if (this.stopping || this.lost?.has(issue)) {
-      // Refused for the lost claim: withClaim reports the stage as ended for it.
+      // Refused for the lost lease: withLease reports the stage as ended for it.
       if (this.lost?.has(issue)) this.lost.get(issue).ended = true;
       dropStage();
       return { code: null, exit: null, usd: null, usageDir };
@@ -2262,7 +2158,7 @@ export class Local {
         child.stdio[3].on("error", () => {});
         child.stdio[3].end(this.token);
         if (this.notice) serveNotices(child, this.notice);
-        // By its Objective, for withClaim's heartbeat to end it when another loop holds the claim.
+        // By its Objective, for withLease's heartbeat to end it when another loop holds the lease.
         child.issue = issue;
         this.children.add(child);
         // One relay per stream, whole lines only, so no value split across two chunks escapes the redaction.
@@ -2333,10 +2229,10 @@ export class Local {
 
   /**
    * SIGINT, SIGTERM or SIGHUP to `run`, `review` or `serve`: stop. Nothing new starts, every stage process gets SIGTERM
-   * (it stops its harness's process group before it exits: proc.mjs stopGroups), and the claims stay, so the Objectives
-   * pause and this machine's next `pendulum run` or `pendulum serve` takes them up again. A start that has written no claim
-   * yet writes none and puts its Objective back to Queued (withClaim's `onStop`, serve's unpick), so none is left Running
-   * with no claim. Exits once `whenSettled()` resolves (the work in flight, wound down) or 30 s pass.
+   * (it stops its harness's process group before it exits: proc.mjs stopGroups), and the leases stay, so the Objectives
+   * pause and this machine's next `pendulum run` or `pendulum serve` takes them up again. A start that has written no lease
+   * yet writes none and puts its Objective back to Queued (withLease's `onStop`, serve's unpick), so none is left Running
+   * with no lease. Exits once `whenSettled()` resolves (the work in flight, wound down) or 30 s pass.
    */
   stopOnSignals(whenSettled) {
     let stoppedAt = 0;
@@ -2350,7 +2246,7 @@ export class Local {
       stoppedAt = Date.now();
       this.stopping = true;
       for (const wake of this.wakers || []) wake();
-      log(`stopping (${sig}): ending ${this.children.size} stage process(es); their Objectives stay Running, paused, and the next pendulum run or serve on this machine takes them up (the dispatcher Blocks one only after the claim pause away, claim_pause_hours, a day by default); a start with no claim yet goes back to Queued; signal again to exit at once`);
+      log(`stopping (${sig}): ending ${this.children.size} stage process(es); their Objectives stay Running, paused, and the next pendulum run or serve on this machine takes them up (the dispatcher Blocks one only after the claim pause away, claim_pause_hours, a day by default); a start with no lease yet goes back to Queued; signal again to exit at once`);
       for (const child of this.children) child.kill("SIGTERM");
       // A probe of a held account under way (probeHold) ends with the loop.
       this.probeStop?.abort();
@@ -2384,204 +2280,146 @@ export class Local {
   }
 
   /**
-   * This issue's claim, read up to `tries` times: a read that fails or cannot check its author (lib/local.mjs ClaimUnread)
-   * is read again after a pause, never taken for "no claim". Throws the last ClaimUnread when every read failed.
+   * The Objective's lease as GitHub shows it now (reconcile.mjs leaseOf; null for none), read up to `tries` times: a
+   * read that fails or cannot check its author is read again after a pause, never taken for "no lease". Throws when
+   * every read failed.
    */
-  async readClaim(issue, tries = 3) {
+  async readLease(issue, tries = 3, opts = this.opts) {
     for (let i = 1; ; i += 1) {
       try {
-        return await localClaim(this.repo, issue, this.opts);
+        const lease = leaseOf(await listComments(this.repo, issue, opts), issue, githubNow(), { writersKnown: await primeWriters(this.repo, opts) });
+        if (lease?.unread) throw new Error("the Objective's lease could not be checked (its author's access is unread)");
+        return lease;
       } catch (e) {
         if (i >= tries) throw e;
-        await new Promise((r) => setTimeout(r, this.claimRetryMs ?? 2000));
+        await new Promise((r) => setTimeout(r, this.leaseRetryMs ?? 2000));
       }
     }
   }
 
   /**
-   * Hold the Objective for the length of fn: a claim with a heartbeat the Actions path and other loops respect. A stage
-   * that ends with an exit record drops it. One that ends without (killed, crashed, threw) keeps it and this loop
-   * resumes it once (pausedHere); a second such end in a row Blocks it here with the stage's exit and log (lapse). A
-   * claim that cannot be read or written is a failed start (`startFailed`, runObjective's unstart).
+   * Hold the Objective's lease (lib/reconcile.mjs) for the length of fn, for `action` ("work", "review", "merge"): the
+   * one hold every route's passes respect. A stage that ends with an exit record releases it. One that ends without
+   * (killed, crashed, threw) keeps it and this loop resumes it once (pausedHere); a second such end in a row Blocks it
+   * here with the stage's exit and log (lapse). A lease that cannot be read or written is a failed start
+   * (`startFailed`, runObjective's unstart).
    *
-   * `stint` (a work start): the Objective's Running stint (relaunch.mjs runningStint) is read first, and again before and
-   * after the claim is written. A start that waited long enough for another loop to put the Objective back to Queued, or
-   * to pick it again (serve's sweep of a Running one with no claim, the dispatcher's), sees the stint change and steps
-   * aside: it writes no claim, or takes back the one it wrote.
-   *
-   * Two loops that write at once can each read their own name back. The heartbeat settles it: each beat reads the claim
-   * before it writes, and one that names another live loop (fresh, and not a dead loop of this machine) ends this loop's
-   * stage of the Objective instead of overwriting it (`lost`): no lapse, the claim stays that loop's, and this loop never
-   * resumes the Objective from it.
+   * The lease is taken by write-then-read-back, and the oldest unexpired holder wins: of two loops that write at once,
+   * the later reads the other's name back, deletes its own and leaves the Objective alone. A lease left by this
+   * machine's own dead loop (deadHereHolder) is over at once. Each renewal reads the holder first: one that names
+   * another pass ends this loop's stage of the Objective (`lost`): no lapse, and this loop never resumes it from that.
    */
-  async withClaim(issue, fn, { onStop = null, stint = false } = {}) {
-    const stintNow = async () => {
-      try {
-        // Conditional reads: a timeline page unchanged since this loop last read it is a 304, which the rate limit does not count.
-        return runningStint(await timelineOf(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) })).key;
-      } catch (e) {
-        throw Object.assign(e, { startFailed: "claim-read" });
-      }
-    };
-    const picked = stint ? await stintNow() : null;
-    const active = await activeWorkIssues(this.repo, this.opts).catch(() => new Set());
-    if (active.has(issue)) {
-      log(`#${issue}: an Actions worker job is running it; local mode leaves it alone`);
-      return { exit: "skipped" };
-    }
+  async withLease(issue, action, fn, { onStop = null } = {}) {
     let held;
     try {
-      held = await this.readClaim(issue);
+      held = await this.readLease(issue);
     } catch (e) {
       // Who holds it is unknown: nothing about the Objective may change on this (unstart).
-      throw Object.assign(e, { startFailed: "claim-read" });
+      throw Object.assign(e, { startFailed: "lease-read" });
     }
-    const others = othersClaim(held, this.holder);
-    const start = claimStart({ held, others, stopping: !!this.stopping });
-    if (start === "other") {
-      log(`#${issue}: another local loop holds it (${held.holder}); leaving it alone`);
+    const gone = (l) => deadHereHolder(l.holder, { own: this.holder });
+    const others = othersLease(held, this.holder);
+    if (others) {
+      log(`#${issue}: ${held.holder} holds it for ${held.action}; leaving it alone`);
       return { exit: "skipped" };
     }
-    // Told to stop before the claim: none is written. With no claim on the issue at all, `onStop` settles it (a work
-    // start puts a Running Objective back to Queued); a claim already there stays, for the loop that resumes it.
-    if (start) {
-      if (start === "unpick" && onStop) await onStop().catch((e) => log(`#${issue}: stopping before its claim, it could not be put back to Queued (${String(e?.message || e).slice(0, 120)}); the next serve's tick does it`));
+    // Told to stop before the lease: none is taken. With no lease on the issue at all, `onStop` settles it (a work
+    // start puts a picked Objective back to Queued); one already there stays, for the loop that resumes it.
+    if (this.stopping) {
+      if (!held && onStop) await onStop().catch((e) => log(`#${issue}: stopping before its lease, it could not be put back to Queued (${String(e?.message || e).slice(0, 120)}); the next serve's tick does it`));
       return { exit: "skipped" };
     }
-    if (stint && (await stintNow()) !== picked) {
-      log(`#${issue}: its Running stint changed while this start waited (another loop queued or picked it again); leaving it alone, no claim written`);
-      return { exit: "skipped" };
-    }
-    let wrote;
+    const who = { holder: this.holder, route: "local", action };
+    let took;
     try {
-      wrote = await writeClaim(this.repo, issue, this.holder, this.opts);
+      took = await takeLease(this.repo, issue, who, this.opts, { gone });
     } catch (e) {
-      throw Object.assign(e, { startFailed: "claim", othersClaim: others });
+      throw Object.assign(e, { startFailed: "lease", othersLease: others });
     }
-    // Two loops writing at once: the comment's last writer holds it, and the other steps aside, here or at its next
-    // heartbeat (below), whichever first reads the other's name.
-    // Unread is no answer: the claim written carries this loop's id, so it stays, goes stale, and pausedHere resumes it.
-    const mine = await this.readClaim(issue).catch((e) => {
-      log(`#${issue}: the claim could not be read back (${String(e.message).slice(0, 160)}); it stays, and this loop resumes the Objective once it is stale`);
-      return undefined;
-    });
-    const after = mine?.holder === this.holder && stint ? await stintNow().catch(() => undefined) : picked;
-    const verdict = claimAside({ mine, holder: this.holder, picked, after });
-    if (verdict?.stay) {
-      // Unread is no answer, as a failed read-back: the claim stays, goes stale, and pausedHere resumes it.
-      if (mine !== undefined) log(`#${issue}: its Running stint could not be read back; the claim stays, and this loop resumes the Objective once it is stale`);
-      return { exit: "skipped" };
-    }
-    if (verdict) {
-      log(`#${issue}: ${verdict.aside}; leaving it alone`);
-      // The comment this write updated was this machine's own claim (a resume): no other loop's name to wait for.
-      await this.cede(issue, wrote, { own: !!held && (held.holder === this.holder || deadHereHolder(held.holder)) });
+    if (took.unread) throw Object.assign(new Error("the Objective's lease could not be read back"), { startFailed: "lease-read" });
+    if (!took.ok) {
+      log(`#${issue}: ${took.other.holder} took it first (for ${took.other.action}); leaving it alone`);
+      (this.ceded ??= new Set()).add(issue);
       return { exit: "skipped" };
     }
     this.ceded?.delete(issue);
     // Pendulum's mark of the pendulum:local label this process put on it, when the pick could not write it (backfillMark).
     await this.backfillMark(issue).catch((e) => log(`#${issue}: local-route mark: ${String(e?.message || e).slice(0, 120)}`));
-    // One heartbeat at a time: while this machine's network is down a write waits for it (lib/network.mjs), and the
-    // beats due meanwhile are skipped rather than queued behind it. Each reads who holds the claim first: a claim it
-    // cannot read is written as before (no answer is no other holder). `stop` ends them with the stage: a beat in flight
-    // then has its read, or its wait for the network, ended and starts no write (rest's `stopSignal`); a write GitHub
-    // may already have gets its answer.
+    // One renewal at a time: while this machine's network is down a write waits for it (lib/network.mjs), and the
+    // renewals due meanwhile are skipped rather than queued behind it. `stop` ends them with the stage: one in flight
+    // then has its read, or its wait for the network, ended and starts no write (rest's `stopSignal`).
     let beating = null;
     let lost = null;
     const stop = new AbortController();
     const opts = { ...this.opts, stopSignal: stop.signal };
     const heartbeat = async () => {
-      const other = await claimBeat({
-        read: () => localClaim(this.repo, issue, opts),
-        // This loop's own claim read: rewritten in place, with no second read.
-        rewrite: (commentId) => beatClaim(this.repo, issue, commentId, this.holder, opts),
-        write: () => writeClaim(this.repo, issue, this.holder, opts),
-        after: () => this.backfillMark(issue, opts),
-        holder: this.holder,
-        signal: stop.signal,
-      });
-      if (other) {
-        lost = other;
-        clearInterval(beat);
-        log(`#${issue}: another local loop holds it now (${other}); ending this loop's stage of it`);
-        // `ended`: a stage of it ended here for the lost claim (a process killed, or stage() refusing to start one).
-        const mark = { ended: false };
-        (this.lost ??= new Map()).set(issue, mark);
-        for (const child of this.children || []) {
-          if (child.issue !== issue) continue;
-          child.kill("SIGTERM");
-          mark.ended = true;
-        }
+      const r = await renewLease(this.repo, issue, who, opts);
+      if (stop.signal.aborted || r.ok || r.unread) return r.ok ? this.backfillMark(issue, opts) : null;
+      // Gone with no other holder (a person deleted the comment): written again, as a new lease.
+      if (!r.lost) return void (await takeLease(this.repo, issue, who, opts, { gone }));
+      lost = r.lost;
+      clearInterval(beat);
+      log(`#${issue}: ${lost} holds it now; ending this loop's stage of it`);
+      // `ended`: a stage of it ended here for the lost lease (a process killed, or stage() refusing to start one).
+      const mark = { ended: false };
+      (this.lost ??= new Map()).set(issue, mark);
+      for (const child of this.children || []) {
+        if (child.issue !== issue) continue;
+        child.kill("SIGTERM");
+        mark.ended = true;
       }
     };
     const beat = setInterval(() => {
       if (beating || lost) return;
       beating = heartbeat()
-        .catch((e) => stop.signal.aborted || log(`#${issue} heartbeat: ${e.message.slice(0, 120)}`))
+        .catch((e) => stop.signal.aborted || log(`#${issue} lease: ${e.message.slice(0, 120)}`))
         .finally(() => {
           beating = null;
         });
-    }, this.heartbeatMs ?? HEARTBEAT_MS);
+    }, this.heartbeatMs ?? LEASE_RENEW_MS);
     let result = null;
     let failure = null;
     try {
       result = await fn();
-      // A stage ended for the lost claim is skipped; anything else the body did (a merge it followed to the end) stands.
+      // A stage ended for the lost lease is skipped; anything else the body did (a merge it followed to the end) stands.
       return lost && this.lost?.get(issue)?.ended ? { exit: "skipped" } : result;
     } catch (e) {
       failure = e;
       throw e;
     } finally {
-      // The stage has ended: no beat starts, and the one in flight is ended and has settled before the claim is dropped,
-      // lapsed or kept below, so none writes a claim back after it.
+      // The stage has ended: no renewal starts, and the one in flight is ended and has settled before the lease is
+      // released, lapsed or kept below, so none writes it back after.
       clearInterval(beat);
       stop.abort();
       await beating;
       this.lost?.delete(issue);
-      const end = claimEnd({ lost, stopping: !!this.stopping, failure, result });
-      // The claim went to another live loop (the heartbeat): its stage is that loop's, and so is the claim.
+      const end = leaseEnd({ lost, stopping: !!this.stopping, failure, result });
+      // The lease went to another holder (a renewal read its name): its stage is that holder's.
       if (end === "ceded") {
         (this.ceded ??= new Set()).add(issue);
         this.lapsed?.delete(issue);
         this.offline?.delete(issue);
       }
-      // Stopping serve pauses its work ("kept"): the claim stays, goes stale, and this machine's next serve resumes it. A
+      // Stopping serve pauses its work ("kept"): the lease stays, expires, and this machine's next serve resumes it. A
       // failed start is unstart's to settle.
-      // A stage this machine's network ended (`paused`): no lapse, the claim stays, and pausedHere resumes it once
+      // A stage this machine's network ended (`paused`): no lapse, the lease stays, and pausedHere resumes it once
       // the host answers again (outagePaused).
       else if (end === "paused") await this.outagePaused(issue, result);
       // Only a stage's own end (or a throw) without an exit record lapses; anything else that ends (a merge followed
-      // and not merged yet) releases the claim as an exit does.
+      // and not merged yet) releases the lease as an exit does.
       else if (end === "lapse") {
         this.offline?.delete(issue);
         await this.lapse(issue, result, failure);
       } else if (end === "drop") {
         this.lapsed?.delete(issue);
         this.offline?.delete(issue);
-        await dropClaim(this.repo, issue, this.holder, this.opts);
+        await releaseLease(this.repo, issue, this.holder, this.opts);
       }
     }
   }
 
   /**
-   * Take back a claim this loop wrote and then stepped aside from (withClaim). A comment its write created that still names
-   * this loop goes (with different logins, each loop's claim is a comment of its own, never left beside the live one). A
-   * comment it updated was another loop's under the same login: it stays for that loop's next heartbeat to write its own
-   * name back, and this loop never resumes the Objective from it (pausedHere). One that was this machine's own claim
-   * (`own`: a resume's) stays as any paused claim does, for pausedHere to resume once stale, unless another loop's
-   * heartbeat names that loop first.
-   */
-  async cede(issue, wrote, { own = false } = {}) {
-    // GitHub gives a comment it creates the same created and updated time; an update moves the updated one on.
-    if (!own) (this.ceded ??= new Set()).add(issue);
-    if (!wrote?.id || wrote.created_at !== wrote.updated_at) return;
-    const now = await listComments(this.repo, issue, this.opts).catch(() => null);
-    const c = now?.find((x) => x.id === wrote.id);
-    if (c && parseClaim(c.body)?.holder === this.holder) await rest(`repos/${this.repo.full}/issues/comments/${c.id}`, { ...this.opts, method: "DELETE" }).catch(() => {});
-  }
-
-  /**
-   * A stage that ended with no exit record under this loop (`result` its stage's end, or `failure` what threw): the claim
+   * A stage that ended with no exit record under this loop (`result` its stage's end, or `failure` what threw): the lease
    * stays and pausedHere resumes it, or it Blocks here (cause `pendulum`), naming the stage, its exit code or signal and
    * its log on this machine, so the cause reaches GitHub and nothing retries forever. Whether to start it again is the
    * lapse check's (lib/lapse-check.mjs, a decision call on the AI Gateway): given this end and the one before it, would
@@ -2614,7 +2452,7 @@ export class Local {
     const judged = lapseJudged(verdict, verdict ? check.asked()?.model : null);
     if (lapseResumes({ verdict, count, max: this.bounded("PENDULUM_LOCAL_LAPSE_MAX") })) {
       lapsed.set(issue, { count, facts });
-      log(`#${issue}: ${what}${judged}; the claim stays and this loop resumes it (lapse ${count} in a row)${where}`);
+      log(`#${issue}: ${what}${judged}; the lease stays and this loop resumes it (lapse ${count} in a row)${where}`);
       return;
     }
     lapsed.delete(issue);
@@ -2622,9 +2460,9 @@ export class Local {
     log(`#${issue}: ${what}${times ? " again" : ""}${judged}; Blocking it${where}`);
     try {
       await this.block(issue, stage, lapseReason({ stage, result, failure, count, judged }), { cause: "pendulum", ...(failure ? { fix: "Fix it on this machine (the local loop's log has the failure), then resume through Draft." } : {}) });
-      await dropClaim(this.repo, issue, this.holder, this.opts);
+      await releaseLease(this.repo, issue, this.holder, this.opts);
     } catch (e) {
-      log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the claim stays`);
+      log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the lease stays`);
     }
   }
 
@@ -2640,10 +2478,10 @@ export class Local {
    * afresh from its own `since`. A pause on GitHub answering
    * 5xx past the client's retries (network.mjs serverDown) is counted in `server` ({since, pauses, at, request,
    * requestSince, tried}: the request that failed, its first failure and whether its one more try was made) across
-   * every pause of the Objective however far apart, until a stage ends any other way (withClaim): a probe of the host
+   * every pause of the Objective however far apart, until a stage ends any other way (withLease): a probe of the host
    * answers while one endpoint fails, so pausedHere resumes it after a doubling wait instead (serverWait), and resume
    * asks GitHub's status page whether to go on (serverVerdict), Blocking it at OUTAGE.blockMs from the first whatever the
-   * page says. No lapse is counted; the claim stays. The memory is this loop's: another serve on the machine resumes the
+   * page says. No lapse is counted; the lease stays. The memory is this loop's: another serve on the machine resumes the
    * Objective with the bound counted afresh.
    */
   outagePaused(issue, result) {
@@ -2668,10 +2506,10 @@ export class Local {
     (this.offline ??= new Map()).set(issue, { since: serverDown(o.code) ? server.since : since, stage: result?.stage || "work", origin: o.origin ?? null, host: o.host || "the network", code: o.code || "no answer", ...(o.endpoint ? { endpoint: o.endpoint } : {}), ...(Number.isFinite(reset) ? { reset } : {}), ...(server ? { server } : {}) });
     this.lapsed?.delete(issue);
     const what = Number.isFinite(reset)
-      ? `GitHub's ${o.quota || "core"} API rate limit on ${o.host || "GitHub"} is spent until ${whenText(reset)}; the claim stays and this loop resumes it after the reset`
+      ? `GitHub's ${o.quota || "core"} API rate limit on ${o.host || "GitHub"} is spent until ${whenText(reset)}; the lease stays and this loop resumes it after the reset`
       : serverDown(o.code)
-        ? `${lostText(o.host || "GitHub", o.code, o.endpoint)} since ${whenText(server.since)}; the claim stays and this loop resumes it in ${minutesText(serverWait(server.pauses))} (pause ${server.pauses})${isGithubOrigin(o.origin) ? ", going by GitHub's status page" : ""}`
-        : `${lostText(o.host || "the network", o.code || "no answer")} since ${whenText(since)}; the claim stays and this loop resumes it once that host answers`;
+        ? `${lostText(o.host || "GitHub", o.code, o.endpoint)} since ${whenText(server.since)}; the lease stays and this loop resumes it in ${minutesText(serverWait(server.pauses))} (pause ${server.pauses})${isGithubOrigin(o.origin) ? ", going by GitHub's status page" : ""}`
+        : `${lostText(o.host || "the network", o.code || "no answer")} since ${whenText(since)}; the lease stays and this loop resumes it once that host answers`;
     log(`#${issue}: the ${result?.stage || "work"} stage paused: ${what}`);
   }
 
@@ -2681,7 +2519,7 @@ export class Local {
    * this machine's holds (lib/holds.mjs), which every serve here reads: no stage starts on that account
    * until then (startStage, limitHold), in this loop or another, now or after a restart. The Objective is kept in this
    * loop's memory, and pausedHere resumes it after the reset, with no bound: the reset is known. No lapse is counted; the
-   * claim stays. A provider that refuses again past the reset it stated is held at least 2, 5, 10, then 15 minutes per
+   * lease stays. A provider that refuses again past the reset it stated is held at least 2, 5, 10, then 15 minutes per
    * such pause in a row on that account (lib/holds.mjs accountHolds.limit). A stage held before it ran (`held`) adds no
    * hold and counts nothing. Either way the issue gets the pause notice (pauseNotice), which says which other accounts
    * of the harness are free to move the Objective to (#265); pausedHere resumes it early on the one its label then names.
@@ -2699,7 +2537,7 @@ export class Local {
     (this.offline ??= new Map()).set(issue, { since: Number.isFinite(since) ? since : now, stage: result?.stage || "work", origin: null, host: l.harness, code: "usage limit", harness: l.harness, reset, hold: hold.key, account, pinned: !!result.pinned, pin: result.pin ?? null });
     this.lapsed?.delete(issue);
     const until = l.guessed ? `is passed over until about ${whenText(reset)} (no reset was reported)` : `is spent until ${whenText(reset)}${reset !== stated ? ` (the provider stated ${l.reset})` : ""}`;
-    log(`#${issue}: the ${result?.stage || "work"} stage paused: ${limitName(l.harness, account)}'s usage limit ${until}; the claim stays and this loop resumes it after then`);
+    log(`#${issue}: the ${result?.stage || "work"} stage paused: ${limitName(l.harness, account)}'s usage limit ${until}; the lease stays and this loop resumes it after then`);
     if (l.harness) await this.pauseNotice(issue, { stage: result?.stage || "work", harness: l.harness, account, hold: hold.key, reset, window: l.limitType ?? this.holdStore(hold).window(hold.key, now) ?? null, pinned: !!result.pinned, ...(l.guessed ? { guessed: true } : {}) });
   }
 
@@ -2710,7 +2548,7 @@ export class Local {
    * reset, until the guess's end, and pausedHere moves it to a free one at the next tick (movesEarly): never back to the
    * account it left, which the guess holds. Each stage makes one such move at most, and each move holds the account it
    * leaves, so an Objective's moves end once every account is held: with none free, it Blocks once (`provider-quota`)
-   * naming each account's state, and the claim goes.
+   * naming each account's state, and the lease goes.
    */
   async spentPaused(issue, result) {
     const l = result.usageLimit;
@@ -2730,15 +2568,15 @@ export class Local {
     log(`#${issue}: Blocking it: ${reason}`);
     try {
       await this.block(issue, result?.stage || "work", reason, { cause: "provider-quota", fix: `Resume through Draft once a ${h} account is free again.` });
-      await this.dropOwnClaim(issue);
+      await this.dropOwnLease(issue);
     } catch (e) {
-      log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the claim stays`);
+      log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the lease stays`);
     }
   }
 
-  /** Drop this loop's claim on `issue` (lib/local.mjs dropClaim). */
-  dropOwnClaim(issue) {
-    return dropClaim(this.repo, issue, this.holder, this.opts);
+  /** Drop this loop's lease on `issue` (reconcile.mjs releaseLease). */
+  dropOwnLease(issue) {
+    return releaseLease(this.repo, issue, this.holder, this.opts);
   }
 
   /** Each declared account of `harness` as a Block names it: held until its reset, passed over until a guess's end, unready here, or free. */
@@ -2761,7 +2599,7 @@ export class Local {
 
   /**
    * A stage that did not start because the Objective has more than one account label (harnessFor `wait`, #265): it is
-   * kept in this loop's memory as paused, its claim kept, never Blocked and with no bound; pausedHere resumes it once
+   * kept in this loop's memory as paused, its lease kept, never Blocked and with no bound; pausedHere resumes it once
    * the issue shows at most one. Said once, in the log and on the issue.
    */
   async pinWaiting(issue, result) {
@@ -2802,15 +2640,14 @@ export class Local {
   }
 
   /**
-   * A claim this loop holds on an Objective it keeps paused (a usage limit's reset, its account labels: pausedHere),
+   * A lease this loop holds on an Objective it keeps paused (a usage limit's reset, its account labels: pausedHere),
    * written again once its comment is PAUSED_BEAT_MS old (`everyMs`: `run --wait` beats as a stage does, waitPaused;
-   * `claim`, localClaim's read: its heartbeat is GitHub's update
-   * time). No stage runs to heartbeat it, and a claim a day old is a loop gone away, which the dispatcher Blocks. A
+   * `lease`, the lease as read: `renewed` is GitHub's update time). No stage runs to heartbeat it, and a lease a day old is a loop gone away, which the dispatcher Blocks. A
    * write that fails is logged; the next tick tries again.
    */
   async beatPaused(issue, claim, everyMs = PAUSED_BEAT_MS) {
     if (!beatDue(claim, (this.clock ?? Date.now)(), everyMs)) return;
-    await writeClaim(this.repo, issue, this.holder, this.opts).catch((e) => log(`#${issue}: the paused claim's heartbeat could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`));
+    await renewLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts).catch((e) => log(`#${issue}: the paused lease's heartbeat could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`));
   }
 
   /**
@@ -3188,9 +3025,10 @@ export class Local {
   async pausedHere(running) {
     const out = [];
     const issues = [];
-    // Read every tick, so conditionally (#715): an unchanged list or claim answers 304, which the rate limit does not count.
+    // Read every tick, so conditionally (#715): an unchanged list or lease answers 304, which the rate limit does not count.
     const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
-    for (const label of ["pendulum:running", "pendulum:in-review"]) issues.push(...(await listIssuesByLabel(this.repo, label, cached).catch(() => [])));
+    // Every open Objective: the one a loop of this machine left is known by its lease, never by a label.
+    issues.push(...(await listIssuesByLabel(this.repo, this.objectiveLabel(), cached).catch(() => [])));
     for (const issue of issues) {
       if (running.has(issue.number) || out.includes(issue.number)) continue;
       if (!BACKENDS.local.trigger.routes(issue, this.baseEnv())) continue;
@@ -3200,10 +3038,10 @@ export class Local {
         this.offline?.delete(issue.number);
         continue;
       }
-      const c = await localClaim(this.repo, issue.number, cached).catch(() => null);
-      // Only this machine's claims; not one this loop stepped aside from (cede): another loop's under its name until that
+      const c = await this.readLease(issue.number, 1, cached).catch(() => null);
+      // Only this machine's leases; not one this loop stepped aside from (cede): another loop's under its name until that
       // loop's next heartbeat.
-      if (!claimHere(c, { holder: this.holder, ceded: !!this.ceded?.has(issue.number) })) continue;
+      if (!leaseHere(c, { holder: this.holder, ceded: !!this.ceded?.has(issue.number) })) continue;
       // Paused on an outage: resumed once outageDue says so (GitHub answered these reads).
       const off = c.holder === this.holder ? this.offline?.get(issue.number) : null;
       if (off) {
@@ -3213,11 +3051,11 @@ export class Local {
         const names = (issue.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
         const due = await this.pausedDue(issue.number, off, names, issue.updated_at ?? null, (this.clock ?? Date.now)());
         if (due) out.push(issue.number);
-        // Waiting on a usage limit's reset, on its account labels or on GitHub's 5xx: its claim kept alive while this loop is.
+        // Waiting on a usage limit's reset, on its account labels or on GitHub's 5xx: its lease kept alive while this loop is.
         else if (off.pinWait || off.harness || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
         continue;
       }
-      if (claimResumable(c, { holder: this.holder, lapsed: !!this.lapsed?.has(issue.number) })) out.push(issue.number);
+      if (leaseResumable(c, { holder: this.holder, lapsed: !!this.lapsed?.has(issue.number) })) out.push(issue.number);
     }
     return out;
   }
@@ -3328,7 +3166,7 @@ export class Local {
       log(`#${issue}: ${reason}`);
       try {
         await this.block(issue, off.stage || "work", reason, { cause });
-        await dropClaim(this.repo, issue, this.holder, this.opts);
+        await releaseLease(this.repo, issue, this.holder, this.opts);
         this.offline.delete(issue);
         return { exit: "blocked" };
       } catch (e) {
@@ -3346,32 +3184,32 @@ export class Local {
       this.saidLive.add(`${issue}:${live.pid}`);
       return { exit: "skipped" };
     }
-    // Both reads answer, or nothing changes: a failed one is no "nothing left", so the claim stays for the next tick.
+    // Both reads answer, or nothing changes: a failed one is no "nothing left", so the lease stays for the next tick.
     let pr;
     let data;
     try {
       pr = await findPr(this.repo, `pendulum/${issue}`, this.opts);
       data = await getIssue(this.repo, issue, this.opts);
     } catch (e) {
-      log(`#${issue}: its PR or issue could not be read (${String(e.message).slice(0, 120)}); the claim stays and the next tick tries again`);
+      log(`#${issue}: its PR or issue could not be read (${String(e.message).slice(0, 120)}); the lease stays and the next tick tries again`);
       return { exit: "skipped" };
     }
     if (stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
     // A PR still waiting for its review pass goes to review (as pendingReviews); Running work (a first run, or a
     // send-back rebase) runs again; anything else (reviewed, waiting in the merge queue) needs nothing here.
-    const next = stageFor({ pr, issue: data });
+    const next = stageFor(reconcile(await readFacts(this.repo, issue, this.opts, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, resume: true })));
     // The one more try a 5xx got (serverVerdict) is only granted here: it is made when the stage's process starts
-    // (tryStarted), so a resume skipped above, a claim that cannot be read or written, or a start that fails makes none.
+    // (tryStarted), so a resume skipped above, a lease that cannot be read or written, or a start that fails makes none.
     if (verdict?.once) off.server.tryGranted = true;
-    if (next === "review") return this.withClaim(issue, () => this.review(issue, pr.number, { wait }));
+    if (next === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
     if (next === "work") return this.runObjective(issue, { wait });
     // A review this loop holds paused after its label came off (an outage met on its merge path: session.mjs outageFirst)
     // ends nothing by the label: the review runs again, and its exit or merge follows.
-    if (next === "merge" && off?.stage === "review") return this.withClaim(issue, () => this.review(issue, pr.number, { wait }));
+    if (next === "merge" && off?.stage === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
     // `run --wait` paused on its merge path (a send-back's rebase): following the merge goes on, as the run did.
-    if (next === "merge" && wait) return this.withClaim(issue, () => this.followToMerge(issue, pr.number));
-    log(`#${issue}: nothing left to run here (its PR is reviewed or gone); releasing the claim`);
-    const held = await localClaim(this.repo, issue, this.opts).catch(() => null);
+    if (next === "merge" && wait) return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
+    log(`#${issue}: nothing left to run here (its PR is reviewed or gone); releasing the lease`);
+    const held = await this.readLease(issue, 1, this.opts).catch(() => null);
     if (held?.commentId && sameMachineHolder(held.holder)) await rest(`repos/${this.repo.full}/issues/comments/${held.commentId}`, { ...this.opts, method: "DELETE" }).catch(() => {});
     this.lapsed?.delete(issue);
     return { exit: "skipped" };
@@ -3395,7 +3233,7 @@ export class Local {
         return { exit: null };
       }
       // Delivered only once merged (followToMerge): a stage of its merge path that ended paused (a review again, a
-      // send-back's rebase) is this end, so the claim stays for its resume; any other end of the follow (Blocked at the
+      // send-back's rebase) is this end, so the lease stays for its resume; any other end of the follow (Blocked at the
       // merge, stopped, held, closed, the follow's bound) is none.
       const merged = await this.followToMerge(issue, prNumber);
       if (merged.exit !== "delivered") return merged;
@@ -3442,7 +3280,7 @@ export class Local {
    */
   async runObjective(issue, { wait = false, named = false } = {}) {
     // A stage of this Objective still running on this machine (an earlier serve's, orphaned): never a second beside it,
-    // and its claim stays as it is.
+    // and its lease stays as it is.
     this.reapHere(issue);
     const live = liveStage(this.ws(issue));
     if (live) {
@@ -3450,7 +3288,7 @@ export class Local {
       return { exit: "skipped" };
     }
     try {
-      return await this.withClaim(issue, () => this.work(issue, { wait, named }), { onStop: () => this.unpickStopped(issue), stint: true });
+      return await this.withLease(issue, "work", () => this.work(issue, { wait, named }), { onStop: () => this.unpickStopped(issue) });
     } catch (e) {
       if (!e?.startFailed) throw e;
       return this.unstart(issue, e);
@@ -3460,30 +3298,30 @@ export class Local {
   /**
    * The Objectives whose last start on this loop failed, still in their backoff: issue -> the reason serve's dispatch
    * holds it with (localHeld), so it is not picked, nor marked Running, before its backoff ends. This loop's memory only.
-   * One with no failed start counted (it failed only during a machine hold) is held only while its claim waits to be
+   * One with no failed start counted (it failed only during a machine hold) is held only while its lease waits to be
    * read again: the machine hold (machineWait) holds new starts meanwhile.
    */
   startHolds(now = (this.clock ?? Date.now)()) {
     const out = {};
     for (const [n, f] of this.startFailures ?? []) {
       if (now >= f.retryAt || (f.count === 0 && !f.recheck)) continue;
-      out[n] = f.count === 0 ? `its start here failed on a fault of this machine; its claim is read again after ${whenText(f.retryAt)}` : `its last start here failed (${f.count} in a row); tried again after ${whenText(f.retryAt)}`;
+      out[n] = f.count === 0 ? `its start here failed on a fault of this machine; its lease is read again after ${whenText(f.retryAt)}` : `its last start here failed (${f.count} in a row); tried again after ${whenText(f.retryAt)}`;
     }
     return out;
   }
 
   /**
-   * A start that failed before its work stage ran (the claim, the clone, prepareClone, a directory): the real error is
-   * logged and the Objective goes back to Queued, its claim dropped, rather than sitting Running for the dispatcher to
+   * A start that failed before its work stage ran (the lease, the clone, prepareClone, a directory): the real error is
+   * logged and the Objective goes back to Queued, its lease dropped, rather than sitting Running for the dispatcher to
    * Block with no cause. This loop then holds it for a backoff (START_BACKOFF_MS, doubling to START_BACKOFF_MAX_MS).
    * The same cause (startCause: its kind and code) on two or more Objectives within START_BACKOFF_MS is the machine's (a
    * full disk, a broken sandbox, GitHub out of reach): this loop holds new starts until a probe of that cause passes, and
    * no failed start is counted while the hold lasts (machineFault, machineWait). A cause seen on one Objective alone, or
    * again after its probe passed, is counted: the third failed start of an Objective in a row Blocks it once, with the
    * error as postedError has it (cause `setup`).
-   * When the claim could not be read, or was another loop's, who holds it is unknown: nothing changes now, and after the
-   * backoff this loop reads the claim again (recheckStarts). Only an Objective still labelled Running is un-marked or
-   * Blocked; otherwise, or on a failed read, the claim stays, goes stale and this loop resumes it (pausedHere).
+   * When the lease could not be read, or was another loop's, who holds it is unknown: nothing changes now, and after the
+   * backoff this loop reads the lease again (recheckStarts). Only an Objective still labelled Running is un-marked or
+   * Blocked; otherwise, or on a failed read, the lease stays, goes stale and this loop resumes it (pausedHere).
    */
   async unstart(issue, e) {
     const out = { code: null, exit: null, usd: null, usageDir: null, startFailed: e.startFailed };
@@ -3501,17 +3339,19 @@ export class Local {
       return logTime(retryAt);
     };
     // Only serve reads its failed starts again (recheckStarts); `run --wait` waiting a pause out polls again (waitPaused).
-    const readAgain = (at) => (this.serving ? `this loop reads its claim again after ${at}` : this.waitingOn === issue ? `this run reads it again after ${at}` : "a later `pendulum run` or serve on this machine reads it again");
+    const readAgain = (at) => (this.serving ? `this loop reads its lease again after ${at}` : this.waitingOn === issue ? `this run reads it again after ${at}` : "a later `pendulum run` or serve on this machine reads it again");
     try {
       const data = await getIssue(this.repo, issue, this.opts);
-      const step = unstartStep({ running: (data?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:running"), count, unknown });
+      // Still this loop's to settle: an open Objective no other pass has taken since (its lease is this loop's, or none).
+      const lease = unknown ? null : await this.readLease(issue, 1).catch(() => null);
+      const step = unstartStep({ running: data?.state === "open" && (!lease || lease.holder === this.holder), count, unknown });
       if (step === "forget") {
         // No longer Running (a person moved it): nothing of this loop's to undo or read again.
         failures.delete(issue);
       } else if (step === "block") {
         await this.block(issue, "work", startBlockReason(count, e, error));
         failures.delete(issue);
-        if (!unknown) await dropClaim(this.repo, issue, this.holder, this.opts);
+        if (!unknown) await releaseLease(this.repo, issue, this.holder, this.opts);
         this.lapsed?.delete(issue);
         return { ...out, exit: "blocked" };
       } else if (step === "recheck") log(`#${issue}: who holds it is unknown here, so it stays as it is; ${readAgain(backoff())}`);
@@ -3524,7 +3364,7 @@ export class Local {
       }
     } catch (x) {
       // GitHub failed here too (the issue read, the requeue or the Block): the Objective may still be Running, so this
-      // loop reads its claim again after the backoff and settles it then (recheckStarts).
+      // loop reads its lease again after the backoff and settles it then (recheckStarts).
       log(`#${issue}: could not settle the failed start (${String(x?.message || x).slice(0, 120)}); ${readAgain(backoff(true))}`);
     }
     this.lapsed?.delete(issue);
@@ -3645,35 +3485,31 @@ export class Local {
     return r.code;
   }
 
-  /** Back to Queued: the Running label off, the card to Queued, this loop's claim dropped. */
+  /** Back to Queued: the Running label off, the card to Queued, this loop's lease dropped. */
   async requeue(issue) {
-    await setStateLabel(this.repo, issue, null, this.opts);
-    const project = await findProject(this.repo, this.opts).catch(() => null);
-    if (project) await moveCard(project, this.repo, issue, "Queued", this.opts).catch(() => {});
-    await dropClaim(this.repo, issue, this.holder, this.opts);
+    await releaseLease(this.repo, issue, this.holder, this.opts);
+    await settle(this.repo, issue, this.opts, { label: this.objectiveLabel(), holder: this.holder }, { note: log });
   }
 
   /** A pick this loop marked and never started, back to Queued: only pendulum:running comes off, and the card to Queued. */
   async unpick(issue) {
-    await removeLabel(this.repo, issue, "pendulum:running", this.opts);
-    const project = await findProject(this.repo, this.opts).catch(() => null);
-    if (project) await moveCard(project, this.repo, issue, "Queued", this.opts).catch(() => {});
+    await this.requeue(issue);
   }
 
   /**
-   * A work start told to stop before it wrote its claim, with no claim on the issue: an Objective labelled Running (serve's
+   * A work start told to stop before it wrote its lease, with no lease on the issue: an Objective labelled Running (serve's
    * dispatch marked it) goes back to Queued, so it is never left Running with nothing to resume it. Any other state stays.
    */
   async unpickStopped(issue) {
-    const data = await getIssue(this.repo, issue, this.opts);
-    if (!(data?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:running")) return;
+    const lease = await this.readLease(issue);
+    if (lease && lease.holder !== this.holder) return;
     await this.unpick(issue);
-    log(`#${issue}: stopping before its claim was written; back to Queued`);
+    log(`#${issue}: stopping before its lease was written; back to Queued`);
   }
 
   /**
-   * Each tick: the Objectives whose start failed on a claim this loop could not read, or another loop's, read again once
-   * their backoff ends. No live claim of another loop's: back to Queued, for the next pick. A fresh one: that loop has
+   * Each tick: the Objectives whose start failed on a lease this loop could not read, or another loop's, read again once
+   * their backoff ends. No live lease of another loop's: back to Queued, for the next pick. A fresh one: that loop has
    * it, and this loop lets it go. Unread again: another failed start (the count goes up; the third Blocks).
    */
   async recheckStarts(running) {
@@ -3682,23 +3518,20 @@ export class Local {
       if (!f.recheck || now < f.retryAt || running.has(n)) continue;
       let c;
       try {
-        c = await this.readClaim(n);
+        c = await this.readLease(n);
       } catch (e) {
-        await this.unstart(n, Object.assign(e, { startFailed: "claim-read" }));
+        await this.unstart(n, Object.assign(e, { startFailed: "lease-read" }));
         continue;
       }
-      if (c?.fresh && c.holder !== this.holder && !deadHereHolder(c.holder, { own: this.holder })) {
+      if (othersLease(c, this.holder)) {
         this.startFailures.delete(n);
         log(`#${n}: another local loop holds it (${c.holder}); leaving it alone`);
         continue;
       }
       f.recheck = false;
       try {
-        const data = await getIssue(this.repo, n, this.opts);
-        if ((data?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:running")) {
-          await this.requeue(n);
-          log(`#${n}: its claim reads free now; back to Queued for the next pick`);
-        }
+        await this.requeue(n);
+        log(`#${n}: its lease reads free now; back to Queued for the next pick`);
       } catch (x) {
         f.recheck = true;
         log(`#${n}: could not put it back to Queued (${String(x?.message || x).slice(0, 120)}); tried again next tick`);
@@ -3713,43 +3546,44 @@ export class Local {
    * whose state could not be read. `gh`: the GitHub reads, `waitMs` the retry wait (a test's own).
    */
   async runIssue(issue, { wait = false, gh: given = {}, waitMs = 2_000 } = {}) {
-    const gh = { findPr, getIssue, listComments, timelineOf, ...given };
+    const gh = { findPr, getIssue, listComments, timelineOf, primeWriters, ...given };
     this.reapHere(issue);
     const live = liveStage(this.ws(issue));
     if (live) throw new Error(`${liveStageLine(issue, live)}, then run again`);
     const data = await retried(`reading issue #${issue}`, () => gh.getIssue(this.repo, issue, this.opts), { waitMs });
     if (data?.state === "closed") throw new Error(`#${issue} is closed; nothing to run`);
-    // Before any claim: a draft is never run (lib/stop.mjs).
+    // Before any lease: a draft is never run (lib/stop.mjs).
     if (isDraft(data)) throw draftRefusal(issue, "nothing to run");
     const events = await retried(`reading the activation of #${issue}`, () => gh.timelineOf(this.repo, issue, this.opts), { waitMs });
     const hold = await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), this.opts, events);
     if (hold) throw new Error(`#${issue}: ${hold}; nothing to run`);
     await this.adoptForRun(issue, data);
     const pr = await retried(`reading the open PR of pendulum/${issue}`, () => gh.findPr(this.repo, `pendulum/${issue}`, this.opts), { waitMs });
-    const next = stageFor({ pr, issue: data }) ?? "work";
+    const comments = await retried(`reading the records of #${issue}`, () => gh.listComments(this.repo, issue, this.opts), { waitMs });
+    const next = stageFor(reconcile(await readFacts(this.repo, issue, this.opts, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.holder, resume: true }))) ?? "work";
     if (next === "review") log(`#${issue}: PR #${pr.number} waits for its review; starting there`);
     if (next === "merge") log(`#${issue}: PR #${pr.number} has no review pending (reviewed, or waiting for its rebase); ${wait ? "following it to its merge" : "nothing to run here"}`);
-    if (next === "review") return this.withClaim(issue, () => this.review(issue, pr.number, { wait }));
+    if (next === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
     if (next === "merge") {
       // Its review ended waiting for a third-party reviewer (a run stopped meanwhile, or a serve's): taken up here, the
       // label put back once the wait is over, then the review.
       const prComments = await gh.listComments(this.repo, pr.number, this.opts).catch(() => []);
       if (waitOf(prComments, issue)) {
         log(`#${issue}: PR #${pr.number}'s review waits for a third-party reviewer; waiting here, then reviewing`);
-        const resumed = await this.withClaim(issue, async () => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait }) : null));
+        const resumed = await this.withLease(issue, "review", async () => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait }) : null));
         if (resumed) return resumed;
       }
       // Its hand-off to review waits for a sibling on the same files (overlap.mjs reviewHold): a run named by hand reviews now.
       const held = reviewWaitOf(prComments, issue);
       if (held && !held.released) {
         log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-        return this.withClaim(issue, async () => {
+        return this.withLease(issue, "review", async () => {
           await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts);
           return this.review(issue, pr.number, { wait });
         });
       }
       if (!wait) return { exit: "delivered" };
-      return this.withClaim(issue, () => this.followToMerge(issue, pr.number));
+      return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
     }
     return this.runObjective(issue, { wait, named: true });
   }
@@ -3774,14 +3608,14 @@ export class Local {
 
   /**
    * `pendulum review <pr>` to its end: a review re-run on its own (as a person re-applying pendulum:review), in the
-   * Objective's clone under its claim, and with `wait` a stage that ends paused on an outage
+   * Objective's clone under its lease, and with `wait` a stage that ends paused on an outage
    * waited out in place and resumed (waitPaused), as runToEnd does; its split parts are left to the loop or a run.
    */
   async reviewToEnd(prNumber, { wait = false, resumeWith = "" } = {}) {
     const issue = await this.reviewIssueOf(prNumber);
     const data = await getIssue(this.repo, issue, this.opts);
     await checkDraftRelease(this.repo, issue, this.objectiveLabel(), this.opts, data, "nothing to review");
-    return this.toEnd(issue, await this.withClaim(issue, () => this.review(issue, prNumber, { wait })), { wait, resumeWith, parts: false });
+    return this.toEnd(issue, await this.withLease(issue, "review", () => this.review(issue, prNumber, { wait })), { wait, resumeWith, parts: false });
   }
 
   /**
@@ -3802,9 +3636,9 @@ export class Local {
     }
     if (r?.exit === "paused" && !this.stopping) {
       const resume = `\`pendulum run ${issue} --wait${resumeWith}\``;
-      // A claim another local loop took over while the stage ran (withClaim's heartbeat): that loop resumes it.
-      if (this.ceded?.has(issue)) log(`#${issue}: paused, resumable (exit ${PAUSED_EXIT}): another local loop holds its claim now and resumes it; ${resume} takes it up once that loop is gone`);
-      else log(`#${issue}: paused, resumable (exit ${PAUSED_EXIT}): its claim stays on this machine; ${resume} resumes it here, as does a \`pendulum serve\` of this repository on this machine`);
+      // A lease another local loop took over while the stage ran (withLease's heartbeat): that loop resumes it.
+      if (this.ceded?.has(issue)) log(`#${issue}: paused, resumable (exit ${PAUSED_EXIT}): another local loop holds its lease now and resumes it; ${resume} takes it up once that loop is gone`);
+      else log(`#${issue}: paused, resumable (exit ${PAUSED_EXIT}): its lease stays on this machine; ${resume} resumes it here, as does a \`pendulum serve\` of this repository on this machine`);
     }
     return r;
   }
@@ -3812,20 +3646,20 @@ export class Local {
   /**
    * `run --wait` or `review --wait`, a stage that ended paused on an outage (`r`; outagePaused keeps its record): what
    * serve's tick does for it, in place. Every RESUME_POLL_MS (serve's tick) it asks outageDue, under the same bound as
-   * serve (OUTAGE.blockMs, PENDULUM_LOCAL_OUTAGE_HOURS, from the first loss), and once due, or once the claim's
-   * heartbeat is due (HEARTBEAT_MS, so no loop takes the claim for a loop gone away: CLAIM_FRESH_MS), reads the issue and
-   * its claim as serve's tick does. A stopped Objective is not resumed and its claim goes, as a stage stopped under
-   * withClaim drops it; a claim no longer this run's is left to its holder; one still this run's is written again when
+   * serve (OUTAGE.blockMs, PENDULUM_LOCAL_OUTAGE_HOURS, from the first loss), and once due, or once the lease's
+   * renewal is due (LEASE_RENEW_MS, so no pass takes the lease for a loop gone away: LEASE_MS), reads the issue and
+   * its lease as serve's tick does. A stopped Objective is not resumed and its lease goes, as a stage stopped under
+   * withLease drops it; a lease no longer this run's is left to its holder; one still this run's is written again when
    * its heartbeat is due (beatPaused, on any poll that resumes nothing), and resumed when the pause is (resume, judged at
    * the same moment) and no failed start's backoff holds it (unstart's retryAt, as serve's tick). A resume that starts
-   * nothing (a read that fails, a claim it cannot read, a stage of it still running here) leaves the pause as it stands,
+   * nothing (a read that fails, a lease it cannot read, a stage of it still running here) leaves the pause as it stands,
    * for the next poll, as serve's next tick; a stage that pauses again is waited out the same way. Past the
    * bound it stops waiting and returns the paused end: where serve Blocks it with the cause `outage`, a run leaves its
-   * claim for the command that resumes it (toEnd). A pause on a usage limit or on account labels is returned as it is.
+   * lease for the command that resumes it (toEnd). A pause on a usage limit or on account labels is returned as it is.
    */
   async waitPaused(issue, r) {
     const clock = this.clock ?? Date.now;
-    const beatEvery = this.heartbeatMs ?? HEARTBEAT_MS;
+    const beatEvery = this.heartbeatMs ?? LEASE_RENEW_MS;
     let said = false;
     let heldSaid = null;
     let beatAt = clock();
@@ -3845,17 +3679,17 @@ export class Local {
         const due = await this.outageDue(off, now);
         if (due || now - beatAt >= beatEvery) {
           const data = await getIssue(this.repo, issue, this.opts).catch(() => null);
-          let c = data ? await localClaim(this.repo, issue, this.opts).catch(() => undefined) : undefined;
+          let c = data ? await this.readLease(issue, 1, this.opts).catch(() => undefined) : undefined;
           const read = pausedRead({ data, claim: c, holder: this.holder, objectiveLabel: this.objectiveLabel() });
           if (read === "stopped") {
             this.offline.delete(issue);
-            if (c?.holder === this.holder) await dropClaim(this.repo, issue, this.holder, this.opts).catch((e) => log(`#${issue}: its claim could not be dropped (${String(e?.message || e).slice(0, 120)})`));
+            if (c?.holder === this.holder) await releaseLease(this.repo, issue, this.holder, this.opts).catch((e) => log(`#${issue}: its lease could not be dropped (${String(e?.message || e).slice(0, 120)})`));
             log(`#${issue}: stopped while paused; not resuming it`);
             return { exit: "stopped" };
           }
           if (read === "taken") {
             this.offline.delete(issue);
-            log(`#${issue}: its claim is no longer this run's (${c?.holder ?? "none"}); not resuming it`);
+            log(`#${issue}: its lease is no longer this run's (${c?.holder ?? "none"}); not resuming it`);
             return { exit: "skipped" };
           }
           // A failed start's backoff (unstart's retryAt, which serve's tick honours too): no resume before it.
@@ -3871,12 +3705,12 @@ export class Local {
             try {
               r = await this.resume(issue, { wait: true, now });
             } catch (e) {
-              // A start that threw before its stage (a claim it could not read: startFailed) leaves the pause standing.
+              // A start that threw before its stage (a lease it could not read: startFailed) leaves the pause standing.
               if (!e?.startFailed || !this.offline?.has(issue)) throw e;
               log(`#${issue}: the resume could not start (${e.startFailed}: ${String(e?.message || e).slice(0, 160)}); the pause stands and this run tries again at its next poll`);
               r = { exit: "skipped" };
             }
-            // Nothing started (a read that failed, a claim it could not read, a stage of it still running here): the
+            // Nothing started (a read that failed, a lease it could not read, a stage of it still running here): the
             // pause stands, and the next poll tries again, as serve's next tick does.
             const none = r?.exit === "skipped" || (!!r?.startFailed && !r?.exit);
             if (!none || !this.offline?.has(issue)) {
@@ -3885,12 +3719,12 @@ export class Local {
               continue;
             }
             r = was;
-            // Read again: a start that failed may have put it back to Queued, its claim dropped (unstart), and that
-            // claim is not written back here.
-            c = await localClaim(this.repo, issue, this.opts).catch(() => undefined);
+            // Read again: a start that failed may have put it back to Queued, its lease dropped (unstart), and that
+            // lease is not written back here.
+            c = await this.readLease(issue, 1, this.opts).catch(() => undefined);
             if (c && c.holder !== this.holder) c = undefined;
           }
-          // Waiting on (not due, held for a backoff, or a resume that started nothing): the claim's heartbeat, when due.
+          // Waiting on (not due, held for a backoff, or a resume that started nothing): the lease's heartbeat, when due.
           if (c !== undefined) {
             beatAt = now;
             await this.beatPaused(issue, c, beatEvery);
@@ -3917,7 +3751,7 @@ export class Local {
   }
 
   /**
-   * The work stage, then its review: in a claim this loop holds. `named` (or `wait`): a run a person named, whose review
+   * The work stage, then its review: in a lease this loop holds. `named` (or `wait`): a run a person named, whose review
    * starts now even when its hand-off waits for a sibling on the same files (overlap.mjs reviewHold, reviewNow).
    */
   async work(issue, { wait = false, named = false } = {}) {
@@ -3947,52 +3781,34 @@ export class Local {
   }
 
   /**
-   * --wait, a PR that conflicts with the default branch at its merge (a sibling merged first, #2647): the dispatcher's
-   * send-back, here, since this loop holds the Objective: its notice on the PR and a worker rebase, then the review
-   * again, each time other PRs merged since its last rebase; Blocked when rebasing cannot progress or at the bound
-   * (logic.mjs staleDecision), as the dispatcher Blocks it. Returns followMerge's answer, or "retry": the PR no longer
-   * conflicts, its rebase's worker run ended delivered with the PR conflicting again (another sibling landed meanwhile),
-   * its send-backs could not be counted, or GitHub failed for now, so followMerge's next poll decides again. `gh` is for tests.
+   * One pass on an Objective whose PR this loop follows to its merge (followSteps' `{read: "merge"}`): its facts read
+   * with the PR as GitHub has it now and its send-backs so far, reconciled, and the action done (act.mjs act), under
+   * the lease this loop holds. The same pass the dispatcher's tick and a review stage's end make, so a refusal, a
+   * branch that fell behind or a conflict means here what it means there. Send-backs that cannot be counted wait for
+   * the next poll.
    */
-  async sendBack(issue, prNumber, inputs, { gh = { getPrSettled, rebaseMarkers, prComment, applyExit } } = {}) {
-    const conflicting = (pr) => pr?.state === "open" && !pr.merged && pr.mergeable_state === "dirty";
-    let pr = null;
-    try {
-      pr = await gh.getPrSettled(this.repo, prNumber, this.opts);
-      if (!conflicting(pr)) {
-        log(`#${issue}: PR #${prNumber} no longer conflicts (${pr?.state}, ${pr?.mergeable_state}); the merge pass reads it again`);
-        return "retry";
-      }
-      const seen = await gh.rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts);
-      // The send-backs could not be counted: followMerge's next poll reads them again.
-      if (seen.unread) return "retry";
-      const why = staleDecision({ pr, rebases: seen.recent, stuck: seen.stuck, queue: true, limit: inputs.rebaseLimit });
-      if (why === "stuck" || why === "limit") {
-        await gh.applyExit(this.repo, rebaseBlock({ issue, pr, why, record: seen.stuck || seen.record, since: seen.since, notify: inputs.notify, stage: "merge", limit: inputs.rebaseLimit }), this.opts);
-        return false;
-      }
-      if (!seen.already) await gh.prComment(this.repo, prNumber, rebaseNotice(issue, pr, seen.recent, inputs.rebaseLimit), this.opts);
-    } catch (e) {
-      return this.sendBackFailed(issue, pr, e, inputs, gh);
-    }
-    log(`#${issue}: PR #${prNumber} conflicts with ${pr.base?.ref || "the default branch"} after other PRs merged; sending it back to the worker to rebase`);
+  async mergePass(issue, prNumber, inputs, s, cache) {
+    const pr = await getPrSettled(this.repo, prNumber, this.opts);
+    const seen = pr?.state === "open" ? await rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts) : {};
+    if (seen.unread) return { action: "wait" };
+    const facts = await readFacts(this.repo, issue, this.opts, { pr, label: inputs.objectiveLabel, holder: this.holder, queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
+    const merge = { queue: s.queue, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
+  }
+
+  /**
+   * A conflicting PR's rebase, once the merge pass asked for it (act.mjs "send back"): the worker runs again on the
+   * branch, waiting. `"retry"` when its delivery came without the review label (it conflicts again): followMerge's
+   * next poll decides again, under the same rules.
+   */
+  async sendBack(issue, prNumber) {
+    log(`#${issue}: PR #${prNumber} conflicts with its base after other PRs merged; sending it back to the worker to rebase`);
     const r = await this.work(issue, { wait: true });
     // Its rebase paused (an outage, a usage limit): followMerge ends on that pause.
     if (r.exit === "paused") return r;
     if (r.next) return "next";
     if (r.exit !== "delivered") return false;
-    // Delivered without the review label: its rebase conflicts again, so the next poll sends it back under the same rules.
     return r.unreviewed ? "retry" : true;
-  }
-
-  /** A GitHub error in sendBack: a transient one waits for followMerge's next poll; any other Blocks with its reason. */
-  async sendBackFailed(issue, pr, e, inputs, gh) {
-    const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
-    log(`#${issue} send-back: ${String(e?.message || e).slice(0, 160)}`);
-    if (transientError(e)) return "retry";
-    const reason = `the send-back of the conflicting PR for its rebase failed (${code}); the run log has GitHub's answer`;
-    await gh.applyExit(this.repo, { issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "merge" }, this.opts).catch((x) => log(`#${issue} Block: ${String(x?.message || x).slice(0, 160)}`));
-    return false;
   }
 
   /** The Objective of a PR on a pendulum/<issue> branch; throws for any other PR. */
@@ -4007,23 +3823,31 @@ export class Local {
    * Open PRs labelled pendulum:review whose Objective is routed here and held by no loop: the label is the review trigger,
    * as on Actions. Not a draft PR (a Question or a Block: the reviewer waits for a person) nor a Blocked Objective's.
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
-   * draft, its issue still a Question, marked ready after the Question was asked (readyAfter), and without an activation
+   * draft, its issue still a Question, and without an activation
    * by a person who can push since it was asked (the dispatcher requeues those for work). The review applies the answer;
    * with none since the Question, a body still asking a `QUESTION:` makes it a Question again (review.mjs readyMark).
    */
   async pendingReviews() {
     // Conditional reads (a 304 for an unchanged page is not counted), every tick: the open PRs, the Questions (only when
-    // a PR may be one's), each review's issue, timeline and claim.
+    // a PR may be one's), each review's issue, timeline and lease.
     const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
     const prs = (await rest(`repos/${this.repo.full}/pulls?state=open&per_page=100`, { ...cached, paginate: true }).catch(() => [])) || [];
-    const questions = prs.some(readyIssue) ? new Map(((await listIssuesByLabel(this.repo, "pendulum:question", cached).catch(() => [])) || []).map((i) => [i.number, i])) : new Map();
     const out = [];
+    const hold = labelTrust(this.repo, cached);
     for (const pr of prs) {
-      const asked = questions.get(readyIssue(pr)) ?? null;
-      const due = await drive(pendingReview(pr, asked, { label: this.objectiveLabel(), env: this.baseEnv(), trusted: { hold: labelTrust(this.repo, cached), go: labelTrust(this.repo, this.opts) } }), (s) =>
-        s.read === "issue" ? getIssue(this.repo, s.issue, cached) : s.read === "timeline" ? timelineOf(this.repo, s.number, cached) : localClaim(this.repo, s.issue, cached),
-      );
-      if (due) out.push(due);
+      const issue = Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0;
+      if (!issue || pr.draft) continue;
+      try {
+        const data = await getIssue(this.repo, issue, cached);
+        if (!data || data.state !== "open" || !BACKENDS.local.trigger.routes(data, this.baseEnv())) continue;
+        const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder });
+        const decision = reconcile(facts);
+        if (decision.action !== "start review" && decision.action !== "answer pass") continue;
+        const events = facts.events ?? (await timelineOf(this.repo, issue, cached));
+        if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) out.push({ issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null });
+      } catch {
+        // A read that failed is no review due: the next tick reads again.
+      }
     }
     return out;
   }
@@ -4053,34 +3877,19 @@ export class Local {
           return hasMergeQueue(this.repo, this.opts);
         case "queue-timeout":
           return queueTimeoutMin(this.repo, this.opts);
-        // The merge pass the dispatcher runs (session.mjs mergeReadyOne): this loop holds the Objective, so it runs it.
         case "merge":
-          return mergeReadyOne(this.repo, { issue, prNumber, queue: s.queue, checkNames: inputs.ciChecks, report: s.report, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, reads);
+          return this.mergePass(issue, prNumber, inputs, s, cache);
         // Its edit and comment checks outside a stage that no record carried: this loop's decisions comment.
         case "flush":
           return flushDecisionSpend(this.repo, this.opts, { role: "serve" });
-        case "block-pr":
-          return getPr(this.repo, prNumber, this.opts);
-        case "block":
-          return applyExit(this.repo, s.exit, this.opts);
         case "review":
           return this.review(issue, prNumber, { wait: true });
         case "send-back":
-          return this.sendBack(issue, prNumber, inputs);
-        case "update-branch":
-          return updatePrBranch(this.repo, prNumber, this.opts);
+          return this.sendBack(issue, prNumber);
         case "entry":
           return mergeQueueEntry(this.repo, prNumber, this.opts);
         case "pr":
           return getPr(this.repo, prNumber, reads);
-        case "project":
-          return findProject(this.repo, this.opts);
-        case "next-part":
-          return nextPart(this.repo, issue, this.opts, { maxParts: inputs.maxParts });
-        case "state-label":
-          return setStateLabel(this.repo, issue, s.label, this.opts);
-        case "card":
-          return moveCard(s.project, this.repo, issue, s.column, this.opts);
         case "queue-heads":
           return mergeQueueHeads(this.repo, s.base, this.opts);
         case "pending-line":
@@ -4363,7 +4172,7 @@ export class Local {
 
   /**
    * Start serve again on the release `r` names, in this same process (process.execve): its pid, its terminal and its
-   * front end stay. The new loop takes up the claims this one leaves (paused work, a stage that lapsed) at once, as a
+   * front end stay. The new loop takes up the leases this one leaves (paused work, a stage that lapsed) at once, as a
    * dead loop's on this machine (deadHereHolder). Called only when no stage of this loop runs. The checkout is checked
    * once more first, without git (checkoutProblem: every file's SHA-256 against the manifest taken at its fetch): one
    * changed since is not run, and is fetched afresh later. If the new release fails at its start, it says it switched
@@ -4529,7 +4338,7 @@ export class Local {
     this.serving = true;
     const running = new Map();
     // Objectives whose stage here ended with a Question or a Block: held until a trusted answer re-queues one or a
-    // fresh read shows it Queued (dispatch.mjs localStopped), so a read from before the exit landed never re-claims one.
+    // fresh read shows it Queued (dispatch.mjs localStopped), so a read from before the exit landed never re-leases one.
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
     const stopped = new Map();
     const track = (n, p) =>
@@ -4613,7 +4422,7 @@ export class Local {
         await this.cleanup(running).catch((e) => log(`cleanup: ${e.message.slice(0, 160)}`));
       }
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: { ...this.baseEnv(), PENDULUM_INPUT_GITHUB_TOKEN: this.token } });
-      // Failed starts whose holder was unknown: read their claims again once their backoff ends.
+      // Failed starts whose holder was unknown: read their leases again once their backoff ends.
       await this.recheckStarts(running).catch((e) => log(`start recheck: ${e.message.slice(0, 160)}`));
       // The machine's room for new starts (machineBox): its budget, shared by every loop here, this loop's cap and the
       // machine's load. Each start takes its slot of the budget just before it is started or picked (takeSlots), and
@@ -4645,7 +4454,7 @@ export class Local {
       const free = pending.filter((r) => !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
       // Each review starts as soon as its slot is taken, as resumes do: never a slot held idle through the dispatch.
       const reviews = holdAll ? [] : free.slice(0, slots.take(free.length));
-      for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withClaim(r.issue, () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
+      for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withLease(r.issue, "review", () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every review this loop owes
       // (starting now or waiting for a slot), so the dispatcher never Blocks one this live loop is about to run.
       const localHeld = heldHere({ starts: this.startHolds(), pending, running: [...running.keys()] });
@@ -4657,7 +4466,7 @@ export class Local {
         break;
       }
       // localLive: a stage of the Objective runs on this machine (an earlier serve's), so the dispatcher never takes a
-      // Running one with no claim for a start that never wrote it. localStopping: a stop mid-dispatch marks no more picks.
+      // Running one with no lease for a start that never wrote it. localStopping: a stop mid-dispatch marks no more picks.
       // localMarked: each pick the dispatch marks Running, named before its write, so a stop puts back even those of a
       // dispatch that threw midway.
       const marked = [];
@@ -4700,12 +4509,12 @@ export class Local {
         // The tick's decision calls outside a stage that no record carried: this loop's decisions comment (decision-spend.mjs).
         await flushDecisionSpend(this.repo, this.opts, { role: "serve" });
         // A stop that came while it ran: the picks it marked Running start nothing and go back to Queued, before the exit,
-        // unless a claim is on the issue now (another loop picked it too and holds it) or cannot be read: those stay.
+        // unless a lease is on the issue now (another loop picked it too and holds it) or cannot be read: those stay.
         if (!this.stopping) return r;
         for (const n of [...new Set(marked)].filter((x) => !running.has(x))) {
-          const c = await localClaim(this.repo, n, this.opts).then((claim) => ({ claim }), () => null);
-          if (stopAfterMark(c) !== "unpick") {
-            log(`#${n}: stopping before it started; ${c ? `a claim is on it (${c.claim.holder}), so it stays as it is` : "its claim could not be read, so it stays as it is; the next serve's tick settles it"}`);
+          const c = await this.readLease(n, 1, this.opts).then((lease) => ({ lease }), () => null);
+          if (stopAfterMark(c, this.holder) !== "unpick") {
+            log(`#${n}: stopping before it started; ${c ? `${c.lease.holder} holds it, so it stays as it is` : "its lease could not be read, so it stays as it is; the next serve's tick settles it"}`);
             continue;
           }
           await this.unpick(n).then(
@@ -4722,7 +4531,7 @@ export class Local {
       }
       // The usage-limit holds this tick's work waited on (pausedHere, limitHold), re-checked when due: never waited for.
       if (!once) void this.probeHolds();
-      // Picks labelled pendulum:local whose mark is not written yet: their claim's start writes it (backfillMark).
+      // Picks labelled pendulum:local whose mark is not written yet: their lease's start writes it (backfillMark).
       for (const n of result.unmarked || []) (this.unmarked ??= new Set()).add(n);
       // Queued Objectives this loop does not take only for want of pendulum:local: said once per start (#455).
       if (result.unrouted?.length && !this.unroutedSaid) {
@@ -5042,19 +4851,14 @@ async function deliver(issue, flags) {
     return 1;
   }
   await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
-  const prior = await partsRecord(repo, issue, opts).catch(() => null);
+  const priorExits = exitsOf(await listComments(repo, issue, opts).catch(() => []), issue).records ?? [];
   const open = await findPr(repo, branch, opts).catch(() => null);
-  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: partLeft([record], prior, open?.number) > 0, pr: open, handover }, opts);
+  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closesWith(priorExits, open?.number, ownRemaining([record])), pr: open, handover }, opts);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   const end = deliverExit(record);
-  // Every exit that leaves the PR records its part (handoff.mjs partOnExit), so the stage that goes on with it reads it
-  // as the split part it is.
-  const part = partOnExit({ exit: end.exit, prNumber: pr.number, records: [record], prior });
-  if (part) {
-    const rec = await recordPart(repo, issue, pr.number, part.remaining, opts);
-    pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: isSplitPart(rec, pr.number), pr }, opts);
-  }
+  // The items this part leaves for the next go on the exit's record (reconcile.mjs writeExit).
+  const remaining = ownRemaining([record]);
   if (end.exit === "delivered") {
     pr = await markReady(repo, pr, opts);
     // The label from a person's token fires the Action's review job, as the App's does.
@@ -5062,7 +4866,7 @@ async function deliver(issue, flags) {
     await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
   }
   const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : null;
-  await applyExit(repo, { issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, notify: inputs.notify, stage: "work" }, opts);
+  await applyExit(repo, { issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, notify: inputs.notify, stage: "work", remaining }, opts);
   log(`#${issue}: ${end.exit}; PR #${pr.number} ${pr.html_url}${replied ? `; ${replied} repl${replied === 1 ? "y" : "ies"} posted` : ""}`);
   return end.exit === "delivered" ? 0 : 1;
 }

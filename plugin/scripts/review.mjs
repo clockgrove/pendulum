@@ -36,7 +36,7 @@ import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-t
 import { stageStart } from "./lib/objective-cap.mjs";
 import { ranWith } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
-import { closingToAdd, exitFromOut, handoverChecker, handoverPosted, isSplitPart, noReviewReason, openHandoff, partsRecord, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover, splitPartOf } from "./lib/handoff.mjs";
+import { exitFromOut, handoverChecker, handoverPosted, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey } from "./lib/triage.mjs";
 import { deciderKind, openDecider, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -47,6 +47,8 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
+import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
+import { EXIT_KINDS, closesObjective, exitsOf, settle, splitPartOf, writeExit } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -105,8 +107,6 @@ import {
   reviewScope,
   sinceReview,
   writtenSince,
-  mergeBlockCause,
-  mergeBlockReason,
   mergeReadyOne,
   stopStage,
   stoppedEnd,
@@ -118,11 +118,11 @@ import {
   redLines,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, goTrust, labelTrust, objectiveReader, parked, requeuedIn, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, unlistedRule, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
-import { asksQuestion, stageSpendLine, stateOf, usdText } from "./lib/logic.mjs";
+import { asksQuestion, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
@@ -493,59 +493,14 @@ export function answerScope(comments, protectedList, toolchainPaths = []) {
 }
 
 /**
- * Whether this review is a person marking a Question's PR ready, the Question's answer cue: then only what a maintainer
- * said since the Question answers it, and with nothing new a PR whose body still asks a `QUESTION:` goes back to a
- * Question. A Question asked on the issue (plan time) is not in the body: its review goes on and may merge the part
- * done so far, as its notice (session.mjs questionNotice) warns. On Actions it is the
- * `ready_for_review` event a person fired (`action`, `sender`). The local route fires no event: serve starts the review
- * for a PR out of draft whose issue is still a Question (local.mjs pendingReviews), so on that route (`local`) that state
- * is the mark. Read on the PR and the issue as this stage sees them.
+ * Whether this review was started by a person's ready mark on a Question's PR (#339): its answer. On the Action it is
+ * the `ready_for_review` event a person fired (`action`, `sender`). The local route fires no event: there it is what
+ * reconcile read from the Objective's records, a Question its PR asks with the PR out of draft (`decision`: the answer
+ * pass, reconcile.mjs).
  */
-export function readyMark({ action = null, sender = null, local = false, issue = null, pr = null }) {
+export function readyMark({ action = null, sender = null, local = false, decision = null }) {
   if (action === "ready_for_review") return sender?.type !== "Bot";
-  return !!local && !!pr && !pr.draft && (issue?.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === "pendulum:question");
-}
-
-/**
- * Why a person's ready mark starts no review, or null: the Objective is Queued or Running (its labels: logic.mjs
- * stateOf), so a work stage owns pendulum/<n> or is about to (a maintainer's comment resumed its Question: dispatch.mjs).
- * Two stages never run on one branch: this one ends quietly, and the work stage's own delivery starts the review. Only a
- * person's mark: Pendulum's own review label can come while the worker that applied it is still Running.
- */
-export function workOwnsBranch({ action = null, sender = null, issue = null }) {
-  if (action !== "ready_for_review" || sender?.type === "Bot" || !issue) return null;
-  const state = stateOf(issue, null);
-  return state === "Queued" || state === "Running" ? `marked ready while the Objective is ${state}: its work stage owns pendulum/${issue.number}` : null;
-}
-
-/**
- * Why a person's ready mark starts no review, or null, read on the issue's timeline too: workOwnsBranch, or a Question
- * a person who can push reactivated since it was asked (stop.mjs requeuedIn, the dispatcher's own rule). That activation
- * puts the Objective back to Queued and starts its work stage. The Draft check applies to every review entry point.
- * For older question activations without Draft, an unauthorized or unread actor leaves the mark's review to run
- * (the dispatcher waits for a live Question review before it requeues work).
- */
-export async function readyOwner({ repo, action = null, sender = null, issue = null, label, opts }) {
-  return drive(readyOwnerSteps({ action, sender, issue, label, trusted: labelTrust(repo, opts) }), () => timelineOf(repo, issue.number, opts));
-}
-
-/**
- * readyOwner's decision as steps (steps.mjs): `{read: "timeline"}` (the issue's; unread is none), with `trusted`
- * (stop.mjs labelTrust) checking each go's actor.
- */
-export function* readyOwnerSteps({ action = null, sender = null, issue = null, label, trusted }) {
-  const owned = workOwnsBranch({ action, sender, issue });
-  if (owned || !issue) return owned;
-  let events;
-  try {
-    events = yield { read: "timeline" };
-  } catch {
-    events = null;
-  }
-  const hold = yield { await: draftActivationHold(events, issue.number, label, trusted) };
-  if (hold || action !== "ready_for_review" || sender?.type === "Bot" || stateOf(issue, null) !== "Question") return hold;
-  const go = yield { await: requeuedIn(events, label, goTrust(events, issue.number, trusted)) };
-  return go.requeued ? `marked ready beside an activation since the Question: its work stage runs again on pendulum/${issue.number}` : null;
+  return !!local && decision?.action === "answer pass" && decision.stage === "review";
 }
 
 /**
@@ -1148,12 +1103,6 @@ async function main() {
       return;
     }
     issue = Number(m[1]);
-    if (await backend().trigger.stepsAside(repo, issue, token)) {
-      log(`#${issue} is held by a local loop, which runs its own review; nothing to do here`);
-      setOutput("exit", "skipped");
-      setOutput("issue", "");
-      return;
-    }
   } catch (e) {
     if (!unreachable(e)) throw e;
     const dir = args.usage_dir || process.env.PENDULUM_USAGE_DIR || (issue ? join(pendulumTree, "..", `pendulum-usage-${issue}-review`) : null);
@@ -1208,6 +1157,9 @@ async function main() {
       sessionOf: (recs) => ({ harness: inputs.harness, sessionId: session.id, also: stageThreads(recs), checkout }),
     }),
   );
+  // The Objective's lease this stage holds once it began (act.mjs beginStage), and its renewals' stop.
+  let leased = null;
+  let stopLease = async () => {};
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null) => {
     watch?.stop();
@@ -1253,6 +1205,16 @@ async function main() {
     // A Blocked or Question end's finish card, upserted in place (session.mjs stateCard: bounded, never on an outage).
     if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
+    // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
+    // here, the state drawn from it, and the lease released. A stage that never began holds nothing and records nothing.
+    if (leased) {
+      await stopLease();
+      if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
+        await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, event: usageLimit ? "usage-limit" : null }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+      }
+      await endLease(repo, issue, leased, token);
+    }
     stopWaiting();
     setOutput("exit", exit);
     setOutput("reason", reason || "");
@@ -1342,20 +1304,32 @@ async function main() {
   // Its visible times from here on in the zone its body names, if any (lib/clock.mjs); the progress comment's too.
   useObjectiveZone(issueNow?.body);
   const stopped = stopCause(issueNow, inputs.objectiveLabel);
-  // A person's ready mark on a Question (readyMark): its answer, or no answer and the Question again.
-  const humanReady = readyMark({ action: eventAction(), sender: eventSender(), local, issue: issueNow, pr });
   if (stopped) {
     log(`#${issue}: ${stopText(stopped, inputs.objectiveLabel)}; no review`);
     await dropLabel();
     await finish("skipped", `the Objective is stopped (${stopText(stopped, inputs.objectiveLabel)})`);
     return;
   }
-  const working = await readyOwner({ repo, action: eventAction(), sender: eventSender(), issue: issueNow, label: inputs.objectiveLabel, opts: token });
-  if (working) {
-    log(`PR #${pr.number} ${working}; no review`);
-    await finish("skipped", working);
+  // An activation of a draft that a person who cannot push made starts no review, on any entry point.
+  const activationHold = await timelineOf(repo, issue, token).then((events) => draftActivationHold(events, issue, inputs.objectiveLabel, labelTrust(repo, token)), () => null);
+  if (activationHold) {
+    log(`PR #${pr.number} ${activationHold}; no review`);
+    await finish("skipped", activationHold);
     return;
   }
+  // The Objective's facts, reconciled: this stage starts only when the review (or a Question's answer pass on its PR)
+  // is the next action, and under its lease (act.mjs beginStage). A person's go beside a ready mark starts the work
+  // stage instead, a work stage that still holds the lease is waited out, and two stages never run on one branch.
+  const begun = await beginStage(repo, issue, "review", token, { read: { issue: issueNow, pr, label: inputs.objectiveLabel } });
+  if (!begun.ok) {
+    log(`PR #${pr.number}: ${begun.skip}; no review`);
+    await finish("skipped", begun.skip);
+    return;
+  }
+  leased = begun.who;
+  stopLease = keepLease(repo, issue, leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  // A person's ready mark on a Question (readyMark): its answer, or no answer and the Question again.
+  const humanReady = readyMark({ action: eventAction(), sender: eventSender(), local, decision: begun.decision });
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
@@ -1635,9 +1609,9 @@ async function main() {
   }
   const passEnv = { ...harnessEnv, ...packShellSecrets(shellSecrets) };
   // A split part's PR keeps `Refs #N` whatever pr.md the answer pass writes, and its reviewer is told it is a part.
-  const parts = await partsRecord(repo, issue, token).catch(() => null);
-  const splitPart = isSplitPart(parts, pr.number);
-  const part = splitPartOf(parts, pr.number);
+  const exitsNow = exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? [];
+  const splitPart = !closesObjective(exitsNow, pr.number);
+  const part = splitPartOf(exitsNow, pr.number);
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
@@ -2535,16 +2509,17 @@ async function main() {
   if (covering) log(decision.reason);
   if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
   let stoppedAtMerge = null;
+  // The exit this stage's end already applied (its delivery's record, or the Block its merge ended in).
+  let ended = null;
   if (decision.exit === "delivered" && !decision.rerun && !conflict) {
     // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
     pr = await markReady(repo, pr, token).catch((e) => (log(`ready: ${e.message.slice(0, 120)}`), pr));
     // The merge closes the issue only through a closing reference GitHub itself parsed; add one when it is missing (a
     // split part that leaves work for the next says `Refs #N` and closes nothing).
-    const closing = closingToAdd({ issue, splitPart, closes: splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null) });
-    if (closing) {
-      await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\n${closing}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
+    const closes = splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null);
+    if (closes && !closes.includes(issue)) {
+      await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\nCloses #${issue}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
     }
-    // The stop mergeReadyOne found: its own end replaces this exit.
     if (inputs.autoMerge) {
       // The head Pendulum validated and pushed is the one it merges; nothing armed rides a later push.
       // The merge closes the issue, which is no stop of a merged Objective: the watch ends here.
@@ -2553,24 +2528,21 @@ async function main() {
       try {
         await recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token);
         recorded = true;
-        const report = {};
-        const how = await mergeReadyOne(repo, { issue, prNumber: pr.number, queue: await hasMergeQueue(repo, token).catch(() => true), checkNames: inputs.ciChecks, report, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck }, token);
-        log(`PR #${pr.number}: ${{ merged: "merged", queued: "in the merge queue", pending: "its required checks are still running; the dispatcher merges it once they are green", "queue-wait": "the merge queue took it out for a conflict with a PR ahead of it; the dispatcher puts it back once no PR in the queue conflicts with it", "re-review": "its head moved; the review runs again", unread: "a maintainer commented; the review runs again", "answer-threads": "a review thread the answer pass takes is still open; the review runs again to answer it", held: "a person took it out of the merge queue; it stays out until they enqueue it again", "person-threads": report.reason || "a review thread a person started is unresolved; it merges once a person resolves it", "queue-red": "the merge queue's run failed; the review runs again to read the failure", "text-edit": "the Objective's text changed since its plan and the edit could not be judged here; the review runs again to judge it", stopped: "its Objective was stopped; nothing merges", conflict: `it conflicts with ${defaultBranch}; the dispatcher sends it back for a rebase`, behind: `it is behind ${defaultBranch}; the dispatcher updates its branch and merges it once its checks are green`, refused: "GitHub refused its merge and nothing read explains it (another pass may be merging it); the dispatcher's next pass merges it, or Blocks if the refusal stands" }[how] || how}`);
-        // A refusal nothing explains is no Block from this pass (#760): a racing pass's merge may still be landing.
-        const why = how === "refused" ? null : mergeBlockReason(how, report);
-        // A sibling merged first (#2647): not a Block. Unlabelled and In review, the dispatcher sends it back to rebase
-        // (dispatch.mjs, logic.mjs staleDecision), which Blocks only when rebasing cannot progress or at its bound.
+        // The stage ends as every pass does (act.mjs endStage): its delivery is recorded, the facts are read again and
+        // reconciled, and the next action is done under the lease this stage still holds. That action is the merge
+        // when the facts say so; what the merge call answers is reconciled too (a wait, a branch update, the review
+        // again, a Block), so this stage and the dispatcher read one refusal one way. A conflict's send-back is the
+        // dispatcher's to order among its siblings.
+        ended = await applyExit(repo, { issue, pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review" }, token);
+        const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
+        log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
         // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
-        if (how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";
-        if (how === "conflict") decision.reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
-        // No merge queue and it fell behind (#744): not a Block. Unlabelled and In review, the dispatcher has GitHub update
-        // its branch (staleDecision "update"), its checks run again, and its merge pass merges GitHub's update of the head.
-        if (how === "behind") decision.reason = `PR #${pr.number} is behind ${defaultBranch} after a sibling merged; the dispatcher updates its branch and merges it once its checks are green`;
-        if (why) {
-          decision.exit = "blocked";
-          decision.cause = mergeBlockCause(how, report);
-          decision.reason = why;
-        }
+        if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";
+        if (end.applied) {
+          ended = end.applied;
+          lastApplied = appliedExit({ issue, pr, exit: "blocked", reason: end.applied.reason, cause: end.applied.cause }, end.applied);
+          Object.assign(decision, { exit: "blocked", cause: end.applied.cause, reason: end.applied.reason });
+        } else if (end.action !== "finish" && end.action !== "next part") decision.reason = end.why;
       } catch (e) {
         log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
         const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
@@ -2580,6 +2552,7 @@ async function main() {
         else {
           // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
           Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
+          ended = null;
         }
       }
     } else log(`auto_merge is false: PR #${pr.number} is ready for a human merge`);
@@ -2596,7 +2569,7 @@ async function main() {
   // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs
   // outageFirst, outageExit); with its label already off, serve's resume runs the review again (local.mjs resume).
   outageFirst(decision);
-  const applied = asked ?? (await applyExit(repo, { issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause }, token));
+  const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause }, token));
   await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
   }
 }
