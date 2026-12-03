@@ -78,13 +78,20 @@ import { drillRecord } from "./lib/objective.mjs";
 
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
-const { values } = parseArgs({
-  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "allow-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, shared: { type: "boolean" } },
-});
+
 const usage = (m) => {
   process.stderr.write(`${m}\nSee the header of bench/drill.mjs.\n`);
   process.exit(64);
 };
+// A bad argument (an option value that starts with -, such as a range given as -x..HEAD) is a usage error, never a crash.
+let parsed;
+try {
+  parsed = parseArgs({
+    options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "allow-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, shared: { type: "boolean" } },  });
+} catch (e) {
+  usage(e.message.split("\n")[0]);
+}
+const { values } = parsed;
 if (values.help) {
   process.stdout.write(`${/\/\*\*([\s\S]*?)\*\//.exec(readFileSync(new URL(import.meta.url), "utf8"))[1].replace(/^ \* ?/gm, "").trim()}\n`);
   process.exit(0);
@@ -96,7 +103,8 @@ if (values.list) {
 const range = values["select-for"] ?? values["run-selected"];
 if (range !== undefined) {
   if (values["select-for"] !== undefined && values["run-selected"] !== undefined) usage("give --select-for or --run-selected, not both");
-  if (!/^[^\s.][^\s]*\.\.\.?[^\s.][^\s]*$/.test(range)) usage("give the range as BASE..HEAD");
+  // Never an option to git: neither end may start with `-`.
+  if (!/^[^\s.-][^\s]*\.\.\.?[^\s.-][^\s]*$/.test(range) || /\.\.\.?-/.test(range)) usage("give the range as BASE..HEAD (neither end starting with -)");
   let files;
   try {
     files = (await run("git", ["-C", join(here, ".."), "diff", "--name-only", range], { maxBuffer: 64 * 1024 * 1024 })).stdout.split("\n").filter(Boolean);
@@ -172,9 +180,28 @@ async function runSelected(picked, line) {
     process.stdout.write(`NOT STARTED: ${target} is not idle (${open.issues} open issue(s), ${open.prs} open PR(s)); the release check starts only from zero\n`);
     process.exit(EXIT.notStarted);
   }
+  // A signal stops the release check: it goes to every scenario still running (each restores and sweeps as it ends,
+  // and its verdict line still prints), no further scenario starts, and the verdicts so far are printed now.
+  const live = new Set();
+  const results = [];
+  let stopping = null;
+  for (const sig of ["SIGINT", "SIGTERM"])
+    process.on(sig, () => {
+      if (stopping) process.exit(1);
+      stopping = sig;
+      process.stderr.write(`release check stopped by ${sig}: passing it to ${live.size} running scenario(s); none starts now\n`);
+      for (const ch of live) ch.kill(sig);
+      process.stdout.write(`stopped by ${sig}; verdicts so far:\n${results.map((r) => `  ${r.result}`).join("\n") || "  none"}\n`);
+    });
   const one = (name) =>
     new Promise((done) => {
+      if (stopping) {
+        const result = `FAIL ${name}: not started: the release check was stopped by ${stopping}`;
+        process.stdout.write(`${result}\n`);
+        return done({ name, ok: false, result });
+      }
       const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "--repo", target, "--scenario", name, "--shared", ...(allowRepo ? ["--allow-repo", allowRepo] : [])], { stdio: ["ignore", "pipe", "pipe"] });
+      live.add(child);
       let out = "";
       child.stdout.on("data", (d) => (out += d));
       let partial = "";
@@ -184,17 +211,19 @@ async function runSelected(picked, line) {
         for (const l of lines) process.stderr.write(`[${name}] ${l}\n`);
       });
       child.on("close", (code, signal) => {
+        live.delete(child);
         const last = out.split("\n").filter((l) => /^(PASS|FAIL|NOT EXERCISED|NOT STARTED) /.test(l)).at(-1) ?? `no verdict line (exit ${code ?? signal})`;
         const what = last.replace(/^(PASS|FAIL|NOT EXERCISED|NOT STARTED) [^:]*: /, "");
         const ok = code === EXIT.pass && last.startsWith("PASS ");
         const word = /^(NOT EXERCISED|NOT STARTED) /.exec(last)?.[1].toLowerCase();
         const result = `${ok ? "PASS" : "FAIL"} ${name}: ${word && !ok ? `${word}: ` : ""}${what}`;
         process.stdout.write(`${result}\n`);
+        results.push({ name, ok, result });
         done({ name, ok, result });
       });
     });
-  const results = await Promise.all(together.map((p) => one(p.name)));
-  for (const p of alone) results.push(await one(p.name));
+  await Promise.all(together.map((p) => one(p.name)));
+  for (const p of alone) await one(p.name);
   process.stderr.write(`release check: ${results.filter((r) => r.ok).length}/${results.length} passed\n`);
   process.exit(results.every((r) => r.ok) ? 0 : 1);
 }

@@ -35,12 +35,14 @@ test("a release check selects the happy path always, and each scenario whose cov
 
 test("the drill's own scenarios: the happy path is selected for any diff, cross-os-sandbox never, and every covered path exists", async () => {
   const { existsSync } = await import("node:fs");
-  const { SCENARIOS, selectScenarios } = await import("../lib/scenarios.mjs");
+  const { PLANNED_PATHS, SCENARIOS, selectScenarios } = await import("../lib/scenarios.mjs");
   const root = new URL("../../", import.meta.url).pathname;
-  for (const s of SCENARIOS) for (const p of s.covers ?? []) assert.ok(existsSync(`${root}${p}`), `${s.name} covers ${p}, which does not exist`);
+  for (const s of SCENARIOS) for (const p of s.covers ?? []) assert.ok(PLANNED_PATHS.has(p) || existsSync(`${root}${p}`), `${s.name} covers ${p}, which does not exist`);
   const every = SCENARIOS.flatMap((s) => s.covers ?? []);
   const names = selectScenarios(every).map((s) => s.name);
   assert.equal(names[0], "happy-path");
   assert.ok(!names.includes("cross-os-sandbox"));
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/base-wait.mjs"]).map((s) => s.name), ["happy-path", "base-red"]);
+  // #803's reconcile module, before it exists: every scenario that proves an Objective's state moves selects on it.
+  assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "behind-no-queue", "merge-race", "person-thread", "conflict-pass", "split-question"]);
 });

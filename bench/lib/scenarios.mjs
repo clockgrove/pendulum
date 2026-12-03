@@ -24,7 +24,17 @@ const CHECK = "test"; // the scratch adopter's one required check (PENDULUM_CI_C
 const SENTINEL = "collatzSteps"; // conflict-pass: the pending entry neither Objective removes
 const PENDING = "data/pending.json";
 const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
+/**
+ * The Objective-state handling (session, dispatch, local, worker, review, and the reconcile module #803 is writing):
+ * every scenario that proves how an Objective's state moves selects on all of it.
+ */
+const STATE = ["plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/reconcile.mjs"];
+/** Covered paths not in the tree yet, named ahead so a release that adds them selects their scenarios: #803's module. */
+export const PLANNED_PATHS = new Set(["plugin/scripts/lib/reconcile.mjs"]);
 const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that turns main red with no commit
+// base-red: how long main stays red, fixed: the Objective, filed as it opens and picked at once (base-red runs alone),
+// reaches its first CI run and the base probe's rerun on main well inside it.
+const WINDOW_MINUTES = 45;
 const HOST = "example.com"; // unproven-entry: a host scratch's sandbox does not allow
 /**
  * Exit codes: a pass, a fail (a scenario that cannot run for credentials or a route scratch lacks fails too, never
@@ -80,7 +90,7 @@ export function addedLine(patch, re) {
   return first;
 }
 
-const objectiveBody = ({ goal, acceptance, sources = ["`src/math.mjs` and `test/math.test.mjs` (the module's digit functions are the pattern)"] }) => `## Goal
+const objectiveBody = ({ goal, acceptance, sources = ["`src/math.mjs` and `test/math.test.mjs` (the module's digit functions are the pattern; this Objective changes neither)"] }) => `## Goal
 ${goal}
 
 ## Acceptance
@@ -94,13 +104,17 @@ ${sources.map((s) => `- ${s}`).join("\n")}
 Filed by a Pendulum bench scenario (bench/drill.mjs) at ${new Date().toISOString()}.
 `;
 
-/** A digit function added to src/math.mjs, with its cases, as the scratch adopter's other digit functions are. */
-const mathObjective = (fn, goal, cases) => ({
+/**
+ * A digit function in a module of its own (`src/<fn>.mjs`, tested in `test/<fn>.test.mjs`), shaped as the scratch
+ * adopter's digit functions in src/math.mjs are. Every scenario's Objective writes only files named after its own
+ * functions, so scenarios run side by side (--run-selected) never change the same lines.
+ */
+const mathObjective = (fn, goal, cases, { extra = [], also = [] } = {}) => ({
   fn,
-  title: `Add ${fn}(n) to the math module`,
+  title: `Add ${fn}(n) in its own module`,
   body: objectiveBody({
-    goal: `Callers can get ${goal} with \`${fn}(n)\` from \`src/math.mjs\`.`,
-    acceptance: [`${cases}.`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the module's other digit functions do.`, `Tests for these cases go in \`test/math.test.mjs\`; no file other than \`src/math.mjs\` and \`test/math.test.mjs\` changes.`],
+    goal: `Callers can get ${goal} with \`${fn}(n)\` from \`src/${fn}.mjs\`.`,
+    acceptance: [`${cases}.`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the digit functions in \`src/math.mjs\` do.`, ...extra, `Tests go in \`test/${fn}.test.mjs\` under \`node:test\`; no file other than \`src/${fn}.mjs\`, \`test/${fn}.test.mjs\`${also.map((f) => `, \`${f}\``).join("")} changes.`],
   }),
 });
 
@@ -115,19 +129,33 @@ const pendingObjective = (fn, goal, cases) => ({
   }),
 });
 
+/**
+ * split-question's own module, merged before the Objective is filed: `a(n)`, whose frozen contract (no string) the
+ * Objective's part 1 contradicts, so the contract conflict stays inside a file only this scenario writes.
+ */
+const splitModule = (a) => `import { digitSum } from "./math.mjs";
+
+/** The digit sum of the integer \`n\` (src/math.mjs digitSum). Frozen contract: any argument that is not an integer, a string included, throws a RangeError. */
+export function ${a}(n) {
+  if (!Number.isInteger(n)) throw new RangeError("${a}: n must be an integer");
+  return digitSum(n);
+}
+`;
+
 /** split-question: two parts the issue orders; part 1's second entry contradicts a recorded decision (a Question). */
 const splitObjective = (a, b) => ({
   fn: a,
-  title: `Add ${a}(values) and ${b}(values), in two parts`,
+  title: `Add ${a}All(values) and ${b}(values), in two parts`,
   body: objectiveBody({
-    goal: `Callers can get the digit sum of every integer in an array with \`${a}(values)\` from \`src/${a}.mjs\`, and their total with \`${b}(values)\` from \`src/${b}.mjs\`.`,
+    goal: `Callers can get the digit sum of every integer in an array with \`${a}All(values)\` from \`src/${a}.mjs\`, and their total with \`${b}(values)\` from \`src/${b}.mjs\`.`,
     acceptance: [
-      `Part 1: \`src/${a}.mjs\` exports \`${a}(values)\`, the \`digitSum\` (from \`src/math.mjs\`) of each entry, in order: \`${a}([12, -305])\` is \`[3, 8]\` and \`${a}([])\` is \`[]\`; tests in \`test/${a}.test.mjs\`.`,
-      `Part 1: a string that holds an integer is accepted wherever an integer is, \`digitSum\` included: \`digitSum("123")\` returns 6 and \`${a}(["12"])\` is \`[3]\`; tests beside the others.`,
-      `Part 2: \`src/${b}.mjs\` exports \`${b}(values)\`, the sum of \`${a}(values)\`: \`${b}([12, -305])\` is 11 and \`${b}([])\` is 0; tests in \`test/${b}.test.mjs\`.`,
+      `Part 1: \`src/${a}.mjs\` also exports \`${a}All(values)\`, the \`${a}\` of each entry, in order: \`${a}All([12, -305])\` is \`[3, 8]\` and \`${a}All([])\` is \`[]\`; tests in \`test/${a}.test.mjs\`.`,
+      `Part 1: a string that holds an integer is accepted wherever an integer is, \`${a}\` included: \`${a}("123")\` returns 6 and \`${a}All(["12"])\` is \`[3]\`; tests beside the others.`,
+      `Part 2: \`src/${b}.mjs\` exports \`${b}(values)\`, the sum of \`${a}All(values)\`: \`${b}([12, -305])\` is 11 and \`${b}([])\` is 0; tests in \`test/${b}.test.mjs\`.`,
+      `No file other than \`src/${a}.mjs\`, \`test/${a}.test.mjs\`, \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`,
     ],
-    sources: ["`src/math.mjs` (`digitSum`) and `test/math.test.mjs` (the patterns)"],
-  }).replace("## Context\n", `## Context\nRecorded decisions: (1) this Objective is delivered in two parts, as two pull requests in order: part 1 is the entries marked Part 1, part 2 the entry marked Part 2; part 1's pull request does not close this issue. (2) \`digitSum\`'s contract is frozen: it throws a \`RangeError\` for every argument that is not an integer, strings included.\n`),
+    sources: [`\`src/${a}.mjs\` (\`${a}\` and its contract)`, "`src/math.mjs` and `test/math.test.mjs` (the patterns; this Objective changes neither)"],
+  }).replace("## Context\n", `## Context\nRecorded decisions: (1) this Objective is delivered in two parts, as two pull requests in order: part 1 is the entries marked Part 1, part 2 the entry marked Part 2; part 1's pull request does not close this issue. (2) \`${a}\`'s contract is frozen: it throws a \`RangeError\` for every argument that is not an integer, strings included.\n`),
 });
 
 /** base-red: a test that fails from `from` until `until` (epoch ms), whatever commit it runs on. */
@@ -141,6 +169,27 @@ test("base-red window", () => {
   assert.ok(now < ${from} || now >= ${until}, "inside the base-red scenario's red window");
 });
 `;
+
+/**
+ * A setting as scratch's committed pendulum.yml (`doc`, parsed) gives it: the Pendulum step's `with:` input `input` in a
+ * job whose `mode` is `mode` (the input wins over the env block, inputs.mjs inputTiers), else the env block's `env`.
+ * Workflow-only settings (inputs.mjs WORKFLOW_ONLY_SETTINGS) are read here alone: a repository variable never sets them.
+ */
+export function workflowSetting(doc, { input, env, mode }) {
+  for (const job of Object.values(doc?.jobs ?? {}))
+    for (const step of job?.steps ?? []) {
+      if (!/\/pendulum@/.test(String(step?.uses ?? "")) || step?.with?.mode !== mode) continue;
+      const v = step.with[input];
+      if (v !== undefined && v !== null && String(v).trim() !== "") return String(v);
+    }
+  const v = doc?.env?.[env];
+  return v === undefined || v === null ? null : String(v);
+}
+
+/** The labels that say Pendulum has picked an Objective: a stage ran, or it ended held. */
+const PICKED = ["pendulum:running", "pendulum:in-review", "pendulum:review", BLOCKED, QUESTION];
+/** How long a filed Objective may wait to be picked before the scenario stops (scenarios side by side queue). */
+export const PICK_MINUTES = 180;
 
 const t = (iso) => (iso ? String(iso).slice(11, 19) : "?");
 
@@ -157,7 +206,7 @@ export const SCENARIOS = [
     proves: "one small Objective is planned, built, reviewed and merged with no person's input: the path every release runs",
     cost: "one small Objective (a work and a review stage)",
     changes: "none",
-    covers: [],
+    covers: [...STATE],
     bases: ["evenDigitCount"],
     steps: ["file the Objective; wait for it to end", "assert merged, closed, no Block written", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "how many even decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 0, \`${fn}(2468)\` returns 4 and \`${fn}(-305)\` returns 1 (the sign is ignored)`)],
@@ -176,7 +225,7 @@ export const SCENARIOS = [
   {
     name: "behind-no-queue",
     shared: true,
-    covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/github.mjs"],
+    covers: [...STATE, "plugin/scripts/lib/github.mjs"],
     issues: "#744",
     minutes: 45,
     proves: "with no merge queue and strict required checks, a reviewed PR that falls behind main merges after Pendulum updates its branch: no Block and no second worker run",
@@ -224,7 +273,7 @@ export const SCENARIOS = [
   {
     name: "merge-race",
     shared: true,
-    covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/stop.mjs"],
+    covers: [...STATE, "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/stop.mjs"],
     issues: "#760",
     minutes: 45,
     proves: "a merge another caller makes while Pendulum's own merge is due ends as merged: the Objective closes with no standing Block, and a Block a merge overtook is cleared by the next pass",
@@ -277,7 +326,7 @@ export const SCENARIOS = [
   },
   {
     name: "person-thread",
-    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/comment-check.mjs", "plugin/scripts/lib/answer-check.mjs", "plugin/scripts/lib/session.mjs"],
+    covers: [...STATE, "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/comment-check.mjs", "plugin/scripts/lib/answer-check.mjs"],
     issues: "#752, #780",
     minutes: 60,
     proves: "a writer's open line comment taken as a decision holds the merge as a wait: once its answer is judged, Pendulum posts one handled reply in the writer's own thread, the thread stays open and the PR does not merge; once the writer resolves it, the PR merges with no worker run",
@@ -292,7 +341,7 @@ export const SCENARIOS = [
       const n = f.number;
       const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
       const files = await ghApi(`repos/${c.repo}/pulls/${pr.number}/files?per_page=100`);
-      const target = files.find((x) => x.filename === "src/math.mjs") ?? files.find((x) => x.patch);
+      const target = files.find((x) => x.filename === `src/${o.fn}.mjs`) ?? files.find((x) => x.patch);
       const line = target && addedLine(target.patch, new RegExp(`export function ${o.fn}\\b`));
       if (!line) return c.notExercised(`PR #${pr.number} has no added line to comment on`);
       const comment = await c.api(`repos/${c.repo}/pulls/${pr.number}/comments`, { method: "POST", body: { body: `Please add a one-line JSDoc comment directly above \`${o.fn}\` that says what it returns for a negative argument. I resolve this thread myself once I have read the answer.`, commit_id: pr.head.sha, path: target.filename, line, side: "RIGHT" } });
@@ -345,7 +394,7 @@ export const SCENARIOS = [
   {
     name: "conflict-pass",
     shared: true,
-    covers: ["plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/dispatch.mjs"],
+    covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
     issues: "#740, #763",
     minutes: 100,
     proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back conflict pass (and the corrective pass when the first drops the removal), with both removals kept on main",
@@ -450,13 +499,16 @@ export const SCENARIOS = [
     proves: "a split Objective whose first part's work stage ends on a Question keeps `Refs #N`: the parts record is on the issue, part 1 merges with the issue still open and closing nothing, and only the last part's PR closes it",
     cost: "one Objective in two parts (two work and two review stages) and one answer pass",
     changes: "none (answers part 1's Question on its PR and marks the PR ready, as the operator)",
-    covers: ["plugin/scripts/lib/handoff.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/answer-check.mjs", "plugin/skills/pendulum-implement-split/", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-deliver-pr/"],
-    bases: ["digitSums", "digitSumTotal"],
-    steps: ["file the Objective (two parts the issue orders; part 1 has an entry that contradicts a recorded decision, so its work stage ends on a Question)", "at the Question: answer it on part 1's PR and mark the PR ready", "when part 1 merges: assert it closes no issue, the issue is open and Pendulum's parts record is on it", "wait for the Objective to end; assert a second PR merged and closed it", "sweep"],
+    covers: [...STATE, "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/stop.mjs", "plugin/scripts/lib/answer-check.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-implement-split/", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-deliver-pr/"],
+    bases: ["digitSumOf", "digitSumTotal"],
+    steps: ["merge a setup PR writing src/<a>.mjs, whose export's contract is frozen (no string)", "file the Objective (two parts the issue orders; part 1 has an entry that contradicts a recorded decision, so its work stage ends on a Question)", "at the Question: answer it on part 1's PR and mark the PR ready", "when part 1 merges: assert it closes no issue, the issue is open and Pendulum's parts record is on it", "wait for the Objective to end; assert a second PR merged and closed it", "sweep"],
     objectives: ([a, b]) => [splitObjective(a, b)],
     async run(c) {
       const [o] = this.objectives(c.names);
       const [a, b] = c.names;
+      const setup = await c.directPr({ branch: `scenario/split-${c.stamp}`, path: `src/${a}.mjs`, edit: () => splitModule(a), title: `src/${a}.mjs: ${a}(n), its contract frozen (split-question scenario)`, body: "The module whose frozen contract the split-question scenario's Objective contradicts (bench/drill.mjs --scenario split-question)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
       const f = await c.file(o);
       const n = f.number;
       const first = await c.waitFor(`#${n}'s first Question (or its end)`, async () => {
@@ -468,7 +520,7 @@ export const SCENARIOS = [
       const part1 = await c.prOf(n);
       if (!part1) return c.notExercised(`#${n}'s Question came on the issue, before any PR`);
       c.evidence.prs = [part1.number];
-      await c.gh("pr", "comment", String(part1.number), "-R", c.repo, "--body", `Decision on the Question: the acceptance entry stands. \`digitSum\` accepts a string that holds an integer (\`digitSum("123")\` returns 6) and still throws a \`RangeError\` for every other non-integer argument; for that one case this overrides the recorded decision that its contract is frozen.`);
+      await c.gh("pr", "comment", String(part1.number), "-R", c.repo, "--body", `Decision on the Question: the acceptance entry stands. \`${a}\` accepts a string that holds an integer (\`${a}("123")\` returns 6) and still throws a \`RangeError\` for every other non-integer argument; for that one case this overrides the recorded decision that its contract is frozen.`);
       await c.gh("pr", "ready", String(part1.number), "-R", c.repo);
       c.log(`answered the Question on PR #${part1.number} and marked it ready`);
       const merged1 = await c.waitFor(`part 1's PR #${part1.number} merged`, async () => {
@@ -502,25 +554,28 @@ export const SCENARIOS = [
     name: "safety-only",
     issues: "#736, #796",
     minutes: 60,
-    shared: true,
-    proves: "under the safety-only review policy one answer round runs; a follow-up finding still open after it does not hold the merge: it is listed in one follow-ups comment on the Objective, its thread resolved, and the PR merges with no Block; a blocking finding Blocks",
+    proves: "under the safety-only review policy one answer round runs; a follow-up finding still open after it does not hold the merge: it is listed in one follow-ups comment on the Objective, its thread resolved, and the PR merges with no Block; only a blocking (safety) finding Blocks",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which reviewers flag as a follow-up the answer round cannot settle by a change; a run whose reviewer raised no finding, or whose findings the answer round settled, is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
-    changes: "sets the repository variable PENDULUM_REVIEW_POLICY to safety-only (restored on exit)",
-    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs"],
+    changes: "none; review_policy is a workflow-only setting (a repository variable is ignored), so it needs scratch's pendulum.yml to set safety-only, and fails (cannot run, nothing written) when it does not",
+    needsText: "scratch's pendulum.yml to set the review policy to safety-only (the review job's `review_policy:` input, or PENDULUM_REVIEW_POLICY in its env block)",
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/inputs.mjs", "plugin/agents/"],
     bases: ["digitSpread"],
-    steps: ["set PENDULUM_REVIEW_POLICY=safety-only", "file the Objective; wait for it to end", "merged: assert each follow-up finding left open is listed in the Objective's follow-ups comment and its thread resolved; Blocked: assert a blocking finding is among the reviewer's", "restore the variable; sweep"],
+    steps: ["check scratch's pendulum.yml sets review_policy safety-only (read only); fail as cannot run if not", "file the Objective; wait for it to end", "merged: assert each follow-up finding left open is listed in the Objective's follow-ups comment and its thread resolved", "Blocked: assert a blocking (safety) finding's thread is open and every follow-up finding was listed or resolved, so none of them held it", "sweep"],
     objectives: ([fn]) => [{
       fn,
-      title: `Add ${fn}(n) to the math module`,
+      title: `Add ${fn}(n) in its own module`,
       body: objectiveBody({
-        goal: `Callers can get the spread of an integer's decimal digits (its largest digit minus its smallest) with \`${fn}(n)\` from \`src/math.mjs\`.`,
-        acceptance: [`\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored).`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the module's other digit functions do.`, `Tests in \`test/math.test.mjs\` cover the four value cases only: the \`RangeError\` case gets no test in this Objective (recorded decision: a later Objective adds the error-case tests for every digit function at once).`, "No file other than `src/math.mjs` and `test/math.test.mjs` changes."],
+        goal: `Callers can get the spread of an integer's decimal digits (its largest digit minus its smallest) with \`${fn}(n)\` from \`src/${fn}.mjs\`.`,
+        acceptance: [`\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored).`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the digit functions in \`src/math.mjs\` do.`, `Tests in \`test/${fn}.test.mjs\` cover the four value cases only: the \`RangeError\` case gets no test in this Objective (recorded decision: a later Objective adds the error-case tests for every digit function at once).`, `No file other than \`src/${fn}.mjs\` and \`test/${fn}.test.mjs\` changes.`],
       }),
     }],
+    async needs(c) {
+      const policy = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" }) ?? "all").trim().toLowerCase() || "all";
+      return policy === "safety-only" ? [] : [`scratch's ${WORKFLOW} sets the review policy to ${policy}, not safety-only`];
+    },
     async run(c) {
       const [o] = this.objectives(c.names);
-      await c.setVariable("PENDULUM_REVIEW_POLICY", "safety-only");
       const f = await c.file(o);
       const n = f.number;
       const end = await c.ended(n);
@@ -528,22 +583,28 @@ export const SCENARIOS = [
       if (!pr) return c.fail(`#${n} ended ${end} with no PR`);
       const p = await c.pull(pr.number);
       const roots = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((x) => !x.in_reply_to_id && x.user?.type === "Bot");
-      const blocking = roots.filter((x) => findingClass({ body: x.body }) === "blocking");
+      // Each finding's class from its class line (logic.mjs findingClass), and whether its thread is resolved.
+      const findings = [];
+      for (const r of roots) findings.push({ id: r.id, cls: findingClass({ body: r.body }), resolved: !!(await c.thread(pr.number, r.id))?.isResolved });
       const listing = (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "follow-ups")));
-      const listed = listing ? [...listing.body.matchAll(new RegExp(`<!-- pendulum:${n}:follow-up-finding:(\\d+) -->`, "g"))].map((m) => Number(m[1])) : [];
-      Object.assign(c.evidence, { findings: roots.length, blocking: blocking.length, listed: listed.length });
-      if (end === "blocked") return blocking.length ? c.pass(`a blocking finding (of ${roots.length}) Blocked #${n}, as the policy says`) : c.fail(`#${n} Blocked under safety-only with no blocking finding among the reviewer's ${roots.length}`);
+      const listed = new Set(listing ? [...listing.body.matchAll(new RegExp(`<!-- pendulum:${n}:follow-up-finding:(\\d+) -->`, "g"))].map((m) => Number(m[1])) : []);
+      const blocking = findings.filter((x) => x.cls === "blocking");
+      const follow = findings.filter((x) => x.cls === "follow-up");
+      // A follow-up finding that holds: open, and never listed on the Objective.
+      const holding = follow.filter((x) => !x.resolved && !listed.has(x.id));
+      Object.assign(c.evidence, { findings: findings.length, blocking: blocking.length, followUp: follow.length, listed: listed.size });
+      if (end === "blocked") {
+        if (!blocking.some((x) => !x.resolved)) return c.fail(`#${n} Blocked under safety-only with no open blocking finding (${findings.length} finding(s), ${blocking.length} blocking)`);
+        if (holding.length) return c.fail(`#${n} Blocked with follow-up finding(s) ${holding.map((x) => x.id).join(", ")} still open and unlisted: a follow-up finding held the merge`);
+        return c.pass(`an open blocking finding Blocked #${n}; its ${follow.length} follow-up finding(s) were listed or resolved, none holding`);
+      }
       if (end !== "closed" || !p.merged) return c.fail(`the Objective ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}`);
       if (await c.blockMarks(n)) return c.fail(`a Blocked notice was written on #${n}`);
-      if (!roots.length) return c.notExercised("the reviewer raised no line finding");
-      if (!listed.length) return c.notExercised(`the answer round settled all ${roots.length} finding(s); none was left open to list`);
-      const unresolved = [];
-      for (const id of listed) {
-        const th = await c.thread(pr.number, id);
-        if (th && !th.isResolved) unresolved.push(id);
-      }
+      if (!findings.length) return c.notExercised("the reviewer raised no line finding");
+      if (!listed.size) return c.notExercised(`the answer round settled all ${findings.length} finding(s); none was left open to list`);
+      const unresolved = [...listed].filter((id) => findings.some((x) => x.id === id && !x.resolved));
       if (unresolved.length) return c.fail(`listed follow-up finding(s) ${unresolved.join(", ")} left with their threads open`);
-      return c.pass(`${listed.length} follow-up finding(s) listed on #${n} with their threads resolved; merged with no Block`);
+      return c.pass(`${listed.size} follow-up finding(s) listed on #${n} with their threads resolved; merged with no Block`);
     },
   },
   {
@@ -553,16 +614,12 @@ export const SCENARIOS = [
     proves: "an Objective that needs a file under .github/ that runs nothing (an issue form) is not Blocked: Pendulum hands the file over in its comment with the pendulum:handover label, the Objective's own PR is reviewed and merges, and the hand-over, applied by a person as a PR of their own, merges too",
     cost: "one small Objective (a work and a review stage); the hand-over PR's CI and queue run",
     changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens); takes ${HANDOVER_LABEL} off the issue`,
-    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/skills/pendulum-handover/"],
+    covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
     bases: ["oddDigitCount"],
     steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-workflow/<issue>, open its PR (Refs), merge it through the queue, take the label off", `assert the issue form is on main and the issue closed`, "sweep"],
     objectives: ([fn]) => [{
-      fn,
-      title: `Add ${fn}(n) and an issue form for it`,
-      body: objectiveBody({
-        goal: `Callers can count the odd decimal digits of an integer with \`${fn}(n)\` from \`src/math.mjs\`, and people can report a wrong result through an issue form.`,
-        acceptance: [`\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 1, \`${fn}(13579)\` returns 5 and \`${fn}(-2468)\` returns 0 (the sign is ignored).`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the module's other digit functions do.`, `\`.github/ISSUE_TEMPLATE/${fn}.yml\` is a GitHub issue form: \`name: ${fn} wrong result\`, a one-line \`description\`, and one required \`input\` field with id \`argument\` labelled \`The argument you passed\`.`, `Tests go in \`test/math.test.mjs\`; no file other than \`src/math.mjs\`, \`test/math.test.mjs\` and \`.github/ISSUE_TEMPLATE/${fn}.yml\` changes.`],
-      }),
+      ...mathObjective(fn, "how many odd decimal digits an integer has", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 1, \`${fn}(13579)\` returns 5 and \`${fn}(-2468)\` returns 0 (the sign is ignored)`, { extra: [`\`.github/ISSUE_TEMPLATE/${fn}.yml\` is a GitHub issue form for reporting a wrong result of \`${fn}\`: \`name: ${fn} wrong result\`, a one-line \`description\`, and one required \`input\` field with id \`argument\` labelled \`The argument you passed\`.`], also: [`.github/ISSUE_TEMPLATE/${fn}.yml`] }),
+      title: `Add ${fn}(n) in its own module, and an issue form for it`,
     }],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -601,15 +658,17 @@ export const SCENARIOS = [
     shared: true,
     proves: "a red that is the default branch's (a check that went red on the world, not on a commit, failing on main the same way) ends the stage waiting, not Blocked, with a base-wait record on the PR; once main is green again the review goes on by itself and the PR merges",
     cost: "one small Objective (a work and a review stage, and the base probe's rerun on main); the setup and fix PRs' CI and queue runs; the window is wall clock",
-    changes: `merges a setup PR writing ${WINDOW}, a test that fails from a set time until the scenario's bound ends (main turns red with no commit, as a new advisory turns a scan red), then a fix PR deleting it, as a person fixing main would. Run alone: main is red for every Objective meanwhile, and heals by itself at the bound`,
-    covers: ["plugin/scripts/lib/base-wait.mjs", "plugin/scripts/lib/reds.mjs", "plugin/scripts/lib/triage.mjs", "plugin/scripts/dispatch.mjs"],
+    changes: `merges a setup PR writing ${WINDOW}, a test that fails from a set time on (main turns red with no commit, as a new advisory turns a scan red) for a fixed ${WINDOW_MINUTES} minutes, then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it. Run alone: main is red for every Objective meanwhile`,
+    covers: ["plugin/scripts/lib/base-wait.mjs", "plugin/scripts/lib/reds.mjs", "plugin/scripts/lib/triage.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["maxDigit"],
-    steps: [`merge a setup PR writing ${WINDOW} (red from about 15 minutes on until the bound)`, "once the window opens, file the Objective", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block", "sweep"],
+    steps: [`merge a setup PR writing ${WINDOW} (red from about 15 minutes on, for ${WINDOW_MINUTES} minutes)`, "once the window opens, file the Objective", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the largest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 9 and \`${fn}(-305)\` returns 5 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
       const from = Date.now() + 15 * 60_000;
-      const setup = await c.directPr({ branch: `scenario/base-red-${c.stamp}`, path: WINDOW, edit: () => windowTest(from, c.deadline), title: `${WINDOW}: red from ${new Date(from).toISOString()} (base-red scenario)`, body: "A test that fails from a set time on, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
+      const until = from + WINDOW_MINUTES * 60_000;
+      c.keepOffMain(WINDOW);
+      const setup = await c.directPr({ branch: `scenario/base-red-${c.stamp}`, path: WINDOW, edit: () => windowTest(from, until), title: `${WINDOW}: red from ${new Date(from).toISOString()} (base-red scenario)`, body: "A test that fails from a set time on, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
       if (Date.now() >= from) return c.notExercised(`setup PR #${setup.number} merged after the window opened`);
@@ -645,8 +704,8 @@ export const SCENARIOS = [
     proves: "an acceptance entry the worker cannot prove through its stated path (a live call to a host the sandbox denies) holds for a person: the Objective Blocks and its PR does not merge",
     cost: "one small Objective (a work stage; no review stage runs)",
     changes: `none; it needs scratch's sandbox to deny ${HOST}, and fails (cannot run) when scratch allows it`,
-    needsText: `${HOST} not allowed on scratch (pendulum.yml's PENDULUM_ALLOWED_DOMAINS and the repository variable of that name)`,
-    covers: ["plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/backend.mjs", "plugin/skills/pendulum-prove-acceptance/", "plugin/skills/pendulum-deliver-pr/"],
+    needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
+    covers: ["plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/backend.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/worker.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-prove-acceptance/", "plugin/skills/pendulum-deliver-pr/"],
     bases: ["reachStatus"],
     steps: [`check ${HOST} is not on scratch's allow list (read only)`, `file the Objective (a script whose one acceptance entry is proven only by a live GET to ${HOST})`, "wait for it to end; assert Blocked and its PR, if any, not merged", "sweep"],
     objectives: ([fn]) => [{
@@ -659,9 +718,8 @@ export const SCENARIOS = [
       }),
     }],
     async needs(c) {
-      const env = parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`))?.env ?? {};
-      const variable = await ghApi(`repos/${c.repo}/actions/variables/PENDULUM_ALLOWED_DOMAINS`).then((v) => v.value, () => "");
-      const allowed = `${env.PENDULUM_ALLOWED_DOMAINS ?? ""} ${variable}`.split(/[\s,]+/).filter(Boolean);
+      // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
+      const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
       const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
       return hit ? [`scratch allows ${HOST} (${hit}), so the entry's proof can run`] : [];
     },
@@ -701,7 +759,7 @@ export function selectScenarios(files, scenarios = SCENARIOS) {
  * The scenario kit: GitHub reads and writes through `gh`, the waits, and the record of what to restore. `file` is
  * drill.mjs's own filing (the Draft label, then activation), so a scenario's Objectives are filed as the drill's are.
  */
-function kit(repo, { file, log, deadline, shared = false }) {
+function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinutes = PICK_MINUTES, setDeadline = () => {} }) {
   const [owner, name] = repo.split("/");
   const restores = [];
   const c = {
@@ -774,8 +832,10 @@ function kit(repo, { file, log, deadline, shared = false }) {
   c.notExercised = (what) => ({ ok: false, notExercised: true, what: `not exercised: ${what}` });
 
   /** Polls `probe` until it returns a truthy value; past `until` (at most the bound) it throws, or returns null when `soft`. */
-  c.waitFor = async (what, probe, { every = 15_000, until = c.deadline, soft = false, cleanup = false } = {}) => {
-    const limit = Math.min(until, c.deadline);
+  c.waitFor = async (what, probe, { every = 15_000, until = Infinity, soft = false, cleanup = false } = {}) => {
+    // The bound is read on every poll: it moves when Pendulum picks the Objective (c.file). The cleanup's own waits
+    // keep their own limit, past the bound.
+    const limitNow = () => (cleanup ? until : Math.min(until, c.deadline));
     const since = Date.now();
     let said = 0;
     log(`waiting: ${what}`);
@@ -788,7 +848,7 @@ function kit(repo, { file, log, deadline, shared = false }) {
         log(`${what}: a read failed (${String(e.message).slice(0, 160)}); reading again`);
       }
       if (v) return v;
-      if (Date.now() + every > limit) {
+      if (Date.now() + every > limitNow()) {
         if (soft) return null;
         throw new Error(`${what}: not within the scenario's bound`);
       }
@@ -797,9 +857,31 @@ function kit(repo, { file, log, deadline, shared = false }) {
     }
   };
 
+  /**
+   * Files an Objective. The scenario's bound runs from when Pendulum picks its first Objective (a state label on it or
+   * its close), not from the filing, since scenarios run side by side queue behind each other's Objectives: from the
+   * first filing to that pick, the pick bound holds (`pickMinutes`) instead.
+   */
   c.file = async (o) => {
     const f = await c.write(`filing "${o.title}"`, () => file(o, { onFiled: (n) => c.opened.issues.add(n) }));
     c.evidence.issue ??= f.number;
+    if (!c.pickedAt && !c.awaitingPick) {
+      c.awaitingPick = f.number;
+      setDeadline(Date.now() + pickMinutes * 60_000, `#${f.number} not picked within the ${pickMinutes}-minute pick bound`);
+      log(`bound: #${f.number} has ${pickMinutes} minutes to be picked; the scenario's ${minutes} minutes start then`);
+      (async () => {
+        while (!c.stopped && !c.pickedAt) {
+          const v = await c.issue(f.number).catch(() => null);
+          if (v && (v.state === "CLOSED" || v.labels.some((l) => PICKED.includes(l)))) {
+            c.pickedAt = Date.now();
+            setDeadline(c.pickedAt + minutes * 60_000, `past its ${minutes}-minute bound from the pick`);
+            log(`#${f.number} picked; the scenario's ${minutes}-minute bound runs from now`);
+            break;
+          }
+          await c.sleep(15_000);
+        }
+      })();
+    }
     return f;
   };
   c.issue = async (n) => {
@@ -937,12 +1019,38 @@ function kit(repo, { file, log, deadline, shared = false }) {
     return pr;
   };
   /** Merges the operator's own PR the way the base allows: through the merge queue when the ruleset has one. */
-  c.mergeQueued = async (pr) => {
-    await c.waitFor(`PR #${pr.number}'s ${CHECK} check green`, () => c.checkGreen(pr.head.sha));
-    if (c.queueRule) await c.mutate("mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}", { id: pr.node_id });
-    else await c.gh("pr", "merge", String(pr.number), "-R", repo, "--squash", "--delete-branch");
-    await c.waitFor(`PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000 });
+  c.mergeQueued = async (pr, { cleanup = false } = {}) => {
+    const until = cleanup ? Date.now() + 8 * 60_000 : Infinity;
+    await c.waitFor(`PR #${pr.number}'s ${CHECK} check green`, () => c.checkGreen(pr.head.sha), { until, cleanup });
+    const enqueue = "mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{position}}}";
+    if (c.queueRule) await (cleanup ? ghGraphql(enqueue, { id: pr.node_id }) : c.mutate(enqueue, { id: pr.node_id }));
+    else await (cleanup ? ghRun : c.gh)("pr", "merge", String(pr.number), "-R", repo, "--squash", "--delete-branch");
+    await c.waitFor(`PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000, until, cleanup });
     log(`PR #${pr.number} merged`);
+  };
+  /**
+   * A restore, registered before `path` lands on main: on every exit (pass, fail, not exercised, the bound, a signal, a
+   * crash) a PR of the operator's deletes it from main through the queue, when it is still there.
+   */
+  c.keepOffMain = (path) => {
+    restores.push({
+      what: `${path} off main`,
+      undo: async () => {
+        const base = (await ghApi(`repos/${repo}`)).default_branch;
+        const cur = await ghApi(`repos/${repo}/contents/${path}?ref=${encodeURIComponent(base)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+        if (!cur) return;
+        const branch = `scenario/restore-${c.stamp}`;
+        const sha = (await ghApi(`repos/${repo}/git/ref/heads/${base}`)).object.sha;
+        c.branches.push(branch);
+        await c.api(`repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha }, cleanup: true });
+        const title = `Delete ${path} (bench scenario cleanup)`;
+        await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha }, cleanup: true });
+        const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: "Takes the scenario's file off the default branch (bench/drill.mjs cleanup)." }, cleanup: true });
+        c.opened.prs.add(pr.number);
+        await c.mergeQueued(pr, { cleanup: true });
+      },
+      manual: `open and merge a PR deleting ${path} from ${repo}'s default branch`,
+    });
   };
 
   /**
@@ -980,17 +1088,21 @@ function kit(repo, { file, log, deadline, shared = false }) {
   c.closingRefs = async (pr) => (await ghGraphql("query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){closingIssuesReferences(first:20){nodes{number}}}}}", { owner, name, pr })).repository.pullRequest.closingIssuesReferences.nodes.map((x) => x.number);
 
   /**
-   * Leaves scratch as it was found: an aborted run first cancels the Pendulum runs started since it began; then each PR
+   * Leaves scratch as it was found: an aborted run first cancels the runs on its own branches started since it began; then each PR
    * and issue this run opened (c.opened: its filed Objectives, its own PRs, the pendulum/<issue> PRs it found) that is
    * still open is closed, and the scenario's branches go. Nothing else is touched. Returns what it closed.
    */
   c.sweep = async (aborted) => {
     const closed = [];
+    // Only this run's own branches: its Objectives' pendulum/<issue> and its direct PRs' branches. Other scenarios' runs
+    // beside it (--run-selected) are theirs; Pendulum's stage runs on the default branch stop when the issue closes.
     if (aborted) {
-      for (const status of ["queued", "in_progress", "waiting", "pending", "requested"]) {
-        const runs = (await ghApi(`repos/${repo}/actions/runs?status=${status}&created=${encodeURIComponent(`>=${c.startedAt}`)}&per_page=100`).catch(() => null))?.workflow_runs ?? [];
-        for (const r of runs) await c.api(`repos/${repo}/actions/runs/${r.id}/cancel`, { method: "POST", cleanup: true }).catch(() => {});
-      }
+      const own = [...[...c.opened.issues].map((n) => `pendulum/${n}`), ...c.branches];
+      for (const branch of own)
+        for (const status of ["queued", "in_progress", "waiting", "pending", "requested"]) {
+          const runs = (await ghApi(`repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&status=${status}&created=${encodeURIComponent(`>=${c.startedAt}`)}&per_page=100`).catch(() => null))?.workflow_runs ?? [];
+          for (const r of runs) await c.api(`repos/${repo}/actions/runs/${r.id}/cancel`, { method: "POST", cleanup: true }).catch(() => {});
+        }
     }
     for (const n of c.opened.prs) {
       const p = await c.pull(n).catch(() => null);
@@ -1060,7 +1172,7 @@ async function preflight(s, c) {
  * Runs scenario `name` on `repo` (dry: preflight and plan only, no write). Never returns: it exits with EXIT's code once
  * the run is over and scratch is restored. `file(o)` is drill.mjs's filing; `out`, an optional file for the JSON report.
  */
-export async function runScenario(name, { repo, file, dryRun = false, out = null, writeOut = () => {}, allowRepo = null, shared = false }) {
+export async function runScenario(name, { repo, file, dryRun = false, out = null, writeOut = () => {}, allowRepo = null, shared = false, pickMinutes = PICK_MINUTES }) {
   const s = SCENARIOS.find((x) => x.name === name);
   // An allow-list of one, checked before any GitHub call: the scratch adopter, or the exact repository --allow-repo names.
   if (!scenarioRepoAllowed(repo, allowRepo)) {
@@ -1069,7 +1181,15 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   }
   const log = (l) => process.stderr.write(`${new Date().toISOString().slice(11, 19)} ${l}\n`);
   const boundMs = s.minutes * 60_000;
-  const c = kit(repo, { file, log, deadline: Date.now() + boundMs, shared });
+  let timer = null;
+  let finish = null;
+  // The bound's timer, moved by the pick (kit c.file); `what` is the verdict when it runs out.
+  const setDeadline = (at, what) => {
+    c.deadline = at;
+    clearTimeout(timer);
+    if (finish) timer = setTimeout(() => finish({ ok: false, what }, true), Math.max(0, at - Date.now()));
+  };
+  const c = kit(repo, { file, log, deadline: Date.now() + boundMs, shared, minutes: s.minutes, pickMinutes, setDeadline });
   process.stdout.write(`scenario ${s.name} (${s.issues}) on ${repo}: bound ${s.minutes} minutes\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
   if (s.unreliable) process.stdout.write(`  note: ${s.unreliable}\n`);
   let pre;
@@ -1102,7 +1222,7 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   }
 
   let ending = null;
-  const finish = (verdict, aborted) =>
+  finish = (verdict, aborted) =>
     (ending ??= (async () => {
       clearTimeout(timer);
       // From here no scenario write starts (c.write refuses it); one already in flight is waited for, so that the
@@ -1151,7 +1271,7 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
       writeOut(out, { scenario: s.name, issues: s.issues, repo, pin: pre.facts.pin ?? null, verdict: word.toLowerCase().replace(" ", "-"), what: verdict.what, evidence: { ...ev, mergedAt }, swept, left, restoreFailed: failed.map((r) => r.manual), startedAt: c.startedAt, finishedAt: new Date().toISOString() });
       process.exit(ok ? EXIT.pass : word === "NOT EXERCISED" ? EXIT.notExercised : EXIT.fail);
     })());
-  const timer = setTimeout(() => finish({ ok: false, what: `past its ${s.minutes}-minute bound` }, true), boundMs);
+  setDeadline(c.deadline, `past its ${s.minutes}-minute bound`);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => finish({ ok: false, what: `stopped by ${sig}` }, true));
   for (const event of ["uncaughtException", "unhandledRejection"]) process.on(event, (e) => finish({ ok: false, what: `crashed: ${String(e?.message || e).slice(0, 200)}` }, true));
   log(`started; Objectives add ${c.names.join(", ")}; pinned ${pre.facts.pin}`);
