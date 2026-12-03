@@ -71,6 +71,80 @@ const UNCLAIMED_SAID = new Map();
 const SERVE_FIX = "start `pendulum serve` on the machine that runs it, then resume through Draft";
 
 /**
+ * The Running pass's first word on a Running Objective a local loop may hold (#167, #2668), from its Running time read
+ * (`read`, null when its timeline is unread), the loop's `hold` (backend.mjs localHold; null for no claim), whether this
+ * process `tends` it, and whether an unread claim has `lapsed` (asked only of one it tends): "retry" (nothing rests on a
+ * read that failed), "block" (an unread claim past its bound), "skip" (another route's Objective no loop claimed, or a
+ * loop alive), "paused", or null to judge it further. A local loop leaves another route's Running ones to that route, but
+ * still Blocks one a loop that no longer routes it left away.
+ */
+export function localHoldVerdict({ read, hold, tends, lapsed }) {
+  if (!read || (hold?.state === "unread" && !(tends && lapsed))) return "retry";
+  if (hold?.state === "unread") return "block";
+  if (!hold && !tends) return "skip";
+  if (hold?.state === "alive") return "skip";
+  if (hold?.state === "paused") return "paused";
+  return null;
+}
+
+/**
+ * The wait of a Running Objective no claim holds, from its Running time `since`: a pendulum:local one (`local`) waits the
+ * claim pause for a loop on its machine (`{due}`, when that ends); a runner job gets JOB_GRACE_MS to show up
+ * (`{runner}`). Null with a claim, or once the wait is over.
+ */
+export function noClaimWait({ hold, local, since, now, claimPause }) {
+  if (!hold && since && now - Date.parse(since) < (local ? claimPause : JOB_GRACE_MS)) return local ? { due: Date.parse(since) + claimPause } : { runner: true };
+  return null;
+}
+
+/**
+ * When an In-review Objective's owed review began to wait (reviewLapsed): the later of its `entered` In review and the
+ * PR's last review label (`owed`), or the third-party wait record's last write (`waited`, third-party-review.mjs waitOf)
+ * in its place. Null when a review label applied since that write took the wait up, so none is owed.
+ */
+export function reviewOwedSince({ entered, waited, owed }) {
+  if (waited && owed && Date.parse(owed) >= waited.updatedAt) return null;
+  const from = waited ? new Date(waited.updatedAt).toISOString() : owed;
+  return from && Date.parse(from) > Date.parse(entered) ? from : entered;
+}
+
+/**
+ * The Block of an Objective no local loop came back to, as blockLocalWait's `{hold, noClaim, cause}`: `what` it waited in
+ * ("Running", "In review"), on the loop's `hold`. A claim unread past its bound names that read (cause `pendulum`); a loop
+ * away, or a pendulum:local Objective (`local`) no loop claimed, is a setup gap that names serve; a runner job's loss is
+ * `lostEnd`'s (relaunch.mjs notLostBlock).
+ */
+export function waitBlock({ what, hold, local = true, pauseText, lostEnd = null }) {
+  if (hold?.state === "unread") return { hold: null, noClaim: `${what} for over ${pauseText} and its local claim cannot be read or checked (${hold.reason}); resume through Draft once GitHub answers that read`, cause: "pendulum" };
+  const noClaim = what === "Running" ? (local ? `Running with no local loop holding it for over ${pauseText} (no claim); ${SERVE_FIX}` : lostEnd.reason) : `in review with no local loop running its review for over ${pauseText} (no claim); ${SERVE_FIX}`;
+  return { hold, noClaim, cause: hold || local ? "setup" : lostEnd.cause };
+}
+
+/** A Block's reason for a local wait (blockLocalWait): an expired claim names its holder and serve, else `noClaim`. */
+export const blockReason = (hold, noClaim, pauseText) => (hold ? `the local loop holding it (${hold.holder}) has been away over ${pauseText}; ${SERVE_FIX}` : noClaim);
+
+/**
+ * Whether a sandbox stage may still hold an Objective, from its record `read` (`{record}`; null when its comments could
+ * not be read): "unread" (a failed read is no absent lease, #430), "lease" (stageHolds), or null.
+ */
+export function leaseHold(read, now, timeoutMs) {
+  if (!read) return "unread";
+  return stageHolds(read.record, now, timeoutMs) ? "lease" : null;
+}
+
+/** When a stage that holds its sandbox within a lease frees the Objective, if it dies silently: its lease's end; else null. */
+export const leaseWake = (record) => (record?.state === "running" && record.leaseUntil ? Date.parse(record.leaseUntil) + WAKE_SLACK_MS : null);
+
+/**
+ * Whether a local loop where no Action runs (`adopt`, local.mjs actionState) takes an Objective without pendulum:local
+ * (#455): a Queued one, never on a tick that `named` one issue.
+ */
+export const adoptableBy = (issue, { adopt, named }) => adopt && !named && !hasLocalLabel(issue) && stateOf(issue, null) === "Queued";
+
+/** Whether an adopted pick, read again just before its label (`fresh`; null unread), is still a Queued Objective. */
+export const stillQueued = (fresh, objectiveLabel) => !!fresh && !stopCause(fresh, objectiveLabel) && stateOf(fresh, null) === "Queued";
+
+/**
  * Today's spend (UTC day) against daily_usd: the spend lines every stage writes in its progress comment (backend.mjs
  * spendInProgress), plus the usage artifacts of Actions runs whose record is not marked as counted there. `spentToday` is the known dollars, which daily_usd compares;
  * `unknownToday` the runs of unknown cost among them (usage.mjs UNKNOWN_WHY), shown beside it and never counted as
@@ -330,7 +404,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // Routing first: pendulum:local Objectives are a local loop's, the rest the Action's (lib/local.mjs). `adopt`: a local
   // loop where no Action runs (local.mjs actionState) also takes the Queued ones without pendulum:local, each labelled
   // pendulum:local just before it is marked Running, so every later pass routes it by its label (#455).
-  const adoptable = (i) => adopt && !inputs.issue && !hasLocalLabel(i) && stateOf(i, null) === "Queued";
+  const adoptable = (i) => adoptableBy(i, { adopt, named: inputs.issue });
   const wanted = (inputs.issue ? issues.filter((i) => i.number === inputs.issue) : issues).filter((i) => backend().trigger.routes(i) || adoptable(i));
   if (inputs.issue && drafts.includes(inputs.issue)) {
     log(`issue #${inputs.issue} is a draft (${DRAFT_LABEL}); nothing to dispatch`);
@@ -403,7 +477,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       // Objective was relabelled pendulum:local, and waits for it like a job.
       if (inputs.sandbox) {
         const comments = await listComments(repo, n, opts).catch(() => null);
-        if (!comments || stageHolds(sandboxRecord(comments, n), Date.now(), inputs.timeoutMinutes * 60_000)) return true;
+        if (leaseHold(comments ? { record: sandboxRecord(comments, n) } : null, Date.now(), inputs.timeoutMinutes * 60_000)) return true;
       }
       const hold = await backend().trigger.localHold(repo, n, opts, Date.now(), claimPause).catch(() => ({ state: "unread" }));
       return hold?.state === "alive" || hold?.state === "unread";
@@ -648,9 +722,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     return resume;
   };
   // A stage that holds its sandbox within a lease: a stage that dies silently frees the Objective when the lease ends.
-  const leaseDue = (n, record) => {
-    if (record?.state === "running" && record.leaseUntil) due(n, "lease", Date.parse(record.leaseUntil) + WAKE_SLACK_MS);
-  };
+  const leaseDue = (n, record) => due(n, "lease", leaseWake(record));
 
   // Stale Running: a Running issue with no worker job alive (a runner kill past the reserve, a crash the
   // catch could not reach) would hold a slot forever. Past a 15-minute grace for the matrix to start, it
@@ -677,7 +749,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // next stint starts clean.
   const blockLocalWait = async (n, hold, noClaim, cause) => {
     const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-    const reason = hold ? `the local loop holding it (${hold.holder}) has been away over ${pauseText}; ${SERVE_FIX}` : noClaim;
+    const reason = blockReason(hold, noClaim, pauseText);
     // A Block that cannot be written (the reads behind an unread claim failing too) is tried again next tick.
     const written = await applyExit(repo, { issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts).then(
       () => true,
@@ -710,7 +782,6 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         : (e.event === "labeled" || e.event === "unlabeled") && isSelf({ user: e.actor }) && recent(e.created_at),
     );
   };
-  const unreadReason = (hold, what) => `${what} for over ${pauseText} and its local claim cannot be read or checked (${hold.reason}); resume through Draft once GitHub answers that read`;
   // In review with its review owed (an open PR, not a draft, labelled pendulum:review, or unlabelled with a third-party
   // wait record no review has taken up since: third-party-review.mjs): only a local loop runs that review, so it waits
   // as a Running one does, counted from the later of its entering In review and the PR's last pendulum:review label (a
@@ -759,10 +830,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       retry(`PR #${pr.number}'s review label time`);
       return false;
     }
-    // A review label applied since the record's last write: a review took the wait up, so none is owed for it.
-    if (waited && owed.at && Date.parse(owed.at) >= waited.updatedAt) return false;
-    const from = waited ? new Date(waited.updatedAt).toISOString() : owed.at;
-    const since = from && Date.parse(from) > Date.parse(entered.at) ? from : entered.at;
+    const since = reviewOwedSince({ entered: entered.at, waited, owed: owed.at });
+    if (since === null) return false;
     if (Date.now() - Date.parse(since) < claimPause || (hold?.state === "unread" && !(await unreadLapsed(n, hold, since)))) {
       due(n, "local-pause", Date.parse(since) + claimPause);
       return false;
@@ -770,8 +839,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     vanished.push(n);
     statuses[n] = "Blocked";
     if (dryRun) return true;
-    if (hold?.state === "unread") await blockLocalWait(n, null, unreadReason(hold, "In review"), "pendulum");
-    else await blockLocalWait(n, hold, `in review with no local loop running its review for over ${pauseText} (no claim); ${SERVE_FIX}`, "setup");
+    const end = waitBlock({ what: "In review", hold, pauseText });
+    await blockLocalWait(n, end.hold, end.noClaim, end.cause);
     return true;
   };
   // A stage lost to a network failure on the Action's runners or the cloud sandbox (lib/relaunch.mjs): one that ended on
@@ -887,12 +956,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // unread record may hold a live lease, so nothing is decided on the Objective this tick (#430).
         if (!sandbox && inputs.sandbox) {
           const read = await recordRead(issue.number);
-          if (!read) continue;
-          const { record } = read;
-          if (stageHolds(record, Date.now(), inputs.timeoutMinutes * 60_000)) {
-            leaseDue(issue.number, record);
-            continue;
-          }
+          const lease = leaseHold(read, Date.now(), inputs.timeoutMinutes * 60_000);
+          if (lease === "lease") leaseDue(issue.number, read.record);
+          if (lease) continue;
         }
         if (sandbox && backend().trigger.routes(issue)) {
           const read = await recordRead(issue.number);
@@ -945,24 +1011,25 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         const read = (await timeline()) ? { at: lastRunningAt(events) } : null;
         if (read && await draftHeld(issue.number, events)) continue;
         const hold = read && (await localWait(issue, read.at));
-        if (!read || (hold?.state === "unread" && !(backend().trigger.tends(issue) && (await unreadLapsed(issue.number, hold, read.at))))) {
+        const tends = backend().trigger.tends(issue);
+        // Whether an unread claim has lapsed is asked only of one this process tends (unreadLapsed reads the timeline).
+        const verdict = localHoldVerdict({ read, hold, tends, lapsed: hold?.state === "unread" && tends && (await unreadLapsed(issue.number, hold, read.at)) });
+        if (verdict === "retry") {
           log(`  #${issue.number}: ${read ? `local claim unread (${hold.reason})` : "Running time unread"}; left alone this tick`);
           retry(`#${issue.number}'s local claim`);
           continue;
         }
         const since = read.at;
-        if (hold?.state === "unread") {
+        if (verdict === "block") {
           vanished.push(issue.number);
           statuses[issue.number] = "Blocked";
           issue.labels = [...(issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== "pendulum:running"), { name: "pendulum:blocked" }];
-          if (!dryRun) await blockLocalWait(issue.number, null, unreadReason(hold, "Running"), "pendulum");
+          const end = waitBlock({ what: "Running", hold, pauseText });
+          if (!dryRun) await blockLocalWait(issue.number, end.hold, end.noClaim, end.cause);
           continue;
         }
-        // Only the Objectives this process tends, or one a local loop claimed this stint: a local loop leaves another
-        // route's Running ones to that route (#2668), but still Blocks one a loop that no longer routes it left away.
-        if (!hold && !backend().trigger.tends(issue)) continue;
-        if (hold?.state === "alive") continue;
-        if (hold?.state === "paused") {
+        if (verdict === "skip") continue;
+        if (verdict === "paused") {
           paused.push(issue.number);
           due(issue.number, "local-pause", Date.parse(hold.heartbeat) + claimPause);
           continue;
@@ -1017,9 +1084,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         };
         // No claim: a runner job gets JOB_GRACE_MS to show up. Any other pendulum:local Objective waits for a loop on its
         // machine, so it gets the day a claim gets.
-        if (!hold && since && Date.now() - Date.parse(since) < (local ? claimPause : JOB_GRACE_MS)) {
-          if (local) {
-            due(issue.number, "local-pause", Date.parse(since) + claimPause);
+        const grace = noClaimWait({ hold, local, since, now: Date.now(), claimPause });
+        if (grace) {
+          if (grace.due) {
+            due(issue.number, "local-pause", grace.due);
             continue;
           }
           // The grace is for a job GitHub has not started yet. On the runners, a stint whose work job already ended
@@ -1084,8 +1152,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         statuses[issue.number] = "Blocked";
         issue.labels = [...(issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== "pendulum:running"), { name: "pendulum:blocked" }];
         // A machine not running `pendulum serve` is a setup gap; a runner job that vanished is Pendulum's own.
-        const lostEnd = notLostBlock(notLost, note);
-        if (!dryRun) await blockLocalWait(issue.number, hold, local ? `Running with no local loop holding it for over ${pauseText} (no claim); ${SERVE_FIX}` : lostEnd.reason, hold || local ? "setup" : lostEnd.cause);
+        const end = waitBlock({ what: "Running", hold, local, pauseText, lostEnd: notLostBlock(notLost, note) });
+        if (!dryRun) await blockLocalWait(issue.number, end.hold, end.noClaim, end.cause);
       }
     }
   }
@@ -1808,8 +1876,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // Read again just before: one that left Queued or the Objectives meanwhile (the Action, turned on mid-tick, took
         // it) is not started; one a person labelled pendulum:local meanwhile is this loop's without a label of its own.
         const fresh = await getIssue(repo, n, opts).catch(() => null);
-        const still = !!fresh && !stopCause(fresh, inputs.objectiveLabel) && stateOf(fresh, null) === "Queued";
-        if (!still) {
+        if (!stillQueued(fresh, inputs.objectiveLabel)) {
           log(`#${n}: ${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}; not started this tick`);
           unlabelled.add(n);
           continue;

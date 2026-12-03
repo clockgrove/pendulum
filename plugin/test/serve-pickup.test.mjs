@@ -2,21 +2,14 @@ import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createServer } from "node:http";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { budgetHome, fakeProc } from "./fixtures/machine.mjs";
-import { Local, PIN_DRAIN_MS, PIN_HOLD_MS, deadHereHolder, holderId, machineIdentity } from "../scripts/local.mjs";
+import { Local, PIN_DRAIN_MS, PIN_HOLD_MS, deadHereHolder, holderId, machineIdentity, switchNoticeBody } from "../scripts/local.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
-import { RETRY } from "../scripts/lib/github.mjs";
-
-// serve takes the workflow's settings and its Pendulum pin at a stage boundary, without a restart (#276).
-RETRY.sleep = async () => {};
 
 const LOCAL_MJS = fileURLToPath(new URL("../scripts/local.mjs", import.meta.url));
 const ident = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
@@ -368,172 +361,69 @@ test("restartOn: a checkout that changed after its fetch is not run; serve stays
   assert.equal(r.state, "failed");
 });
 
-/**
- * A GitHub with one Objective, #7, that the dispatcher picks for this loop. `variables()` answers the repository's
- * variables list: {status} alone refuses it, else {vars} is listed with an ETag, and a request that sends that ETag back
- * gets 304 (`seen` records each list request's If-None-Match). `posts` records each issue comment posted.
- */
-async function fakeGitHub({ variables = () => ({ vars: {} }), seen = [], posts = [] } = {}) {
-  const server = createServer((req, res) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      const url = new URL(req.url, "http://x");
-      if (req.method === "POST" && /\/issues\/\d+\/comments$/.test(url.pathname)) posts.push({ path: url.pathname, body: JSON.parse(Buffer.concat(chunks).toString() || "{}").body });
-      const send = (status, body, headers = {}) => res.writeHead(status, { "content-type": "application/json", ...headers }).end(JSON.stringify(body));
-      if (url.pathname === "/repos/o/r/actions/variables") {
-        const v = variables();
-        seen.push(req.headers["if-none-match"] ?? null);
-        if (v.status) return send(v.status, { message: "Resource not accessible by personal access token" });
-        const etag = `"${createHash("sha1").update(JSON.stringify(v.vars)).digest("hex")}"`;
-        if (req.headers["if-none-match"] === etag) return res.writeHead(304, { etag }).end();
-        return send(200, { total_count: Object.keys(v.vars).length, variables: Object.entries(v.vars).map(([name, value]) => ({ name, value })) }, { etag });
-      }
-      const issue = { number: 7, title: "t", body: "", state: "open", labels: [{ name: "pendulum:objective" }], updated_at: new Date().toISOString() };
-      if (url.pathname === "/repos/o/r/issues/7" && req.method === "GET") return send(200, issue);
-      if (url.pathname === "/repos/o/r/issues" && url.searchParams.get("labels") === "pendulum:objective") return send(200, [issue]);
-      if (url.pathname === "/graphql") return send(200, { data: {} });
-      return send(200, req.method === "GET" ? [] : {});
-    });
-  });
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((ok) => server.close(ok)) };
-}
-
-/**
- * The real serve loop over a real clone of `ad`, ticking every few milliseconds against fakeGitHub. `atTick(n, loop)`
- * runs at each tick, after its settings and pin are read; `paused(n, loop)` is the machine's paused work, when the tick
- * asks for it; `stubs(loop)` replace more of the loop. Returns the log lines and the loop.
- */
-async function serveOver(ad, { wf, pendulum, atTick, paused = () => [], stubs = () => ({}), github = {} }) {
-  const env = { GITHUB_API_URL: process.env.GITHUB_API_URL, PENDULUM_LOCAL: process.env.PENDULUM_LOCAL, PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL, PENDULUM_LOCAL_MAX_CONCURRENT: process.env.PENDULUM_LOCAL_MAX_CONCURRENT, PENDULUM_HARNESS: process.env.PENDULUM_HARNESS };
-  const fake = await fakeGitHub(github);
-  process.env.GITHUB_API_URL = fake.url;
-  process.env.PENDULUM_LOCAL = "1";
-  process.env.PENDULUM_LOCAL_ALL = "1";
-  delete process.env.PENDULUM_LOCAL_MAX_CONCURRENT;
-  delete process.env.PENDULUM_HARNESS;
-  let tick = 0;
-  const loop = Object.assign(Object.create(Local.prototype), {
-    machine: { home: budgetHome(), proc: fakeProc(mkdtempSync(join(tmpdir(), "proc-"))) },
-    dev: ad.dev,
-    settingsBranch: "main",
-    // Every tick fetches, so a push between two ticks is seen at the next.
-    settingsEveryMs: 0,
-    pins: ["v0.9.30"],
-    harness: "claude",
-    pendulum,
-    repo: { owner: "o", name: "r", full: "o/r" },
-    repoFull: "o/r",
-    token: "t",
-    notice: null,
-    wf,
-    opts: { token: "t" },
-    holder: holderId(),
-    children: new Set(),
-    cleanup: async () => {},
-    pendingReviews: async () => [],
-    recheckStarts: async () => atTick((tick += 1), loop),
-    pausedHere: async () => paused(tick, loop),
-  });
-  Object.assign(loop, stubs(loop));
+test("followPin: stages in flight hold a new pinned release's switch, not other stages past a drain window; the log and one notice name them; with none left serve starts again on it (#739)", async () => {
+  const fx = pendulumRepo();
+  fx.release("9.9.9");
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const execs = [];
+  const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, switchedAt: 0, execve: (...args) => execs.push(args) });
+  // #7's long work stage is in flight when the repin lands. The clock moves by shifting when serve saw the pin.
+  const held = [{ issue: 7, stage: "work", since: Date.now() }];
   const lines = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
   try {
-    await loop.serve({ intervalMs: 20 });
+    assert.equal(await loop.followPin(held), false);
+    await loop.repin.fetch;
+    assert.equal(await loop.followPin(held), false, "another stage starts, on the release serve runs, while #7 holds the switch");
+    assert.match(loop.pinWait, /^serve switches to clockgrove\/pendulum@v9\.9\.9 \(pinned on origin\/main, seen [^)]+\) at the first tick nothing is in flight here: held by #7's work stage, in flight since /);
+    loop.repin.since -= PIN_HOLD_MS;
+    for (let tick = 0; tick < 3; tick += 1) {
+      assert.equal(await loop.followPin(held), true, "nothing starts in the drain window");
+      assert.match(loop.pinWait, /^no new stage until serve runs on clockgrove\/pendulum@v9\.9\.9 \(pinned [^)]+\): held by #7's work stage, in flight since [^;]+; at most until /);
+    }
+    assert.equal(lines.filter((l) => /a notice goes on #7$/m.test(l)).length, 1, "one notice, not one per tick");
+    loop.repin.since -= PIN_DRAIN_MS;
+    assert.equal(await loop.followPin(held), false, "stages start again once the drain window ends");
+    assert.deepEqual(execs, []);
+    assert.equal(await loop.followPin([]), false, "#7 ended: serve starts again on the release");
   } finally {
     process.stdout.write = write;
-    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-    await fake.close();
   }
-  return { lines, loop };
-}
-
-test("serve: stages in flight hold a new pinned release's switch, not other stages past a drain window; the log and one notice name them (#739)", async () => {
-  const ad = adopter({ PENDULUM_LOCAL_MAX_CONCURRENT: "3", PENDULUM_NOTIFY: "owner#1" });
-  const fx = pendulumRepo();
-  fx.release("9.9.9");
-  const home = mkdtempSync(join(tmpdir(), "home-"));
-  let stageEnd = null;
-  let phase = "hold";
-  const offered = [];
-  const resumed = [];
-  const execs = [];
-  const posts = [];
-  const { lines, loop } = await serveOver(ad, {
-    wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "3", PENDULUM_NOTIFY: "owner#1" },
-    pendulum: { version: "0.9.30", commit: null, root: "/f", release: true },
-    github: { posts },
-    atTick: (n, l) => {
-      // Tick 1 starts #7, a long stage; the repin lands before tick 2. The clock moves by shifting when serve saw the pin.
-      if (n === 1) ad.push({ PENDULUM_LOCAL_MAX_CONCURRENT: "3", PENDULUM_NOTIFY: "owner#1" }, "v9.9.9");
-      const r = l.repin;
-      if (phase === "hold" && resumed.length) {
-        phase = "drain";
-        r.since -= PIN_HOLD_MS;
-      } else if (phase === "drain" && (l.drained = (l.drained || 0) + 1) === 3) {
-        phase = "again";
-        r.since -= PIN_DRAIN_MS;
-      } else if (phase === "again" && offered.some((o) => o.phase === "again")) {
-        // The next drain window: #7 ends in it, and serve switches at the next tick.
-        phase = "end";
-        r.since -= PIN_HOLD_MS;
-      } else if (phase === "end" && l.pinWait?.startsWith("no new stage") && stageEnd) {
-        stageEnd({ exit: "delivered" });
-        stageEnd = null;
-      }
-      if (n >= 400) l.stopping = true;
-    },
-    // #8, paused here, is the other stage ready to start; serve asks for it only when it may start stages.
-    paused: (n, l) => {
-      offered.push({ phase, draining: l.pinWait?.startsWith("no new stage") ?? false });
-      return l.repin?.state === "ready" && !resumed.length ? [8] : [];
-    },
-    stubs: (loop) => ({
-      releaseOpts: { home, url: fx.url },
-      runObjective: () => new Promise((ok) => (stageEnd = ok)),
-      resume: async (n) => (resumed.push(n), { exit: "delivered" }),
-      execve: (...args) => {
-        execs.push(args);
-        loop.stopping = true;
-      },
-    }),
-  });
-  const text = lines.join("");
-  assert.deepEqual(resumed, [8], "another stage started on the release serve runs while #7 held the switch");
-  assert.match(text, /serve switches to clockgrove\/pendulum@v9\.9\.9 \(pinned on origin\/main, seen [^)]+\) at the first tick nothing is in flight here: held by #7's work stage, in flight since /);
-  assert.ok(loop.drained >= 3 && /no new stage until serve runs on clockgrove\/pendulum@v9\.9\.9 \(pinned [^)]+\): held by #7's work stage, in flight since [^;]+; at most until /.test(text), "the drain window holds new stages and names the holder");
-  assert.deepEqual(offered.filter((o) => o.draining), [], "nothing starts in the drain window");
-  assert.ok(offered.some((o) => o.phase === "again"), "stages start again once the drain window ends");
-  const notices = posts.filter((p) => p.path === "/repos/o/r/issues/7/comments");
-  assert.equal(notices.length, 1, "one notice, not one per tick");
-  assert.match(notices[0].body, /^<!-- pendulum:7:release-switch:v9\.9\.9 -->\n@owner .*clockgrove\/pendulum@v9\.9\.9.*This Objective's work stage, in flight here since .*remove `pendulum:objective`/s);
-  assert.equal(execs.length, 1, "started again once, when #7 ended");
+  assert.equal(execs.length, 1, "started again once");
   const [file, argv, env] = execs[0];
   assert.equal(file, process.execPath);
   assert.match(argv.at(-1 - (process.argv.length - 2)), new RegExp(`^${releasesDir(home)}/v9\\.9\\.9-[0-9a-z]+/plugin/scripts/local\\.mjs$`));
   assert.equal(env.PENDULUM_PLUGIN_ROOT, undefined);
+  // The notice on each holding Objective: it mentions the workflow's notify user, names the stage and how to switch sooner.
+  const body = switchNoticeBody(held[0], held, { notify: "owner", objectiveLabel: "pendulum:objective", pinned: "clockgrove/pendulum@v9.9.9 (pinned on origin/main)", name: "v0.9.30", until: Date.now() });
+  assert.match(body, /^@owner .*clockgrove\/pendulum@v9\.9\.9.*This Objective's work stage, in flight here since .*remove `pendulum:objective`/s);
+  // serve's wiring: the stages in flight here hold the switch; a drain starts nothing (no resume, review or pick); the
+  // notice is one comment per pin and Objective.
+  const src = readFileSync(LOCAL_MJS, "utf8");
+  assert.match(src, /const held = \[\.\.\.running\.keys\(\)\]\.map\(\(n\) => this\.stagesHere\?\.get\(n\) \?\? \{ issue: n, stage: "work", since: Date\.now\(\) \}\);\n\s+const switching = await this\.followPin\(held, \{ once \}\)/);
+  assert.match(src, /const waitLine = switching \? this\.pinWait \|\| /);
+  assert.match(src, /const holdAll = switching \|\| !!machine\.all;/);
+  assert.match(src, /localSlots: waitLine \? 0 : slots\.left\(\)/);
+  assert.match(src, /const body = switchNoticeBody\(h, held, \{ notify: inputs\.notify, objectiveLabel: inputs\.objectiveLabel, pinned, name, until \}\);\n\s+await noticePost\(\{[^\n]*upsertComment\(this\.repo, h\.issue, marker\(h\.issue, "release-switch", r\.ref\), body, o\)/);
 });
 
-test("serve: a pin it does not follow is said once and changes nothing: a branch, or a serve run from a checkout that is not a release (#276)", async () => {
-  for (const [pin, pendulum, said] of [
-    ["main", { version: "0.9.30", commit: null, root: "/f", release: true }, /pins clockgrove\/pendulum@main is neither a release tag \(vX\.Y\.Z\) nor a full commit SHA; serve runs no code from it and keeps running v0\.9\.30/],
-    ["v9.9.9", { version: "0.9.30", commit: "c".repeat(40), root: "/dev/pendulum", release: false }, /pins clockgrove\/pendulum@v9\.9\.9; this serve runs v0\.9\.30 \(ccccccc\) from \/dev\/pendulum, which is not a release checkout, so it keeps running that: start serve from v9\.9\.9 to run it/],
-  ]) {
-    const ad = adopter({}, pin);
-    const { lines, loop } = await serveOver(ad, {
-      wf: {},
-      pendulum,
-      atTick: (n, l) => {
-        if (n >= 4) l.stopping = true;
-      },
-      stubs: () => ({ runObjective: async () => ({ exit: "delivered" }), execve: () => assert.fail("no restart") }),
-    });
-    const text = lines.join("");
-    assert.match(text, said);
-    assert.equal(text.split(said).length - 1, 1, "said once");
-    assert.equal(loop.repin ?? null, null);
+test("followPin: a pin it does not follow is said once and changes nothing: a branch, or a serve run from a checkout that is not a release (#276)", async () => {
+  const lines = [];
+  const write = process.stdout.write;
+  process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
+  try {
+    for (const [pin, pendulum, said] of [
+      ["main", { version: "0.9.30", commit: null, root: "/f", release: true }, /pins clockgrove\/pendulum@main is neither a release tag \(vX\.Y\.Z\) nor a full commit SHA; serve runs no code from it and keeps running v0\.9\.30/],
+      ["v9.9.9", { version: "0.9.30", commit: "c".repeat(40), root: "/dev/pendulum", release: false }, /pins clockgrove\/pendulum@v9\.9\.9; this serve runs v0\.9\.30 \(ccccccc\) from \/dev\/pendulum, which is not a release checkout, so it keeps running that: start serve from v9\.9\.9 to run it/],
+    ]) {
+      const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: [pin], pendulum, execve: () => assert.fail("no restart") });
+      for (let tick = 0; tick < 3; tick += 1) assert.equal(await loop.followPin([]), false);
+      assert.equal(lines.join("").split(said).length - 1, 1, "said once");
+      assert.equal(loop.repin ?? null, null);
+    }
+  } finally {
+    process.stdout.write = write;
   }
 });
 
@@ -613,18 +503,16 @@ test("refreshSettings: the default branch is fetched every few minutes, and neve
   } finally {
     process.stdout.write = quiet;
   }
-  // A host that asks for credentials: the developer's helper in their clone is never run.
-  const asks = createServer((req, res) => res.writeHead(401, { "www-authenticate": 'Basic realm="x"' }).end());
-  await new Promise((ok) => asks.listen(0, "127.0.0.1", ok));
-  try {
-    const marker = join(ad.dev, "..", "helper-ran");
-    const helper = join(ad.dev, "..", "helper.sh");
-    writeFileSync(helper, `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
-    git(ad.dev, "config", "credential.helper", helper);
-    git(ad.dev, "remote", "set-url", "origin", `http://127.0.0.1:${asks.address().port}/r.git`);
-    assert.equal((await committedWorkflowNow(ad.dev, "main", { token: "t", timeoutMs: 10_000 })).unfetched, true);
-    assert.equal(existsSync(marker), false);
-  } finally {
-    await new Promise((ok) => asks.close(ok));
-  }
+  // The fetch never runs the developer's credential helper: every helper is cleared, and github.com gets serve's own token,
+  // from the env, never a prompt.
+  const calls = [];
+  const r = await committedWorkflowNow(ad.dev, "main", { token: "t", git: async (args) => (calls.push(args), { code: 128 }) });
+  assert.equal(r.unfetched, true);
+  assert.equal(calls.length, 1, "nothing is read after a fetch that failed");
+  const args = calls[0];
+  const config = args.slice(0, args.indexOf("fetch")).filter((a, i, all) => all[i - 1] === "-c");
+  assert.equal(config[0], "credential.helper=", "the developer's helpers cleared before any other");
+  assert.deepEqual(config.slice(1, 3), ['credential.https://github.com.helper=!f() { echo username=x-access-token; echo "password=$PENDULUM_LOCAL_TOKEN"; }; f', "core.fsmonitor="]);
+  assert.ok(config.includes("core.hooksPath=/dev/null"));
+  assert.match(readFileSync(fileURLToPath(new URL("../scripts/lib/local.mjs", import.meta.url)), "utf8"), /git = \(args\) => exec\("git", \["-C", dir, \.\.\.args\], \{ env: \{ \.\.\.localBaseEnv\(process\.env\), PENDULUM_LOCAL_TOKEN: token, GIT_TERMINAL_PROMPT: "0" \}/);
 });

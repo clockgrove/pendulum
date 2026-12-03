@@ -20,21 +20,24 @@ import { openedStageHosts, runnerDomains } from "./local.mjs";
 const claimedLocally = async (repo, issue, opts, { tries = 3, pauseMs = 2000 } = {}) => {
   for (let i = 1; ; i += 1) {
     try {
-      return (await localClaim(repo, issue, opts))?.fresh === true;
+      return claimedVerdict({ claim: await localClaim(repo, issue, opts) });
     } catch (e) {
       if (i < tries) {
         await new Promise((r) => setTimeout(r, pauseMs));
         continue;
       }
-      if (!e?.marked) {
-        process.stdout.write(`[pendulum] #${issue}: the local claim could not be read (${String(e?.message || e).slice(0, 160)}); not held by a local loop\n`);
-        return false;
-      }
-      process.stdout.write(`[pendulum] #${issue}: a local claim's author cannot be checked (${String(e.message).slice(0, 160)}); stepping aside\n`);
-      return true;
+      if (!e?.marked) process.stdout.write(`[pendulum] #${issue}: the local claim could not be read (${String(e?.message || e).slice(0, 160)}); not held by a local loop\n`);
+      else process.stdout.write(`[pendulum] #${issue}: a local claim's author cannot be checked (${String(e.message).slice(0, 160)}); stepping aside\n`);
+      return claimedVerdict({ error: e });
     }
   }
 };
+
+/**
+ * Whether a runner job steps aside (claimedLocally), from localClaim's last answer: its `claim` (null for none), or the
+ * ClaimUnread `error` it threw. Only a fresh claim, or a marked comment whose author cannot be checked, holds it.
+ */
+export const claimedVerdict = ({ claim = null, error = null }) => (error ? !!error.marked : claim?.fresh === true);
 
 /**
  * A local loop's hold on a Running Objective: "alive" while its heartbeat is fresh, "paused" while it is stale but
@@ -48,12 +51,19 @@ const localHold = async (repo, issue, opts, now = Date.now(), pauseMs = CLAIM_PA
   try {
     c = await localClaim(repo, issue, opts, now);
   } catch (e) {
-    return { state: "unread", reason: String(e?.message || e).slice(0, 160), updatedAt: e?.updatedAt ?? null };
+    return holdOf({ error: e }, now, pauseMs);
   }
-  if (!c) return null;
-  const state = c.fresh ? "alive" : now - Date.parse(c.heartbeat) < pauseMs ? "paused" : "expired";
-  return { state, holder: c.holder, heartbeat: c.heartbeat, commentId: c.commentId };
+  return holdOf({ claim: c }, now, pauseMs);
 };
+
+/** localHold's answer from localClaim's: its `claim` (null for none), or the ClaimUnread `error` it threw. */
+export function holdOf(read, now, pauseMs = CLAIM_PAUSE_MS) {
+  const { claim = null, error } = read;
+  if ("error" in read) return { state: "unread", reason: String(error?.message || error).slice(0, 160), updatedAt: error?.updatedAt ?? null };
+  if (!claim) return null;
+  const state = claim.fresh ? "alive" : now - Date.parse(claim.heartbeat) < pauseMs ? "paused" : "expired";
+  return { state, holder: claim.holder, heartbeat: claim.heartbeat, commentId: claim.commentId };
+}
 
 /** The hosts this stage's local sandboxes allow, read from PENDULUM_LOCAL_SANDBOX as-is (a notice never fails on it). */
 const sandboxDomains = (env) => {
