@@ -249,10 +249,20 @@ test("local loop: every sweep pass acts only on the Objectives it routes; its Do
   assert.equal(BACKENDS.local.trigger.asPerson, true);
   assert.equal(BACKENDS.actions.trigger.asPerson, false, "the App's removals need no record");
   // Under a person's login the record comes first, and no label goes without it: they wait for the next tick.
+  const { doneSteps } = await import("../scripts/dispatch.mjs");
+  const { drive } = await import("../scripts/lib/steps.mjs");
+  const tidy = (asPerson, failed = null) => {
+    const steps = [];
+    return drive(doneSteps({ number: 380, labels: ["pendulum:in-review"], closed: null, local: true, asPerson, note: () => {} }), (s) => {
+      steps.push(s.write);
+      if (s.write === failed) throw new Error("HTTP 502");
+    }).then((r) => [r.done, steps]);
+  };
+  assert.deepEqual(await tidy(true), [true, ["done-record", "label", "card-move", "stop"]]);
+  assert.deepEqual(await tidy(true, "done-record"), [false, ["done-record"]]);
+  assert.deepEqual(await tidy(false), [true, ["label", "card-move", "stop"]]);
   const dispatch = source("dispatch.mjs");
-  const pass = dispatch.slice(dispatch.indexOf("for (const { number, labels } of doneTidies("));
-  const order = ["if (labels.length && backend().trigger.asPerson) {", 'await upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts)', "if (!recorded) continue;", "await setStateLabel(repo, number, null, opts);"].map((s) => pass.indexOf(s));
-  assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), JSON.stringify(order));
+  assert.ok(dispatch.slice(dispatch.indexOf("for (const { number, labels } of doneTidies(")).includes("asPerson: backend().trigger.asPerson, now }), step);"), "the pass's own login decides");
 
   // Running: #5, an Actions Objective no loop claimed, is that route's to judge; #6, one a loop with --all claimed and left
   // away past the claim pause, a loop without --all still Blocks, naming the holder, and its expired claim goes with the Block.

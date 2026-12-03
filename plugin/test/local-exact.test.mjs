@@ -1,63 +1,58 @@
 // #421: local mode answers two questions exactly. Can the local token write to any repository but this one (every
-// listed repository probed, through the real client against a fake GitHub)? Is a claim's holder a process of this boot
-// (the boot as proc.mjs bootId reads it, never a minute worked out from the uptime)?
+// listed repository probed: checkToken's own steps, given GitHub's answers as plain values)? Is a claim's holder a
+// process of this boot (the boot as proc.mjs bootId reads it, never a minute worked out from the uptime)?
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { RETRY } from "../scripts/lib/github.mjs";
 import { LOCAL_BOUNDS } from "../scripts/lib/inputs.mjs";
 import { bootId } from "../scripts/lib/proc.mjs";
-import { checkToken, deadHereHolder, holderId, machineIdentity, thisBoot } from "../scripts/local.mjs";
+import { drive } from "../scripts/lib/steps.mjs";
+import { deadHereHolder, holderId, machineIdentity, thisBoot, tokenCheckSteps } from "../scripts/local.mjs";
 
 const TOKEN_PROBE_MAX = LOCAL_BOUNDS.PENDULUM_LOCAL_TOKEN_PROBE_MAX.fallback;
-
-RETRY.sleep = async () => {};
+const PUSH = { admin: false, maintain: false, push: true, triage: true, pull: true };
+/** The token's listing as GitHub gives it: acme/app (this one) and `count - 1` others, each with its person's push. */
+const listing = (count) => [{ full_name: "acme/app", permissions: PUSH }, ...Array.from({ length: count - 1 }, (_, i) => ({ full_name: `dev/r${i + 1}`, permissions: PUSH }))];
+/** GitHub's refusal of a read, as its client throws it. */
+const refusal = (status, more = {}) => Object.assign(new Error(`HTTP ${status}`), { status, ...more });
 
 /**
- * GitHub listing `count` repositories for the token (acme/app, this one, among them), each with its person's permissions
- * `perms(name)` (push by default), or the listing `repos` as given, and answering each write probe by `probe(name)`:
- * a status, or `{status, headers}`.
+ * checkToken's check (tokenCheckSteps) for acme/app, its reads answered as plain values: `repos`, the listing (or the
+ * refusal thrown), and `probe(name)`, each write probe's answer (201, else the refusal's status, or "rate limited").
+ * Returns the check's error (null: it passed) and the repositories probed, in order.
  */
-async function withGitHub({ count, probe, list = true, repos, perms = () => ({ admin: false, maintain: false, push: true, triage: true, pull: true }) }, fn) {
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
+async function check(repos, probe = () => 404, repo = "acme/app") {
   const probed = [];
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    if (u.pathname === "/user/repos") return list ? json(repos ?? [{ full_name: "acme/app", permissions: perms("acme/app") }, ...Array.from({ length: count - 1 }, (_, i) => ({ full_name: `dev/r${i + 1}`, permissions: perms(`dev/r${i + 1}`) }))]) : json({ message: "Forbidden" }, 403);
-    const m = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(u.pathname);
-    if (m && init.method === "POST") {
-      probed.push(m[1]);
-      const a = probe(m[1]);
-      const { status, headers = {} } = typeof a === "number" ? { status: a } : a;
-      return new Response(JSON.stringify({ message: status === 422 ? "Validation Failed" : status === 403 && headers["retry-after"] ? "You have exceeded a secondary rate limit" : "Not Found" }), { status, headers: { "content-type": "application/json", ...headers } });
+  const error = await drive(tokenCheckSteps(repo, "github_pat_x", TOKEN_PROBE_MAX), (step) => {
+    if (step.read === "repos") {
+      if (repos instanceof Error) throw repos;
+      return repos;
     }
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    return await fn(probed);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
+    probed.push(step.name);
+    const a = probe(step.name);
+    if (a === 201) return {};
+    throw a === "rate limited" ? refusal(403, { rateLimited: true }) : refusal(a);
+  }).then(
+    () => null,
+    (e) => e,
+  );
+  return { error, probed };
 }
 
 test("#421: checkToken never passes on a partial check: a listing that fails, more repositories than it probes, or a probe with no clear answer refuses the token", async () => {
-  await withGitHub({ count: 3, probe: () => 404, list: false }, async (probed) => {
-    await assert.rejects(checkToken("acme/app", "github_pat_x"), /could not be listed \(403\), so its reach is not verified/);
-    assert.equal(probed.length, 0);
-  });
-  await withGitHub({ count: TOKEN_PROBE_MAX + 2, probe: () => 404 }, async (probed) => {
-    await assert.rejects(checkToken("acme/app", "github_pat_x"), new RegExp(`lists ${TOKEN_PROBE_MAX + 1} other repositories it could write to, more than the ${TOKEN_PROBE_MAX} Pendulum probes for write access \\(PENDULUM_LOCAL_TOKEN_PROBE_MAX\\)`));
-    assert.equal(probed.length, 0, "refused before any probe");
-  });
-  await withGitHub({ count: 3, probe: (n) => (n === "dev/r2" ? 400 : 404) }, async () => {
-    await assert.rejects(checkToken("acme/app", "github_pat_x"), /write access to 1 other repository could not be probed \(dev\/r2: 400\)/);
-  });
+  const unlisted = await check(refusal(403));
+  assert.match(unlisted.error.message, /could not be listed \(403\), so its reach is not verified/);
+  assert.equal(unlisted.error.again, true);
+  assert.deepEqual(unlisted.probed, []);
+  const many = await check(listing(TOKEN_PROBE_MAX + 2));
+  assert.match(many.error.message, new RegExp(`lists ${TOKEN_PROBE_MAX + 1} other repositories it could write to, more than the ${TOKEN_PROBE_MAX} Pendulum probes for write access \\(PENDULUM_LOCAL_TOKEN_PROBE_MAX\\)`));
+  assert.deepEqual(many.probed, [], "refused before any probe");
+  const unclear = await check(listing(3), (n) => (n === "dev/r2" ? 400 : 404));
+  assert.match(unclear.error.message, /write access to 1 other repository could not be probed \(dev\/r2: 400\)/);
+  assert.equal(unclear.error.again, true);
+  assert.deepEqual(unclear.probed, ["dev/r1", "dev/r2"], "every listed repository probed, one at a time");
+  assert.deepEqual(await check(listing(3)), { error: null, probed: ["dev/r1", "dev/r2"] }, "a 404 everywhere: the token passes");
 });
 
 test("#421: checkToken refuses a token that lists any other private repository, with no probe: a fine-grained token lists one only when granted it", async () => {
@@ -67,33 +62,31 @@ test("#421: checkToken refuses a token that lists any other private repository, 
     { full_name: "acme/secret", private: true, permissions: read },
     { full_name: "acme/other", private: false, permissions: read },
   ];
-  await withGitHub({ repos, probe: () => 404 }, async (probed) => {
-    const e = await checkToken("acme/app", "github_pat_x").then(() => null, (err) => err);
-    assert.ok(e, "a token granted another private repository is refused");
-    assert.match(e.message, /can reach 1 other private repository \(acme\/secret\); limit it to acme\/app/);
-    assert.equal(e.again, undefined, "refused for good, not checked again");
-    assert.deepEqual(probed, [], "no probe");
-  });
+  const { error, probed } = await check(repos);
+  assert.ok(error, "a token granted another private repository is refused");
+  assert.match(error.message, /can reach 1 other private repository \(acme\/secret\); limit it to acme\/app/);
+  assert.equal(error.again, undefined, "refused for good, not checked again");
+  assert.deepEqual(probed, [], "no probe");
   // This repository private and listed alone (or with public ones that pass) is the token it should be.
-  await withGitHub({ repos: [repos[0], { full_name: "dev/lib", private: false, permissions: read }], probe: () => 404 }, async (probed) => {
-    await checkToken("ACME/App", "github_pat_x");
-    assert.deepEqual(probed, []);
-  });
+  assert.deepEqual(await check([repos[0], { full_name: "dev/lib", private: false, permissions: read }], () => 404, "ACME/App"), { error: null, probed: [] });
 });
 
 test("#421: a write probe GitHub's rate limit turns away is no answer: the token is refused as unverified, at once, and worth checking again", async () => {
-  await withGitHub({ count: 3, probe: (n) => (n === "dev/r2" ? { status: 403, headers: { "retry-after": "60" } } : 404) }, async (probed) => {
-    const e = await checkToken("acme/app", "github_pat_x").then(() => null, (err) => err);
-    assert.ok(e, "a rate-limited probe never passes the token");
-    assert.match(e.message, /write access to 1 other repository could not be probed \(dev\/r2: rate limited\); try again/);
-    assert.equal(e.again, true);
-    assert.equal(probed.filter((n) => n === "dev/r2").length, 1, "thrown at once, not waited out");
-  });
+  const limited = await check(listing(4), (n) => (n === "dev/r2" ? "rate limited" : 404));
+  assert.ok(limited.error, "a rate-limited probe never passes the token");
+  assert.match(limited.error.message, /write access to 1 other repository could not be probed \(dev\/r2: rate limited\); try again/);
+  assert.equal(limited.error.again, true);
+  assert.deepEqual(limited.probed, ["dev/r1", "dev/r2"], "no probe after it");
   // A token that can write elsewhere is refused for good: not checked again.
-  await withGitHub({ count: 3, probe: (n) => (n === "dev/r2" ? 422 : 404) }, async () => {
-    const e = await checkToken("acme/app", "github_pat_x").then(() => null, (err) => err);
-    assert.equal(e.again, undefined);
-  });
+  for (const can of [422, 201]) {
+    const { error } = await check(listing(3), (n) => (n === "dev/r2" ? can : 404));
+    assert.match(error.message, /can write to 1 other repository \(dev\/r2\)/);
+    assert.equal(error.again, undefined);
+  }
+  // Thrown at once, never waited out: checkToken makes each probe with rest's noRateWait.
+  const src = readFileSync(new URL("../scripts/local.mjs", import.meta.url), "utf8");
+  const made = src.slice(src.indexOf("export function checkToken("), src.indexOf("export function* tokenCheckSteps("));
+  assert.match(made, /rest\(`repos\/\$\{step\.name\}\/issues`, \{ token, method: "POST", body: \{\}, noRateWait: true \}\)/);
 });
 
 test("#421: a claim holder's boot is proc.mjs bootId's (macOS: the boot time's exact second), the same at every call; with none, the pid alone decides", () => {

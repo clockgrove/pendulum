@@ -40,6 +40,7 @@ import { PLUGIN_ROOT, installCommand } from "./lib/checkout.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, logCallsHourly, ghLoginToken, activeWorkIssues, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, findProject, getIssue, getPr, getPrSettled, labeledAtIn, listComments, listIssuesByLabel, markReady, moveCard, postReview, prComment, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, setStateLabel, transientError, updatePrBranch, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { drive } from "./lib/steps.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, parseSecretValues, parseWorkerSecrets } from "./lib/worker-secrets.mjs";
@@ -821,14 +822,24 @@ const personPushes = (p) => !!(p.push || p.maintain || p.admin);
  * may write and 403 or 404 where it may not. A listing that fails, more than `max` repositories to probe
  * (PENDULUM_LOCAL_TOKEN_PROBE_MAX), or a probe that gets any other answer refuses the token, since its reach is then
  * unknown; that error carries `again`, as a check worth making again later. GitHub's rate limit on a probe ends the
- * check there: one probe at a time, each thrown at once rather than waited out, and no probe after it.
+ * check there: one probe at a time, each thrown at once rather than waited out, and no probe after it. Its reads are
+ * tokenCheckSteps', made on GitHub with the token.
  */
-export async function checkToken(repoFull, token, { max = LOCAL_BOUNDS.PENDULUM_LOCAL_TOKEN_PROBE_MAX.fallback } = {}) {
+export function checkToken(repoFull, token, { max = LOCAL_BOUNDS.PENDULUM_LOCAL_TOKEN_PROBE_MAX.fallback } = {}) {
+  return drive(tokenCheckSteps(repoFull, token, max), (step) => (step.read === "repos" ? rest("user/repos?per_page=100", { token, paginate: true }) : rest(`repos/${step.name}/issues`, { token, method: "POST", body: {}, noRateWait: true })));
+}
+
+/**
+ * checkToken's reads as steps (steps.mjs): `{read: "repos"}`, the repositories the token lists, then `{read: "probe",
+ * name}`, one write probe at a time; each answered with GitHub's data or its refusal thrown in. Its whole check is here:
+ * what refuses the token, what is probed and when the probes stop.
+ */
+export function* tokenCheckSteps(repoFull, token, max) {
   if (!token.startsWith("github_pat_")) throw new Error("the local token must be a fine-grained token limited to this repository; a classic token or a gh login reaches every repository you can");
   const unknownReach = (message) => Object.assign(new Error(message), { again: true });
   let reach;
   try {
-    reach = await rest("user/repos?per_page=100", { token, paginate: true });
+    reach = yield { read: "repos" };
   } catch (e) {
     throw unknownReach(`the repositories the local token can reach could not be listed (${e.rateLimited ? "GitHub's rate limit" : e.status || String(e.message).slice(0, 80)}), so its reach is not verified`);
   }
@@ -842,10 +853,12 @@ export async function checkToken(repoFull, token, { max = LOCAL_BOUNDS.PENDULUM_
   const writable = [];
   const unknown = [];
   for (const name of toProbe) {
-    const status = await rest(`repos/${name}/issues`, { token, method: "POST", body: {}, noRateWait: true }).then(
-      () => 201,
-      (e) => (e.rateLimited ? "rate limited" : e.status || 0),
-    );
+    let status = 201;
+    try {
+      yield { read: "probe", name };
+    } catch (e) {
+      status = e.rateLimited ? "rate limited" : e.status || 0;
+    }
     if (status === 422 || status === 201) writable.push(name);
     else if (status !== 403 && status !== 404) unknown.push(`${name}: ${status || "no answer"}`);
     if (status === "rate limited") break;

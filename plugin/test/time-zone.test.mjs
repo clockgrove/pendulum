@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { LINE_CLOCK, useObjectiveZone, zoneMarker } from "../scripts/lib/clock.mjs";
-import { setSelf, spendMarker, vendorBody, vendorLine } from "../scripts/lib/logic.mjs";
+import { marker, setSelf, spendMarker, vendorBody, vendorLine } from "../scripts/lib/logic.mjs";
 import { progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { finishCardBody, finishData, renderFinishCard } from "../scripts/lib/finish-card.mjs";
@@ -34,22 +34,20 @@ function withEnv(vars, fn) {
   return out;
 }
 
-/** The progress comment a stage writes with these lines at these times, under `vars` (the real reporter, a fake GitHub). */
+/**
+ * The progress comment a stage writes with these lines at these times, under `vars`: the real reporter, each body to its
+ * `writer`, under the comment's key line as upsertComment writes it.
+ */
 async function progressBody(vars, objectiveBody = null) {
-  const real = globalThis.fetch;
   const realNow = Date.now;
   const posted = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
-    if ((init.method || "GET") === "GET") return json([]);
-    posted.push(JSON.parse(init.body).body);
-    return json({ id: 9, user: { login: "me", type: "User" }, body: posted.at(-1) });
-  };
+  const key = marker(7, "progress", "work:1");
+  const writer = { write: async (body) => (posted.push(`${key}\n${body}`), 9), writeNow: (id, body) => (posted.push(`${key}\n${body}`), { ok: true }) };
   let t = at("2026-11-01T08:30:00Z");
   Date.now = () => t;
   try {
     return await withEnv(vars, async () => {
-      const progress = progressReporter(repoOf("acme/app"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar: null });
+      const progress = progressReporter(repoOf("acme/app"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar: null, writer });
       await progress("install");
       useObjectiveZone(objectiveBody);
       t += 3600_000;
@@ -61,7 +59,6 @@ async function progressBody(vars, objectiveBody = null) {
     });
   } finally {
     useObjectiveZone(null);
-    globalThis.fetch = real;
     Date.now = realNow;
   }
 }

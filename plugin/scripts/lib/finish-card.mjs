@@ -21,6 +21,7 @@ import { clockText, objectiveZone, timeZone, zoneDay, zoneOffsetMs } from "./clo
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
 import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, transientError, updatePr } from "./github.mjs";
+import { drive } from "./steps.mjs";
 import { RUNNING_LABEL, STATE_LABELS, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ledgerOfComment, marker, githubWriter, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
@@ -1542,20 +1543,38 @@ export const artifactsToRead = (artifacts, name, runs) => artifacts.filter((a) =
  * code: a run whose head repository is another (a fork's pull request, which can upload any artifact under any name) or
  * that names none is never read. Each record carries its artifact's name, so it counts only for its own stage
  * (artifactStage). An artifact that cannot be downloaded is no record: its stage shows as unknown. `download(artifact)`
- * reads one's result.json (github.mjs downloadArtifactResult). Nothing is read when no stage is asked for.
+ * reads one's result.json (github.mjs downloadArtifactResult). Nothing is read when no stage is asked for. Its reads are
+ * recordSteps', made on GitHub.
  */
-export async function objectiveRecords(repo, n, { token, download, want = [] }) {
+export function objectiveRecords(repo, n, { token, download, want = [] }) {
+  return drive(recordSteps(n, want), (step) => (step.read === "artifacts" ? rest(`repos/${repo.full}/actions/artifacts?name=${encodeURIComponent(step.name)}&per_page=100`, { token }) : download(step.artifact)));
+}
+
+/**
+ * objectiveRecords' reads as steps (steps.mjs): `{read: "artifacts", name}`, a listing of the artifacts of that name
+ * (GitHub's page), and `{read: "download", artifact}`, one artifact's result; each answered, or its failure thrown in.
+ * Which artifacts are listed and read, and what a failure leaves, is here. Returns the records.
+ */
+export function* recordSteps(n, want) {
   const out = [];
   for (const [stage, name] of [["work", `pendulum-usage-${n}`], ["review", `pendulum-usage-${n}-review`]]) {
     const runs = stageRuns(want, stage);
     if (!runs.size) continue;
     // A token that may not read artifacts (403, 404) reads none; any other failure throws, for a later tick to read again.
-    const page = await rest(`repos/${repo.full}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, { token }).catch((e) => {
-      if (e?.status === 403 || e?.status === 404) return null;
-      throw e;
-    });
+    let page;
+    try {
+      page = yield { read: "artifacts", name };
+    } catch (e) {
+      if (e?.status !== 403 && e?.status !== 404) throw e;
+      page = null;
+    }
     for (const a of artifactsToRead(page?.artifacts || [], name, runs)) {
-      const rec = await download(a).catch(() => null);
+      let rec = null;
+      try {
+        rec = yield { read: "download", artifact: a };
+      } catch {
+        rec = null;
+      }
       if (rec && typeof rec === "object") out.push({ ...rec, artifact: name });
     }
   }
@@ -1580,22 +1599,71 @@ export async function objectiveRecords(repo, n, { token, download, want = [] }) 
  * Returns "posted", "updated", "had", "nothing ran" (no stage and no PR: nothing to show), or "no self" (Pendulum's own
  * login unknown, so no marker can be trusted). `records(n, want)`: the usage records (objectiveRecords) of its stages
  * with no spend line, for their dollars, and of its stages whose harness line names no model, for their model; read
- * only when there is such a stage. A failed read or write throws.
+ * only when there is such a stage. A failed read or write throws. Its reads and writes are finishCardSteps', made on
+ * GitHub (cardIo).
  */
 export async function postFinishCard(repo, issue, opts, { records = async () => [], label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null } = {}) {
-  const n = issue.number;
   if (!selfLogin()) await primeSelf(opts);
   if (!selfLogin()) return "no self";
-  const branch = (await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}&sort=created&direction=desc&per_page=20`, opts)) || [];
+  return drive(finishCardSteps(repo, issue, { label, prBody, appId, log, end }), cardIo(repo, issue.number, opts, records));
+}
+
+/** finishCardSteps' steps made on GitHub for Objective `n` (postFinishCard); `records(n, want)` reads the usage records. */
+const cardIo = (repo, n, opts, records) => async (step) => {
+  switch (step.read ?? step.write) {
+    case "branch":
+      return (await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}&sort=created&direction=desc&per_page=20`, opts)) || [];
+    case "comments":
+      return listComments(repo, n, opts);
+    case "timeline":
+      return (await rest(`repos/${repo.full}/issues/${step.number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+    case "pull": {
+      const [pr, t, reviews, reviewComments] = await Promise.all([getPr(repo, step.number, opts), rest(`repos/${repo.full}/issues/${step.number}/timeline?per_page=100`, { ...opts, paginate: true }), rest(`repos/${repo.full}/pulls/${step.number}/reviews?per_page=100`, { ...opts, paginate: true }), listReviewComments(repo, step.number, opts)]);
+      return { pr, timeline: t || [], reviews: reviews || [], reviewComments };
+    }
+    case "checks":
+      return checkRuns(repo, step.sha, opts, { all: true });
+    case "required":
+      return requiredCheckSpecs(repo, opts);
+    case "blockers":
+      return Promise.all(step.blockers.map((b) => rest(`repos/${b.repo}/issues/${b.number}`, opts).then((issue) => ({ issue }), (error) => ({ error }))));
+    case "records":
+      return records(n, step.want);
+    case "pr":
+      return getPr(repo, step.number, opts);
+    case "pr-body":
+      return updatePr(repo, step.number, { body: step.body }, opts);
+    case "post":
+      return rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body: step.body } });
+    case "edit":
+      return rest(`repos/${repo.full}/issues/comments/${step.id}`, { ...opts, method: "PATCH", body: { body: step.body } });
+    case "delete":
+      return rest(`repos/${repo.full}/issues/comments/${step.id}`, { ...opts, method: "DELETE" });
+    default:
+      throw new Error(`no such step: ${JSON.stringify(step)}`);
+  }
+};
+
+/**
+ * postFinishCard's reads and writes as steps (steps.mjs), once Pendulum's own login is known: `{read}` branch (the
+ * branch's PRs, newest first), comments, timeline ({number}), pull ({number}: {pr, timeline, reviews,
+ * reviewComments}), checks ({sha}), required (the required checks), blockers ({blockers}: each {issue} or {error}),
+ * records ({want}) and pr ({number}); `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete
+ * ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
+ * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
+ */
+export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true, appId = null, log = () => {}, end = null } = {}) {
+  const n = issue.number;
+  const branch = yield { read: "branch" };
   // How the run ended: a Block or a Question applied; else, closed, merged when the newest PR on its branch merged.
   const merged = !end && !!branch[0]?.merged_at;
   const ending = end ? end : merged ? null : { kind: "closed", at: issue.closed_at };
-  const comments = await listComments(repo, n, opts);
+  const comments = yield { read: "comments" };
   // Whose comments are by someone who can push, taken as listComments verified them (github.mjs verifyAuthors): a
   // permission read's answer counts for a window (logic.mjs VERIFIED_TTL_MS) that may end during the reads below.
   const pushers = new Set(comments.filter((c) => githubWriter(c)));
   const pushed = (c) => pushers.has(c) || throughApp(c);
-  const timeline = (await rest(`repos/${repo.full}/issues/${n}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
+  const timeline = yield { read: "timeline", number: n };
   // Pendulum's own comments only (pendulumOwn): its login here, or its App by id.
   const mine = pendulumOwn(appId);
   const cardsOf = (list) => list.filter((c) => mine(c) && (c.body || "").startsWith(finishMarker(n))).sort((a, b) => ms(a.created_at) - ms(b.created_at) || a.id - b.id);
@@ -1614,10 +1682,7 @@ export async function postFinishCard(repo, issue, opts, { records = async () => 
   const unmerged = branch.find((p) => !p.merged_at && (!started || ms(p.created_at) >= ms(started)));
   const reads = merged ? (parts.length ? parts : prs.slice(0, 1)) : [...parts, ...(unmerged ? [unmerged] : [])];
   const pulls = [];
-  for (const p of reads) {
-    const [pr, t, reviews, reviewComments] = await Promise.all([getPr(repo, p.number, opts), rest(`repos/${repo.full}/issues/${p.number}/timeline?per_page=100`, { ...opts, paginate: true }), rest(`repos/${repo.full}/pulls/${p.number}/reviews?per_page=100`, { ...opts, paginate: true }), listReviewComments(repo, p.number, opts)]);
-    pulls.push({ pr, timeline: t || [], reviews: reviews || [], reviewComments });
-  }
+  for (const p of reads) pulls.push(yield { read: "pull", number: p.number });
   const last = pulls.at(-1);
   // The checks that gated the merge: the merge queue's, on the merge commit it made; without a queue, the head's.
   let checks = [];
@@ -1625,12 +1690,14 @@ export async function postFinishCard(repo, issue, opts, { records = async () => 
   if (merged) {
     const queued = (last.timeline || []).some((e) => e.event === "added_to_merge_queue");
     const gateSha = queued && last.pr.merge_commit_sha ? last.pr.merge_commit_sha : last.pr.head?.sha;
-    checks = gateSha ? await checkRuns(repo, gateSha, opts, { all: true }) : [];
+    checks = gateSha ? yield { read: "checks", sha: gateSha } : [];
     // The required checks, when the repository's rules can be read (a token that may not read them counts every check).
-    required = await requiredCheckSpecs(repo, opts).catch((e) => {
+    try {
+      required = yield { read: "required" };
+    } catch (e) {
       if (transientError(e)) throw e;
-      return [];
-    });
+      required = [];
+    }
   }
   // The usage artifacts of the stages with no spend line of their own (their dollars) or whose harness line names no
   // model (their model), and only theirs.
@@ -1642,40 +1709,46 @@ export async function postFinishCard(repo, issue, opts, { records = async () => 
   // other failure throws, for a later write to read again.
   const stageAt = new RegExp(`^<!-- pendulum:${n}:progress:(?:work|review):`);
   const firstStage = since.filter((c) => (mine(c) || pushed(c)) && stageAt.test(c.body || "")).map((c) => c.created_at).sort((a, b) => ms(a) - ms(b))[0];
-  const blockers = (
-    await Promise.all(
-      blockersToRead(repo.full, timeline, firstStage).map(async (b) => {
-        const read = await rest(`repos/${b.repo}/issues/${b.number}`, opts).catch((e) => {
-          if (!e?.rateLimited && [403, 404, 410].includes(e?.status)) return null;
-          throw e;
-        });
-        return read ? { repo: b.repo, number: b.number, state: read.state, closed_at: read.closed_at ?? null } : null;
-      }),
-    )
-  ).filter(Boolean);
-  const d = finishData({ repo: repo.full, issue, timeline, comments, pulls, checks, required, records: want.length ? await records(n, want) : [], blockers, label, mine, pushed, end: ending });
+  const toRead = blockersToRead(repo.full, timeline, firstStage);
+  const blockers = [];
+  for (const [i, { issue: read, error }] of (toRead.length ? yield { read: "blockers", blockers: toRead } : []).entries()) {
+    if (error && (error.rateLimited || ![403, 404, 410].includes(error.status))) throw error;
+    if (read) blockers.push({ repo: toRead[i].repo, number: toRead[i].number, state: read.state, closed_at: read.closed_at ?? null });
+  }
+  const d = finishData({ repo: repo.full, issue, timeline, comments, pulls, checks, required, records: want.length ? yield { read: "records", want } : [], blockers, label, mine, pushed, end: ending });
   if (!d) return "nothing ran";
   if (!merged && !d.stages.length && !d.prs.length) return "nothing ran";
   const body = finishCardBody(d);
   // Read again just before the write: a card another writer wrote meanwhile decides as one there from the start.
-  const now = cardsOf(await listComments(repo, n, opts));
+  const now = cardsOf(yield { read: "comments" });
   if (stands(now[0] && finishEndOf(now[0].body, n))) return "had";
   if (merged && prBody) {
-    const pr = await getPr(repo, last.pr.number, opts);
-    await updatePr(repo, last.pr.number, { body: withFinishBlock(pr.body, d) }, opts).catch((e) => {
+    const pr = yield { read: "pr", number: last.pr.number };
+    try {
+      yield { write: "pr-body", number: last.pr.number, body: withFinishBlock(pr.body, d) };
+    } catch (e) {
       if (transientError(e)) throw e;
       log(`  #${n}: PR #${last.pr.number}'s body was not updated (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"}); the card is posted without it`);
-    });
+    }
   }
   if (!now.length) {
-    await rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body } });
+    yield { write: "post", body };
     return "posted";
   }
-  await rest(`repos/${repo.full}/issues/comments/${now[0].id}`, { ...opts, method: "PATCH", body: { body } });
+  yield { write: "edit", id: now[0].id, body };
   // Two writers that both found none posted one each: the first stays, the rest go.
-  for (const extra of now.slice(1)) await rest(`repos/${repo.full}/issues/comments/${extra.id}`, { ...opts, method: "DELETE" }).catch((e) => log(`  #${n}: a second finish card (${extra.id}) was not deleted (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"})`));
+  for (const extra of now.slice(1)) {
+    try {
+      yield { write: "delete", id: extra.id };
+    } catch (e) {
+      log(`  #${n}: a second finish card (${extra.id}) was not deleted (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"})`);
+    }
+  }
   return "updated";
 }
+
+/** The end a card is written for at an `exit` (endCard): a Block's or a Question's, at `now`; null for any other exit. */
+export const cardEnd = ({ exit, reason = "", form = null, next = null, now = Date.now() }) => (exit === "blocked" || exit === "question" ? { kind: exit, at: new Date(now).toISOString(), reason, form, next } : null);
 
 /** How long a Block's or a Question's card may take before its caller goes on without it (endCard). */
 export const END_CARD_MS = 20_000;
@@ -1689,7 +1762,8 @@ export const END_CARD_MS = 20_000;
  * exit that gets no card here), or the error.
  */
 export async function endCard(repo, issue, opts, { exit, reason = "", form = null, next = null, appId = null, log = () => {}, timeoutMs = END_CARD_MS, now = Date.now() } = {}) {
-  if (exit !== "blocked" && exit !== "question") return "no end";
+  const end = cardEnd({ exit, reason, form, next, now });
+  if (!end) return "no end";
   const number = typeof issue === "object" && issue ? issue.number : Number(issue);
   const fail = (e) => {
     log(`  #${number}: its ${exit === "blocked" ? "Blocked" : "Question"} card was not written (${String(e?.message || e).slice(0, 120)})`);
@@ -1705,7 +1779,7 @@ export async function endCard(repo, issue, opts, { exit, reason = "", form = nul
   });
   const work = (async () => {
     const data = typeof issue === "object" && issue ? issue : await rest(`repos/${repo.full}/issues/${number}`, opts);
-    return postFinishCard(repo, data, opts, { prBody: false, appId, log, end: { kind: exit, at: new Date(now).toISOString(), reason, form, next } });
+    return postFinishCard(repo, data, opts, { prBody: false, appId, log, end });
   })().catch(fail);
   try {
     return await Promise.race([work, late]);

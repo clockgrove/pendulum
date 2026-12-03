@@ -24,6 +24,7 @@ import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_J
 import { addBilling } from "./lib/usage.mjs";
 import { CLAIM_PAUSE_MS, LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, cardable, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
+import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, finishOvertaken, hungChecks, mergeBlockCause, mergeBlockReason, mergeReadyOne, objectiveDecisions, partMerged, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice, rebaseBlock } from "./lib/session.mjs";
@@ -244,15 +245,94 @@ const twoAccounts = (issue) => backend().name !== "local" && routeAccounts(proce
 const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], reviewHeld: [], reviewResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
- * A closed Objective's PR still open, stopped while its state label waits for its finish card (#589): out of the merge
- * queue, back to a draft, its review label off (stop.mjs applyStop, the label left). Only when there is something to stop
- * (the PR out of draft, or still carrying the review label), so a tick that finds it stopped writes nothing. A failed read
- * stops nothing this tick; the next one tries again.
+ * Whether a closed Objective's PR still open (`pr`, its open PR on pendulum/<n>, null for none or a failed read) is to
+ * be stopped while its state label waits for its finish card (#589): only when there is something to stop (the PR out
+ * of draft, or still carrying the review label), so a tick that finds it stopped writes nothing.
  */
-async function stopClosedPr(repo, number, project, opts) {
-  const pr = await findPr(repo, `pendulum/${number}`, opts).catch(() => null);
-  if (!pr || (pr.draft === true && !(pr.labels || []).some((l) => l.name === REVIEW_LABEL))) return;
-  await applyStop(repo, number, { pr, closed: true, project }, opts);
+export const closedPrNeedsStop = (pr) => !!pr && !(pr.draft === true && !(pr.labels || []).some((l) => l.name === REVIEW_LABEL));
+
+/**
+ * A closed Objective's PR still open, stopped while its state label waits for its finish card (#589): out of the merge
+ * queue, back to a draft, its review label off (stop.mjs applyStop, the label left), when closedPrNeedsStop says so. A
+ * failed read stops nothing this tick; the next one tries again. Steps of doneSteps.
+ */
+function* stopClosedPrSteps() {
+  let pr = null;
+  try {
+    pr = yield { read: "open-pr" };
+  } catch {
+    pr = null;
+  }
+  if (closedPrNeedsStop(pr)) yield { write: "stop-pr", pr };
+}
+
+/**
+ * The Done pass's tidy of one closed Objective (`number`, its state `labels`, its issue `closed` as listed, null when not
+ * listed) as steps (steps.mjs), in the order they are made: `{read: "open-pr"}`, `{write}` stop-pr ({pr}), card (its
+ * finish card: postFinishCard's answer, or its failure thrown in), done-record (the Done record under a person's login),
+ * label (its state label off), card-move (its card to Done) and stop (stop.mjs applyStop). `local`: this dispatcher is a
+ * local loop's; `asPerson`: it acts under a person's login; `now`: the tick's clock; `note`: where its lines go (the log).
+ * Returns {done, finished}: whether it was tidied, and whether its finish card was posted or updated.
+ *
+ * The finish card (finish-card.mjs) is written at its first tidy, before its state label goes, for every Objective
+ * Pendulum ran (cardable: a state label on it at its close), merged or closed without merging (#589), by one route only:
+ * a local loop for a `pendulum:local` Objective, the Action for any other, so a loop with --all beside a running Action
+ * never posts a second card (it tidies the Action's Objectives but posts for none). One that met a passing failure
+ * (GitHub's 5xx, its rate limit, the network) leaves the label for a later tick (the cron's or the loop's; no wake of its
+ * own), up to FINISH_RETRY_MS after the close; after that, or on any other failure, the tidy goes on without it. Another
+ * route's Objective whose card is due (cardable, closed within FINISH_RETRY_MS) keeps its state label for that route's
+ * Done pass until then (#565): the label is what makes that pass post its card, so a tidy here first would leave it
+ * none. Its PR is stopped here at once all the same (out of the merge queue, back to a draft; the label stays), so a
+ * hand-close with its PR still open never leaves it queued for a day. One past that window (its route not running) is
+ * tidied here as before.
+ */
+export function* doneSteps({ number, labels, closed, local, asPerson, now = new Date(), note = log }) {
+  const ours = !!closed && hasLocalLabel(closed) === local;
+  if (labels.length && closed && !ours && cardable(labels) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS) {
+    yield* stopClosedPrSteps();
+    return { done: false, finished: false };
+  }
+  let finished = false;
+  if (labels.length && closed && ours) {
+    let card;
+    try {
+      card = yield { write: "card" };
+    } catch (e) {
+      card = e;
+    }
+    if (card === "posted" || card === "updated") {
+      finished = true;
+      note(`  #${number}: closed; its finish card is ${card}`);
+    } else if (card === "no self") note(`  #${number}: Pendulum's own login is unknown, so its records cannot be trusted; no finish card`);
+    else if (card instanceof Error) {
+      const again = transientError(card) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
+      note(`  #${number}: finish card: ${String(card.message).slice(0, 120)}; ${again ? "its state label waits for a later tick" : "the tidy goes on without it"}`);
+      // Waiting for its card, a PR it left open is stopped now all the same, never left queued for a later tick.
+      if (again) {
+        yield* stopClosedPrSteps();
+        return { done: false, finished };
+      }
+    }
+  }
+  // Under a person's login, the removal is recorded as Pendulum's before it is made, or waits for the next tick.
+  if (labels.length && asPerson) {
+    try {
+      yield { write: "done-record" };
+    } catch (e) {
+      note(`  #${number}: Done record: ${String(e.message).slice(0, 120)}; its labels wait for the next tick`);
+      return { done: false, finished };
+    }
+  }
+  yield { write: "label" };
+  try {
+    yield { write: "card-move" };
+  } catch {
+    // The board is a view: a failed move leaves it for the next tick's.
+  }
+  // Closing the issue stops its Objective: a PR it left open goes back to a draft without the review label, so the merge
+  // queue never merges it (a merged PR is no longer open; a split part's leaves the issue open).
+  yield { write: "stop" };
+  return { done: true, finished };
 }
 
 export async function dispatch(inputs, { token, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, recordWrites = null, thirdPartyReads = null, readCache = null }) {
@@ -1781,58 +1861,32 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     // Every closed one's card in one read, not one read each.
     const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
     for (const { number, labels } of doneTidies(recent, { cards, project: !!project, tends: (i) => backend().trigger.tends(i) })) {
-      // The finish card (finish-card.mjs): at its first tidy, before its state label goes, for every Objective Pendulum
-      // ran (cardable: a state label on it at its close), merged or closed without merging (#589), by one route only: a
-      // local loop for a `pendulum:local` Objective, the Action for any other, so a loop with --all beside a running Action
-      // never posts a second card (it tidies the Action's Objectives but posts for none). One that met a passing failure
-      // (GitHub's 5xx, its rate limit, the network) leaves the label for a later tick (the cron's or the loop's; no wake of
-      // its own), up to FINISH_RETRY_MS after the close; after that, or on any other failure, the tidy goes on without it.
       // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
-      // Another route's Objective whose card is due (cardable, closed within FINISH_RETRY_MS) keeps its state label for
-      // that route's Done pass until then (#565): the label is what makes that pass post its card, so a tidy here first
-      // would leave it none. Its PR is stopped here at once all the same (out of the merge queue, back to a draft; the
-      // label stays), so a hand-close with its PR still open never leaves it queued for a day. One past that window (its
-      // route not running) is tidied here as before.
-      const closed = recent.find((i) => i.number === number);
-      const ours = !!closed && hasLocalLabel(closed) === (backend().name === "local");
-      if (labels.length && closed && !ours && cardable(labels) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS) {
-        await stopClosedPr(repo, number, project, opts);
-        continue;
-      }
-      if (labels.length && closed && ours) {
-        const usageToken = inputs.githubToken || token;
-        const card = await postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) }).catch((e) => e);
-        if (card === "posted" || card === "updated") {
-          finished.push(number);
-          log(`  #${number}: closed; its finish card is ${card}`);
-        } else if (card === "no self") log(`  #${number}: Pendulum's own login is unknown, so its records cannot be trusted; no finish card`);
-        else if (card instanceof Error) {
-          const again = transientError(card) && +now - Date.parse(closed.closed_at) < FINISH_RETRY_MS;
-          log(`  #${number}: finish card: ${String(card.message).slice(0, 120)}; ${again ? "its state label waits for a later tick" : "the tidy goes on without it"}`);
-          // Waiting for its card, a PR it left open is stopped now all the same, never left queued for a later tick.
-          if (again) {
-            await stopClosedPr(repo, number, project, opts);
-            continue;
-          }
+      const closed = recent.find((i) => i.number === number) ?? null;
+      const usageToken = inputs.githubToken || token;
+      const step = (s) => {
+        switch (s.read ?? s.write) {
+          case "open-pr":
+            return findPr(repo, `pendulum/${number}`, opts);
+          case "stop-pr":
+            return applyStop(repo, number, { pr: s.pr, closed: true, project }, opts);
+          case "card":
+            return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
+          case "done-record":
+            return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
+          case "label":
+            return setStateLabel(repo, number, null, opts);
+          case "card-move":
+            return moveCard(project, repo, number, "Done", opts);
+          case "stop":
+            return applyStop(repo, number, { closed: true, project }, opts);
+          default:
+            throw new Error(`no such step: ${JSON.stringify(s)}`);
         }
-      }
-      // Under a person's login, the removal is recorded as Pendulum's before it is made, or waits for the next tick.
-      if (labels.length && backend().trigger.asPerson) {
-        const recorded = await upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts).then(
-          () => true,
-          (e) => {
-            log(`  #${number}: Done record: ${String(e.message).slice(0, 120)}; its labels wait for the next tick`);
-            return false;
-          },
-        );
-        if (!recorded) continue;
-      }
-      await setStateLabel(repo, number, null, opts);
-      await moveCard(project, repo, number, "Done", opts).catch(() => {});
-      // Closing the issue stops its Objective: a PR it left open goes back to a draft without the review label, so the
-      // merge queue never merges it (a merged PR is no longer open; a split part's leaves the issue open).
-      await applyStop(repo, number, { closed: true, project }, opts);
-      done.push(number);
+      };
+      const r = await drive(doneSteps({ number, labels, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
+      if (r.finished) finished.push(number);
+      if (r.done) done.push(number);
     }
   }
 
