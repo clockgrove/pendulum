@@ -186,6 +186,23 @@ export function workflowSetting(doc, { input, env, mode }) {
   return v === undefined || v === null ? null : String(v);
 }
 
+/**
+ * safety-only: scratch's pendulum.yml (`text`) with `PENDULUM_REVIEW_POLICY: safety-only` in its env block, replacing
+ * the line when there is one, else first under `env:`. Throws when the file has no top-level env block.
+ */
+export function safetyOnlyWorkflow(text) {
+  const lines = String(text).split("\n");
+  const at = lines.findIndex((l) => /^  PENDULUM_REVIEW_POLICY\s*:/.test(l));
+  const line = "  PENDULUM_REVIEW_POLICY: safety-only # set by the bench's safety-only scenario; its cleanup restores this file";
+  if (at >= 0) lines[at] = line;
+  else {
+    const env = lines.findIndex((l) => /^env:\s*(#.*)?$/.test(l));
+    if (env < 0) throw new Error("the workflow has no top-level env block");
+    lines.splice(env + 1, 0, line);
+  }
+  return lines.join("\n");
+}
+
 /** The labels that say Pendulum has picked an Objective: a stage ran, or it ended held. */
 const PICKED = ["pendulum:running", "pendulum:in-review", "pendulum:review", BLOCKED, QUESTION];
 /** How long a filed Objective may wait to be picked before the scenario stops (scenarios side by side queue). */
@@ -554,14 +571,14 @@ export const SCENARIOS = [
     name: "safety-only",
     issues: "#736, #796",
     minutes: 60,
+    shared: true,
     proves: "under the safety-only review policy one answer round runs; a follow-up finding still open after it does not hold the merge: it is listed in one follow-ups comment on the Objective, its thread resolved, and the PR merges with no Block; only a blocking (safety) finding Blocks",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which reviewers flag as a follow-up the answer round cannot settle by a change; a run whose reviewer raised no finding, or whose findings the answer round settled, is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
-    changes: "none; review_policy is a workflow-only setting (a repository variable is ignored), so it needs scratch's pendulum.yml to set safety-only, and fails (cannot run, nothing written) when it does not",
-    needsText: "scratch's pendulum.yml to set the review policy to safety-only (the review job's `review_policy:` input, or PENDULUM_REVIEW_POLICY in its env block)",
+    changes: "commits PENDULUM_REVIEW_POLICY: safety-only into the env block of scratch's .github/workflows/pendulum.yml on main through a PR of the operator's and the queue (review_policy is workflow-only: a repository variable does nothing); a restore PR puts back the exact previous file on every exit. Run alone: the policy reaches every Objective on scratch meanwhile",
     covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/third-party-review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/inputs.mjs", "plugin/agents/"],
     bases: ["digitSpread"],
-    steps: ["check scratch's pendulum.yml sets review_policy safety-only (read only); fail as cannot run if not", "file the Objective; wait for it to end", "merged: assert each follow-up finding left open is listed in the Objective's follow-ups comment and its thread resolved", "Blocked: assert a blocking (safety) finding's thread is open and every follow-up finding was listed or resolved, so none of them held it", "sweep"],
+    steps: ["unless scratch's pendulum.yml already sets safety-only: commit PENDULUM_REVIEW_POLICY: safety-only into its env block on main (a direct PR through the queue), its restore registered first; fail as cannot run if that cannot be made", "file the Objective; wait for it to end", "merged: assert each follow-up finding left open is listed in the Objective's follow-ups comment and its thread resolved", "Blocked: assert a blocking (safety) finding's thread is open and every follow-up finding was listed or resolved, so none of them held it", "restore pendulum.yml; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) in its own module`,
@@ -570,12 +587,24 @@ export const SCENARIOS = [
         acceptance: [`\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored).`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the digit functions in \`src/math.mjs\` do.`, `Tests in \`test/${fn}.test.mjs\` cover the four value cases only: the \`RangeError\` case gets no test in this Objective (recorded decision: a later Objective adds the error-case tests for every digit function at once).`, `No file other than \`src/${fn}.mjs\` and \`test/${fn}.test.mjs\` changes.`],
       }),
     }],
-    async needs(c) {
-      const policy = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" }) ?? "all").trim().toLowerCase() || "all";
-      return policy === "safety-only" ? [] : [`scratch's ${WORKFLOW} sets the review policy to ${policy}, not safety-only`];
-    },
     async run(c) {
       const [o] = this.objectives(c.names);
+      const path = `.github/workflows/${WORKFLOW}`;
+      const before = await c.raw(path);
+      const policy = String(workflowSetting(parseYaml(before), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" }) ?? "").trim().toLowerCase();
+      if (policy !== "safety-only") {
+        try {
+          const text = safetyOnlyWorkflow(before);
+          c.restoreOnMain(path, before);
+          const pr = await c.directPr({ branch: `scenario/safety-only-${c.stamp}`, path, edit: () => text, title: `${WORKFLOW}: review policy safety-only (safety-only scenario)`, body: "Sets the review policy to safety-only for the safety-only scenario's run (bench/drill.mjs --scenario safety-only); its cleanup puts the file back as it was." });
+          c.evidence.policyPr = pr.number;
+          await c.mergeQueued(pr);
+        } catch (e) {
+          return c.fail(`cannot run: the review policy could not be set to safety-only on ${path} (${String(e.message).slice(0, 200)})`);
+        }
+        const now = workflowSetting(parseYaml(await c.raw(path)), { input: "review_policy", env: "PENDULUM_REVIEW_POLICY", mode: "review" });
+        if (String(now ?? "").trim().toLowerCase() !== "safety-only") return c.fail(`cannot run: main's ${path} reads review policy ${now ?? "unset"} after the change`);
+      }
       const f = await c.file(o);
       const n = f.number;
       const end = await c.ended(n);
@@ -667,7 +696,7 @@ export const SCENARIOS = [
       const [o] = this.objectives(c.names);
       const from = Date.now() + 15 * 60_000;
       const until = from + WINDOW_MINUTES * 60_000;
-      c.keepOffMain(WINDOW);
+      c.restoreOnMain(WINDOW, null);
       const setup = await c.directPr({ branch: `scenario/base-red-${c.stamp}`, path: WINDOW, edit: () => windowTest(from, until), title: `${WINDOW}: red from ${new Date(from).toISOString()} (base-red scenario)`, body: "A test that fails from a set time on, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
@@ -1029,27 +1058,30 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     log(`PR #${pr.number} merged`);
   };
   /**
-   * A restore, registered before `path` lands on main: on every exit (pass, fail, not exercised, the bound, a signal, a
-   * crash) a PR of the operator's deletes it from main through the queue, when it is still there.
+   * A restore, registered before a scenario changes `path` on main: on every exit (pass, fail, not exercised, the bound,
+   * a signal, a crash) a PR of the operator's puts back `previous` (the file's exact text before; null: no file) through
+   * the queue, when main's file differs from it.
    */
-  c.keepOffMain = (path) => {
+  c.restoreOnMain = (path, previous) => {
     restores.push({
-      what: `${path} off main`,
+      what: previous === null ? `${path} off main` : `${path} back on main as it was`,
       undo: async () => {
         const base = (await ghApi(`repos/${repo}`)).default_branch;
         const cur = await ghApi(`repos/${repo}/contents/${path}?ref=${encodeURIComponent(base)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
-        if (!cur) return;
-        const branch = `scenario/restore-${c.stamp}`;
+        const now = cur ? Buffer.from(cur.content, "base64").toString("utf8") : null;
+        if (now === previous) return;
+        const branch = `scenario/restore-${c.stamp}-${c.branches.length}`;
         const sha = (await ghApi(`repos/${repo}/git/ref/heads/${base}`)).object.sha;
         c.branches.push(branch);
         await c.api(`repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha }, cleanup: true });
-        const title = `Delete ${path} (bench scenario cleanup)`;
-        await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha }, cleanup: true });
-        const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: "Takes the scenario's file off the default branch (bench/drill.mjs cleanup)." }, cleanup: true });
+        const title = `${previous === null ? "Delete" : "Restore"} ${path} (bench scenario cleanup)`;
+        if (previous === null) await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha }, cleanup: true });
+        else await c.api(`repos/${repo}/contents/${path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(previous).toString("base64"), ...(cur ? { sha: cur.sha } : {}) }, cleanup: true });
+        const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body: "Puts the scenario's file back as it was on the default branch (bench/drill.mjs cleanup)." }, cleanup: true });
         c.opened.prs.add(pr.number);
         await c.mergeQueued(pr, { cleanup: true });
       },
-      manual: `open and merge a PR deleting ${path} from ${repo}'s default branch`,
+      manual: `open and merge a PR putting ${path} on ${repo}'s default branch back as it was${previous === null ? " (no file)" : ""}`,
     });
   };
 
