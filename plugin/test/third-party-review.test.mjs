@@ -339,7 +339,7 @@ test("#595: under a rule that requires resolved conversations, an unlisted App's
     // Without the kept decisions (none read), no comment is framed as a maintainer's.
     assert.deepEqual(ids(await unaddressedReviewComments(repo, 7, "pendulum[bot]", { token: "t", reviewIds: new Set([1]), thirdParty: answeredReviewers([]), unlisted: rule })).map(([, who]) => who), [null, CODEX, "kirk", "dana"]);
     assert.equal((await unaddressedReviewComments(repo, 7, "pendulum[bot]", { token: "t", reviewIds: new Set([1]), thirdParty: answeredReviewers([]), unlisted: rule })).filter((c) => c.writer).length, 0);
-    // The finding check resolved the App's and the writer's threads: they are answered.
+    // The finding check resolved the App's thread, and a person the writer's and the member's: they are answered.
     gh.threads.find((t) => t.id === "T501").isResolved = true;
     gh.threads.find((t) => t.id === "T502").isResolved = true;
     gh.threads.find((t) => t.id === "T508").isResolved = true;

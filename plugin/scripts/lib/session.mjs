@@ -773,9 +773,10 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * answer pass with `from` set (thirdPartyComment). A root comment of a thread reviewThreads classifies "unlisted" (a
  * reviewer nobody named who can push, or an App but github-actions[bot]) is listed once `unlisted` (async, read at most
  * once and only when there is such a comment) says the base's rules require every review conversation resolved (#595):
- * an App's as a named reviewer's, `from` its author; a writer's, answered only when its thread is resolved, never by a
- * reply, with `writer` its author and no `from` (writerComment) when it is among the kept decisions (`decided`, their
- * keys, whose authors' write access was checked), else as an App's, `from` its author. One is
+ * an App's as a named reviewer's, `from` its author; a writer's, answered once the finding check's verdict is in its
+ * thread (reviewThreads `judged`, #752) or its thread is resolved, never by a reply, with `writer` its author and no
+ * `from` (writerComment) when it is among the kept decisions (`decided`, their keys, whose authors' write access was
+ * checked), else as an App's, `from` its author. One is
  * answered when a person answered it (a reply by someone who can push but one of Pendulum's marked comments, its answer or
  * the finding check's evidence, on the reviewer's comment: logic.mjs personAnswer, since the pendulum-review-pr skill forbids the reviewer replying; logic.mjs answersComment on a named
  * reviewer's, never on code scanning's), or when its thread is resolved: the finding check's yes on Pendulum's own
@@ -819,7 +820,9 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
   // A person's answer, as ever; Pendulum's own answer, its latest per comment (the finding check's to judge).
   const byPerson = new Set(replies.filter((c) => !writerIds.has(c.in_reply_to_id) && (ourIds.has(c.in_reply_to_id) ? personAnswer(c) : answersComment(byId.get(c.in_reply_to_id)?.user?.login, c))).map((c) => c.in_reply_to_id));
   const answer = new Map(replies.filter(pendulumReply).map((c) => [c.in_reply_to_id, c.body]));
-  const candidates = [...roots, ...theirs].filter((c) => !byPerson.has(c.id));
+  // A writer's thread the finding check judged settled (its verdict in the thread, #752) is answered for the stage, though
+  // only a person resolves it: the merge pass waits for that (conversationsGate).
+  const candidates = [...roots, ...theirs].filter((c) => !byPerson.has(c.id) && !(writerIds.has(c.id) && threads.get(c.id)?.judged));
   // A resolved thread is an answered finding: resolved on the finding check's yes, or by a person.
   const resolved = new Set([...threads.values()].filter((t) => t.resolved).map((t) => t.rootId));
   // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since, and
@@ -4303,7 +4306,12 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * the answer rounds per re-entry (takeAnswerRound); past them it Blocks ("threads") naming each one. Any other unresolved
  * thread under that rule (a stranger's, github-actions[bot]'s, or one Pendulum could not resolve) returns "threads" at
  * once, before any answer round, with `report.reason` naming each open one: its author, file and line; it never reaches
- * a model. Otherwise null: the merge goes
+ * a model. A thread a person who can push started (reviewThreads `writer`, #752) is never Pendulum's to resolve: under
+ * the rule one whose answer the finding check has not judged settled takes the answer round above; any other, under any
+ * rule or none, holds the merge as a wait, not a Block: "person-threads", with `report.reason` naming each one's author,
+ * file and line, said in the log and once per set of threads on a progress comment of the merge pass's own
+ * (personWaitSaid). Nothing else changes: the PR is not drafted, labelled or taken out of anything, and the next pass
+ * merges it once a person resolved each, with no worker run. Otherwise null: the merge goes
  * on. Unreadable threads or rules are null too, and GitHub's own rule decides the merge; an unreadable or unwritable
  * round count is "pending". Under the safety-only review policy (`policy`), an open thread whose finding is `follow-up`
  * (logic.mjs findingClass: a named reviewer's, or an App's the answer pass takes) goes to the PR's follow-up issue and is
@@ -4371,12 +4379,16 @@ async function conversationsGate(repo, ctx, report, opts) {
   }
   if (open.some((t) => !scanning(t))) await ruleOn();
   // The answer pass's: code scanning's open comment on every repository; under the rule, a named or unlisted reviewer's
-  // that no person answered (Pendulum's own answer the finding check did not resolve included).
-  const back = open.filter((t) => !t.answered && (scanning(t) || (rule && (t.by === "named" || t.by === "unlisted"))));
+  // that no person answered (Pendulum's own answer the finding check did not resolve included), but a person's thread
+  // whose answer the finding check already judged settled (its verdict in the thread, #752): only a person resolves that.
+  const back = open.filter((t) => !t.answered && !t.judged && (scanning(t) || (rule && (t.by === "named" || t.by === "unlisted"))));
+  // A thread a person who can push started (#752) that no answer round takes: the merge waits for a person to resolve
+  // it, whatever the base's rules, and it is no stranger's.
+  const waits = open.filter((t) => t.writer && !back.includes(t));
   // Under the rule, a thread no answer pass takes (a stranger's) holds the merge whatever the answer pass does: it Blocks
   // now, naming every open thread, and no answer round is spent first.
   // Pendulum's own open thread is no stranger's: it never stops another thread's answer round.
-  const stays = rule ? open.filter((t) => !back.includes(t) && t.by !== "ours") : [];
+  const stays = rule ? open.filter((t) => !back.includes(t) && !waits.includes(t) && t.by !== "ours") : [];
   if (back.length && !stays.length) {
     let round;
     try {
@@ -4396,10 +4408,33 @@ async function conversationsGate(repo, ctx, report, opts) {
     log(`#${issue}: ${back.length} review thread(s) open on PR #${prNumber} after its answer pass (${[...new Set(back.map((t) => t.author))].join(", ")}); the review runs again to answer them (round ${round.round} of ${ANSWER_ROUNDS})`);
     return "answer-threads";
   }
-  if (!open.length || !rule) return null;
-  const what = (t) => `${t.author ?? "a deleted account"} on ${placeOf(t)}${t.answered ? " (answered; Pendulum could not resolve it)" : ""}`;
-  report.reason = `PR #${prNumber} cannot merge: ${rule} on ${base} requires every review conversation resolved, and ${open.length} ${open.length === 1 ? "is" : "are"} open: ${listed(open.map(what))}. Answer or resolve each on the PR, then ${RESUME_OBJECTIVE}`;
-  return "threads";
+  if (rule && open.some((t) => !waits.includes(t))) {
+    const what = (t) => `${t.author ?? "a deleted account"} on ${placeOf(t)}${t.answered ? " (answered; Pendulum could not resolve it)" : ""}`;
+    report.reason = `PR #${prNumber} cannot merge: ${rule} on ${base} requires every review conversation resolved, and ${open.length} ${open.length === 1 ? "is" : "are"} open: ${listed(open.map(what))}. Answer or resolve each on the PR, then ${RESUME_OBJECTIVE}`;
+    return "threads";
+  }
+  if (!waits.length) return null;
+  report.reason = `the merge waits for ${waits.length} review thread(s) a person started: ${listed(waits.map((t) => `${t.author} on ${placeOf(t)}${t.judged ? " (Pendulum's answer judged settled)" : ""}`))}. Only a person resolves such a thread; the PR merges on the next pass once each is resolved`;
+  log(`#${issue}: PR #${prNumber}: ${report.reason}`);
+  await personWaitSaid(repo, issue, waits, report.reason, opts);
+  return "person-threads";
+}
+
+/**
+ * The merge pass's wait for the threads a person started (conversationsGate, #752) on the issue: a progress comment of
+ * the merge pass's own (stage `merge`), keyed by those threads, written once per set of threads, so a dispatcher tick or
+ * a poll that finds the same wait writes nothing. A write or read that fails is logged; the wait holds either way.
+ */
+async function personWaitSaid(repo, issue, waits, line, opts) {
+  const runId = `threads-${waits.map((t) => t.rootId).sort().join("-")}`.slice(0, 120);
+  const key = marker(issue, "progress", `merge:${runId}`);
+  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(key);
+  try {
+    if ((await listComments(repo, issue, opts)).some(ours)) return;
+    await progressReporter(repo, issue, opts, { stage: "merge", runId, soFar: null })(line, { step: "note" });
+  } catch (e) {
+    log(`#${issue}: the merge pass's wait could not be said on the issue (${errCode(e)})`);
+  }
 }
 
 /**
@@ -4463,7 +4498,9 @@ async function textEdit(repo, issue, prNumber, opts) {
  * "answer-threads" (a review thread the answer pass takes is open after it, code scanning's, or under a rule that
  * requires resolved conversations a named or unlisted reviewer's: the review runs again to answer it), "threads" (an
  * unresolved review conversation the base's rules require resolved and no answer pass takes, read before the merge or
- * after GitHub refused it: conversationsGate, `thirdParty` the named reviewers; the caller Blocks),
+ * after GitHub refused it: conversationsGate, `thirdParty` the named reviewers; the caller Blocks), "person-threads" (a
+ * thread a person who can push started is unresolved, under any rule or none: a wait for that person, `report.reason`
+ * naming each thread; never a Block, and the next pass merges once each is resolved; conversationsGate, #752),
  * "red" (a required check failed on the recorded head; the caller Blocks), "edited" (the Objective's title, body or harness and model labels
  * changed since its plan was made, read before any merge and while the PR waits in the queue, which it is taken out
  * of; the caller Blocks), "text-edit" (such an edit that `editCheck`, the edit check this process can ask (edit-check.mjs
@@ -4489,7 +4526,10 @@ async function textEdit(repo, issue, prNumber, opts) {
  * `checks` (`{sha, pending, missing}`: the required checks not done on the recorded head) with a "pending" for them,
  * `entry` (`{state, head, position}`, or null when it could not be read) when the PR was read in the queue, and
  * `watch: true` whenever the PR is left in the queue, so the caller has it watched until it merges or leaves
- * (dispatch.mjs watchQueue) rather than waiting for an event GitHub may hold for approval, or a cron.
+ * (dispatch.mjs watchQueue) rather than waiting for an event GitHub may hold for approval, or a cron. The PR's
+ * conversations are read before each merge or enqueue (conversationsGate), never while it waits in the queue: a PR
+ * already queued stays there, since Pendulum's own removal would count as a drop toward the queue's Block, and a writer
+ * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
  */
 export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", editCheck = null, commentCheck = null }, opts) {
   const pr = await getPr(repo, prNumber, opts);

@@ -2651,6 +2651,15 @@ const REPLY_AT_START = /^<!-- pendulum:\d+:reply:\S+ -->/;
  */
 export const pendulumReply = (reply) => trustedAuthor(reply) && REPLY_AT_START.test(String(reply?.body ?? ""));
 
+// The finding check's verdict in a thread a person started: its judged marker at the start (finding-check.mjs checkAnswers).
+const JUDGED_AT_START = /^<!-- pendulum:\d+:judged:\S+ -->/;
+/**
+ * Whether `reply` is the finding check's yes in a thread a person started (#752): its judged marker at the start, by
+ * Pendulum or someone who can push. It settles the finding for the review stage, never the thread: only a person
+ * resolves that, and the merge pass waits until one does (session.mjs conversationsGate).
+ */
+export const judgedReply = (reply) => trustedAuthor(reply) && JUDGED_AT_START.test(String(reply?.body ?? ""));
+
 // Any of Pendulum's marked comments: a marker of an Objective's at the start.
 const MARKED_AT_START = /^<!-- pendulum:\d+:/;
 /**

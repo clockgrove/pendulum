@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, latestRuns, personAnswer, gateStarted, filesDiff, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
+import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, judgedReply, latestRuns, personAnswer, gateStarted, filesDiff, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
@@ -1024,7 +1024,8 @@ export async function postReview(repo, number, { body, comments, commitId }, opt
 }
 
 /**
- * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, path, line, by, answered}`: `rootId` the root comment's REST id, `author` the root comment's, named as REST names it (an App's `<slug>[bot]`; GraphQL
+ * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, path, line, by, answered}`, and
+ * `writer` and `judged` on an unlisted one's: `rootId` the root comment's REST id, `author` the root comment's, named as REST names it (an App's `<slug>[bot]`; GraphQL
  * names a Bot without the suffix), `line` the current line, else the original one. `by` is "ours" for a thread Pendulum's
  * reviewer opened (the root belongs to the review carrying marker(issue, "review"), by a trusted author: trustedAuthor),
  * "named" for one a reviewer Pendulum answers opened (`thirdParty`: third-party-review.mjs answeredReviewers, matched on the
@@ -1035,9 +1036,10 @@ export async function postReview(repo, number, { body, comments, commitId }, opt
  * name some Apps differently (Copilot's reviewer is `Copilot` in REST). `answered` is a person's answer, as the answer
  * pass's list judges it: ours once a person's answer exists (logic.mjs personAnswer: by someone who can push, and none of
  * Pendulum's marked comments, its answer or the finding check's evidence) or the root is Pendulum's placeholder; named
- * and an unlisted App's once a person's reply answers it (logic.mjs answersComment); a writer's never (only the finding
- * check's yes, or a person resolving it, settles it). Pendulum's own answer is the finding check's to judge
- * (finding-check.mjs): only its yes resolves the thread.
+ * and an unlisted App's once a person's reply answers it (logic.mjs answersComment); a writer's never: a thread a person
+ * who can push started (`writer`) is settled for the review stage by the finding check's yes, its verdict posted in the
+ * thread (`judged`: logic.mjs judgedReply, #752), and resolved only by a person; Pendulum never resolves it. Pendulum's
+ * own answer is the finding check's to judge (finding-check.mjs): only its yes resolves the thread.
  */
 export async function reviewThreads(repo, number, issue, opts, { thirdParty = [], unlisted = false } = {}) {
   const nodes = [];
@@ -1070,11 +1072,11 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
     const theirs = !!root && !ours && named.has(String(author || "").toLowerCase());
     const opener = !!root && asRest(root.author, root.authorAssociation);
     const other = unlisted && !!root && !ours && !theirs && answerableReviewer(opener);
-    // A writer's own thread is answered only by the finding check's yes: a writer's reply (its opener's included) is no answer.
+    // A writer's own thread is never answered by a reply (its opener's included), nor resolved by Pendulum: only a person resolves it.
     const writer = other && trustedAuthor(opener);
     const replies = comments.slice(1).map((c) => asRest(c.author, c.authorAssociation, c.body));
     const answered = ours ? isPlaceholder(root.body) || replies.some(personAnswer) : theirs || (other && !writer) ? replies.some((r) => answersComment(author, r)) : false;
-    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer } : {}), answered };
+    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), answered };
   });
 }
 /** The most pages of 100 review threads reviewThreads reads. */
