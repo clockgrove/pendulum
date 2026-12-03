@@ -7,7 +7,7 @@ import { whenText } from "../scripts/lib/clock.mjs";
 import { routeAccountsText } from "../scripts/lib/accounts.mjs";
 import { autoLine, stageAccount } from "../scripts/objective-account.mjs";
 import { routeAccountCheck } from "../scripts/lib/objective-trust.mjs";
-import { HOLDS_TITLE, holdLine, holdText, limitVerdict, ownHolds, personIssues, readingText, readingsToDrop, recordsOf, releaseLine, releaseVerdict, routeLimits, routeTurn, writerChoice } from "../scripts/lib/route-holds.mjs";
+import { HOLDS_TITLE, OPENING_MS, holdLine, holdText, limitVerdict, ownHolds, personIssues, readingText, readingsToDrop, recordsOf, releaseLine, releaseVerdict, routeLimits, routeTurn, writerChoice } from "../scripts/lib/route-holds.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
 import { usageLimitExit } from "../scripts/lib/session.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
@@ -282,6 +282,10 @@ test("first-limit races: of two locked holds issues the writer uses the oldest a
   assert.deepEqual(writerChoice(mine, { actions: true, now }), { record: 50, strays: [55, 60], relabel: true });
   // This job's own issue, opened after another job's older one: it writes to the older and retires its own.
   assert.deepEqual(writerChoice([holdsIssue(), holdsIssue({ number: 101, created_at: iso(now - 11 * 60_000) })], { actions: true, now }), { record: 50, strays: [101], relabel: false });
+  // On Actions an unlocked one is never the record, however old: the locked one is, and the unlocked stray is retired.
+  assert.deepEqual(writerChoice([holdsIssue({ number: 55, locked: false }), holdsIssue({ number: 60 })], { actions: true, now }), { record: 60, strays: [55], relabel: false });
+  // An unlocked one just past OPENING_MS is a stray; one just within it is still being opened.
+  assert.deepEqual(writerChoice([holdsIssue(), holdsIssue({ number: 61, locked: false, created_at: iso(now - OPENING_MS - 1) }), holdsIssue({ number: 62, locked: false, created_at: iso(now - OPENING_MS + 1000) })], { actions: true, now }).strays, [61]);
   // Off Actions, an unlocked one may be the record.
   assert.equal(writerChoice([holdsIssue({ locked: false, created_at: iso(now) })], { actions: false, now }).record, 50);
 });
@@ -369,6 +373,7 @@ test("#376: a person who can push releases an account's holds on GitHub: their r
   // A name nothing holds: refused, nothing written.
   assert.equal(releaseVerdict(view.list(now), "claude-9"), null);
   assert.equal(releaseVerdict(view.list(now), "claude-2").account, "claude-2");
+  assert.equal(releaseVerdict(view.list(now).filter((h) => h.account !== "claude"), "claude"), null, "claude ends no hold of claude-2's");
   const release = (id, login, at, more = {}) => ({ id, user: { login, type: login.endsWith("[bot]") ? "Bot" : "User" }, body: `${releaseLine(more.account ?? "claude-2")}\nx`, created_at: iso(at), updated_at: iso(at), ...more.c });
   // A stranger's release (the issue unlocked meanwhile, say): ends nothing.
   assert.equal((await storeOf([...records, release(70, "stranger", now - 1000, { c: { author_association: "CONTRIBUTOR" } })], now)).until("claude-2", now), now + 20 * H);

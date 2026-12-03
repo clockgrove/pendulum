@@ -432,6 +432,8 @@ test("a narrowed App token that would hold none of the asked permissions is not 
   assert.throws(() => narrowPermissions({ checks: "read" }, granted), /grants none of checks/);
   assert.deepEqual(narrowPermissions({ issues: "read", metadata: "read" }, granted), { issues: "read", metadata: "read" });
   assert.deepEqual(narrowPermissions({ metadata: "write", actions: "read" }, granted), { metadata: "read" }, "no higher than the grant, none it lacks");
+  assert.deepEqual(narrowPermissions({ contents: "write" }, { contents: "admin" }), { contents: "write" }, "write asked of an admin grant stays write");
+  assert.deepEqual(narrowPermissions({ administration: "admin" }, { administration: "write" }), { administration: "write" }, "admin asked of a write grant is write");
 });
 
 test("the dispatcher's tick puts a waiting review's label back once one account label is left, and not before (#267)", () => {
@@ -447,6 +449,7 @@ test("the dispatcher's tick puts a waiting review's label back once one account 
   assert.equal(accountWaitVerdict({ wait: null, labels: labels() }), "waiting", "no record: nothing to resume");
   assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude", "pendulum:account:claude-2"), labelledAt: "2026-11-15T04:00:00Z" }), "stale", "a label put back since: the record is stale");
   assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude-2"), labelledAt: "2026-11-15T02:00:00Z" }), "resume");
+  assert.equal(accountWaitVerdict({ wait, labels: labels("pendulum:account:claude-2"), labelledAt: at }), "resume", "labelled at the record's own time: not stale");
 });
 
 test("with no account label on, the pin is the pusher's newest still standing, a replaced one never back; a non-pusher neither moves nor wedges it, and the stage reads no timeline when the step prepared the default (#267)", async () => {

@@ -318,11 +318,11 @@ export function quotaHold(picked, spentAt) {
 /** Whether a dispatcher run on this event may build an owed image: never a pull request's or a review's (pull_request*), whose run reads the workflow from the PR. */
 export const imageTickEvent = (eventName) => !String(eventName || "").startsWith("pull_request");
 
-/** A tick that named one issue it does not dispatch (a draft, no Objective): every list main() reports, empty. */
 /** Whether two account labels (`labels`) hold an Objective Queued: only off local mode, with `accounts` (PENDULUM_ACCOUNTS) declared (#267). */
 export const twoAccountsHold = (labels, { accounts, local }) => !local && routeAccounts(accounts).declared && !!accountPin(labels).two;
 /** Whether an Objective carries two account labels on GitHub Actions or the cloud sandbox with accounts declared (#267). */
 const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process.env.PENDULUM_ACCOUNTS, local: backend().name === "local" });
+/** A tick that named one issue it does not dispatch (a draft, no Objective): every list main() reports, empty. */
 const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], reviewHeld: [], reviewResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
