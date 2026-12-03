@@ -554,11 +554,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * and a file the branch adds that the conflict pass renamed and kept (keptLeft), said for the progress comment, never a
    * Block; "" when none. `regenerate` (the repository has a regeneration
    * command): a path `onto` declares generated is not checked, and `box.regenerated` lists each one left out.
+   * `box.rebaseLost` (#763): when every path not kept is named for a hunk the decision model judged surely lost (keptLeft),
+   * each such hunk for the corrective pass (worker.mjs sendBackGuard); else [].
    */
   box.rebaseLeft = async ({ from, onto, judge = null, maxMs = JUDGE_MAX_MS, regenerate = false }) => {
     box.rebaseNote = "";
     box.rebaseHead = "";
     box.regenerated = [];
+    box.rebaseLost = [];
     const busy = await box.inProgress();
     if (busy.code !== undefined) return `Pendulum could not check the checkout for a rebase left in progress (exit ${busy.code})`;
     if (busy.ops.length) return `the conflict pass left a ${busy.ops.join(" and ")} in progress`;
@@ -673,7 +676,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * decided at its new name as the branch adding it, the question naming the old one. Returns "" or why, naming each
    * path not kept (with its new name, for a moved one), the branch's commits that changed it, the first hunk not kept
    * and why; null, with no `judge`, when a path is not exactly the branch's. A moved file kept is added to
-   * `box.rebaseNote`, naming both paths.
+   * `box.rebaseNote`, naming both paths. When each path not kept is named for a hunk judged surely lost (`lost` at the
+   * floor, not moot), the path's other hunks are asked alone too, and `box.rebaseLost` lists every hunk of those paths
+   * judged surely lost and not moot, each {path (the head's name), at, of, header, text, merged,
+   * view: the head's lines around where it applies (kept.mjs hunkView), null when the head has no such file}.
    */
   const keptLeft = async ({ paths, old, head, onto, replayed, merged, stages, mergeConflicts, from, judge, maxMs = JUDGE_MAX_MS }) => {
     const empty = await git(["hash-object", "-t", "blob", "-w", "--stdin"], { input: "" });
@@ -719,6 +725,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const movedKept = [];
     // #740: a hunk the default branch made moot (judgePath settle): said on the progress comment too.
     const mooted = [];
+    // #763: each hunk judged surely lost and not moot, with the path's reason it was named under (judgePath settle); and
+    // for a path named for one, the rest of its hunks asked alone, so the corrective pass is told every one.
+    const sure = [];
+    const sweeps = new Map();
     for (const p of paths) {
       const st = stages.get(p);
       const theirs = st ? st[3] || "" : await entry(replayed.tree, p);
@@ -859,6 +869,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const of = hunks.length;
       const item = (hs) => ({ path: moved ?? p, ...(moved ? { moved: p } : {}), ...(movedTo.size ? { renames: [...movedTo] } : {}), of, merged: !!change.merged, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view }) => ({ at, text, view })) });
       const named = (h, why) => `hunk ${h.at} of ${of} (${h.header}): ${why}`;
+      // #763: a hunk surely lost, kept for the corrective pass with what it is named under.
+      const lostHunk = (h, why) => {
+        const said = named(h, why);
+        sure.push({ p, h, said, of, file: text });
+        return said;
+      };
       // A hunk no question can hold is kept when it removes no line and the head's file holds each line it adds at least
       // as many times as the branch's file does (#740, linesHeld, exact lines, no model); any other such hunk leaves the
       // path not kept, each named, and the others are not asked.
@@ -890,21 +906,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // removes or replaces lines and the default branch changed or removed every one of those lines too, asked whether
       // that made it moot; "" when it did, null when the time ran out first, else the hunk named with why.
       const settle = async (h, ans) => {
-        if (!main || !ans.lost) return named(h, ans.why);
+        if (!ans.lost) return named(h, ans.why);
+        if (!main) return lostHunk(h, ans.why);
         const why = ans.why;
         const end = h.raw.from + h.raw.count - 1;
         const subs = (await ranges(change.before, change.after)).filter((m) => (m.count ? m.from >= h.raw.from && m.from + m.count - 1 <= end : m.from >= h.raw.from - 1 && m.from <= end));
         const lines = subs.flatMap((m) => Array.from({ length: m.count }, (_, i) => m.from + i));
         const moves = await ranges(main.base, main.ours);
-        if (!subs.length || subs.some((m) => !m.count) || !allChanged(lines, moves)) return named(h, why);
+        if (!subs.length || subs.some((m) => !m.count) || !allChanged(lines, moves)) return lostHunk(h, why);
         const touching = moves.filter((m) => m.count > 0 && lines.some((n) => n >= m.from && n < m.from + m.count));
         const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${onto}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
         const by = `the default branch${commits.length ? ` (${listed(commits, 3)})` : ""} also changed or removed every line it changes`;
         const question = { ...item([h]), main: touching.map((m) => m.text).join("\n") };
-        if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return named(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
+        if (Buffer.byteLength(keptInput(question)) > JUDGE_PATH_MAX_BYTES) return lostHunk(h, `${why}; ${by}, too much with the file to ask whether that made it moot`);
         const a = await ask(question);
         if (!a) return null;
-        if (!a.moot) return named(h, `${why}; ${by}, and the decision model did not judge it moot: ${a.why}`);
+        if (!a.moot) return lostHunk(h, `${why}; ${by}, and the decision model did not judge it moot: ${a.why}`);
         mooted.push(`hunk ${h.at} of ${p}${commits.length ? ` (${listed(commits, 3)})` : ""}`);
         return "";
       };
@@ -923,11 +940,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       }
       let failed = false;
       const stop = () => failed;
+      // #763: the hunks decided alone, or kept with their group: the rest are asked alone once the path is named for a
+      // hunk surely lost (sweeps), at most a hunk question and a moot question each.
+      const alone = new Set();
       const judgeGroup = async (g) => {
         const all = await ask(item(g), stop);
         if (!all || all.skipped) return all ? undefined : null;
-        if (all.kept) return "";
-        if (g.length === 1) return settle(g[0], all);
+        if (all.kept) {
+          g.forEach((h) => alone.add(h));
+          return "";
+        }
+        if (g.length === 1) {
+          alone.add(g[0]);
+          return settle(g[0], all);
+        }
         // Each hunk alone: to name the one not kept, and, after an unsure answer for the group, to decide. A sure `lost`
         // for the group stands even when every hunk alone reads kept; with a hunk moot (settle), the group without the
         // moot hunks is asked again, and a sure `lost` for that stands.
@@ -935,6 +961,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         for (const h of g) {
           const one = await ask(item([h]));
           if (!one) return null;
+          alone.add(h);
           if (one.kept) continue;
           const r = await settle(h, one);
           if (r !== "") return r;
@@ -955,7 +982,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           return r;
         }),
       );
-      return res.find((r) => r) ?? (res.includes(null) ? null : "");
+      const why = res.find((r) => r) ?? (res.includes(null) ? null : "");
+      if (why && sure.some((s) => s.p === p && s.said === why))
+        sweeps.set(p, async () => {
+          for (const h of open) {
+            if (alone.has(h) || over) continue;
+            alone.add(h);
+            const one = await ask(item([h]));
+            if (!one) return;
+            if (one.lost) await settle(h, one);
+          }
+        });
+      return why;
     };
     let timer;
     const deadline = new Promise((done) => (timer = setTimeout(done, maxMs)));
@@ -966,6 +1004,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const p = work[next++];
         const why = await judgePath(p);
         if (!over && why !== null) verdicts.set(p, why);
+        // #763: the path is named already; its other hunks surely lost are only for the corrective pass.
+        if (!over && why) await sweeps.get(p)?.();
       }
     };
     try {
@@ -989,7 +1029,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const commits = (await git(["rev-list", "--abbrev-commit", "--abbrev=7", `${old}..${from}`, "--", `:(literal)${p}`])).stdout.split("\n").filter(Boolean);
       lost.push(`${p}${movedTo.has(p) ? `, moved to ${movedTo.get(p)},` : ""}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
     }
-    if (lost.length) return `the branch it left drops the Objective's change to ${lost.length} path(s): ${lost.join("; ")}`;
+    if (lost.length) {
+      // #763: every path named for a hunk surely lost: those hunks, each with the head's lines around it, for one
+      // corrective pass (worker.mjs sendBackGuard).
+      const found = [...sure];
+      const named = paths.filter((p) => verdicts.get(p));
+      if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
+        const each = named.flatMap((p) => found.filter((s, i) => s.p === p && found.findIndex((t) => t.p === p && t.h === s.h) === i).sort((a, b) => a.h.at - b.h.at));
+        for (const { p, h, of, file } of each) {
+          const { now, change, at } = prepare.get(p);
+          const d = file === null || change.merged ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
+          const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });
+          box.rebaseLost.push({ path: at ?? p, at: h.at, of, header: h.header, text: h.text, merged: !!change.merged, view });
+        }
+      }
+      return `the branch it left drops the Objective's change to ${lost.length} path(s): ${lost.join("; ")}`;
+    }
     if (movedKept.length) box.rebaseNote = [box.rebaseNote, `the conflict pass renamed the branch's ${movedKept.join(", ")}, which keeps its change`].filter(Boolean).join("; ");
     if (mooted.length) box.rebaseNote = [box.rebaseNote, `the default branch rewrote or removed every line of the branch's ${mooted.join(", ")}, which the decision model judged moot`].filter(Boolean).join("; ");
     return "";
