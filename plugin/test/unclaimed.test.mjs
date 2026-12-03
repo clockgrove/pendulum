@@ -37,6 +37,7 @@ test("a stop between the Running mark and the claim puts the Objective back to Q
   assert.match(local, /this\.stopOnSignals\(async \(\) => \{\n\s+await this\.dispatching;/);
   assert.match(local, /if \(!this\.stopping\) return r;\n\s+for \(const n of \[\.\.\.new Set\(marked\)\]\.filter\(\(x\) => !running\.has\(x\)\)\) \{\n\s+const c = await localClaim\(this\.repo, n, this\.opts\)\.then\(\(claim\) => \(\{ claim \}\), \(\) => null\);\n\s+if \(stopAfterMark\(c\) !== "unpick"\) \{[\s\S]*?continue;\n\s+\}\n\s+await this\.unpick\(n\)/);
   const claim = local.slice(local.indexOf("  async withClaim("));
+  assert.match(claim, /if \(start === "other"\) \{\n\s+log\([^\n]*\n\s+return \{ exit: "skipped" \};\n\s+\}/);
   assert.match(claim, /if \(start\) \{\n\s+if \(start === "unpick" && onStop\) await onStop\(\)[^\n]*\n\s+return \{ exit: "skipped" \};\n\s+\}/);
   assert.ok(claim.indexOf("const start = claimStart(") < claim.indexOf("wrote = await writeClaim("), "no claim write once stopping");
   assert.match(local, /this\.withClaim\(issue, \(\) => this\.work\(issue, \{ wait, named \}\), \{ onStop: \(\) => this\.unpickStopped\(issue\), stint: true \}\)/);
@@ -57,7 +58,7 @@ test("serve's sweep: a pendulum:local Objective Running for minutes with no clai
   // A stage of it on this machine is asked last (localLive), and the fresh read only once the timeline shows the stint.
   const dispatch = source("dispatch.mjs");
   assert.match(dispatch, /if \(localLive && unclaimedDue\(\{ local, hold, claimed: claimed\.has\(issue\.number\), since, now: githubNow\(\), held: !!localHeld\?\.\[issue\.number\] \}\) && !localLive\(issue\.number\)\) \{/);
-  assert.match(dispatch, /const fresh = stint\.running && stint\.at === since \? await getIssue\(repo, n, opts\)\.catch\(\(\) => null\) : null;\n\s+const left = unclaimedLeft\(fresh\);/);
+  assert.match(dispatch, /const fresh = stint\.running && stint\.at === since \? await getIssue\(repo, n, opts\)\.catch\(\(\) => null\) : null;\n\s+const left = unclaimedLeft\(fresh\);\n\s+if \(left\) \{\n\s+const \{ why, others \} = left;[\s\S]*?continue;\n\s+\}\n\s+UNCLAIMED_SAID\.delete\(n\);/);
   // The fresh read: open, Running and in no other state is put back; anything else is left alone.
   assert.equal(unclaimedLeft({ state: "open", labels: labels("pendulum:objective", "pendulum:local", "pendulum:running") }), null);
   assert.deepEqual(unclaimedLeft({ state: "open", labels: labels("pendulum:objective", "pendulum:running", "pendulum:question") }), { why: "labelled pendulum:running and pendulum:question at once with no claim; left alone", others: ["pendulum:question"] });
@@ -92,6 +93,7 @@ test("a start or resume racing another loop: a changed stint before its write wr
   assert.match(local, /if \(!own\) \(this\.ceded \?\?= new Set\(\)\)\.add\(issue\);\n\s+if \(!wrote\?\.id \|\| wrote\.created_at !== wrote\.updated_at\) return;\n[^\n]*\n[^\n]*\n\s+if \(c && parseClaim\(c\.body\)\?\.holder === this\.holder\) await rest\(/);
   assert.equal(claimHere({ holder: me, fresh: false }, { holder: me, ceded: true }), false, "a claim it stepped aside from is another loop's under its name");
   assert.equal(claimHere({ holder: me, fresh: false }, { holder: me, ceded: false }), true);
+  assert.equal(claimHere({ holder: deadHere, fresh: false }, { holder: me, ceded: true }), true, "only this loop's own name is set aside");
   assert.equal(claimResumable({ holder: me, fresh: false }, { holder: me, lapsed: false }), true);
   // An earlier serve of this machine, its process gone: its claim is this machine's to resume at once.
   assert.equal(othersClaim({ holder: deadHere }, me), false);
@@ -129,6 +131,8 @@ test("a heartbeat in flight when its stage ends is ended before the claim is dro
   // A beat that lost the claim ends this Objective's stage processes; the stage is then skipped, its claim the other loop's.
   assert.match(claim, /for \(const child of this\.children \|\| \[\]\) \{\n\s+if \(child\.issue !== issue\) continue;\n\s+child\.kill\("SIGTERM"\);\n\s+mark\.ended = true;/);
   assert.match(claim, /return lost && this\.lost\?\.get\(issue\)\?\.ended \? \{ exit: "skipped" \} : result;/);
+  // The other loop's name the beat read: this loop's claim is lost, no beat after it, and the stage ends.
+  assert.match(claim, /\}\);\n\s+if \(other\) \{\n\s+lost = other;\n\s+clearInterval\(beat\);\n[^\n]*\n[^\n]*\n\s+const mark = \{ ended: false \};\n\s+\(this\.lost \?\?= new Map\(\)\)\.set\(issue, mark\);\n\s+for \(const child of this\.children/);
 });
 
 test("serve: whether an Action runs Objectives is GitHub's workflow list's answer: a disabled or deleted pendulum.yml, or a whole list without it, is none, so this loop takes and labels the rest; an active one is the Action's; an unread or cut list is unknown and labels nothing (#455)", () => {
@@ -172,9 +176,11 @@ test("Pendulum's local-route mark names only this login's pendulum:local label o
     setSelf(null);
   }
   const route = source("lib/local.mjs");
+  assert.match(route, /const to = routeMarkOf\(events\);\n\s+if \(!to\.id\) return to;/);
   assert.match(route, /if \(!selfLogin\(\)\) return \{ id: null, marked: false, why: "Pendulum's own login could not be read" \};\n\s+const events = await timeline\(/);
   // The loop that holds it writes the mark at the claim's start and each heartbeat (withClaim).
   const local = source("local.mjs");
   assert.match(local, /await this\.backfillMark\(issue\)\.catch\(/);
   assert.match(local, /after: \(\) => this\.backfillMark\(issue, opts\),/);
+  assert.match(local, /if \(markOver\(r, tried\)\) \{\n\s+this\.unmarked\.delete\(issue\);/);
 });
