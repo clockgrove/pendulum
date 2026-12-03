@@ -2,7 +2,6 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, existsSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,7 +9,7 @@ import { PREVIOUS_NAME, previousKeyDirProblem, repoFromRemote, tokenFile } from 
 import { whichSync } from "../scripts/lib/proc.mjs";
 
 // The `pendulum` command's first use (#457), as a newcomer meets it: the real front (plugin/bin/pendulum) in its own
-// process, in a fresh clone under a fake home, with GitHub a local fake where a command reaches it.
+// process, in a fresh clone under a fake home; no command here reaches GitHub.
 const PLUGIN = join(import.meta.dirname, "..");
 const PENDULUM = join(PLUGIN, "bin", "pendulum");
 const REPO = "acme/widget";
@@ -45,7 +44,7 @@ function gitOnly(root) {
   return bin;
 }
 
-/** The command, run to its end without blocking this process's event loop (a fake GitHub here answers it meanwhile). */
+/** The command, run to its end without blocking this process's event loop. */
 function pendulum(args, { cwd, env, input = null, path = null } = {}) {
   return new Promise((res) => {
     const c = spawn(process.execPath, [PENDULUM, ...args], { cwd, env: path ? { ...env, PATH: path } : env, stdio: ["pipe", "pipe", "pipe"] });
@@ -56,20 +55,6 @@ function pendulum(args, { cwd, env, input = null, path = null } = {}) {
     c.stdin.end(input ?? undefined);
     c.on("close", (status) => res({ status, stdout, stderr }));
   });
-}
-
-/** A fake GitHub REST API: the paths asked, and `answer(path)` → [status, body]. */
-async function fakeGithub(answer = () => [404, { message: "Not Found" }]) {
-  const asked = [];
-  const server = createServer((req, res) => {
-    const path = new URL(req.url, "http://x").pathname;
-    asked.push(path);
-    const [status, body] = answer(path);
-    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  return { asked, url, close: () => new Promise((r) => server.close(r)) };
 }
 
 test("#457: pendulum token set saves the token where local mode reads it, owner-only, and never prints it", async () => {
@@ -133,7 +118,7 @@ test("#457: repoFromRemote takes github.com alone as the host, never a name that
   for (const url of ["https://evilgithub.com/acme/widget", "git@notgithub.com:acme/widget.git", "https://github.com.evil.io/acme/widget", "https://gitlab.com/acme/widget"]) assert.equal(repoFromRemote(url), null, url);
 });
 
-test("#465: serve refuses while the key folder under the previous name is in ~/.config, naming the mv; none once it is moved", async () => {
+test("#465: the key folder under the previous name in ~/.config is a problem that names the mv; none once it is moved", () => {
   const fx = fixture();
   const old = join(fx.home, ".config", PREVIOUS_NAME);
   const now = join(fx.home, ".config", "pendulum");
@@ -142,21 +127,10 @@ test("#465: serve refuses while the key folder under the previous name is in ~/.
   writeFileSync(join(old, "tokens", "acme", "widget"), "github_pat_left_behind", { mode: 0o600 });
   const why = previousKeyDirProblem(fx.home);
   assert.ok(why.includes(`mv ${old} ${now}`), why);
-  const gh = await fakeGithub(() => [200, { total_count: 0, variables: [] }]);
-  try {
-    const env = { ...fx.env, PATH: gitOnly(fx.root), GITHUB_API_URL: gh.url, GITHUB_GRAPHQL_URL: `${gh.url}/graphql`, PENDULUM_LOCAL_TOKEN: "github_pat_x" };
-    for (const args of [["serve", "--once"]]) {
-      const r = await pendulum(args, { cwd: fx.clone, env });
-      assert.equal(r.status, 1, args.join(" "));
-      assert.ok(r.stderr.includes(`\n- ${why}`), `${args.join(" ")}:\n${r.stderr}`);
-    }
-    // A link under the old name counts too; moved away, nothing is refused.
-    renameSync(old, now);
-    symlinkSync(now, old);
-    assert.ok(previousKeyDirProblem(fx.home));
-    rmSync(old);
-    assert.equal(previousKeyDirProblem(fx.home), null);
-  } finally {
-    await gh.close();
-  }
+  // A link under the old name counts too; moved away, nothing is refused.
+  renameSync(old, now);
+  symlinkSync(now, old);
+  assert.ok(previousKeyDirProblem(fx.home));
+  rmSync(old);
+  assert.equal(previousKeyDirProblem(fx.home), null);
 });

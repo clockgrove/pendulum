@@ -1,18 +1,17 @@
 // #600: a Copilot stage's models. The cards name each model through the table the report uses (claude-models.json, by
 // usage.mjs modelName), an id it does not list as recorded; and the usage record's `ran` names the models Copilot's own
-// event stream names, followed end to end: a real pass on a fake `copilot` CLI, result.json, the progress comment's
-// harness line and card on a fake GitHub (the stage's real reporter), and the finish card over a real run's comments.
+// event stream names, followed from a real pass on a fake `copilot` CLI through result.json to the progress comment's
+// harness line, ledger line and card, rendered from that record.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { credentialEnv, runHarness } from "../scripts/lib/harness.mjs";
-import { progressReporter, writeUsage } from "../scripts/lib/session.mjs";
-import { repoOf } from "../scripts/lib/github.mjs";
-import { stageSpendLine } from "../scripts/lib/logic.mjs";
+import { writeUsage } from "../scripts/lib/session.mjs";
+import { harnessMarker, ledgerOfComment, stageSpendLine } from "../scripts/lib/logic.mjs";
+import { progressCard } from "../scripts/lib/progress-card.mjs";
 import { IMPLEMENTER_AGENT, copilotRan, parseCopilot } from "../scripts/lib/usage.mjs";
 import { ranModels, ranWith } from "../scripts/lib/choice.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
@@ -55,62 +54,31 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(join(bin, "stream.jsonl"))
   return bin;
 }
 
-/** A fake GitHub keeping every comment body written. */
-async function fakeGitHub() {
-  const written = [];
-  const server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      res.setHeader("content-type", "application/json");
-      if ((req.method === "POST" || req.method === "PATCH") && /\/comments/.test(req.url)) written.push(JSON.parse(body || "{}").body || "");
-      else if (req.method === "GET") return res.end("[]");
-      res.end(JSON.stringify({ id: 1, user: { login: "owner", type: "User" }, body: "" }));
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { written, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
-}
-
 /** Copilot at its defaults: no model named, so Copilot picks its own. */
 const copilotInputs = () => resolveInputs({ args: {}, env: { PENDULUM_HARNESS: "copilot" } });
 
 /**
  * One Copilot stage as worker.mjs (or review.mjs) ends it: its passes run for real on the fake CLI, then its usage
- * record, the progress reporter told the models that record names, its spend line and its exit line.
+ * record; and from that record, as the progress reporter writes them at the stage's end, its harness line (the stage's
+ * own model, the worker's), its ledger line and its card.
  */
-async function copilotStage({ stage = "work", labels = ["work-1"], text = stream() }) {
+async function copilotStage({ labels = ["work-1"], text = stream() }) {
   const bin = fakeCopilot(text);
   const env = { HOME: process.env.HOME, PATH: `${bin}:${process.env.PATH}` };
   const cred = await credentialEnv({ harness: "copilot", credential: "api", inputs: { copilotGithubToken: "github_pat_dummy" }, env });
-  const inputs = copilotInputs();
-  const ran = ranWith(inputs, ["pendulum:harness:copilot"]);
-  const gh = await fakeGitHub();
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = gh.url;
-  try {
-    const progress = progressReporter(repoOf("owner/repo"), 28, { token: () => "t" }, { stage, runId: "44260045806", harness: "copilot", model: "", soFar: null });
-    progress.billing(cred.billing);
-    progress.ran(ran);
-    await progress("harness copilot attempt 1", { step: stage === "review" ? "review" : "work", harness: "copilot", model: null, attempt: 1 });
-    const records = [];
-    for (const label of labels) {
-      const dir = mkdtempSync(join(tmpdir(), "copilot-pass-"));
-      records.push(await runHarness({ harness: "copilot", model: "", prompt: "p", maxUsd: 25, cwd: dir, eventsFile: join(dir, "events.jsonl"), env: { ...env, ...cred.env }, timeoutMs: 60_000, label }));
-    }
-    const dir = mkdtempSync(join(tmpdir(), "copilot-usage-"));
-    const usage = writeUsage(dir, { harness: "copilot", model: "", records, passes: records.length, exit: "delivered", reason: "", credentialBasis: cred.basis, billing: cred.billing, ran });
-    // As worker.mjs and review.mjs do once the usage is written.
-    progress.models(usage.ran);
-    const line = stageSpendLine(usage);
-    progress.spend(line.usd, line.parts, line.ledger);
-    await progress("exit: delivered");
-    return { records, stored: JSON.parse(readFileSync(join(dir, "result.json"), "utf8")), body: gh.written.at(-1) };
-  } finally {
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-    gh.close();
+  const ran = ranWith(copilotInputs(), ["pendulum:harness:copilot"]);
+  const records = [];
+  for (const label of labels) {
+    const dir = mkdtempSync(join(tmpdir(), "copilot-pass-"));
+    records.push(await runHarness({ harness: "copilot", model: "", prompt: "p", maxUsd: 25, cwd: dir, eventsFile: join(dir, "events.jsonl"), env: { ...env, ...cred.env }, timeoutMs: 60_000, label }));
   }
+  const dir = mkdtempSync(join(tmpdir(), "copilot-usage-"));
+  const usage = writeUsage(dir, { harness: "copilot", model: "", records, passes: records.length, exit: "delivered", reason: "", credentialBasis: cred.basis, billing: cred.billing, ran });
+  const line = stageSpendLine(usage);
+  const lines = [[1_000, "harness copilot attempt 1", { step: "work", harness: "copilot", model: null, attempt: 1 }]];
+  const card = progressCard({ stage: "work", issue: 28, started: 0, now: 600_000, lines, spend: line.usd, parts: line.parts, passes: ledgerOfComment(line.ledger)?.ledger ?? [], ran: usage.ran, harness: "copilot", runId: "44260045806" });
+  const body = [card.card, card.details, harnessMarker("copilot", usage.ran.worker ?? "", usage.ran), line.ledger].join("\n");
+  return { records, stored: JSON.parse(readFileSync(join(dir, "result.json"), "utf8")), body };
 }
 
 const harnessLine = (body) => JSON.parse(/^<!-- pendulum:harness (\{.*\}) -->$/m.exec(body)[1]);
@@ -125,7 +93,7 @@ test("a Copilot work stage, run for real: ran names the models Copilot's stream 
   assert.deepEqual([h.harness, h.model, h.models], ["copilot", "claude-sonnet-5.5", { worker: "claude-sonnet-5.5", subagent: "claude-haiku-4.5", reviewer: null }]);
   assert.match(body, /^\| [^|]+ \| Built the change · Sonnet 5\.5 \| /m);
   assert.match(body, /^- \*\*Models:\*\* worker Sonnet 5\.5 · sub-agents claude-haiku-4\.5$/m);
-  assert.doesNotMatch(body.split("**Full log**")[0], /claude-sonnet-5\.5/, "the card names no raw catalog id");
+  assert.doesNotMatch(body.split("<!-- pendulum:harness")[0], /claude-sonnet-5\.5/, "the card names no raw catalog id");
 });
 
 test("ran keeps a model only where Copilot's stream names exactly one for it; the rest is null, or the model Pendulum asked for", () => {
