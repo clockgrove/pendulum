@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { refusingOrigin } from "./ports.mjs";
 import { spendMarker, spendOf, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { mergeUsage } from "../scripts/lib/usage.mjs";
 import { GitHubError, withRetry } from "../scripts/lib/github.mjs";
@@ -260,6 +261,13 @@ test("restSync: a getter's token, the held secrets redacted here, one try, and w
     assert.equal(tries, 1);
   } finally {
     dropHeldSecrets();
+  }
+  // The request's own thread, to an address that refuses it (a closed port: no answer, never sent).
+  const dead = await refusingOrigin();
+  try {
+    assert.deepEqual((({ ok, sent }) => ({ ok, sent }))(restSync(`${dead.origin}/x`, { method: "PATCH", body: { body: "status" }, token: "tok-1" }, { ms: 30_000 })), { ok: false, sent: false });
+  } finally {
+    await dead.close();
   }
   // A token that cannot be read: nothing is sent.
   assert.deepEqual(restSync("x", { method: "PATCH", body: {}, token: () => {

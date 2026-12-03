@@ -327,6 +327,15 @@ export function modellessStages(comments, n, mine = isSelf) {
 }
 
 /**
+ * The stages whose usage records the finish card reads (postFinishCard): those with no spend line (unlinedStages, for
+ * their dollars), then those whose harness line names no model (modellessStages, for their model), each once.
+ */
+export function cardStages(comments, n, mine = isSelf) {
+  const unlined = unlinedStages(comments, n, mine);
+  return [...unlined, ...modellessStages(comments, n, mine).filter((w) => !unlined.some((u) => u.stage === w.stage && u.key === w.key))];
+}
+
+/**
  * The Objective's known spend since `since` (objectiveWindow; null: all of it), as max_objective_usd compares it
  * (pure): the known dollars of every stage objectiveStages counts and of the cloud sandbox (`stagesUsd`), and of the
  * decision calls made outside any stage that Pendulum's comments on the issue record (logic.mjs decisionSpendEntries,
@@ -1626,8 +1635,7 @@ export async function postFinishCard(repo, issue, opts, { records = async () => 
   // The usage artifacts of the stages with no spend line of their own (their dollars) or whose harness line names no
   // model (their model), and only theirs.
   const since = comments.filter((c) => ms(c.created_at) >= ms(started));
-  const unlined = unlinedStages(since, n, mine);
-  const want = [...unlined, ...modellessStages(since, n, mine).filter((w) => !unlined.some((u) => u.stage === w.stage && u.key === w.key))];
+  const want = cardStages(since, n, mine);
   // The issues the timeline says blocked this one before its first stage (#614: the first progress comment of the run,
   // Pendulum's or one by someone who can push), each read once for its close, together: one GitHub will not show (403,
   // 404, 410: another repository's, or one deleted) is left out, and its wait is then not shown; a rate limit or any

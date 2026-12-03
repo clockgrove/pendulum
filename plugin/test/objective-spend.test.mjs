@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { artifactsToRead, finishCardBody, finishData, modellessStages, pendulumOwn, renderFinishCard, spendBreakdown, stageRuns, unlinedStages } from "../scripts/lib/finish-card.mjs";
+import { artifactsToRead, cardStages, finishCardBody, finishData, modellessStages, pendulumOwn, renderFinishCard, spendBreakdown, stageRuns, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { CAP_FIX, capGate, rerunAfter } from "../scripts/lib/objective-cap.mjs";
 import { decisionSpendMarker, harnessMarker, setSelf, spendMarker, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { writeUsage } from "../scripts/lib/session.mjs";
@@ -128,8 +128,8 @@ test("finish card: a split Objective's spend per part and per kind, and the chur
 /**
  * Objective #9 on GitHub Actions: its work and review stages each wrote a spend line and a harness line on `harness` at
  * `model` (none: Copilot's default), with `ledger[stage]` beside it. Returns the stages whose usage artifacts the card
- * reads for their model (modellessStages, as postFinishCard asks objectiveRecords), and the card made with `records`
- * (those stages' usage records).
+ * reads (cardStages, as postFinishCard asks objectiveRecords), and the card made with `records` (those stages' usage
+ * records).
  */
 function actionsCard(harness, model, { ledger = {}, records = [] } = {}) {
   const n = 9;
@@ -142,7 +142,7 @@ function actionsCard(harness, model, { ledger = {}, records = [] } = {}) {
   const checks = [{ id: 1, name: "ci", status: "completed", conclusion: "success", completed_at: "2026-11-16T10:35:00Z", app: { id: 15368 } }];
   setSelf(SELF);
   try {
-    return { want: modellessStages(comments, n), card: renderFinishCard(finishData({ repo: "acme/app", issue, timeline, comments, pulls: [pull(pr)], checks, records })) };
+    return { want: cardStages(comments, n), card: renderFinishCard(finishData({ repo: "acme/app", issue, timeline, comments, pulls: [pull(pr)], checks, records })) };
   } finally {
     setSelf(null);
   }
@@ -151,15 +151,20 @@ function actionsCard(harness, model, { ledger = {}, records = [] } = {}) {
 const copilotRecord = (artifact, run) => ({ harness: "copilot", model: "claude-sonnet-5.5", progressRun: run, usd: 7, runs: 1, artifact });
 const artifact = (id, name, run, head = 10) => ({ id, name, expired: false, workflow_run: { id: run, repository_id: 10, head_repository_id: head } });
 
-test("finish card (#539): a Copilot stage with a spend line takes its model from its own run's usage artifact; a Claude stage reads none", () => {
+test("finish card (#539): a Copilot stage with a spend line takes its model from its own run's usage artifact; a Claude stage reads none", async () => {
   const copilot = actionsCard("copilot", null);
   assert.deepEqual(copilot.want, [{ stage: "work", key: "4401" }, { stage: "review", key: "4402" }]);
+  // A stage with no spend line is read for its dollars (4403, 4404), one whose harness line names no model for its model
+  // (4403, 4405); 4403, both, once.
+  const lineless = (key, harness, model) => ({ id: Number(key), user: bot, created_at: "2026-11-16T11:00:00Z", updated_at: "2026-11-16T11:00:00Z", body: `<!-- pendulum:9:progress:work:${key} -->\nPendulum work.\n${harnessMarker(harness, model, { worker: model, subagent: null, reviewer: model, labels: [] })}${key === "4405" ? spend({ usd: 1 }) : ""}` });
+  const read = await asSelf(() => cardStages([lineless("4403", "copilot", null), lineless("4404", "claude", "claude-opus-5-5"), lineless("4405", "copilot", null)], 9));
+  assert.deepEqual(read, [{ stage: "work", key: "4403" }, { stage: "work", key: "4404" }, { stage: "work", key: "4405" }]);
   // Each stage's own run's artifact, once: the work stage's under its name, the review's under its own.
   const listed = [artifact(1, "pendulum-usage-9", 4401), artifact(2, "pendulum-usage-9-review", 4402), artifact(3, "pendulum-usage-9", 4402)];
   assert.deepEqual([artifactsToRead(listed, "pendulum-usage-9", stageRuns(copilot.want, "work")), artifactsToRead(listed, "pendulum-usage-9-review", stageRuns(copilot.want, "review"))].map((l) => l.map((a) => a.id)), [[1], [2]]);
-  const read = actionsCard("copilot", null, { records: [copilotRecord("pendulum-usage-9", "4401"), copilotRecord("pendulum-usage-9-review", "4402")] });
-  assert.match(read.card, /\| 10:05 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/, "the model from the record, the dollars from the spend lines");
-  assert.doesNotMatch(read.card, /\$7/, "the record's dollars are never counted beside the line's");
+  const withRecords = actionsCard("copilot", null, { records: [copilotRecord("pendulum-usage-9", "4401"), copilotRecord("pendulum-usage-9-review", "4402")] });
+  assert.match(withRecords.card, /\| 10:05 AM \| Build · Sonnet 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Sonnet 5\.5 \| 5 min \| \$0\.20 \|/, "the model from the record, the dollars from the spend lines");
+  assert.doesNotMatch(withRecords.card, /\$7/, "the record's dollars are never counted beside the line's");
   const claude = actionsCard("claude", "claude-opus-5-5");
   assert.deepEqual(claude.want, [], "a harness line that names its model: nothing more is read");
   assert.match(claude.card, /\| 10:05 AM \| Build · Opus 5\.5 \| 15 min \| \$0\.40 \|\n\| 10:25 AM \| Review · Opus 5\.5 \| 5 min \| \$0\.20 \|/);
