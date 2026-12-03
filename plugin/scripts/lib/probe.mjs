@@ -4,11 +4,12 @@
 // Local.sandboxProbe (scripts/local.mjs), and serve's hold on new starts is probeHold.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { INSTALLS } from "./checkout.mjs";
 import { isSandboxHost } from "./local.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
+import { redactSecrets } from "./inputs.mjs";
 
 /** The settings whose values are the probe's inputs, besides the lockfiles. */
 export const PROBE_SETTINGS = ["PENDULUM_INSTALL", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_LOCAL_SETUP", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_ALLOWED_DOMAINS", "PENDULUM_WORKER_SECRETS"];
@@ -24,12 +25,20 @@ export const CI_FIX = "belongs in CI under PENDULUM_CI_CHECKS (and out of PENDUL
  * the probe runs with (`settings`: PROBE_SETTINGS' values) and the hosts the sandbox allows (`hosts`). `key`: one hash
  * of all of it, which changes when any of them does.
  */
-export function probeInputs({ lockfiles = {}, settings = {}, hosts = [] }) {
+export function probeInputs({ lockfiles = {}, settings = {}, hosts = [], secrets = {} }) {
   const lock = Object.fromEntries(Object.keys(lockfiles).sort().map((k) => [k, String(lockfiles[k])]));
   const set = Object.fromEntries(PROBE_SETTINGS.map((k) => [k, String(settings[k] ?? "")]));
   const allowed = [...new Set(hosts.map(String))].sort();
-  const key = createHash("sha256").update(JSON.stringify({ lock, set, allowed })).digest("hex").slice(0, 16);
-  return { key, lockfiles: lock, settings: set, hosts: allowed };
+  // Whether each declared worker secret has a value in serve's shell (never the value), so exporting one reruns the probe.
+  const present = Object.fromEntries(Object.keys(secrets).sort().map((k) => [k, !!secrets[k]]));
+  const key = createHash("sha256").update(JSON.stringify({ lock, set, allowed, present })).digest("hex").slice(0, 16);
+  return { key, lockfiles: lock, settings: set, hosts: allowed, secrets: present };
+}
+
+/** Each worker secret `spec` declares, by NAME: whether its SOURCE has a value in `env` (missingWorkerSecrets' answer). */
+export function secretPresence(spec = "", env = {}) {
+  const missing = new Set(missingWorkerSecrets(spec, env));
+  return Object.fromEntries(parseWorkerSecrets(spec).entries.map((e) => [e.name, !missing.has(e.name)]));
 }
 
 /**
@@ -80,9 +89,10 @@ export function missingWorkerSecrets(spec = "", env = {}) {
  *  - a declared worker secret with no value: its PENDULUM_WORKER_SECRETS entry and where its value goes;
  *  - a command that failed: the command, its exit and the tail of its output, when no other gap came with it.
  */
-export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = [] }, { route = "local", spec = "" } = {}) {
+export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = [] }, { route = "local", spec = "", relayed = [] } = {}) {
   const rows = [];
-  for (const host of hosts) {
+  // `relayed`: hosts the worker reaches only through Pendulum's gateway relay (its AI Gateway key's), never directly.
+  for (const host of hosts.filter((h) => !relayed.includes(h))) {
     if (!isSandboxHost(host)) rows.push({ kind: "host", subject: host, fix: `not a host name a sandbox entry can allow: the command that reaches it ${CI_FIX}` });
     else if (route === "runner") rows.push({ kind: "host", subject: host, fix: `add \`${host}\` to the workflow's allowed_domains input (PENDULUM_ALLOWED_DOMAINS in its env block)` });
     else rows.push({ kind: "host", subject: host, fix: `add \`${host}\` to PENDULUM_LOCAL_DOMAINS (the workflow's env block for every machine, or this shell's for this one)` });
@@ -145,7 +155,8 @@ export function writeProbe(dev, record) {
   const f = probeFile(dev);
   mkdirSync(dirname(f), { recursive: true });
   const tmp = `${f}.${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  // The commands ran with the worker's shell secrets: every held one is redacted before anything is written.
+  writeFileSync(tmp, `${JSON.stringify(redactSecrets(record), null, 2)}\n`);
   renameSync(tmp, f);
   return f;
 }
@@ -154,11 +165,58 @@ export function writeProbe(dev, record) {
  * The probe's record as doctor's rows ({name, status, detail, fix}): one PASS or FAIL per command it ran, then one
  * FAIL per gap with its fix.
  */
-export function probeRows(record) {
+export function probeRows(given) {
+  // Printed by doctor and setup: every held secret redacted first.
+  const record = redactSecrets(given);
   const rows = (record.commands || []).map((c) => ({ name: `probe: ${c.step}`, status: c.ok ? "PASS" : "FAIL", detail: `${c.command}: ${commandStatus(c)} in the local worker's sandbox`, fix: c.ok ? "" : "the gap rows below name the fix" }));
   for (const g of record.rows || []) rows.push({ name: `probe gap: ${g.kind}`, status: "FAIL", detail: g.subject, fix: g.fix });
   // The launcher's own failure is no gap of the repository's.
   if (record.error) rows.push({ name: "probe", status: "WARN", detail: record.error, fix: "check that srt runs here (doctor's sandbox rows), then run doctor --probe again" });
   if (!rows.length && !record.error) rows.push({ name: "probe", status: "PASS", detail: "no setup, install or validation command to run", fix: "" });
   return rows;
+}
+
+/** The record each probe run keeps in its own directory: its process, so a later run can tell a dead run's folder. */
+export const PROBE_OWNER = "owner.json";
+
+/**
+ * The `probe-*` folders under `root` (a clone's .pendulum) a crashed run left: not `current`, and whose owner's process
+ * is gone (`alive(pid)` false) or which are older than `maxAgeMs` (the stage's wall clock), by their owner record's
+ * start or, with none, the folder's own time. Names only.
+ */
+export function staleProbeDirs(root, { current = null, now = Date.now(), maxAgeMs, alive = pidAlive, read = (f) => readFileSync(f, "utf8"), list = (d) => readdirSync(d), mtime = (d) => statSync(d).mtimeMs } = {}) {
+  let names;
+  try {
+    names = list(root).filter((n) => /^probe-[A-Za-z0-9]{6}$/.test(n) && n !== current);
+  } catch {
+    return [];
+  }
+  return names.filter((n) => {
+    let owner = null;
+    try {
+      owner = JSON.parse(read(join(root, n, PROBE_OWNER)));
+    } catch {
+      owner = null;
+    }
+    const since = Number(owner?.startedAt) || (() => {
+      try {
+        return mtime(join(root, n));
+      } catch {
+        return 0;
+      }
+    })();
+    if (now - since > maxAgeMs) return true;
+    return !!owner && !alive(owner.pid);
+  });
+}
+
+/** Whether a process with `pid` lives on this machine. */
+export function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
 }

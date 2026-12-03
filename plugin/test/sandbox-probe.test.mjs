@@ -6,7 +6,9 @@ import { test } from "node:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CI_FIX, gapFixes, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, probeRows, readProbe, violationGaps, writeProbe } from "../scripts/lib/probe.mjs";
+import { readFileSync } from "node:fs";
+import { CI_FIX, gapFixes, holdsStarts, missingWorkerSecrets, probeFile, probeHold, probeInputs, probeRows, readProbe, secretPresence, staleProbeDirs, violationGaps, writeProbe } from "../scripts/lib/probe.mjs";
+import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { Local } from "../scripts/local.mjs";
 
 test("probe: srt's violation lines give the refused hosts and the refused sockets or process starts, each once", () => {
@@ -40,6 +42,8 @@ test("probe: each gap maps to the setting that fixes it, on each route", () => {
   // The install's failure is its refusal's; the test's own failure is named with its command and tail.
   assert.deepEqual(by("command").map((r) => r.subject), ["validation: pnpm test"]);
   assert.match(by("command")[0].fix, /^pnpm test exited 2; its output ends:\n1 failed$/);
+  // The gateway, which the worker reaches through Pendulum's relay alone, is no host gap while the relay is open.
+  assert.deepEqual(gapFixes({ hosts: ["ai-gateway.vercel.sh"] }, { relayed: ["ai-gateway.vercel.sh"] }), []);
   const runner = gapFixes({ hosts: ["cdn.playwright.dev"] }, { route: "runner" });
   assert.match(runner[0].fix, /allowed_domains/);
   // Nothing refused: a failed command is named even where it met no refusal of its own.
@@ -133,4 +137,49 @@ test("serve: probeGate holds on a sandbox gap, not on a failed command or a prob
 test("probe: doctor's rows are one per command, then one FAIL per gap", () => {
   const rows = probeRows({ commands: [{ step: "install", command: "pnpm i", ok: true }, { step: "validation", command: "pnpm t", ok: false, code: 1 }], rows: [{ kind: "host", subject: "a.example", fix: "add it" }] });
   assert.deepEqual(rows.map((r) => [r.name, r.status]), [["probe: install", "PASS"], ["probe: validation", "FAIL"], ["probe gap: host", "FAIL"]]);
+});
+
+test("probe: a held secret in a command's output never reaches probe.json, doctor's rows or a fix", () => {
+  const dev = mkdtempSync(join(tmpdir(), "probe-redact-"));
+  const secret = "sk-probe-0123456789abcdef";
+  holdSecrets([secret]);
+  try {
+    const commands = [{ step: "validation", command: "pnpm test", ok: false, code: 1, tail: `token ${secret} rejected` }];
+    const rows = gapFixes({ commands });
+    writeProbe(dev, { key: "k", hold: false, gaps: rows.length, rows, commands });
+    const text = readFileSync(probeFile(dev), "utf8");
+    assert.ok(!text.includes(secret));
+    assert.match(text, /token \*\*\* rejected/);
+    assert.ok(!JSON.stringify(probeRows({ commands, rows })).includes(secret));
+  } finally {
+    dropHeldSecrets();
+  }
+});
+
+test("probe: a worker secret exported since the last probe changes its key (presence only, never the value)", () => {
+  const spec = "NPM_TOKEN=MY_NPM";
+  const before = probeInputs({ secrets: secretPresence(spec, {}) });
+  const after = probeInputs({ secrets: secretPresence(spec, { MY_NPM: "v1" }) });
+  assert.notEqual(before.key, after.key);
+  assert.equal(probeInputs({ secrets: secretPresence(spec, { MY_NPM: "v2" }) }).key, after.key);
+  assert.deepEqual(after.secrets, { NPM_TOKEN: true });
+});
+
+test("probe: a crashed run's folder goes; the current run's and another live run's stay", () => {
+  const now = 10_000_000;
+  const owners = { "probe-aaaaaa": { pid: 11, startedAt: now - 1000 }, "probe-bbbbbb": { pid: 22, startedAt: now - 1000 }, "probe-cccccc": { pid: 11, startedAt: now - 9_000_000 }, "probe-dddddd": null };
+  const stale = staleProbeDirs("/x", {
+    current: "probe-eeeeee",
+    now,
+    maxAgeMs: 5_000_000,
+    alive: (pid) => pid === 11,
+    list: () => [...Object.keys(owners), "probe-eeeeee", "1234"],
+    read: (f) => {
+      const o = owners[f.split("/")[2]];
+      if (!o) throw new Error("none");
+      return JSON.stringify(o);
+    },
+    mtime: () => now - 100,
+  });
+  assert.deepEqual(stale, ["probe-bbbbbb", "probe-cccccc"]);
 });

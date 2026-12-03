@@ -947,7 +947,7 @@ For one Objective's stages alone they also reach the hosts its approved `pendulu
 
 ### The sandbox probe
 
-`pendulum doctor --probe` runs the repository's local setup (`PENDULUM_LOCAL_SETUP`), install and validation commands once, on a fresh copy of the default branch in a directory of its own under `.pendulum` (removed after), with what a work stage runs them with: the same srt settings (`Local.stageEnv`), hosts, caches, temp directory and env, the worker secrets its shell holds, what setup wrote to `GITHUB_PATH` and `GITHUB_ENV`, the install's repair and outage wait, and the stage's wall clock.
+`pendulum doctor --probe` runs the repository's local setup (`PENDULUM_LOCAL_SETUP`), install and validation commands once, on a fresh copy of the default branch in a directory of its own under `.pendulum` (removed after), with what a work stage runs them with: the same srt settings (`Local.stageEnv`), hosts, caches, temp directory and env, the worker secrets its shell holds (an AI Gateway key behind the stage's relay and cap, never as it is; the gateway's host then counts as no gap), what setup wrote to `GITHUB_PATH` and `GITHUB_ENV`, the install's repair and outage wait, and the stage's wall clock.
 It runs them through srt's public library exports rather than its CLI (`lib/probe-srt.mjs`), so it can read the hosts srt's proxy refused, which the CLI keeps to itself.
 Each gap is a FAIL row with its fix, and doctor exits 1 (`--json` adds the record as `probe`):
 - a refused host: the exact `PENDULUM_LOCAL_DOMAINS` entry (an address or `localhost`, which no entry allows, belongs in CI);
@@ -956,10 +956,12 @@ Each gap is a FAIL row with its fix, and doctor exits 1 (`--json` adds the recor
 - any other failed command: the command, its exit and the tail of its output.
 
 A launcher that cannot run (srt missing or its library not loading) is a WARN naming it, never a gap.
+Every held secret is redacted from the tails and fixes before `probe.json` is written or doctor and setup print them.
+A folder a crashed run left (its process gone, or older than a stage's wall clock) is removed by the next run.
 On Linux srt's seccomp filter refuses a Unix socket (`AF_UNIX`) without recording it, so the probe names such a failure only as a failed command with its tail.
 On Actions the install and validation run as the agent's user with no proxy in front of them, so there is nothing of this kind to probe.
 Setup runs the probe once at its end, from a clone of the repository with srt installed, and prints the gaps with their fixes; they do not fail setup.
-`serve` keeps the result in `.pendulum/probe.json` with a key of its inputs: the default branch's lockfiles, the install, validation, local setup, hosts and worker-secrets settings, and the hosts the sandbox allows.
+`serve` keeps the result in `.pendulum/probe.json` with a key of its inputs: the default branch's lockfiles, the install, validation, local setup, hosts and worker-secrets settings, the hosts the sandbox allows, and whether each declared worker secret has a value in serve's shell (so exporting one and restarting `serve` probes again).
 When the key changes (or no probe ran yet), `serve` runs the probe again in the background and starts no new Objective until it ends.
 A sandbox gap (a refused host or socket, a missing worker secret) then holds new starts until the inputs change, said once in the log; a command that failed on its own (a red default branch, a flaky install) or a probe that could not run is only logged and recorded, since a stage applies the base-failure rule itself.
 Resumes, reviews and running stages go on.

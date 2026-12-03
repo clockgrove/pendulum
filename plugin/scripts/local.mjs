@@ -39,7 +39,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
-import { branchLockfiles, commandStatus, gapFixes, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, logCallsHourly, ghLoginToken, activeWorkIssues, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, findProject, getIssue, getPr, getPrSettled, labeledAtIn, listComments, listIssuesByLabel, markReady, moveCard, postReview, prComment, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, setStateLabel, transientError, updatePrBranch, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
@@ -47,8 +47,9 @@ import { drive } from "./lib/steps.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
-import { RELAY_SOCKET_DIR_ENV, dropSocketDir, handSocketDir, localRelayDir, readSocketDirRecord } from "./lib/worker-relay.mjs";
-import { RELAYED_NAME } from "./lib/gateway-relay.mjs";
+import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
+import { GATEWAY_ORIGIN, RELAYED_NAME } from "./lib/gateway-relay.mjs";
+import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { HEARTBEAT_MS, parseClaim, LOCAL_DOMAINS, LOCAL_LABEL, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaim, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, localClaim, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, writeClaim, beatClaim, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
@@ -1270,6 +1271,9 @@ export function actionStateOf(list) {
 }
 
 /** The start's line when this plugin, which runs every stage here, is older than the release the committed workflow pins; else null. */
+/** A probe run's usage directory, in its own folder. */
+const usageDirOf = (ws) => join(ws, "usage-probe");
+
 /**
  * `pendulum doctor --probe` and setup's last step (#805): the sandbox probe for the clone `checkout` (Local.sandboxProbe),
  * with the loop's harness as serve would take it. Returns the probe record.
@@ -4547,7 +4551,7 @@ export class Local {
     const read = (ref) => String(spawnSync("git", ["-C", this.dev, "rev-parse", "-q", "--verify", `${ref}^{commit}`], { encoding: "utf8", timeout: 30_000 }).stdout || "").trim();
     const rev = read(branch) || read("HEAD");
     if (!rev) throw new Error(`no commit of ${this.dev} to probe`);
-    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains() }) };
+    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", process.env) }) };
   }
 
   /**
@@ -4568,9 +4572,14 @@ export class Local {
     mkdirSync(root, { recursive: true });
     const ws = await mkdtemp(join(root, "probe-"));
     const issue = basename(ws);
+    writeFileSync(join(ws, PROBE_OWNER), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+    // Folders a crashed run left (its process gone, or older than a stage's wall clock), never another live run's.
+    const maxAgeMs = Math.max(5, Number(resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }).timeoutMinutes) || 300) * 60_000;
+    for (const n of staleProbeDirs(root, { current: issue, maxAgeMs })) await rm(join(root, n), { recursive: true, force: true });
     const clone = join(ws, "repo");
     const stageTmp = stageTemp("probe-");
     const commands = [];
+    let relay = null;
     try {
       // A copy of the default branch's commit from this clone (no network, no token): no object shared with it.
       const gitEnv0 = localBaseEnv(process.env);
@@ -4579,16 +4588,23 @@ export class Local {
       const co = await exec("git", ["-C", clone, "checkout", "-q", "--detach", now.rev], { env: gitEnv0 });
       if (co.code !== 0) throw new Error(`the probe's checkout of ${now.rev} failed: ${String(co.stderr).trim().slice(0, 200)}`);
       pinGitDir(clone, gitPinFile(ws));
-      const usageDir = join(ws, "usage-probe");
+      const usageDir = usageDirOf(ws);
       mkdirSync(usageDir, { recursive: true });
-      const env = this.stageEnv(issue, usageDir, clone, stageTmp, null, this.harness, [], null);
+      // As a work stage's: its gateway relay socket directory is handed to it here too (relaysGatewayKey).
+      const env = this.stageEnv(issue, usageDir, clone, stageTmp, "worker.mjs", this.harness, [], null);
       const gitEnv = scrubbedEnv(env);
       await prepareClone(clone, [env.pnpm_config_store_dir, env.BUN_INSTALL_CACHE_DIR], (inner) => exec(...BACKENDS.local.sandbox.git(inner, gitEnv), { env: gitEnv }), { fresh: true });
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
       const values = localSecretValues(input("worker_secrets", { env }), process.env);
       holdSecrets([...parseSecretValues(values).values()]);
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
-      const shell = takeShellSecrets(packShellSecrets(openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }))).shell;
+      // An opted-in AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
+      // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
+      const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passMaxUsd(inputs.maxUsd) }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir, env });
+      relay = opened.relay;
+      holdSecrets(opened.masked);
+      if (opened.blocked) throw Object.assign(new Error(opened.blocked), { probeTool: true });
+      const shell = takeShellSecrets(packShellSecrets(opened.shell)).shell;
       // The worker's own children's env (worker.mjs childBase): CI set, the stage's temp directory; the shell's secrets.
       const base = { ...env, CI: "true" };
       const deadlineAt = stageDeadline(Date.now(), inputs.timeoutMinutes);
@@ -4613,8 +4629,9 @@ export class Local {
       for (const c of inputs.validation.map(commandText)) await run("validation", c, (probe) => throughOutages("validation", () => sandboxSh(clone, c, { env: base, extraEnv: { ...shell, PENDULUM_DB_WRAP: "1", GITHUB_SHA: now.rev }, timeoutMs: remainingMs(deadlineAt), echo: false, probe }), { deadlineAt }));
       const found = violationGaps(commands.flatMap((c) => c.lines));
       const spec = input("worker_secrets", { env }) || "";
-      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec });
-      const record = { key: now.key, inputs: { lockfiles: now.lockfiles, settings: now.settings, hosts: now.hosts }, rev: now.rev, at: new Date().toISOString(), passed: gaps.length === 0, hold: holdsStarts(gaps), gaps: gaps.length, rows: gaps, commands: commands.map(({ lines: _l, ...c }) => c) };
+      // With the relay, the gateway is reached through it alone: its host refused to a command is no gap.
+      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec, relayed: relay ? [new URL(GATEWAY_ORIGIN).hostname] : [] });
+      const record = { key: now.key, inputs: { lockfiles: now.lockfiles, settings: now.settings, hosts: now.hosts, secrets: now.secrets }, rev: now.rev, at: new Date().toISOString(), passed: gaps.length === 0, hold: holdsStarts(gaps), gaps: gaps.length, rows: gaps, commands: commands.map(({ lines: _l, ...c }) => c) };
       writeProbe(this.dev, record);
       return record;
     } catch (e) {
@@ -4624,6 +4641,8 @@ export class Local {
       writeProbe(this.dev, record);
       return record;
     } finally {
+      await closeWorkerRelay(relay);
+      dropSocketDir(usageDirOf(ws));
       dropOwned(stageTmp);
       await rm(ws, { recursive: true, force: true });
     }
