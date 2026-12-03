@@ -227,6 +227,8 @@ export function startVariablesStep({ attempt, error, serve = false, source, base
 export const APP_ID_READ_MS = 15_000;
 /** How many times backfillMark tries to write the mark of a pendulum:local label this process put on. */
 const MARK_TRIES = 5;
+/** Whether backfillMark is done with a mark after its `tried`-th try (`r`, markLocalRoute's): written or there, a person's label, or MARK_TRIES tries. */
+export const markOver = (r, tried) => !!(r.marked || r.person || tried >= MARK_TRIES);
 /** How often a running serve fetches the default branch's workflow (refreshSettings); every tick uses the last read. */
 export const SETTINGS_EVERY_MS = 3 * 60_000;
 
@@ -241,6 +243,120 @@ export const START_BACKOFF_MAX_MS = 60 * 60_000;
 export const START_FAILURES_BLOCK = 3;
 /** The free disk space a machine hold on a full disk waits for before new starts resume (Local.machineProbe). */
 export const START_DISK_FLOOR = 2 * 1024 ** 3;
+/** A failed start's hold (unstart) after `count` failed starts in a row: START_BACKOFF_MS, doubling per failure up to START_BACKOFF_MAX_MS. */
+export const startBackoffMs = (count) => Math.min(START_BACKOFF_MS * 2 ** (Math.max(count, 1) - 1), START_BACKOFF_MAX_MS);
+/** A failed start's count in a row (unstart): the earlier count (`prev`), plus this one unless a machine hold charges it to the machine (`machine`). */
+export const startCount = (prev, machine) => prev + (machine ? 0 : 1);
+/** Whether who holds a failed start's claim is unknown (unstart): its claim could not be read, or was another loop's. */
+export const holderUnknown = (e) => e.startFailed === "claim-read" || !!e.othersClaim;
+/**
+ * What unstart does with a failed start, its Objective read just now (`running`: still labelled Running), its `count`
+ * in a row (startCount) and whether its holder is `unknown`: "forget" (no longer Running: a person moved it, nothing to
+ * undo), "block" (START_FAILURES_BLOCK in a row), "recheck" (who holds it is unknown: it stays as it is, its claim read
+ * again after the backoff), else "requeue" (back to Queued).
+ */
+export function unstartStep({ running, count, unknown }) {
+  if (!running) return "forget";
+  if (count >= START_FAILURES_BLOCK) return "block";
+  return unknown ? "recheck" : "requeue";
+}
+/** A failed start's Block (unstart): its count, step, code and error (postedError's, `error`). */
+export const startBlockReason = (count, e, error) => `could not start on this machine ${count} times in a row (${e.startFailed}${e.code ? `, ${e.code}` : ""}): ${error}. Fix the machine (disk space, the sandbox, the harness login), then resume through Draft.`;
+
+/**
+ * Whether a stage that lapsed (ended with no exit record) is resumed (Local.lapse), from the lapse check's `verdict`
+ * (null for none), this lapse's `count` in a row and PENDULUM_LOCAL_LAPSE_MAX (`max`): never after same_again, up to
+ * `max` lapses in a row after transient, and once with no verdict.
+ */
+export const lapseResumes = ({ verdict, count, max }) => (verdict === "same_again" ? false : verdict === "transient" ? count < max : count < 2);
+/** What ended a stage that lapsed (Local.lapse): its exit code or signal, Pendulum's set-up of it failing, or the loop itself throwing (`error`). */
+export const lapseSaid = ({ stage, result, failure }, error) => (!failure ? `the ${stage} stage ended with no exit record (${result?.signal ? `signal ${result.signal}` : `exit code ${result?.code ?? "none"}`})` : failure.stageSetup ? `Pendulum's set-up of the ${stage} stage failed (${error})` : `Pendulum's local loop threw (${error})`);
+/** The lapse check's verdict as a lapse's line names it, after the model it asked; "" with no verdict. */
+export const lapseJudged = (verdict, model) => (verdict ? `; the lapse check (${model ?? "the AI Gateway"}) judged it ${verdict === "same_again" ? "likely to end the same way again" : "transient"}` : "");
+/** A lapse's Block (Local.lapse): what ended the stage (postedError's), the lapses in a row, the verdict (`judged`) and its log on this machine, with the home folder as ~. */
+export function lapseReason({ stage, result, failure, count, judged }) {
+  const times = count === 1 ? "" : count === 2 ? " twice in a row" : ` ${count} times in a row`;
+  return `${lapseSaid({ stage, result, failure }, postedError(failure))}${times} on this machine${judged}${result?.log ? `; its log on this machine: ${result.log}` : ""}`.replaceAll(homedir(), "~");
+}
+
+/**
+ * Whether an Objective this loop holds paused on an outage (`off`, its outagePaused record) is due to resume at `now`,
+ * as serve's tick decides it (pausedHere) and `run --wait` in place (waitPaused). Paused on GitHub's spent rate limit:
+ * once its reset has passed, with no probe (GitHub answers while the limit is spent). Paused on GitHub's 5xx or a
+ * provider's busy answer: after its doubling wait (serverWait), not on a probe, which answers while one endpoint fails.
+ * Paused on this machine's network: once the host it could not reach answers a probe (`probe`, network.mjs probe: null
+ * when it answers). Either of the last two at once past OUTAGE.blockMs, so resume Blocks it (a provider unreachable
+ * while GitHub answers would otherwise stay Running with no notice).
+ */
+export async function outageDue(off, now, probe = probeHost) {
+  if (Number.isFinite(off.reset)) return now >= off.reset;
+  if (serverDown(off.code) && off.server) return now - off.since >= OUTAGE.blockMs || now >= off.server.at + serverWait(off.server.pauses);
+  return !off.origin || now - off.since >= OUTAGE.blockMs || (await probe(off.origin)) === null;
+}
+
+/** Whether a pause (`off`) is one on a host, which an outage's bound Blocks: never one on a usage limit or on account labels. */
+const onHost = (off) => !!off && !off.harness && !off.pinWait;
+/** Whether resume asks GitHub's status page about a pause (`off`) at `now`: only GitHub's own 5xx, within OUTAGE.blockMs. */
+export const asksStatusPage = (off, now) => onHost(off) && serverDown(off.code) && !!off.server && isGithubOrigin(off.origin) && now - off.since < OUTAGE.blockMs;
+/** Whether resume Blocks a pause (`off`) at `now`: one on a host, at its status page's verdict (`own`, serverVerdictOf's block) or past OUTAGE.blockMs from its first loss. */
+export const outageBlocks = (off, now, own) => onHost(off) && (!!own || now - off.since >= OUTAGE.blockMs);
+
+/**
+ * The Block of a pause on an outage (resume, once outageBlocks): GitHub's 5xx on one request whose status page said
+ * operational before and after one more try (`own`) is the request's (cause `pendulum`); a 5xx past the bound names the
+ * pauses; a host this machine could not reach names whether the network is `back`. Each a cause `outage`.
+ */
+export function outageBlock({ off, now, own, back }) {
+  const reason = own
+    ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.server.requestSince ?? off.since)}; ${own}, before and after one more try, so the failure is this request's, not a GitHub incident. Resume through Draft to run it again once that request is fixed.`
+    : serverDown(off.code)
+      ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.since)}, through ${pausesText(off.server?.pauses ?? 1)} over ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for ${off.host} failing. Resume through Draft to run it again once ${off.host} answers that request.`
+      : `${lostText(off.host, off.code)} from ${whenText(off.since)} for ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for an outage. ${back ? "The network is back: resume through Draft to run it again." : `${off.host} is still unreachable from this machine: resume through Draft once it answers.`}`;
+  return { reason, cause: own ? "pendulum" : "outage" };
+}
+
+/**
+ * What an Objective paused on GitHub's 5xx (`off`, its outagePaused record) does once its doubling wait is over, from
+ * GitHub's status `s` (lib/adapters/github-status.mjs githubStatus): `verdict` {block: what the page said} | {once: true}
+ * | null (wait on), and the `line` to say (null with a Block). A part of GitHub its requests use degraded, an unresolved
+ * incident, a maintenance in progress, or the page not readable (no answer, or no page for this GitHub host): an
+ * incident, so it is resumed and waits on, up to OUTAGE.blockMs from its first pause, and an earlier one more try counts
+ * no more. All operational: the 5xx is the request's own, so it gets one more try (`once`: resume grants it, and
+ * tryStarted marks it made once the stage's process has started); when that try pauses on a 5xx of the same request
+ * again with the page still operational, `block`.
+ */
+export function serverVerdictOf(s, off) {
+  const parts = [...s.components.map((c) => `${c.name} ${c.status}`), ...s.incidents.map((n) => `incident "${n}"`), ...s.maintenances.map((n) => `maintenance "${n}" in progress`)].join(", ");
+  const missing = /^missing /.test(s.error ?? "") ? s.error.slice("missing ".length) : null;
+  const said = missing
+    ? `GitHub's status page no longer lists its "${missing}" component: Pendulum's contract with the page (lib/adapters/github-status.mjs) is broken`
+    : s.state === null
+      ? `GitHub's status page could not be read (${s.error})`
+      : `GitHub's status page reported ${parts}`;
+  if (s.state === "operational" && off.server.tried) return { verdict: { block: said }, line: null };
+  off.server.tryGranted = false;
+  if (s.state !== "operational") off.server.tried = false;
+  const line = `${said}; ${s.state === "operational" ? "the 5xx is this request's: one more try" : `waiting it out as an incident, up to ${minutesText(OUTAGE.blockMs)} from ${whenText(off.since)}`}`;
+  return { verdict: s.state === "operational" ? { once: true } : null, line };
+}
+
+/**
+ * What `run --wait` does with its paused Objective on a read of its issue (`data`, null when unread) and its claim
+ * (`claim`: undefined when unread or not read, null for none) (waitPaused): "stopped" when the Objective was stopped
+ * (its claim goes, if this run's), "taken" when the claim is no longer this run's (`holder`; left to its holder); else
+ * null: it waits on, or resumes.
+ */
+export function pausedRead({ data, claim, holder, objectiveLabel }) {
+  if (data && stopCause(data, objectiveLabel)) return "stopped";
+  if (claim !== undefined && claim?.holder !== holder) return "taken";
+  return null;
+}
+
+/**
+ * followMerge's answer (`merged`) as a stage's end (followToMerge): a stage of the merge path that ended paused is that
+ * end; else delivered once merged (`next`: a split Objective's next part is queued), none otherwise.
+ */
+export const mergeEnd = (merged) => (merged?.exit ? merged : { exit: merged ? "delivered" : null, next: merged === "next" });
 /** The system codes of a full disk or a spent disk quota. */
 const DISK_CODES = new Set(["ENOSPC", "EDQUOT"]);
 
@@ -434,6 +550,90 @@ export function deadHereHolder(holder, { id = machineIdentity(), self = process.
     return e.code === "ESRCH";
   }
 }
+
+/** Whether a claim read on an Objective (`held`, null for none) is another loop's than `holder`'s, and not a dead loop of this machine. */
+export const othersClaim = (held, holder) => !!held && held.holder !== holder && !deadHereHolder(held.holder, { own: holder });
+
+/**
+ * Whether a start writes its claim (withClaim), from the claim read first (`held`, null for none), whether it is
+ * `others` (othersClaim) and whether this loop is `stopping`: "other" when another live loop holds it fresh; "stop" when
+ * stopping with a claim on the issue (it stays, for the loop that resumes it); "unpick" when stopping with none at all
+ * (the start puts a Running Objective back to Queued, its `onStop`); else null.
+ */
+export function claimStart({ held, others, stopping }) {
+  if (others && held.fresh) return "other";
+  if (stopping) return held ? "stop" : "unpick";
+  return null;
+}
+
+/**
+ * Whether a start that wrote its claim goes on (withClaim), from the claim read back (`mine`; undefined when unread) and
+ * its Running stint read before the write (`picked`) and after it (`after`: undefined when unread, `picked` when not
+ * read again): {stay} when either read got no answer (the claim written carries this loop's id, so it stays, goes
+ * stale, and pausedHere resumes it); {aside} when another loop's name came back or the stint changed; null when the
+ * claim is this loop's.
+ */
+export function claimAside({ mine, holder, picked, after }) {
+  if (mine === undefined || after === undefined) return { stay: true };
+  if (mine?.holder !== holder) return { aside: "another local loop claimed it first" };
+  if (after !== picked) return { aside: "its Running stint changed while this start claimed it (another loop queued or picked it again)" };
+  return null;
+}
+
+/**
+ * One heartbeat of `holder`'s claim (withClaim): it reads who holds the claim first (`read`; a read that fails is no
+ * other holder) and returns the other live loop's id when the claim names one fresh (that loop's now: the stage ends,
+ * nothing is written); else it rewrites its own claim in place (`rewrite(commentId)`) or writes it afresh (`write`),
+ * then runs `after` (backfillMark). Ended by `signal` (the stage's end): a read that settles after it writes nothing.
+ */
+export async function claimBeat({ read, rewrite, write, after, holder, signal }) {
+  const now = await read().catch(() => undefined);
+  if (signal.aborted) return null;
+  if (now && now.fresh && othersClaim(now, holder)) return now.holder;
+  if (now?.holder === holder && now.commentId) await rewrite(now.commentId);
+  else await write();
+  await after();
+  return null;
+}
+
+/**
+ * What becomes of a claim when its stage ends under withClaim: "ceded" (another live loop took it, at a heartbeat),
+ * "kept" (serve stopping pauses the work; a failed start is unstart's to settle), "paused" (an outage, a usage limit or a
+ * wait ended the stage: outagePaused), "lapse" (the stage's own end, or a throw, with no exit record), else "drop" (an
+ * exit record, or anything else that ends, such as a merge followed and not merged yet).
+ */
+export function claimEnd({ lost, stopping, failure, result }) {
+  if (lost) return "ceded";
+  if (stopping || failure?.startFailed) return "kept";
+  if (result?.exit === "paused") return "paused";
+  if (!result?.exit && (failure || result?.stage)) return "lapse";
+  return "drop";
+}
+
+/** Whether `holder`'s loop may resume an Objective from its claim `c` at all (pausedHere): a claim of this machine, and not one this loop stepped aside from (`ceded`). */
+export const claimHere = (c, { holder, ceded }) => !!c && sameMachineHolder(c.holder) && !(c.holder === holder && ceded);
+
+/**
+ * Whether `holder`'s loop resumes an Objective from its claim `c` (pausedHere, with no outage pause of its own): its own
+ * claim at once when its stage ended here with no exit record (`lapsed`, its one resume), else once stale; another loop's
+ * of this machine once stale or its process gone.
+ */
+export const claimResumable = (c, { holder, lapsed }) => (c.holder === holder ? lapsed || !c.fresh : !c.fresh || deadHereHolder(c.holder, { own: holder }));
+
+/**
+ * What a stopping serve does with a pick its dispatch marked Running, from the claim read then (`read`: {claim}, null for
+ * none; null when unread): "unpick" (back to Queued) only with no claim on it; a claim (another loop picked it too and
+ * holds it) or an unread one leaves it as it is.
+ */
+export const stopAfterMark = (read) => (read && !read.claim ? "unpick" : null);
+
+/** The stops a dispatch released (`released`) that serve forgets: the entries it was `given`, never a newer stop recorded while it ran. */
+export function releaseStops(stopped, given, released) {
+  for (const n of released || []) if (stopped.get(n) === given.get(n)) stopped.delete(n);
+}
+
+/** What serve's dispatch holds (localHeld): a failed start's backoff (`starts`, startHolds), every review this loop owes (`pending`) and each stage running here (`running`). */
+export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries(running.map((n) => [n, "its stage runs on this box"])) });
 
 /**
  * The repository's settings (the default branch's workflow and the repository's variables) a running serve takes at its
@@ -807,7 +1007,11 @@ export function unroutedLine(numbers, action) {
  * gets, a list cut short, an unknown state): unknown, which changes nothing.
  */
 export async function readActionState(repo, opts) {
-  const list = await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, noRateWait: true }).catch(() => null);
+  return actionStateOf(await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, noRateWait: true }).catch(() => null));
+}
+
+/** readActionState's answer from the repository's workflow `list` as GitHub answers it (null when unread). */
+export function actionStateOf(list) {
   if (!list || !Array.isArray(list.workflows)) return null;
   const w = list.workflows.find((x) => x?.path === ".github/workflows/pendulum.yml");
   if (!w) return Number(list.total_count) === list.workflows.length ? "none" : null;
@@ -891,7 +1095,7 @@ export class Local {
     if (opts.stopSignal?.aborted) return;
     const tried = (tries.get(issue) ?? 0) + 1;
     tries.set(issue, tried);
-    if (r.marked || r.person || tried >= MARK_TRIES) {
+    if (markOver(r, tried)) {
       this.unmarked.delete(issue);
       if (!r.marked && !r.person) log(`#${issue}: Pendulum's mark of its ${LOCAL_LABEL} label is still not written after ${tried} tries (${r.why}); the label counts as a person's action`);
       return;
@@ -1982,15 +2186,16 @@ export class Local {
       // Who holds it is unknown: nothing about the Objective may change on this (unstart).
       throw Object.assign(e, { startFailed: "claim-read" });
     }
-    const others = !!held && held.holder !== this.holder && !deadHereHolder(held.holder, { own: this.holder });
-    if (others && held.fresh) {
+    const others = othersClaim(held, this.holder);
+    const start = claimStart({ held, others, stopping: !!this.stopping });
+    if (start === "other") {
       log(`#${issue}: another local loop holds it (${held.holder}); leaving it alone`);
       return { exit: "skipped" };
     }
     // Told to stop before the claim: none is written. With no claim on the issue at all, `onStop` settles it (a work
     // start puts a Running Objective back to Queued); a claim already there stays, for the loop that resumes it.
-    if (this.stopping) {
-      if (!held && onStop) await onStop().catch((e) => log(`#${issue}: stopping before its claim, it could not be put back to Queued (${String(e?.message || e).slice(0, 120)}); the next serve's tick does it`));
+    if (start) {
+      if (start === "unpick" && onStop) await onStop().catch((e) => log(`#${issue}: stopping before its claim, it could not be put back to Queued (${String(e?.message || e).slice(0, 120)}); the next serve's tick does it`));
       return { exit: "skipped" };
     }
     if (stint && (await stintNow()) !== picked) {
@@ -2005,23 +2210,20 @@ export class Local {
     }
     // Two loops writing at once: the comment's last writer holds it, and the other steps aside, here or at its next
     // heartbeat (below), whichever first reads the other's name.
-    let mine;
-    try {
-      mine = await this.readClaim(issue);
-    } catch (e) {
-      // Unread is no answer: the claim written carries this loop's id, so it stays, goes stale, and pausedHere resumes it.
+    // Unread is no answer: the claim written carries this loop's id, so it stays, goes stale, and pausedHere resumes it.
+    const mine = await this.readClaim(issue).catch((e) => {
       log(`#${issue}: the claim could not be read back (${String(e.message).slice(0, 160)}); it stays, and this loop resumes the Objective once it is stale`);
-      return { exit: "skipped" };
-    }
+      return undefined;
+    });
     const after = mine?.holder === this.holder && stint ? await stintNow().catch(() => undefined) : picked;
-    if (after === undefined) {
+    const verdict = claimAside({ mine, holder: this.holder, picked, after });
+    if (verdict?.stay) {
       // Unread is no answer, as a failed read-back: the claim stays, goes stale, and pausedHere resumes it.
-      log(`#${issue}: its Running stint could not be read back; the claim stays, and this loop resumes the Objective once it is stale`);
+      if (mine !== undefined) log(`#${issue}: its Running stint could not be read back; the claim stays, and this loop resumes the Objective once it is stale`);
       return { exit: "skipped" };
     }
-    const aside = mine?.holder !== this.holder ? "another local loop claimed it first" : after !== picked ? "its Running stint changed while this start claimed it (another loop queued or picked it again)" : null;
-    if (aside) {
-      log(`#${issue}: ${aside}; leaving it alone`);
+    if (verdict) {
+      log(`#${issue}: ${verdict.aside}; leaving it alone`);
       // The comment this write updated was this machine's own claim (a resume): no other loop's name to wait for.
       await this.cede(issue, wrote, { own: !!held && (held.holder === this.holder || deadHereHolder(held.holder)) });
       return { exit: "skipped" };
@@ -2039,12 +2241,19 @@ export class Local {
     const stop = new AbortController();
     const opts = { ...this.opts, stopSignal: stop.signal };
     const heartbeat = async () => {
-      const now = await localClaim(this.repo, issue, opts).catch(() => undefined);
-      if (stop.signal.aborted) return;
-      if (now && now.holder !== this.holder && now.fresh && !deadHereHolder(now.holder, { own: this.holder })) {
-        lost = now.holder;
+      const other = await claimBeat({
+        read: () => localClaim(this.repo, issue, opts),
+        // This loop's own claim read: rewritten in place, with no second read.
+        rewrite: (commentId) => beatClaim(this.repo, issue, commentId, this.holder, opts),
+        write: () => writeClaim(this.repo, issue, this.holder, opts),
+        after: () => this.backfillMark(issue, opts),
+        holder: this.holder,
+        signal: stop.signal,
+      });
+      if (other) {
+        lost = other;
         clearInterval(beat);
-        log(`#${issue}: another local loop holds it now (${now.holder}); ending this loop's stage of it`);
+        log(`#${issue}: another local loop holds it now (${other}); ending this loop's stage of it`);
         // `ended`: a stage of it ended here for the lost claim (a process killed, or stage() refusing to start one).
         const mark = { ended: false };
         (this.lost ??= new Map()).set(issue, mark);
@@ -2053,12 +2262,7 @@ export class Local {
           child.kill("SIGTERM");
           mark.ended = true;
         }
-        return;
       }
-      // This loop's own claim read: rewritten in place, with no second read.
-      if (now?.holder === this.holder && now.commentId) await beatClaim(this.repo, issue, now.commentId, this.holder, opts);
-      else await writeClaim(this.repo, issue, this.holder, opts);
-      await this.backfillMark(issue, opts);
     };
     const beat = setInterval(() => {
       if (beating || lost) return;
@@ -2084,28 +2288,27 @@ export class Local {
       stop.abort();
       await beating;
       this.lost?.delete(issue);
+      const end = claimEnd({ lost, stopping: !!this.stopping, failure, result });
       // The claim went to another live loop (the heartbeat): its stage is that loop's, and so is the claim.
-      if (lost) {
+      if (end === "ceded") {
         (this.ceded ??= new Set()).add(issue);
         this.lapsed?.delete(issue);
         this.offline?.delete(issue);
       }
-      // Stopping serve pauses its work: the claim stays, goes stale, and this machine's next serve resumes it. A failed
-      // start is unstart's to settle.
-      else if (!this.stopping && !failure?.startFailed) {
-        // A stage this machine's network ended (`paused`): no lapse, the claim stays, and pausedHere resumes it once
-        // the host answers again (outagePaused).
-        if (result?.exit === "paused") await this.outagePaused(issue, result);
-        // Only a stage's own end (or a throw) without an exit record lapses; anything else that ends (a merge followed
-        // and not merged yet) releases the claim as an exit does.
-        else if (!result?.exit && (failure || result?.stage)) {
-          this.offline?.delete(issue);
-          await this.lapse(issue, result, failure);
-        } else {
-          this.lapsed?.delete(issue);
-          this.offline?.delete(issue);
-          await dropClaim(this.repo, issue, this.holder, this.opts);
-        }
+      // Stopping serve pauses its work ("kept"): the claim stays, goes stale, and this machine's next serve resumes it. A
+      // failed start is unstart's to settle.
+      // A stage this machine's network ended (`paused`): no lapse, the claim stays, and pausedHere resumes it once
+      // the host answers again (outagePaused).
+      else if (end === "paused") await this.outagePaused(issue, result);
+      // Only a stage's own end (or a throw) without an exit record lapses; anything else that ends (a merge followed
+      // and not merged yet) releases the claim as an exit does.
+      else if (end === "lapse") {
+        this.offline?.delete(issue);
+        await this.lapse(issue, result, failure);
+      } else if (end === "drop") {
+        this.lapsed?.delete(issue);
+        this.offline?.delete(issue);
+        await dropClaim(this.repo, issue, this.holder, this.opts);
       }
     }
   }
@@ -2140,9 +2343,8 @@ export class Local {
    */
   async lapse(issue, result, failure) {
     const stage = result?.stage || failure?.stageSetup || "local";
-    // This machine's log gets the whole error; GitHub gets it as postedError has it.
-    const said = (error) => (!failure ? `the ${stage} stage ended with no exit record (${result?.signal ? `signal ${result.signal}` : `exit code ${result?.code ?? "none"}`})` : failure.stageSetup ? `Pendulum's set-up of the ${stage} stage failed (${error})` : `Pendulum's local loop threw (${error})`);
-    const what = said(String(failure?.message || failure).slice(0, 200));
+    // This machine's log gets the whole error; GitHub gets it as postedError has it (lapseReason).
+    const what = lapseSaid({ stage, result, failure }, String(failure?.message || failure).slice(0, 200));
     const where = result?.log ? `; its log on this machine: ${result.log}` : "";
     const lapsed = (this.lapsed ??= new Map());
     const before = lapsed.get(issue) ?? null;
@@ -2159,9 +2361,8 @@ export class Local {
     // The call's cost, outside any stage: written now on the Objective's issue (decision-spend.mjs).
     await flushDecisionSpend(this.repo, this.opts, { role: "serve" });
     const count = (before?.count ?? 0) + 1;
-    const judged = verdict ? `; the lapse check (${check.asked()?.model ?? "the AI Gateway"}) judged it ${verdict === "same_again" ? "likely to end the same way again" : "transient"}` : "";
-    const resume = verdict === "same_again" ? false : verdict === "transient" ? count < this.bounded("PENDULUM_LOCAL_LAPSE_MAX") : count < 2;
-    if (resume) {
+    const judged = lapseJudged(verdict, verdict ? check.asked()?.model : null);
+    if (lapseResumes({ verdict, count, max: this.bounded("PENDULUM_LOCAL_LAPSE_MAX") })) {
       lapsed.set(issue, { count, facts });
       log(`#${issue}: ${what}${judged}; the claim stays and this loop resumes it (lapse ${count} in a row)${where}`);
       return;
@@ -2170,7 +2371,7 @@ export class Local {
     const times = count === 1 ? "" : count === 2 ? " twice in a row" : ` ${count} times in a row`;
     log(`#${issue}: ${what}${times ? " again" : ""}${judged}; Blocking it${where}`);
     try {
-      await this.block(issue, stage, `${said(postedError(failure))}${times} on this machine${judged}${where}`.replaceAll(homedir(), "~"), { cause: "pendulum", ...(failure ? { fix: "Fix it on this machine (the local loop's log has the failure), then resume through Draft." } : {}) });
+      await this.block(issue, stage, lapseReason({ stage, result, failure, count, judged }), { cause: "pendulum", ...(failure ? { fix: "Fix it on this machine (the local loop's log has the failure), then resume through Draft." } : {}) });
       await dropClaim(this.repo, issue, this.holder, this.opts);
     } catch (e) {
       log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the claim stays`);
@@ -2740,9 +2941,9 @@ export class Local {
         continue;
       }
       const c = await localClaim(this.repo, issue.number, cached).catch(() => null);
-      if (!c || !sameMachineHolder(c.holder)) continue;
-      // A claim this loop stepped aside from (cede): another loop's under its name until that loop's next heartbeat.
-      if (c.holder === this.holder && this.ceded?.has(issue.number)) continue;
+      // Only this machine's claims; not one this loop stepped aside from (cede): another loop's under its name until that
+      // loop's next heartbeat.
+      if (!claimHere(c, { holder: this.holder, ceded: !!this.ceded?.has(issue.number) })) continue;
       // Paused on an outage: resumed once outageDue says so (GitHub answered these reads).
       const off = c.holder === this.holder ? this.offline?.get(issue.number) : null;
       if (off) {
@@ -2768,24 +2969,14 @@ export class Local {
         if (!due && off.harness && off.hold) this.wantHold(off.harness, off.hold);
         continue;
       }
-      if (c.holder === this.holder ? !!this.lapsed?.has(issue.number) || !c.fresh : !c.fresh || deadHereHolder(c.holder, { own: this.holder })) out.push(issue.number);
+      if (claimResumable(c, { holder: this.holder, lapsed: !!this.lapsed?.has(issue.number) })) out.push(issue.number);
     }
     return out;
   }
 
-  /**
-   * Whether an Objective this loop holds paused on an outage (`off`, its outagePaused record) is due to resume at `now`,
-   * as serve's tick decides it (pausedHere) and `run --wait` in place (waitPaused). Paused on GitHub's spent rate limit:
-   * once its reset has passed, with no probe (GitHub answers while the limit is spent). Paused on GitHub's 5xx or a
-   * provider's busy answer: after its doubling wait (serverWait), not on a probe, which answers while one endpoint fails.
-   * Paused on this machine's network: once the host it could not reach answers a probe. Either of the last two at once
-   * past OUTAGE.blockMs, so resume Blocks it (a provider unreachable while GitHub answers would otherwise stay Running
-   * with no notice).
-   */
+  /** Whether an Objective this loop holds paused on an outage (`off`) is due to resume at `now` (outageDue). */
   async outageDue(off, now) {
-    if (Number.isFinite(off.reset)) return now >= off.reset;
-    if (serverDown(off.code) && off.server) return now - off.since >= OUTAGE.blockMs || now >= off.server.at + serverWait(off.server.pauses);
-    return !off.origin || now - off.since >= OUTAGE.blockMs || (await probeHost(off.origin)) === null;
+    return outageDue(off, now);
   }
 
   /**
@@ -2824,30 +3015,15 @@ export class Local {
 
   /**
    * What an Objective paused on GitHub's 5xx (`off`, its outagePaused record) does once its doubling wait is over,
-   * decided by GitHub's own status page (lib/adapters/github-status.mjs): {block: what the page said} | {once: true} |
-   * null (wait on). A part of GitHub its requests use degraded, an unresolved incident, a maintenance in progress, or the
-   * page not readable (no answer, or no page for this GitHub host): an incident, so it is resumed and waits on, up to
-   * OUTAGE.blockMs from its first pause, and an earlier one more try counts no more. All operational: the 5xx is the
-   * request's own, so it gets one more try (`once`: resume grants it, and tryStarted marks it made once the stage's
-   * process has started); when that try
-   * pauses on a 5xx of the same request again with the page still operational, `block`. Logged once per pause.
+   * decided by GitHub's own status page (lib/adapters/github-status.mjs, serverVerdictOf): {block} | {once} | null.
+   * Logged once per pause.
    */
   async serverVerdict(issue, off) {
-    const s = await githubStatus();
-    const parts = [...s.components.map((c) => `${c.name} ${c.status}`), ...s.incidents.map((n) => `incident "${n}"`), ...s.maintenances.map((n) => `maintenance "${n}" in progress`)].join(", ");
-    const missing = /^missing /.test(s.error ?? "") ? s.error.slice("missing ".length) : null;
-    const said = missing
-      ? `GitHub's status page no longer lists its "${missing}" component: Pendulum's contract with the page (lib/adapters/github-status.mjs) is broken`
-      : s.state === null
-        ? `GitHub's status page could not be read (${s.error})`
-        : `GitHub's status page reported ${parts}`;
-    if (s.state === "operational" && off.server.tried) return { block: said };
-    off.server.tryGranted = false;
-    if (s.state !== "operational") off.server.tried = false;
-    const line = `${said}; ${s.state === "operational" ? "the 5xx is this request's: one more try" : `waiting it out as an incident, up to ${minutesText(OUTAGE.blockMs)} from ${whenText(off.since)}`}`;
+    const { verdict, line } = serverVerdictOf(await githubStatus(), off);
+    if (!line) return verdict;
     if (off.server.said !== `${off.server.pauses} ${line}`) log(`#${issue}: ${line}`);
     off.server.said = `${off.server.pauses} ${line}`;
-    return s.state === "operational" ? { once: true } : null;
+    return verdict;
   }
 
   /**
@@ -2871,24 +3047,19 @@ export class Local {
     const off = this.offline?.get(issue);
     // `now`: the moment the caller judged the pause by (waitPaused), so the bound is read at the same time.
     const now = at ?? (this.clock ?? Date.now)();
-    const paused = !!off && !off.harness && !off.pinWait;
     // Only GitHub's own 5xx is GitHub's status page's to judge: a pause on another host waits on, within the bound.
-    const verdict = paused && serverDown(off.code) && !!off.server && isGithubOrigin(off.origin) && now - off.since < OUTAGE.blockMs ? await this.serverVerdict(issue, off) : null;
+    const verdict = asksStatusPage(off, now) ? await this.serverVerdict(issue, off) : null;
     const own = verdict?.block ?? null;
     const draftOpts = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
-    if (paused && (own || now - off.since >= OUTAGE.blockMs)) {
+    if (outageBlocks(off, now, own)) {
       const data = await getIssue(this.repo, issue, this.opts).catch(() => null);
       if (!data || stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
       // GitHub answers here; the host the stage could not reach may still not (a provider), and the notice says which.
       const back = serverDown(off.code) || !off.origin || (await probeHost(off.origin)) === null;
-      const reason = own
-        ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.server.requestSince ?? off.since)}; ${own}, before and after one more try, so the failure is this request's, not a GitHub incident. Resume through Draft to run it again once that request is fixed.`
-        : serverDown(off.code)
-          ? `${lostText(off.host, off.code, off.endpoint)} from ${whenText(off.since)}, through ${pausesText(off.server?.pauses ?? 1)} over ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for ${off.host} failing. Resume through Draft to run it again once ${off.host} answers that request.`
-          : `${lostText(off.host, off.code)} from ${whenText(off.since)} for ${minutesText(now - off.since)}, past Pendulum's ${minutesText(OUTAGE.blockMs)} bound for an outage. ${back ? "The network is back: resume through Draft to run it again." : `${off.host} is still unreachable from this machine: resume through Draft once it answers.`}`;
+      const { reason, cause } = outageBlock({ off, now, own, back });
       log(`#${issue}: ${reason}`);
       try {
-        await this.block(issue, off.stage || "work", reason, { cause: own ? "pendulum" : "outage" });
+        await this.block(issue, off.stage || "work", reason, { cause });
         await dropClaim(this.repo, issue, this.holder, this.opts);
         this.offline.delete(issue);
         return { exit: "blocked" };
@@ -3054,10 +3225,10 @@ export class Local {
     const cause = startCause(e);
     const machine = this.machineFault(issue, cause, e);
     // While the machine's hold lasts, a failed start charges no Objective: its count stays as it is.
-    const count = (failures.get(issue)?.count ?? 0) + (machine ? 0 : 1);
-    const unknown = e.startFailed === "claim-read" || !!e.othersClaim;
+    const count = startCount(failures.get(issue)?.count ?? 0, machine);
+    const unknown = holderUnknown(e);
     const backoff = (recheck = unknown) => {
-      const retryAt = (this.clock ?? Date.now)() + Math.min(START_BACKOFF_MS * 2 ** (Math.max(count, 1) - 1), START_BACKOFF_MAX_MS);
+      const retryAt = (this.clock ?? Date.now)() + startBackoffMs(count);
       failures.set(issue, { count, retryAt, recheck });
       return logTime(retryAt);
     };
@@ -3065,16 +3236,17 @@ export class Local {
     const readAgain = (at) => (this.serving ? `this loop reads its claim again after ${at}` : this.waitingOn === issue ? `this run reads it again after ${at}` : "a later `pendulum run` or serve on this machine reads it again");
     try {
       const data = await getIssue(this.repo, issue, this.opts);
-      if (!(data?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:running")) {
+      const step = unstartStep({ running: (data?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:running"), count, unknown });
+      if (step === "forget") {
         // No longer Running (a person moved it): nothing of this loop's to undo or read again.
         failures.delete(issue);
-      } else if (count >= START_FAILURES_BLOCK) {
-        await this.block(issue, "work", `could not start on this machine ${count} times in a row (${e.startFailed}${e.code ? `, ${e.code}` : ""}): ${error}. Fix the machine (disk space, the sandbox, the harness login), then resume through Draft.`);
+      } else if (step === "block") {
+        await this.block(issue, "work", startBlockReason(count, e, error));
         failures.delete(issue);
         if (!unknown) await dropClaim(this.repo, issue, this.holder, this.opts);
         this.lapsed?.delete(issue);
         return { ...out, exit: "blocked" };
-      } else if (unknown) log(`#${issue}: who holds it is unknown here, so it stays as it is; ${readAgain(backoff())}`);
+      } else if (step === "recheck") log(`#${issue}: who holds it is unknown here, so it stays as it is; ${readAgain(backoff())}`);
       else {
         await this.requeue(issue);
         if (machine) {
@@ -3319,8 +3491,7 @@ export class Local {
    * end; else delivered once merged (`next`: a split Objective's next part is queued), none otherwise.
    */
   async followToMerge(issue, prNumber) {
-    const merged = await this.followMerge(issue, prNumber);
-    return merged?.exit ? merged : { exit: merged ? "delivered" : null, next: merged === "next" };
+    return mergeEnd(await this.followMerge(issue, prNumber));
   }
 
   /**
@@ -3407,13 +3578,14 @@ export class Local {
         if (due || now - beatAt >= beatEvery) {
           const data = await getIssue(this.repo, issue, this.opts).catch(() => null);
           let c = data ? await localClaim(this.repo, issue, this.opts).catch(() => undefined) : undefined;
-          if (data && stopCause(data, this.objectiveLabel())) {
+          const read = pausedRead({ data, claim: c, holder: this.holder, objectiveLabel: this.objectiveLabel() });
+          if (read === "stopped") {
             this.offline.delete(issue);
             if (c?.holder === this.holder) await dropClaim(this.repo, issue, this.holder, this.opts).catch((e) => log(`#${issue}: its claim could not be dropped (${String(e?.message || e).slice(0, 120)})`));
             log(`#${issue}: stopped while paused; not resuming it`);
             return { exit: "stopped" };
           }
-          if (c !== undefined && c?.holder !== this.holder) {
+          if (read === "taken") {
             this.offline.delete(issue);
             log(`#${issue}: its claim is no longer this run's (${c?.holder ?? "none"}); not resuming it`);
             return { exit: "skipped" };
@@ -4302,7 +4474,7 @@ export class Local {
       for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withClaim(r.issue, () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every review this loop owes
       // (starting now or waiting for a slot), so the dispatcher never Blocks one this live loop is about to run.
-      const localHeld = { ...this.startHolds(), ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries([...running.keys()].map((n) => [n, "its stage runs on this box"])) };
+      const localHeld = heldHere({ starts: this.startHolds(), pending, running: [...running.keys()] });
       const given = new Map(stopped);
       const localStopped = Object.fromEntries([...given].map(([n, s]) => [n, s.why]));
       // Stopping: no dispatch starts (it would mark picks Running).
@@ -4357,9 +4529,9 @@ export class Local {
         // unless a claim is on the issue now (another loop picked it too and holds it) or cannot be read: those stay.
         if (!this.stopping) return r;
         for (const n of [...new Set(marked)].filter((x) => !running.has(x))) {
-          const c = await localClaim(this.repo, n, this.opts).then((x) => ({ x }), () => null);
-          if (!c || c.x) {
-            log(`#${n}: stopping before it started; ${c ? `a claim is on it (${c.x.holder}), so it stays as it is` : "its claim could not be read, so it stays as it is; the next serve's tick settles it"}`);
+          const c = await localClaim(this.repo, n, this.opts).then((claim) => ({ claim }), () => null);
+          if (stopAfterMark(c) !== "unpick") {
+            log(`#${n}: stopping before it started; ${c ? `a claim is on it (${c.claim.holder}), so it stays as it is` : "its claim could not be read, so it stays as it is; the next serve's tick settles it"}`);
             continue;
           }
           await this.unpick(n).then(
@@ -4389,7 +4561,7 @@ export class Local {
         await new Promise((r) => setTimeout(r, intervalMs));
         continue;
       }
-      for (const n of result.released || []) if (stopped.get(n) === given.get(n)) stopped.delete(n);
+      releaseStops(stopped, given, result.released);
       // A restarted Objective starts over here too: no failed start or lapse of its earlier run counts against it.
       for (const n of result.restarted || []) {
         this.startFailures?.delete(n);
