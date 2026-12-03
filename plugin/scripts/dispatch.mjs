@@ -1421,7 +1421,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
           }
           if (report.watch) queueWatch.push(open.number);
           if (report.retry) retry(`#${issue.number}'s hung queue step`);
-          if (how && !["not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "stopped"].includes(how)) log(`  #${issue.number}: PR #${open.number} ${how}`);
+          if (how && !["not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "person-threads", "stopped"].includes(how)) log(`  #${issue.number}: PR #${open.number} ${how}`);
           const why = mergeBlockReason(how, report);
           if (why) {
             statuses[issue.number] = "Blocked";
@@ -1436,7 +1436,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     // The conflicting In-review PRs (#366): each goes back in the release order unless a sibling ahead of it, which
     // merges first, conflicts with it too; that one waits (at most sibling_wait_hours, with a note and a wake), since its
     // rebase now would be undone by that merge. With one conflicting PR and no sibling ahead, nothing is merged on trial.
-    const cannotMerge = new Set(["red", "queue-red", "held", "threads", "edited", "dropped", "stopped"]);
+    const cannotMerge = new Set(["red", "queue-red", "held", "person-threads", "threads", "edited", "dropped", "stopped"]);
     // A usage-limit hold slows a sibling only while it still needs a stage: Running, its review label on, or a merge-pass
     // answer that sends it back to review. A reviewed one waiting on its checks or the merge queue merges with no model.
     const backToReview = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);

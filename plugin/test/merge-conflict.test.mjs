@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkAnswers } from "../scripts/lib/finding-check.mjs";
 import { applyExit, mergeBlockCause, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseMarkers, rebaseNotice, recordMergeable } from "../scripts/lib/session.mjs";
 import { REBASE_LIMIT, marker, ontoRecord, setSelf, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local } from "../scripts/local.mjs";
@@ -109,6 +110,8 @@ function fakeGitHub(g) {
         state.resolved.push(body.variables.id);
         return json(200, { data: { resolveReviewThread: { thread: { isResolved: true } } } });
       }
+      // `threadsFail`: GitHub fails the threads' read.
+      if (q.includes("reviewThreads") && state.threadsFail) return json(502, { message: "Server Error" });
       if (q.includes("reviewThreads")) return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: state.threads } } } } });
       if (q.includes("refUpdateRule")) return json(200, { data: { repository: { ref: { refUpdateRule: state.protection ? { requiresConversationResolution: true } : null } } } });
       if (q.includes("enqueuePullRequest")) {
@@ -143,6 +146,12 @@ function fakeGitHub(g) {
       return json(200, { merged: true });
     }
     if (method === "GET" && /\/repos\/o\/r\/pulls\/\d+\/comments/.test(u)) return json(200, []);
+    // Pendulum's reply in a review thread, by its root comment's id: it goes into that thread.
+    if (method === "POST" && (m = /\/repos\/o\/r\/pulls\/\d+\/comments\/(\d+)\/replies$/.exec(u))) {
+      const author = { __typename: "Bot", login: SELF.replace(/\[bot\]$/, "") };
+      state.threads.find((t) => t.comments.nodes[0]?.databaseId === Number(m[1])).comments.nodes.push({ databaseId: id, body: body.body, authorAssociation: "NONE", author, pullRequestReview: { body: "", authorAssociation: "NONE", author } });
+      return json(201, { id: id++, body: body.body });
+    }
     if (method === "GET" && (m = /\/repos\/o\/r\/issues\/(\d+)\/comments/.exec(u))) return json(200, comments[m[1]] || []);
     if (method === "POST" && (m = /\/repos\/o\/r\/issues\/(\d+)\/comments$/.exec(u))) {
       const c = { id: id++, user: { login: SELF }, body: body.body, created_at: new Date().toISOString() };
@@ -708,7 +717,7 @@ test("#595: an unlisted App's open thread goes to the answer pass before the mer
   });
 });
 
-test("#595: a writer's open thread goes to the answer pass, and one a writer answered is resolved; a stranger's and github-actions[bot]'s still Block with the notice, and none of them matters with no rule", async () => {
+test("#595: a writer's open thread goes to the answer pass, and one a writer answered is resolved; a stranger's and github-actions[bot]'s still Block with the notice, and with no rule only the writer's holds the merge", async () => {
   await withGitHub(async (g, gh) => {
     const two = g.commit("pendulum/2", g.main(), "export const version = 1;\nexport function saveTwo() {}\n", "two");
     gh.open(12, 2, two);
@@ -741,11 +750,51 @@ test("#595: a writer's open thread goes to the answer pass, and one a writer ans
     gh.state.threads = [ours, structuredClone(codeql.thread)];
     assert.equal(await merge(2, 12), "answer-threads");
     assert.deepEqual(gh.state.labelled, ["12:pendulum:review", "12:pendulum:review"]);
-    // No rule: nothing is answered, resolved or Blocked for any of them.
+    // No rule: nothing is answered, resolved or Blocked for any of them, but the writer's open thread holds the merge (#752).
     gh.state.rules = [];
     gh.state.threads = [writer, codexThread("PRRT_answered2", 9, [reply("Keep it.", kirk, "OWNER")]), structuredClone(personThread)];
+    assert.equal(await merge(2, 12), "person-threads");
+    gh.state.threads = gh.state.threads.slice(1);
     assert.equal(await merge(2, 12), "queued");
     assert.deepEqual(gh.state.resolved, ["PRRT_answered"], "nothing resolved with no rule");
+  });
+});
+
+test("#752: a writer's open line comment, answered and judged fixed, gets the verdict as a reply and stays open; the merge waits with no Block until a person resolves it, then merges with no worker run", async () => {
+  await withGitHub(async (g, gh) => {
+    const two = g.commit("pendulum/2", g.main(), "export const version = 1;\nexport function saveTwo() {}\n", "two");
+    gh.open(12, 2, two);
+    await recordMergeable(repo, 12, 2, two, { token: "t" });
+    // clockgrove/clockgrove#623: the owner's blocking line comment, whose acceptance is a run only its author can read, and
+    // Pendulum's answer. No rule on the base requires conversations resolved.
+    const kirk = { __typename: "User", login: "kirk" };
+    const owner = { id: "PRRT_owner", isResolved: false, path: "apps/runtime/test/journal-parity.ts", line: 40, originalLine: 40, comments: { nodes: [{ ...reply("Owner finding, blocking. I resolve this thread when 'Long-horizon simulations' passes.", kirk, "MEMBER"), databaseId: 4777203589 }, reply("<!-- pendulum:2:reply:4777203589 -->\nFixed in 567211b.")] } };
+    gh.state.threads = [owner];
+    const finding = { id: 4777203589, path: owner.path, line: 40, body: "Owner finding, blocking.", writer: "kirk" };
+    const check = { model: "fake/decider", floor: () => ({ min: 0.7, text: "default floor 0.7" }), judge: async (items) => items.map((it) => ({ id: it.id, verdict: "fixed", confidence: 0.98, error: null })) };
+    const r = await checkAnswers({ repo, issue: 2, prNumber: 12, findings: [finding], repliesText: JSON.stringify([{ id: 4777203589, body: "Fixed in 567211b.", fixed: true }]), check, opts: { token: "t" } });
+    assert.deepEqual([r.resolved, r.judged, r.open, r.outcomes], [[], [4777203589], [], [{ id: 4777203589, outcome: "fixed-verdict" }]]);
+    const verdict = owner.comments.nodes.at(-1).body;
+    assert.match(verdict, /^<!-- pendulum:2:judged:4777203589 -->\nPendulum: the finding check \(fake\/decider\) judged this answer fixed, at confidence 0\.98 \(default floor 0\.7\)\. This thread stays open for a person to resolve/);
+    assert.deepEqual([owner.isResolved, gh.state.resolved], [false, []], "Pendulum never resolves a person's thread");
+    // The merge pass waits for the owner: no merge or enqueue, no label, no Block, and the wait names the thread and its author.
+    const report = {};
+    assert.equal(await mergeReadyOne(repo, { issue: 2, prNumber: 12, queue: true, checkNames: ["ci"], report }, { token: "t" }), "person-threads");
+    assert.deepEqual([gh.attempts, gh.state.labelled, mergeBlockReason("person-threads", report)], [[], [], null]);
+    assert.match(report.reason, /^the merge waits for 1 review thread\(s\) a person started: kirk on apps\/runtime\/test\/journal-parity\.ts:40 \(Pendulum's answer judged settled\)\./);
+    const said = () => (gh.comments[2] || []).filter((c) => c.body.startsWith(marker(2, "progress", "merge:threads-4777203589")));
+    assert.equal(said().length, 1);
+    assert.match(said()[0].body, /kirk on apps\/runtime\/test\/journal-parity\.ts:40/);
+    assert.equal(await merge(2, 12), "person-threads");
+    assert.equal(said().length, 1, "the same wait is said once");
+    // Threads that cannot be read may hide that thread: no merge, a wait for the next pass.
+    gh.state.threadsFail = true;
+    assert.equal(await merge(2, 12), "pending");
+    gh.state.threadsFail = false;
+    // The owner resolves it: the next pass merges, with no worker run.
+    owner.isResolved = true;
+    assert.equal(await merge(2, 12), "queued");
+    assert.deepEqual([gh.enqueued, gh.state.labelled], [[{ pr: 12, sha: two }], []]);
   });
 });
 

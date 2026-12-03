@@ -146,7 +146,7 @@ The Objectives the loop takes run on your machine even when the workflow sets a 
 - They come from the merge queue's check timeout (setup's 60 minutes when there is no queue or its timeout cannot be read) and the bound for a hung required check it gives: half the timeout, at least 20 minutes, and never under the timeout less 10 (50 minutes at 60).
 - **In the queue,** `--wait` follows the PR while its entry moves (its state, `merge_group` commit or place changes), and stops once it has not for the check timeout plus that bound (110 minutes at 60).
   Waiting for the queue ahead of it after a conflict, it follows while that queue changes (the default branch's head or any PR in it) and stops once it has not for that same time.
-- **Out of the queue,** it stops after the bound, counted from when it last saw the PR in the queue: waiting on its required checks, or, with `auto_merge` off, on a person merging the PR or putting it in the queue (one read of its queue entry each poll tells).
+- **Out of the queue,** it stops after the bound, counted from when it last saw the PR in the queue: waiting on its required checks, on a person resolving a review thread they started (`docs/PLAN.md`, Review and merge), or, with `auto_merge` off, on a person merging the PR or putting it in the queue (one read of its queue entry each poll tells).
 - It logs where the PR is whenever that changes, and its stop line names the bound it stopped on and what is still pending.
 
 When `run` stops following a PR that is not merged yet, its last line says who tends the merge now: for a `pendulum:local` Objective nothing does until `pendulum serve` runs for the repository, so start it.

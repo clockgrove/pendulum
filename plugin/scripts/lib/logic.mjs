@@ -2571,6 +2571,12 @@ export const pushAuthor = (item) => githubWriter(item) || pinnedMaintainer(item?
  * workflow's maintainers.
  */
 export const githubWriter = (item) => item?.author_association === "OWNER" || knownWriter(item?.user?.login) === true || verifiedWriter(item?.user?.login) === true;
+/**
+ * Whether `item`'s author may be a writer no read has settled (#752): a person (no App) with a MEMBER or COLLABORATOR
+ * association who is not trusted (trustedAuthor) and whose permission read gave no answer this window (verifiedWriter
+ * null: it failed, or verifyAuthors skipped it past AUTHOR_READS_MAX). A read that answered "cannot push" is no such case.
+ */
+export const unverifiedMember = (item) => item?.user?.type !== "Bot" && MEMBER_ASSOCIATIONS.has(item?.author_association) && !trustedAuthor(item) && verifiedWriter(item?.user?.login) === null;
 
 /**
  * The login Pendulum itself writes as in this process: the App's `<slug>[bot]` on Actions, the token's owner in local
@@ -2650,6 +2656,15 @@ const REPLY_AT_START = /^<!-- pendulum:\d+:reply:\S+ -->/;
  * and only its yes resolves the thread, which is what then marks the finding answered.
  */
 export const pendulumReply = (reply) => trustedAuthor(reply) && REPLY_AT_START.test(String(reply?.body ?? ""));
+
+// The finding check's verdict in a thread a person started: its judged marker at the start (finding-check.mjs checkAnswers).
+const JUDGED_AT_START = /^<!-- pendulum:\d+:judged:\S+ -->/;
+/**
+ * Whether `reply` is the finding check's yes in a thread a person started (#752): its judged marker at the start, by
+ * Pendulum or someone who can push. It settles the finding for the review stage, never the thread: only a person
+ * resolves that, and the merge pass waits until one does (session.mjs conversationsGate).
+ */
+export const judgedReply = (reply) => trustedAuthor(reply) && JUDGED_AT_START.test(String(reply?.body ?? ""));
 
 // Any of Pendulum's marked comments: a marker of an Objective's at the start.
 const MARKED_AT_START = /^<!-- pendulum:\d+:/;
