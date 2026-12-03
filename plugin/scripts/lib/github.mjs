@@ -228,7 +228,7 @@ export const RETRY = { tries: 4, maxWaitMs: 90_000, baseMs: 2_000, gatewayMs: 10
  * merge and an update-branch, which are actions); a POST of labels to an issue or PR, which adds them to the ones it
  * has. Any other POST creates something (a comment, a review, a PR, a dispatch, a rerun) and is not.
  */
-const repeatable = (method, path) => {
+export const repeatable = (method, path) => {
   const m = String(method).toUpperCase();
   const route = String(path).split("?")[0];
   if (m === "GET" || m === "HEAD") return true;
@@ -237,14 +237,14 @@ const repeatable = (method, path) => {
 };
 
 /** Whether a failed request provably did nothing: it never left this machine, or GitHub's rate limit (403, 429) turned it away. */
-const notDone = (e) => e?.unsent === true || (e?.rateLimited === true && (e.status === 403 || e.status === 429));
+export const notDone = (e) => e?.unsent === true || (e?.rateLimited === true && (e.status === 403 || e.status === 429));
 
 /**
  * Whether an answer is GitHub's rate limit: a 429, or a 403 with its signals (a spent quota, Retry-After, the secondary
  * limit's message). Any other status with those headers (a 5xx that asks for a wait, a 422 on the last quota point) is
  * no rate limit: GitHub may have done the request.
  */
-const rateLimitOf = (status, headers, message) => status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after") || /secondary rate limit|abuse/i.test(String(message || ""))));
+export const rateLimitOf = (status, headers, message) => status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after") || /secondary rate limit|abuse/i.test(String(message || ""))));
 
 /**
  * Mark a rate-limited GitHubError `err`, GitHub's answer to a request to `url` with `token`, as quota `quota`'s primary
@@ -274,7 +274,7 @@ async function markSpent(err, quota, url, token, headers, signal = null) {
 }
 
 /** The wait GitHub asks for, in ms, or null: Retry-After (seconds or an HTTP date), else a spent quota's x-ratelimit-reset. */
-function askedWaitMs(headers, now = Date.now()) {
+export function askedWaitMs(headers, now = Date.now()) {
   const after = headers?.get?.("retry-after");
   if (after) {
     const secs = Number(after);
@@ -324,7 +324,7 @@ const LANDED = Symbol("landed");
  * `signal` (the caller's AbortSignal) ends the call: its wait for the network or a reset throws the signal's reason, and a
  * request it ended is thrown as it failed, with no retry.
  */
-async function withRetry(what, attempt, again, { deadlineAt = Infinity, noRateWait = false, origin = null, quota = null, signal = null } = {}) {
+export async function withRetry(what, attempt, again, { deadlineAt = Infinity, noRateWait = false, origin = null, quota = null, signal = null } = {}) {
   // The bound starts again after a wait for the network: the time the host was unreachable is no retry's.
   const bound = () => Math.min(RETRY.now() + RETRY.maxWaitMs, Number.isFinite(deadlineAt) ? deadlineAt : Infinity);
   let end = bound();
@@ -487,7 +487,7 @@ function outlasted(e, what, origin, since) {
 }
 
 /** A fetch that got no answer, as a GitHubError: `transport`, its connect-level `code`, and whether it never left (`unsent`). */
-function transportError(what, e) {
+export function transportError(what, e) {
   const code = causeCode(e);
   const err = new GitHubError(`${what} failed: ${e.message}${code ? ` (${code})` : ""}`, 0, "", { transport: true });
   err.code = code;
@@ -500,7 +500,7 @@ function transportError(what, e) {
  * that finds the create): no find (null or false) sends again, a find ({value}) ends the call with it, and a read that
  * fails or no `landed` at all gives up. Used by rest and graphql.
  */
-const createAgain = (landed) => {
+export const createAgain = (landed) => {
   const again = async (e) => {
     if (notDone(e)) return true;
     const got = await landed().catch(() => undefined);
@@ -528,12 +528,38 @@ function commentLanded(method, url, body, { token, signal, deadlineAt }) {
   const route = new URL(url);
   if (String(method).toUpperCase() !== "POST" || !/\/issues\/\d+\/comments$/.test(route.pathname) || typeof body?.body !== "string") return null;
   const from = new Date(githubNow() - CLOCK_SKEW_MS).toISOString();
-  const text = sameText(body.body);
+  return async () => landedComment(await rest(`${route.origin}${route.pathname}?since=${encodeURIComponent(from)}&per_page=100`, { token, paginate: true, signal, deadlineAt }), body.body);
+}
+
+/**
+ * The comment in `list` (GitHub's comments on the issue) that is the create of `body` (sameText), by Pendulum's own login
+ * when that is known unless the body carries a Pendulum marker; else null. commentLanded's read.
+ */
+export function landedComment(list, body) {
+  const text = sameText(body);
   const anyAuthor = /<!-- pendulum:\d+:/.test(text);
-  return async () => {
-    const list = await rest(`${route.origin}${route.pathname}?since=${encodeURIComponent(from)}&per_page=100`, { token, paginate: true, signal, deadlineAt });
-    return (list || []).find((c) => sameText(c?.body) === text && (anyAuthor || !selfLogin() || isSelf(c))) || null;
-  };
+  return (list || []).find((c) => sameText(c?.body) === text && (anyAuthor || !selfLogin() || isSelf(c))) || null;
+}
+
+/** A DELETE whose retry (try `n`) GitHub answers 404 after a transient failure: the first try removed it, so it is done. */
+export const goneOnRetry = (method, status, n) => method === "DELETE" && status === 404 && n > 1;
+
+/**
+ * GitHub's failed REST answer to `what` (its method and path) as a GitHubError: its status, its message (the JSON's
+ * `message`, else the text's start), whether it is the rate limit (rateLimitOf), and for a transient one the wait GitHub
+ * asks for (`waitMs`, askedWaitMs). markSpent then says whether a rate limit is the primary limit spent.
+ */
+export function answerError(what, status, headers, text) {
+  let msg = text.slice(0, 500);
+  try {
+    msg = JSON.parse(text).message || msg;
+  } catch {
+    // not JSON
+  }
+  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, msg) });
+  const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
+  if (asked !== null) err.waitMs = asked;
+  return err;
 }
 
 /** GitHub's clock less this machine's (ms), from the newest answer's Date header; 0 before any answer. */
@@ -589,17 +615,8 @@ export async function rest(path, { method = "GET", body, token, paginate = false
       if (etag) cache.set(url, { etag, text, link: r.headers.get("link") });
       return { r, text, link: r.headers.get("link") };
     }
-    if (method === "DELETE" && r.status === 404 && n > 1) return { r, text: "" };
-    let msg = text.slice(0, 500);
-    try {
-      msg = JSON.parse(text).message || msg;
-    } catch {
-      // not JSON
-    }
-    const limited = rateLimitOf(r.status, r.headers, msg);
-    const err = new GitHubError(`${method} ${path} failed (${r.status}): ${msg}`, r.status, text, { rateLimited: limited });
-    const asked = transientError(err) ? askedWaitMs(r.headers, RETRY.now()) : null;
-    if (asked !== null) err.waitMs = asked;
+    if (goneOnRetry(method, r.status, n)) return { r, text: "" };
+    const err = answerError(`${method} ${path}`, r.status, r.headers, text);
     await markSpent(err, quota, url, sent.token, r.headers, signal);
     throw err;
   };
@@ -700,7 +717,30 @@ export async function organizationVariableNames(repo, { token } = {}) {
 }
 
 /** Whether a GraphQL document is a mutation (its first operation keyword, comments aside): a create, never resent blindly. */
-const isMutation = (query) => /^mutation\b/.test(String(query).replace(/#[^\n]*/g, "").trim());
+export const isMutation = (query) => /^mutation\b/.test(String(query).replace(/#[^\n]*/g, "").trim());
+
+/**
+ * GitHub's GraphQL answer (`status`, `headers`, `data` its parsed JSON or null, `text`) as the GitHubError it is, or
+ * null for an answer with no error. A failed status as rest's (rateLimitOf, askedWaitMs); an `errors` list with status
+ * 0, rate limited when one is RATE_LIMITED, which is a refusal: the operation did not run (`unsent`), and its wait is
+ * GitHub's ask.
+ */
+export function graphqlError(status, headers, data, text) {
+  if (status < 200 || status > 299) {
+    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers, data?.message) });
+    const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
+    if (asked !== null) err.waitMs = asked;
+    return err;
+  }
+  if (!data?.errors?.length) return null;
+  const err = new GitHubError(`graphql: ${data.errors.map((e) => e.message).join("; ")}`, 0, data, { rateLimited: data.errors.some((e) => e?.type === "RATE_LIMITED") });
+  if (err.rateLimited) {
+    err.unsent = true;
+    const asked = askedWaitMs(headers, RETRY.now());
+    if (asked !== null) err.waitMs = asked;
+  }
+  return err;
+}
 
 /**
  * GraphQL call with fetch; `variables` are passed as JSON. A query is retried like a REST read; a mutation like a
@@ -725,23 +765,9 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     } catch {
       // not JSON
     }
-    if (!r.ok) {
-      const limited = rateLimitOf(r.status, r.headers, data?.message);
-      const err = new GitHubError(`graphql failed (${r.status}): ${(data?.message || text).slice(0, 300)}`, r.status, text, { rateLimited: limited });
-      const asked = transientError(err) ? askedWaitMs(r.headers, RETRY.now()) : null;
-      if (asked !== null) err.waitMs = asked;
+    const err = graphqlError(r.status, r.headers, data, text);
+    if (err) {
       await markSpent(err, quota, url, sent.token, r.headers);
-      throw err;
-    }
-    if (data?.errors?.length) {
-      const err = new GitHubError(`graphql: ${data.errors.map((e) => e.message).join("; ")}`, 0, data, { rateLimited: data.errors.some((e) => e?.type === "RATE_LIMITED") });
-      // GitHub's RATE_LIMITED answer is a refusal: the operation did not run.
-      if (err.rateLimited) {
-        err.unsent = true;
-        const asked = askedWaitMs(r.headers, RETRY.now());
-        if (asked !== null) err.waitMs = asked;
-        await markSpent(err, quota, url, sent.token, r.headers);
-      }
       throw err;
     }
     return { data: data?.data };

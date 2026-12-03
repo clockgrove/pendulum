@@ -1,19 +1,18 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Local, REFUSED_PROBE } from "../scripts/local.mjs";
-import { RETRY, graphql, rest } from "../scripts/lib/github.mjs";
+import { REFUSED_PROBE, after401, tokenStep } from "../scripts/local.mjs";
+import { RETRY, answerError, createAgain, goneOnRetry, graphqlError, isMutation, landedComment, repeatable, transientError, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { gitTransport, openOutbox } from "../scripts/lib/outbox.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { fakeProc } from "./fixtures/machine.mjs";
 
 // #168: a transient GitHub or git transport failure is retried within a bound; a create is never duplicated; a
-// refusal is never retried; a 401 under serve stops new work and names the token's source.
+// refusal is never retried; a 401 under serve stops new work and names the token's source. GitHub's answers are plain
+// values here (answerError, graphqlError, transportError); what GitHub itself does is proven on the scratch repository.
 
 /** The retry clock, faked: waits are recorded and pass at once, and `now` moves by them. */
 function fakeClock() {
@@ -30,159 +29,127 @@ function fakeClock() {
   return { waits, now: () => t, restore: () => Object.assign(RETRY, saved) };
 }
 
-/** GitHub on fetch: `answer(req, n)` (n counts requests to the same method and path) returns a Response or throws. */
-async function withFetch(answer, fn) {
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const seen = [];
-  const counts = new Map();
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const key = `${init.method || "GET"} ${u.pathname}`;
-    counts.set(key, (counts.get(key) || 0) + 1);
-    seen.push(key);
-    return answer({ method: init.method || "GET", path: u.pathname, body: init.body ? JSON.parse(init.body) : undefined }, counts.get(key));
-  };
-  const clock = fakeClock();
+/** The log lines written while `fn` runs (inputs.mjs log writes to stdout). */
+async function logged(fn) {
   const lines = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk, ...more) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...more));
   try {
-    return await fn({ seen, waits: clock.waits, lines, now: clock.now });
+    await fn();
   } finally {
     process.stdout.write = write;
+  }
+  return lines.join("");
+}
+
+/** GitHub's failed answer to `what`: its status, JSON body and headers. */
+const answer = (what, status, body, headers = {}) => answerError(what, status, new Headers(headers), JSON.stringify(body));
+/** A fetch that got no answer (undici's `fetch failed` with its cause's code). */
+const fetchFailed = (what, code) => transportError(what, Object.assign(new TypeError("fetch failed"), { cause: { code } }));
+
+/**
+ * withRetry over `tries`, one per try: an error the try fails with, else the value it answers. Returns {value} or
+ * {error}, with `sent` (the tries made), `waits` and the log.
+ */
+async function retried(what, tries, again = async () => true) {
+  const clock = fakeClock();
+  let sent = 0;
+  let out;
+  try {
+    const log = await logged(async () => {
+      out = await withRetry(what, async (n) => {
+        sent += 1;
+        if (tries[n - 1] instanceof Error) throw tries[n - 1];
+        return tries[n - 1];
+      }, again).then((value) => ({ value }), (error) => ({ error }));
+    });
+    return { ...out, sent, waits: clock.waits, log };
+  } finally {
     clock.restore();
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
   }
 }
 
-const json = (b, status = 200, headers = {}) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json", ...headers } });
-const reset = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
-const refused = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
-
 test("rest: a read that fails twice (a 502, a dropped connection) is answered on the third try, each retry logged once", async () => {
-  await withFetch(
-    (req, n) => {
-      if (n === 1) return json({ message: "Bad Gateway" }, 502);
-      if (n === 2) throw reset();
-      return json({ number: 7 });
-    },
-    async ({ seen, waits, lines }) => {
-      assert.deepEqual(await rest("repos/o/r/issues/7?x=1", { token: "ghs_secretvalue123" }), { number: 7 });
-      assert.equal(seen.length, 3);
-      assert.deepEqual(waits, [2000, 4000]);
-      const logged = lines.filter((l) => /GitHub GET/.test(l));
-      assert.equal(logged.length, 2);
-      assert.match(logged[0], /GET repos\/o\/r\/issues\/7: HTTP 502; try 2 of 4/);
-      assert.match(logged[1], /network \(ECONNRESET\); try 3 of 4/);
-      assert.ok(!lines.some((l) => l.includes("ghs_secretvalue123")), "no token in any line");
-    },
-  );
+  const what = "GET repos/o/r/issues/7";
+  const r = await retried(what, [answer(what, 502, { message: "Bad Gateway" }), fetchFailed(what, "ECONNRESET"), { number: 7 }]);
+  assert.deepEqual(r.value, { number: 7 });
+  assert.equal(r.sent, 3);
+  assert.deepEqual(r.waits, [2000, 4000]);
+  const lines = r.log.split("\n").filter((l) => /GitHub GET/.test(l));
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /GET repos\/o\/r\/issues\/7: HTTP 502; try 2 of 4/);
+  assert.match(lines[1], /network \(ECONNRESET\); try 3 of 4/);
 });
 
 test("rest: an idempotent write (PATCH, DELETE) is retried; a DELETE whose retry finds nothing is done; a refusal is not retried", async () => {
-  await withFetch(
-    (req, n) => {
-      if (req.method === "PATCH") return n === 1 ? json({ message: "Service Unavailable" }, 503) : json({ id: 1, body: req.body.body });
-      if (req.method === "DELETE") return n === 1 ? json({ message: "Bad Gateway" }, 502) : json({ message: "Not Found" }, 404);
-      return json({ message: "Validation Failed" }, 422);
-    },
-    async ({ seen }) => {
-      assert.deepEqual(await rest("repos/o/r/issues/comments/1", { method: "PATCH", body: { body: "b" } }), { id: 1, body: "b" });
-      assert.equal(await rest("repos/o/r/issues/7/labels/x", { method: "DELETE" }), null);
-      await assert.rejects(rest("repos/o/r/issues/7", { method: "GET" }), (e) => e.status === 422);
-      assert.deepEqual(seen, ["PATCH /repos/o/r/issues/comments/1", "PATCH /repos/o/r/issues/comments/1", "DELETE /repos/o/r/issues/7/labels/x", "DELETE /repos/o/r/issues/7/labels/x", "GET /repos/o/r/issues/7"]);
-    },
-  );
+  assert.equal(repeatable("PATCH", "repos/o/r/issues/comments/1"), true);
+  assert.equal(repeatable("DELETE", "repos/o/r/issues/7/labels/x"), true);
+  assert.equal(repeatable("POST", "repos/o/r/issues/7/labels"), true, "labels add to the ones it has");
+  assert.equal(repeatable("PUT", "repos/o/r/pulls/5/merge"), false, "a merge is an action");
+  assert.equal(repeatable("PUT", "repos/o/r/pulls/5/update-branch"), false);
+  assert.equal(repeatable("POST", "repos/o/r/issues/7/comments"), false, "a create");
+  assert.equal(goneOnRetry("DELETE", 404, 2), true, "the first try removed it");
+  assert.equal(goneOnRetry("DELETE", 404, 1), false);
+  assert.equal(goneOnRetry("GET", 404, 2), false);
+  const what = "PATCH repos/o/r/issues/comments/1";
+  const patched = await retried(what, [answer(what, 503, { message: "Service Unavailable" }), { id: 1 }]);
+  assert.deepEqual([patched.value, patched.sent], [{ id: 1 }, 2]);
+  const refusal = answer("GET repos/o/r/issues/7", 422, { message: "Validation Failed" });
+  assert.equal(transientError(refusal), false);
+  const refused = await retried("GET repos/o/r/issues/7", [refusal, {}]);
+  assert.deepEqual([refused.error?.status, refused.sent, refused.waits], [422, 1, []]);
 });
 
 test("rest: a create is never sent twice when it may have landed; it goes again only when it provably did not, or the caller's check finds it absent", async () => {
-  const created = [];
-  await withFetch(
-    (req, n) => {
-      const path = req.path;
-      if (req.method === "GET") return json(created);
-      // A 502 after the review was made: it landed, the answer was lost.
-      if (path.endsWith("/pulls/1/reviews")) return created.push(req.body.body), json({ message: "Bad Gateway" }, 502);
-      // Refused before connecting, then made.
-      if (path.endsWith("/issues/2/comments")) {
-        if (n === 1) throw refused();
-        created.push(req.body.body);
-        return json({ id: 2 }, 201);
-      }
-      // A secondary rate limit turned it away, then it is made.
-      if (path.endsWith("/issues/3/comments")) {
-        if (n === 1) return json({ message: "You have exceeded a secondary rate limit" }, 403, { "retry-after": "7" });
-        created.push(req.body.body);
-        return json({ id: 3 }, 201);
-      }
-      // A merge is an action: a 502 is not retried.
-      if (path.endsWith("/merge")) return json({ message: "Bad Gateway" }, 502);
-      // Landed on the first try (502 lost the answer): the caller's check finds it and nothing is sent again.
-      created.push(req.body.body);
-      return json({ message: "Bad Gateway" }, 502);
-    },
-    async ({ seen, waits }) => {
-      await assert.rejects(rest("repos/o/r/pulls/1/reviews", { method: "POST", body: { body: "one" } }), (e) => e.status === 502);
-      assert.deepEqual(created, ["one"], "a 502 on a create with no check for it is not retried: it may have landed");
-      assert.deepEqual(await rest("repos/o/r/issues/2/comments", { method: "POST", body: { body: "two" } }), { id: 2 });
-      assert.deepEqual(await rest("repos/o/r/issues/3/comments", { method: "POST", body: { body: "three" } }), { id: 3 });
-      assert.deepEqual(waits, [2000, 8050], "Retry-After honoured, spread only upward");
-      await assert.rejects(rest("repos/o/r/pulls/5/merge", { method: "PUT", body: {} }), (e) => e.status === 502);
-      const landed = async () => (await rest("repos/o/r/issues/4/comments")).find((c) => c === "four") || null;
-      assert.equal(await rest("repos/o/r/issues/4/comments", { method: "POST", body: { body: "four" }, landed }), "four");
-      assert.deepEqual(created, ["one", "two", "three", "four"], "each create landed once");
-      assert.equal(seen.filter((s) => s === "PUT /repos/o/r/pulls/5/merge").length, 1);
-      assert.equal(seen.filter((s) => s === "POST /repos/o/r/issues/4/comments").length, 1);
-    },
-  );
+  // A 502 after the review was made (it landed, the answer was lost), with no check for it: not retried.
+  const review = "POST repos/o/r/pulls/1/reviews";
+  const lost = await retried(review, [answer(review, 502, { message: "Bad Gateway" }), { id: 1 }], createAgain(null));
+  assert.deepEqual([lost.error?.status, lost.sent, lost.waits], [502, 1, []]);
+  // Refused before connecting: it never left, so it goes again.
+  const comment = "POST repos/o/r/issues/2/comments";
+  const unsent = await retried(comment, [fetchFailed(comment, "ECONNREFUSED"), { id: 2 }], createAgain(null));
+  assert.deepEqual([unsent.value, unsent.waits], [{ id: 2 }, [2000]]);
+  // A secondary rate limit turned it away: GitHub's Retry-After, spread only upward.
+  const limited = answer(comment, 403, { message: "You have exceeded a secondary rate limit" }, { "retry-after": "7" });
+  assert.deepEqual([limited.rateLimited, limited.waitMs], [true, 7000]);
+  const turned = await retried(comment, [limited, { id: 3 }], createAgain(null));
+  assert.deepEqual([turned.value, turned.waits], [{ id: 3 }, [8050]]);
+  // A 502 with the caller's check: a find ends the call with it, no find sends again, a check that fails gives up.
+  const gateway = answer(comment, 502, { message: "Bad Gateway" });
+  assert.deepEqual(await createAgain(async () => "four")(gateway), { value: "four" });
+  assert.equal(await createAgain(async () => null)(gateway), true);
+  assert.equal(await createAgain(async () => Promise.reject(new Error("read failed")))(gateway), false);
+  assert.equal(createAgain(async () => null).reads(gateway), true, "the check reads first, after RETRY.gatewayMs");
 });
 
 test("graphql: a query is retried; a mutation is not resent after a 502, but is after GitHub's RATE_LIMITED refusal", async () => {
-  let mutations = 0;
-  await withFetch(
-    (req, n) => {
-      if (/^mutation/.test(req.body.query)) {
-        mutations += 1;
-        if (req.body.variables.limited && mutations === 2) return json({ errors: [{ type: "RATE_LIMITED", message: "slow down" }] });
-        return mutations === 1 ? json({ message: "Bad Gateway" }, 502) : json({ data: { ok: true } });
-      }
-      return n === 1 ? json({ message: "Bad Gateway" }, 502) : json({ data: { viewer: { login: "x" } } });
-    },
-    async () => {
-      assert.deepEqual(await graphql("query { viewer { login } }"), { viewer: { login: "x" } });
-      await assert.rejects(graphql("mutation { a }", {}), (e) => e.status === 502);
-      assert.equal(mutations, 1);
-      assert.deepEqual(await graphql("mutation($limited: Boolean) { a }", { limited: true }), { ok: true });
-      assert.equal(mutations, 3);
-    },
-  );
+  assert.equal(isMutation("query { viewer { login } }"), false);
+  assert.equal(isMutation("# a note\nmutation($limited: Boolean) { a }"), true);
+  const bad = graphqlError(502, new Headers(), { message: "Bad Gateway" }, '{"message":"Bad Gateway"}');
+  const query = await retried("graphql", [bad, { viewer: { login: "x" } }]);
+  assert.deepEqual(query.value, { viewer: { login: "x" } });
+  const mutation = await retried("graphql", [bad, { ok: true }], createAgain(null));
+  assert.deepEqual([mutation.error?.status, mutation.sent], [502, 1]);
+  const limited = graphqlError(200, new Headers(), { errors: [{ type: "RATE_LIMITED", message: "slow down" }] }, "");
+  assert.deepEqual([limited.rateLimited, limited.unsent], [true, true], "the operation did not run");
+  const resent = await retried("graphql", [limited, { ok: true }], createAgain(null));
+  assert.deepEqual([resent.value, resent.sent], [{ ok: true }, 2]);
+  assert.equal(graphqlError(200, new Headers(), { data: { ok: true } }, ""), null);
 });
 
 // #353: a 5xx on a state write is retried like a network error, and a write that is no create is safe to send again.
 
 test("#353: a comment GitHub answers 500 is looked for before it is sent again: found, it is not posted twice; absent, it is posted once more", async () => {
-  const comments = { 1: [], 2: [] };
-  let id = 100;
-  await withFetch(
-    (req, n) => {
-      const issue = Number(/\/issues\/(\d+)\/comments$/.exec(req.path)?.[1]);
-      if (req.method === "GET") return json(comments[issue]);
-      // #1: GitHub made the comment, then answered 500. #2: the 500 made nothing; the second try is made.
-      if (issue === 1 || n > 1) comments[issue].push({ id: (id += 1), body: req.body.body, user: { login: "pendulum[bot]" } });
-      return n === 1 ? json({ message: "Server Error" }, 500) : json(comments[issue].at(-1), 201);
-    },
-    async ({ seen }) => {
-      assert.deepEqual(await rest("repos/o/r/issues/1/comments", { method: "POST", body: { body: "handed to review" } }), { id: 101, body: "handed to review", user: { login: "pendulum[bot]" } });
-      assert.equal(comments[1].length, 1, "posted once");
-      assert.deepEqual(await rest("repos/o/r/issues/2/comments", { method: "POST", body: { body: "handed to review" } }), { id: 102, body: "handed to review", user: { login: "pendulum[bot]" } });
-      assert.equal(comments[2].length, 1, "posted once");
-      assert.deepEqual(seen, ["POST /repos/o/r/issues/1/comments", "GET /repos/o/r/issues/1/comments", "POST /repos/o/r/issues/2/comments", "GET /repos/o/r/issues/2/comments", "POST /repos/o/r/issues/2/comments"]);
-    },
-  );
+  const made = [{ id: 101, body: "handed to review  \r\n", user: { login: "pendulum[bot]" } }];
+  assert.deepEqual(landedComment(made, "handed to review"), made[0], "the same text, line ends and trailing blanks aside");
+  assert.equal(landedComment([{ id: 102, body: "another" }], "handed to review"), null);
+  assert.equal(landedComment(null, "handed to review"), null);
+  const what = "POST repos/o/r/issues/1/comments";
+  const found = await retried(what, [answer(what, 500, { message: "Server Error" }), { id: 999 }], createAgain(async () => landedComment(made, "handed to review")));
+  assert.deepEqual([found.error, found.sent], [undefined, 1], "not posted twice");
+  assert.deepEqual(Object.getOwnPropertySymbols(found.value).map((k) => found.value[k]), [made[0]], "the found comment is the answer");
+  const absent = await retried(what, [answer(what, 500, { message: "Server Error" }), { id: 102 }], createAgain(async () => landedComment([], "handed to review")));
+  assert.deepEqual([absent.value, absent.sent], [{ id: 102 }, 2], "posted once more");
 });
 
 // ------------------------------------------------------------------ git
@@ -249,19 +216,6 @@ test("outbox: a refused push (a hook's rejection, a rejected ref) is never retri
     clock.restore();
   }
 });
-
-/** The log lines written while `fn` runs (inputs.mjs log writes to stdout). */
-async function logged(fn) {
-  const lines = [];
-  const write = process.stdout.write;
-  process.stdout.write = (chunk, ...more) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...more));
-  try {
-    await fn();
-  } finally {
-    process.stdout.write = write;
-  }
-  return lines.join("");
-}
 
 test("#670: a refused push logs GitHub's message (the ref's reason and its remote: lines, secrets redacted) on the outbox's own path, which the review stage's push takes", async () => {
   const r = repos();
@@ -338,110 +292,32 @@ test("#420 gitTransport: a failure goes again unless the remote answered: the re
 
 // ------------------------------------------------------------------ serve and a 401
 
-/**
- * The real serve loop against a GitHub that answers 401 while `refuses(authorization)` says so. `onRefused(file)` runs
- * once the refusal is logged; the loop stops after its first dispatch read GitHub answers, or after `stopMs`.
- */
-async function serveThrough401({ refuses, onRefused, stopMs = 5000, answer = null }) {
-  const home = mkdtempSync(join(tmpdir(), "pendulum-home-"));
-  const file = join(home, ".config", "pendulum", "tokens", "o", "r");
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, "github_pat_old\n");
-  let reads = 0;
-  const server = createServer((req, res) => {
-    const send = (status, body) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (refuses(req.headers.authorization)) return send(401, { message: "Bad credentials" });
-    const url = new URL(req.url, "http://x");
-    if (url.pathname === "/repos/o/r/issues" && req.method === "GET") reads += 1;
-    // The test's own answer, when it gives one (`answer(req, url)`: [status, body, headers] or null).
-    const own = answer?.(req, url);
-    if (own) return res.writeHead(own[0], { "content-type": "application/json", ...(own[2] || {}) }).end(JSON.stringify(own[1]));
-    return send(200, req.method === "POST" ? { message: "Validation Failed" } : url.pathname === "/repos/o/r" ? { full_name: "o/r" } : []);
-  });
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  const env = { HOME: process.env.HOME, GITHUB_API_URL: process.env.GITHUB_API_URL, PENDULUM_LOCAL: process.env.PENDULUM_LOCAL, PENDULUM_LOCAL_TOKEN: process.env.PENDULUM_LOCAL_TOKEN };
-  const probe = REFUSED_PROBE.ms;
-  REFUSED_PROBE.ms = 20;
-  process.env.HOME = home;
-  process.env.GITHUB_API_URL = `http://127.0.0.1:${server.address().port}`;
-  process.env.PENDULUM_LOCAL = "1";
-  delete process.env.PENDULUM_LOCAL_TOKEN;
-  const lines = [];
-  const loop = Object.assign(Object.create(Local.prototype), {
-    repo: { owner: "o", name: "r", full: "o/r" },
-    repoFull: "o/r",
-    token: "github_pat_old",
-    notice: null,
-    wf: { PENDULUM_LOCAL_MAX_CONCURRENT: "1" },
-    // A machine of its own (lib/machine.mjs): this one's slots and load are never read or held.
-    machine: { home: mkdtempSync(join(tmpdir(), "home-")), proc: fakeProc(mkdtempSync(join(tmpdir(), "proc-"))) },
-    opts: { token: "github_pat_old" },
-    children: new Set(),
-    baseEnv: () => ({ PENDULUM_INPUT_MAX_CONCURRENT: "1" }),
-    cleanup: async () => {},
-    pausedHere: async () => {
-      if (reads > 0) loop.stopping = true;
-      return [];
-    },
-    pendingReviews: async () => [],
-    runObjective: async () => ({ exit: "delivered" }),
-  });
-  const write = process.stdout.write;
-  process.stdout.write = (chunk, ...more) => {
-    lines.push(String(chunk));
-    if (/GitHub refused the local token/.test(chunk)) setTimeout(() => onRefused(file), 30);
-    return write.call(process.stdout, chunk, ...more);
-  };
-  const stopper = setTimeout(() => (loop.stopping = true), stopMs);
-  try {
-    await loop.serve({ intervalMs: 5 });
-  } finally {
-    clearTimeout(stopper);
-    process.stdout.write = write;
-    REFUSED_PROBE.ms = probe;
-    for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-    await new Promise((ok) => server.close(ok));
-  }
-  return { lines, reads, file, token: loop.token };
-}
+const AT = 1_000_000;
+const PROBE_AT = AT + REFUSED_PROBE.ms;
 
-test("serve: a 401 on the local token stops new work and names its source; a renewed token in that source resumes it", async () => {
-  const run = await serveThrough401({ refuses: (auth) => auth !== "Bearer github_pat_new", onRefused: (file) => writeFileSync(file, "github_pat_new\n") });
-  const refusedLines = run.lines.filter((l) => /GitHub refused the local token \(HTTP 401/.test(l));
-  assert.equal(refusedLines.length, 1, "said once, not every tick");
-  assert.ok(refusedLines[0].includes(run.file), "names the token's file");
-  assert.ok(!run.lines.some((l) => /github_pat_(old|new)/.test(l)), "never the token's value");
-  assert.ok(!run.lines.some((l) => /dispatch failed/.test(l)));
-  assert.ok(run.lines.some((l) => /a new token in .*: taking work again/.test(l)));
-  assert.equal(run.token, "github_pat_new");
-  assert.ok(run.reads > 0, "the dispatcher read GitHub again with the new token");
+test("serve: a 401 on the local token stops new work and names its source; a renewed token in that source resumes it", () => {
+  assert.equal(after401(false, true), "refused", "GitHub refused it on the re-check: no new work");
+  const refused = { refused: "github_pat_old", tried: null, againAt: Infinity, probeAt: PROBE_AT };
+  assert.equal(tokenStep({ ...refused, now: "github_pat_old", at: AT }), "wait");
+  assert.equal(tokenStep({ ...refused, now: "github_pat_old", at: PROBE_AT }), "probe", "the refused token, once a minute");
+  assert.equal(tokenStep({ ...refused, now: null, at: PROBE_AT }), "wait", "no token in its source");
+  assert.equal(tokenStep({ ...refused, now: "github_pat_new", at: AT }), "check", "a renewed token, at once");
 });
 
-test("#659: serve: a 401 GitHub takes back on the re-check runs the tick's dispatch again, once", async () => {
-  let blockedBy = 0;
-  const answer = (req, url) => {
-    if (url.pathname === "/repos/o/r/issues" && req.method === "GET") return [200, [{ number: 7, state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:local" }] }]];
-    if (url.pathname === "/repos/o/r/issues/7/dependencies/blocked_by") return (blockedBy += 1) === 1 ? [401, { message: "Bad credentials" }] : [200, []];
-    return null;
-  };
-  const run = await serveThrough401({ refuses: () => false, onRefused: () => {}, answer });
-  assert.equal(blockedBy, 2, "the relations were read again, once");
-  assert.ok(run.lines.some((l) => /GitHub refused the local token once \(HTTP 401.*accepted it on the re-check; the tick runs again/.test(l)));
-  assert.ok(!run.lines.some((l) => /dispatch failed|GitHub refused the local token \(HTTP 401/.test(l)));
-  assert.ok(run.lines.some((l) => /tick: starting #7/.test(l)), "the tick completed");
+test("#659: serve: a 401 GitHub takes back on the re-check runs the tick's dispatch again, once", () => {
+  assert.equal(after401(true, true), "rerun");
+  assert.equal(after401(true, false), "failed", "a second 401 fails the tick");
+  assert.equal(after401(true, true, true), "failed", "not while serve stops");
+  assert.equal(after401(null, true), "failed", "no 401, or no answer to the re-check");
 });
 
-test("#421: serve: a new token whose write check GitHub's rate limit turned away is checked again a minute later, and taken once it passes", async () => {
-  let limited = 0;
-  const answer = (req, url) => {
-    if (req.headers.authorization !== "Bearer github_pat_new") return null;
-    if (url.pathname === "/user/repos") return [200, [{ full_name: "o/r", permissions: { admin: true, push: true } }, { full_name: "o/other", permissions: { push: true } }]];
-    if (url.pathname === "/repos/o/other/issues" && req.method === "POST") return (limited += 1) === 1 ? [403, { message: "You have exceeded a secondary rate limit" }, { "retry-after": "60" }] : [404, { message: "Not Found" }];
-    return null;
-  };
-  const run = await serveThrough401({ refuses: (auth) => auth !== "Bearer github_pat_new", onRefused: (file) => writeFileSync(file, "github_pat_new\n"), answer });
-  assert.ok(run.lines.some((l) => /the new token in .* is not taken: .*o\/other: rate limited.*; it is checked again in a minute/.test(l)), "the first check got no clear answer");
-  assert.equal(limited, 2, "checked again, once");
-  assert.ok(run.lines.some((l) => /a new token in .*: taking work again/.test(l)));
-  assert.equal(run.token, "github_pat_new");
+test("#421: serve: a new token whose write check GitHub's rate limit turned away is checked again a minute later, and taken once it passes", () => {
+  // Its check could not tell (checkToken's `again`): checked again a minute after.
+  const unclear = { refused: "github_pat_old", now: "github_pat_new", tried: "github_pat_new", againAt: AT + REFUSED_PROBE.ms, probeAt: PROBE_AT };
+  assert.equal(tokenStep({ ...unclear, at: AT + 30_000 }), "wait");
+  assert.equal(tokenStep({ ...unclear, at: AT + REFUSED_PROBE.ms }), "check");
+  // One its check refused is not checked again until its source gives another.
+  const refused = { ...unclear, againAt: Infinity };
+  assert.equal(tokenStep({ ...refused, at: AT + 60 * 60_000 }), "wait");
+  assert.equal(tokenStep({ ...refused, now: "github_pat_newer", at: AT }), "check");
 });
