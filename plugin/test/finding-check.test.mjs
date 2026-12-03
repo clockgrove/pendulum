@@ -8,11 +8,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { RETRY, resolvePendulumThreads } from "../scripts/lib/github.mjs";
 import { parseReplies, postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
-import { classLine, decideExit, findingAsks, findingClass, findingPath, findingsOf, marker, setSelf } from "../scripts/lib/logic.mjs";
+import { classLine, decideExit, findingAsks, findingClass, findingDecision, findingPath, findingsOf, handledReply, marker, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, checkState, lastTests, objectiveDecisions, openFindingsExit, progressReporter, readAnswerRounds, unaddressedReviewComments } from "../scripts/lib/session.mjs";
@@ -1058,6 +1058,56 @@ test("#776: a test-only follow-up finding goes to the decision model with the no
     assert.ok(![TEST_ONLY_NOTE, ...lines].some((l) => ask(f).includes(l)));
   }
   assert.equal(findingClass(quoted), "blocking");
+});
+
+test("#780: a writer's line comment taken as a decision gets one handled reply in its own thread, left open: from the reviewer's finding on its file with the link, the commit and the verdict, or from the answer pass with the commit; whichever posts first, the other edits or keeps it", () => {
+  const writerId = 4779801284;
+  const decision = { key: `line:${writerId}`, author: "owner", kind: "line", body: "src/math.mjs:432: Please add a one-line JSDoc comment." };
+  // The reviewer names the decision on its comment: only a trusted line decision's key puts the marker on it.
+  const review = { parsed: true, acceptance: [], comments: [{ path: "src/math.mjs", line: 1, body: "Recorded decision not carried out.", decision: decision.key }, { path: "src/math.mjs", line: 1, body: "Another.", decision: "line:1" }] };
+  const diff = "diff --git a/src/math.mjs b/src/math.mjs\n--- a/src/math.mjs\n+++ b/src/math.mjs\n@@ -0,0 +1 @@\n+export const x = 1;\n";
+  const [tagged, other] = reviewPost({ issue: 147, review, diff, decisions: [decision] }).comments;
+  assert.equal(findingDecision({ id: 4779808561, body: tagged.body }, 147), String(writerId));
+  assert.equal(findingDecision({ id: 1, body: other.body }, 147), null);
+  // A person's comment carrying the marker's text is no reviewer finding of Pendulum's.
+  assert.equal(findingDecision({ id: 2, body: tagged.body, writer: "owner" }, 147), null);
+  const values = { issue: 147, writerId, decision, answerUrl: "https://github.com/acme/app/pull/148#discussion_r4779808561", commit: "283aca3".padEnd(40, "0"), verdict: "the finding check (claude) judged this answer fixed, at confidence 0.93 (default floor 0.7)." };
+  const first = handledReply({ ...values, replies: [{ id: 9, in_reply_to_id: writerId, user: { login: "owner", type: "User" }, body: "thanks" }] });
+  assert.equal(first.update, null);
+  assert.equal(
+    first.body,
+    [
+      `<!-- pendulum:147:handled:${writerId} -->`,
+      `Pendulum: this comment was taken as a maintainer's decision (\`line:${writerId}\`) and answered in another thread: ${values.answerUrl}. The commit that carries it: ${values.commit}.`,
+      `The finding check's verdict on that answer: ${values.verdict}`,
+      "This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.",
+    ].join("\n"),
+  );
+  // The finding route: only a resolved finding of Pendulum's on the writer's own file, its thread open and unjudged.
+  const finding = { id: 4779808561, path: "src/math.mjs", body: tagged.body, html_url: values.answerUrl };
+  const thread = { path: "src/math.mjs", resolved: false };
+  const due = (over = {}) => handledDue({ issue: 147, repoFull: "acme/app", prNumber: 148, findings: [finding], threads: new Map([[String(writerId), thread]]), yes: new Map([[String(finding.id), values.verdict]]), decisions: [decision], head: values.commit, ...over });
+  assert.deepEqual([...due()], [[String(writerId), { decision, answerUrl: values.answerUrl, commit: values.commit, verdict: values.verdict }]]);
+  assert.equal(due({ findings: [{ ...finding, path: "src/other.mjs" }] }).size, 0);
+  assert.equal(due({ threads: new Map([[String(writerId), { ...thread, judged: true }]]) }).size, 0);
+  assert.equal(due({ decisions: [] }).size, 0);
+  // The answer pass's route: no link and no verdict, the commit it pushed.
+  const fed = handledReply({ issue: 147, writerId, decision, commit: values.commit, replies: [] });
+  assert.deepEqual(fed, {
+    body: [`<!-- pendulum:147:handled:${writerId} -->`, `Pendulum: this comment was taken as a maintainer's decision (\`line:${writerId}\`) and applied by Pendulum's answer pass, outside this thread. The commit that carries it: ${values.commit}.`, "This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it."].join("\n"),
+    update: null,
+    keep: false,
+  });
+  // Pendulum's own reply under the marker is edited, never a second posted; a stranger's copy of the marker is not ours.
+  // The finding route edits the answer pass's reply; the answer pass's route keeps the finding route's.
+  setSelf(SELF);
+  try {
+    const replies = (body) => [{ id: 10, in_reply_to_id: writerId, user: { login: "someone", type: "User" }, body }, { id: 11, in_reply_to_id: writerId, user: app, body }];
+    assert.deepEqual(handledReply({ ...values, replies: replies(fed.body) }), { ...first, update: 11, keep: false });
+    assert.deepEqual(handledReply({ issue: 147, writerId, decision, commit: values.commit, replies: replies(first.body) }), { ...fed, update: 11, keep: true });
+  } finally {
+    setSelf(null);
+  }
 });
 
 test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them in one follow-up issue; an open blocking finding Blocks naming it", async () => {

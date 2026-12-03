@@ -47,7 +47,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { answerFedHandled, checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -188,7 +188,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     policy === SAFETY_ONLY
       ? '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "class": "follow-up", "reason": "...", "body": "acceptance 2: ..."}]}\n```'
       : '```json\n{"acceptance": [{"entry": "2", "met": true, "path": "src/file.ts", "line": 40, "evidence": "..."}], "comments": [{"path": "src/file.ts", "line": 42, "entry": "2", "body": "acceptance 2: ..."}]}\n```',
-    "`acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". `comments` may be empty. `line` is a line number on the new side of the diff.",
+    "`acceptance` has one judgment for every acceptance entry: `met` is true only when the diff and the repository show the entry holds, `path` and `line` point at the code that shows it, and `evidence` says how in a sentence. Where an entry says behaviour stays as it was, read what the diff removes or changes in that behaviour before you judge it. Every entry judged not met also gets a comment carrying its `entry`, with one exception: where a maintainer's decision recorded below assigns the entry to someone or something outside this PR (the owner after the merge, another issue), judge it `\"met\": false, \"decision\": \"<key>\"` with that decision's key exactly as its heading shows it and write no comment for it, as the pendulum-review-pr reference says under \"Entries a decision assigns elsewhere\". A comment on a recorded decision the code does not carry out adds `\"decision\": \"<key>\"`, that decision's key exactly as its heading shows it. `comments` may be empty. `line` is a line number on the new side of the diff.",
     entries.length
       ? `The issue's acceptance entries, by the ids to use (the full text is in the issue below):\n${entries.map((e) => `- ${e.id}: ${brief(e.text)}`).join("\n")}`
       : "Name each acceptance entry the issue states by its own label, or by its position when it has none.",
@@ -2349,6 +2349,9 @@ async function main() {
   const checkFindings = async () => {
     await besideMarker();
     if (repliesPosted && !outbox.failed) await judgeAnswers(toAnswer, repliesPosted);
+    // A writer's line comment the answer pass was fed as a decision and applied gets the handled reply in its own thread
+    // (#780), after the finding check, whose reply for it (a reviewer's finding that carried it out) goes first.
+    if (!outbox.failed && Object.keys(jobRead).length) await answerFedHandled({ repo, issue, prNumber: pr.number, read: jobRead, decisions, commit: answerTo !== answerFrom ? answerTo : null, answered: toAnswer.map((c) => c.id), thirdParty, opts: token }).catch((e) => log(`handled reply: ${String(e?.message || e).slice(0, 160)}`));
     // Threads a person answered (and no-finding ones) are resolved so a ruleset that requires thread resolution
     // can merge; they stay visible on the PR. Not after a refused push: the answers never reached the branch.
     const resolvedThreads = outbox.failed
