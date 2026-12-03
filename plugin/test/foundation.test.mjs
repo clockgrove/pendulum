@@ -104,7 +104,7 @@ test("a session's review: post-review takes the foundation pass under `foundatio
   const src = readFileSync(join(ROOT, "plugin", "scripts", "local.mjs"), "utf8");
   const post = src.indexOf("async function postFindings(");
   const at = (x) => src.indexOf(x, post);
-  assert.ok(at("const found = await foundationTrusted(repo, issue, trusted.labels, opts);") > at("const trusted = await trustedIssue("), "read with the text it vouches for");
+  assert.ok(at("const found = await foundationTrusted(repo, issue, trusted.labels, opts);") > at('const { trusted } = await sessionGates("post-review", '), "read with the text it vouches for");
   assert.ok(at("if (!found.ok) throw new Error(`nothing posted: ${found.reason}. ${found.fix}`);") < at("await postReview("), "refused before anything is posted");
   assert.ok(at("foundation: found.foundation })") < at("await postReview("));
 });

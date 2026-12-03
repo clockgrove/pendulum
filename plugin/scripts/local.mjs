@@ -199,6 +199,21 @@ const SWITCHED_FROM = process.env[SWITCHED_FROM_ENV] || "";
 delete process.env[SWITCHED_FROM_ENV];
 /** The first wait before the start's read of the repository's variables is tried again (Local.startVariables). */
 export const START_VARIABLES_MS = 15_000;
+/**
+ * The start's next move after its `attempt`-th failed read of the repository's variables (0 at the first;
+ * Local.startVariables), failing closed: `run` (`serve` false) stops after three failed reads, with `stop` its error;
+ * otherwise `waitMs` (from `baseMs`, doubling to five minutes) and the `line` to say, if any. A refused token (401) never
+ * falls back to the workflow's values: it is named with where to replace it (`source`) every third wait, so the log shows
+ * it; any other failure is said at the first wait.
+ */
+export function startVariablesStep({ attempt, error, serve = false, source, baseMs = START_VARIABLES_MS }) {
+  if (!serve && attempt >= 2) return { stop: `reading the repository's variables failed 3 times (${String(error?.message || error).slice(0, 160)}); nothing was started, run it again` };
+  let line = null;
+  if (error?.status === 401) {
+    if (attempt % 3 === 0) line = `the local token was refused (401): replace it in ${source}; no stage starts until a read gets through`;
+  } else if (attempt === 0) line = serve ? "serve starts no stage until it reads the repository's variables, or GitHub says the token may not" : "trying again before anything starts";
+  return { waitMs: Math.min((baseMs ?? START_VARIABLES_MS) * 2 ** attempt, 5 * 60_000), line };
+}
 /** How long serve's start waits on the gh login's read of Pendulum's App id (keepAppId): no rate-limit wait, then on. */
 export const APP_ID_READ_MS = 15_000;
 /** How many times backfillMark tries to write the mark of a pendulum:local label this process put on. */
@@ -3766,12 +3781,10 @@ export class Local {
     if (serve) waitOutages();
     let state = await this.readVariables();
     for (let i = 0; state === "failed"; i += 1) {
-      if (!serve && i >= 2) throw new Error(`reading the repository's variables failed 3 times (${String(this.variablesError?.message || this.variablesError).slice(0, 160)}); nothing was started, run it again`);
-      // A refused token never falls back to the workflow's values: said again every third wait, so the log shows it.
-      if (this.variablesError?.status === 401) {
-        if (i % 3 === 0) log(`the local token was refused (401): replace it in ${tokenSource(this.repoFull)}; no stage starts until a read gets through`);
-      } else if (i === 0) log(serve ? "serve starts no stage until it reads the repository's variables, or GitHub says the token may not" : "trying again before anything starts");
-      await new Promise((r) => setTimeout(r, Math.min((this.startVariablesMs ?? START_VARIABLES_MS) * 2 ** i, 5 * 60_000)));
+      const step = startVariablesStep({ attempt: i, error: this.variablesError, serve, source: tokenSource(this.repoFull), baseMs: this.startVariablesMs });
+      if (step.stop) throw new Error(step.stop);
+      if (step.line) log(step.line);
+      await new Promise((r) => setTimeout(r, step.waitMs));
       // A token replaced in its source meanwhile is the one read with.
       this.token = this.tokenNow() || this.token;
       state = await this.readVariables();
@@ -4503,6 +4516,46 @@ async function checkDraftRelease(repo, issue, label, opts, data, what) {
 }
 
 /**
+ * The gates each local session command runs, in order, before Pendulum acts on the issue's text (sessionGates):
+ * `draftRelease`, the latest Draft removal was a person's go (checkDraftRelease); `activation`, when that go was
+ * (startTime, read before the checked text, as the worker does); `trustedIssue`, the title and body read with an author,
+ * last editor and latest title renamer who can push or are pinned maintainers (objective-trust.mjs). Each of these
+ * commands hands on or acts on the issue's text, so each has trustedIssue.
+ */
+export const LOCAL_COMMAND_GATES = Object.freeze({
+  issue: Object.freeze(["draftRelease", "trustedIssue"]),
+  deliver: Object.freeze(["draftRelease", "activation", "trustedIssue"]),
+  "post-review": Object.freeze(["draftRelease", "trustedIssue"]),
+});
+
+/** The checks sessionGates runs for each gate. */
+const SESSION_GATES = { checkDraftRelease, startTime, authorGate, trustedIssue };
+
+/**
+ * Session command `command`'s gates (LOCAL_COMMAND_GATES) on the issue as read (`data`), each by its check in `gates`
+ * (SESSION_GATES): {events, mayGo, labeledAt, trusted}. A refusal throws `<what>: <reason>`; with `block` ({notify}:
+ * deliver's), an untrusted issue is Blocked (authorGate) and comes back with `trusted.ok` false instead.
+ */
+export async function sessionGates(command, { repo, issue, label, opts, data, what, block = null }, gates = SESSION_GATES) {
+  const out = {};
+  for (const gate of LOCAL_COMMAND_GATES[command]) {
+    if (gate === "draftRelease") Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
+    else if (gate === "activation") out.labeledAt = await gates.startTime(out.events, label, goTrust(out.events, issue, out.mayGo), data);
+    else if (gate === "trustedIssue") {
+      out.trusted = block ? await gates.authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: applyExit }) : await gates.trustedIssue(repo, issue, data, opts);
+      if (!block && !out.trusted.ok) throw untrustedRefusal(out.trusted, what);
+    } else throw new Error(`${command}: no gate ${gate}`);
+  }
+  return out;
+}
+
+/**
+ * Whether the Objective changed after the session read it: `given`, the issue.md `pendulum issue` gave it (null when
+ * none is here), against the title and body read now (`issueData`), settled (a save that changed nothing is no change).
+ */
+export const givenChanged = (given, issue, issueData) => given !== null && settled(given) !== settled(inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body })["issue.md"]);
+
+/**
  * `pendulum issue <issue> [--out FILE]`: the issue as a session reads it (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here), written
  * to --out (default $PENDULUM_IN/issue.md, else <git dir>/pendulum-in/issue.md) as the worker writes it: the title and
  * body read with their author, last editor and latest title renamer, only when each can push or is a pinned maintainer. Otherwise nothing is
@@ -4514,9 +4567,7 @@ async function issueForSession(issue, flags) {
   const clone = sessionClone(flags);
   const { inputs } = await sessionInputs(clone);
   const data = await getIssue(clone.repo, issue, clone.opts);
-  await checkDraftRelease(clone.repo, issue, inputs.objectiveLabel, clone.opts, data, `#${issue} is not given to this session`);
-  const t = await trustedIssue(clone.repo, issue, data, clone.opts);
-  if (!t.ok) throw untrustedRefusal(t, `#${issue} is not given to this session`);
+  const { trusted: t } = await sessionGates("issue", { repo: clone.repo, issue, label: inputs.objectiveLabel, opts: clone.opts, data, what: `#${issue} is not given to this session` });
   const file = resolve(flags.out || sessionIssueFile(clone.dir));
   // In the session's hand-off directory, the plan beside the issue, only when it was made from this text
   // (objective-trust.mjs planTextState, as a work stage hands its harness): after an edit the session plans again from
@@ -4558,11 +4609,9 @@ async function deliver(issue, flags) {
   if (process.env.PENDULUM_LOCAL_APP_ID) log("notices post with your own token here, so their @mention notifies no one; the App posts them only for serve and run");
   const { defaultBranch, inputs } = await sessionInputs(clone);
   const issueNow = await getIssue(repo, issue, opts);
-  const { events, mayGo } = await checkDraftRelease(repo, issue, inputs.objectiveLabel, opts, issueNow, "nothing was delivered");
-  // Use the activation clock before reading the checked text, as the worker does.
-  const labeledAt = await startTime(events, inputs.objectiveLabel, goTrust(events, issue, mayGo), issueNow);
-  // The worker's check, made again here: the body the session read may have been edited since by someone who cannot push.
-  const trusted = await authorGate({ repo, issue, issueData: issueNow, notify: inputs.notify, opts, apply: applyExit });
+  // The worker's checks, made again here: the body the session read may have been edited since by someone who cannot
+  // push; the activation clock is read before the checked text, as the worker does.
+  const { labeledAt, trusted } = await sessionGates("deliver", { repo, issue, label: inputs.objectiveLabel, opts, data: issueNow, what: "nothing was delivered", block: { notify: inputs.notify } });
   if (!trusted.ok) {
     log(`#${issue}: blocked, nothing pushed: ${trusted.reason}`);
     return 1;
@@ -4578,7 +4627,7 @@ async function deliver(issue, flags) {
       return null;
     }
   })();
-  if (given !== null && settled(given) !== settled(inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body })["issue.md"])) throw new Error(`nothing was delivered: the Objective's title or body changed after this session read it; run \`pendulum issue ${issue}\` again and make the plan again from the new text`);
+  if (givenChanged(given, issue, issueData)) throw new Error(`nothing was delivered: the Objective's title or body changed after this session read it; run \`pendulum issue ${issue}\` again and make the plan again from the new text`);
   // An edit since the plan the edit check keeps (as `pendulum issue` judged it, on the gateway alone) keeps the plan's own
   // record, its text the baseline the next edit is judged against; else the text the session was given.
   const kept = given === null ? null : await planStateNow(repo, issue, trusted, opts, {}, () => openEditCheck({ inputs }));
@@ -4899,9 +4948,7 @@ async function postFindings(prNumber, file, flags) {
   // The review job's check: a review judged against text no writer vouches for is not posted.
   const { inputs } = await sessionInputs(clone);
   const data = await getIssue(repo, issue, opts);
-  await checkDraftRelease(repo, issue, inputs.objectiveLabel, opts, data, "nothing posted");
-  const trusted = await trustedIssue(repo, issue, data, opts);
-  if (!trusted.ok) throw untrustedRefusal(trusted, "nothing posted");
+  const { trusted } = await sessionGates("post-review", { repo, issue, label: inputs.objectiveLabel, opts, data, what: "nothing posted" });
   // The review job's second check: a review of code made from earlier text than the Objective's now is not posted. An
   // edit since the plan is judged by the edit check on the AI Gateway alone (a session has no stage harness here).
   const textState = (await planStateNow(repo, issue, trusted, opts, {}, () => openEditCheck({ inputs }))).state;

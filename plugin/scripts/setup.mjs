@@ -915,43 +915,33 @@ const workflowAsksWrite = (doc) => asksWrite(doc?.permissions) || Object.values(
 /** A job's `uses:` as the repository path of a local reusable workflow (`./.github/workflows/x.yml`), else null. */
 const localCallee = (uses) => (typeof uses === "string" && uses.startsWith("./") ? uses.slice(2) : null);
 
-/**
- * The repository's default workflow token and the workflows it reaches: `{current, canApprove, relies, own, reusable,
- * offBranch, unread}`. `current` is its default_workflow_permissions. `relies`: each workflow on the default branch with
- * jobs that set no permissions (defaultTokenJobs), each job `{id, calls, writes}` where `calls` names the reusable
- * workflow it calls and `writes` is whether that callee asks for write (null when it could not be read): a callee runs
- * with its caller's token, so on a read-only default it cannot get the write it asks for. `own`: each one that sets its
- * own permissions everywhere and calls nothing on the default. `reusable`: each one on `workflow_call`, whose token is
- * its caller's. `offBranch`: listed by GitHub but not on the default branch (they run from other branches, on the same
- * default). `unread`: could not be read or parsed.
- */
 /** The default-token step's error for GitHub's refusal of the setting itself, read or write: what to fix. */
-function tokenSettingError(e, repo, doing) {
+export function tokenSettingError(e, repo, doing) {
   if (e?.status === 403 || e?.status === 404) return new Error(`${doing}: it needs a gh login that administers ${repo.full} (classic \`repo\` scope or fine-grained Administration: write) (HTTP ${e.status})`);
   if (e?.status === 409) return new Error(`${doing}: your organization or enterprise sets this; ask an owner (HTTP 409)`);
   return e;
 }
 
-export async function defaultTokenState(repo, opts) {
-  let perms;
-  try {
-    perms = await rest(`repos/${repo.full}/actions/permissions/workflow`, opts);
-  } catch (e) {
-    throw tokenSettingError(e, repo, "could not read the default workflow token");
-  }
-  const list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, paginate: true })) || [];
+/**
+ * The repository's default workflow token and the workflows it reaches, from what defaultTokenState read: `perms`, the
+ * setting, and `files`, each listed workflow's path to `{doc}` (parsed) or `{error}` (its read failed). `{current,
+ * canApprove, relies, own, reusable, offBranch, unread}`. `current` is its default_workflow_permissions. `relies`: each
+ * workflow on the default branch with jobs that set no permissions (defaultTokenJobs), each job `{id, calls, writes}`
+ * where `calls` names the reusable workflow it calls and `writes` is whether that callee asks for write (null when it
+ * could not be read): a callee runs
+ * with its caller's token, so on a read-only default it cannot get the write it asks for. `own`: each one that sets its
+ * own permissions everywhere and calls nothing on the default. `reusable`: each one on `workflow_call`, whose token is
+ * its caller's. `offBranch`: listed by GitHub but not on the default branch (they run from other branches, on the same
+ * default). `unread`: could not be read or parsed.
+ */
+export function defaultTokenStateOf(perms, files) {
   const docs = new Map();
   const offBranch = [];
   const unread = [];
-  for (const w of list) {
-    // GitHub's dynamic workflows (code scanning's default setup) are no file in the repository.
-    if (/^dynamic\//.test(w.path)) continue;
-    try {
-      docs.set(w.path, parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }))));
-    } catch (e) {
-      if (e.status === 404) offBranch.push(w.path);
-      else unread.push(w.path);
-    }
+  for (const [path, f] of files) {
+    if (!f.error) docs.set(path, f.doc);
+    else if (f.error.status === 404) offBranch.push(path);
+    else unread.push(path);
   }
   const relies = [];
   const own = [];
@@ -976,6 +966,31 @@ export async function defaultTokenState(repo, opts) {
   return { current: perms?.default_workflow_permissions ?? null, canApprove: perms?.can_approve_pull_request_reviews, relies, own, reusable, offBranch, unread };
 }
 
+/** The repository's default workflow token and the workflows it reaches (defaultTokenStateOf), read. */
+export async function defaultTokenState(repo, opts) {
+  let perms;
+  try {
+    perms = await rest(`repos/${repo.full}/actions/permissions/workflow`, opts);
+  } catch (e) {
+    throw tokenSettingError(e, repo, "could not read the default workflow token");
+  }
+  const list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { ...opts, paginate: true })) || [];
+  const files = new Map();
+  for (const w of list) {
+    // GitHub's dynamic workflows (code scanning's default setup) are no file in the repository.
+    if (/^dynamic\//.test(w.path)) continue;
+    try {
+      files.set(w.path, { doc: parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }))) });
+    } catch (e) {
+      files.set(w.path, { error: e });
+    }
+  }
+  return defaultTokenStateOf(perms, files);
+}
+
+/** The default-token step's change: the setting to send, keeping the approval setting as read; null when it is read-only already. */
+export const defaultTokenBody = (state) => (state.current === "read" ? null : { default_workflow_permissions: "read", ...(typeof state.canApprove === "boolean" ? { can_approve_pull_request_reviews: state.canApprove } : {}) });
+
 /** One job of a relying workflow, as the default-token step names it. */
 const reliantJob = (j) => (!j.calls ? j.id : `${j.id}, which calls ${j.calls}${j.writes === true ? ", which asks for write: on a read-only default it cannot get it and the run fails" : j.writes === null ? " (not read here: check it asks for no write)" : ""}`);
 
@@ -994,8 +1009,8 @@ export const defaultTokenReach = ({ relies, own, reusable = [], offBranch = [], 
 /** setup's default-token step: the repository's default GITHUB_TOKEN made read-only (doctor's "default workflow token" row); workflow files are never changed. */
 export async function applyDefaultToken(repo, opts) {
   const state = await defaultTokenState(repo, opts);
-  if (state.current === "read") return "the default workflow token is already read-only; nothing changed";
-  const body = { default_workflow_permissions: "read", ...(typeof state.canApprove === "boolean" ? { can_approve_pull_request_reviews: state.canApprove } : {}) };
+  const body = defaultTokenBody(state);
+  if (!body) return "the default workflow token is already read-only; nothing changed";
   try {
     await rest(`repos/${repo.full}/actions/permissions/workflow`, { ...opts, method: "PUT", body });
   } catch (e) {
@@ -1042,6 +1057,18 @@ export async function presetOverrides(repo, preset, opts) {
   const warn = over.length ? `; WARNING: ${over.join(" and ")} ${over.length > 1 ? "set these" : "sets this"} over the workflow file, so the ${preset} preset's value does not apply while ${over.length > 1 ? "they stand" : "it stands"} (gh variable delete <name>)` : "";
   const unknown = [...new Set(unread)];
   return `${warn}${unknown.length ? `; could not read ${unknown.join(" or ")}: check no ${keys.join(" or ")} variable sets these over the preset` : ""}`;
+}
+
+/**
+ * The protection step's required checks and where they come from: --ci-checks (`--ci-checks=` clears them), else the
+ * workflow file's, else the branch's existing `required` checks, which are exact. Nothing else: a candidate
+ * (ciCheckCandidates) is only named for the person to apply.
+ */
+export function protectionChecksOf({ explicit, inputs, required = [] }) {
+  if (explicit.ci_checks !== undefined) return { checks: inputs.ciChecks, from: inputs.ciChecks.length ? "--ci-checks" : "--ci-checks= clears them" };
+  if (inputs.ciChecks.length) return { checks: inputs.ciChecks, from: "the workflow file's PENDULUM_CI_CHECKS" };
+  if (required.length) return { checks: required, from: "the default branch's required checks, kept" };
+  return { checks: [], from: "" };
 }
 
 /** setup's steps that `all` (or no `--apply`) runs, in the order it runs them. */
@@ -1132,19 +1159,14 @@ async function main() {
   if (repoData && secretScope === "org" && repoData.owner?.type !== "Organization") throw new Error(`--secret-scope org: ${repo.owner} is no organization; the secrets go on the repository`);
   // The protection step's required checks: --ci-checks (`--ci-checks=` clears them), else the workflow file's, else the
   // branch's existing required checks, which are exact. Anything else is only a candidate the person names to apply.
-  let protectionChecks = inputs.ciChecks;
-  let checksFrom = explicit.ci_checks !== undefined ? (inputs.ciChecks.length ? "--ci-checks" : "--ci-checks= clears them") : inputs.ciChecks.length ? "the workflow file's PENDULUM_CI_CHECKS" : "";
+  const readRequired = steps.includes("protection") && explicit.ci_checks === undefined && !inputs.ciChecks.length;
+  const required = readRequired ? await requiredChecks(repo, { token: null }).catch(() => []) : [];
+  const { checks: protectionChecks, from: checksFrom } = protectionChecksOf({ explicit, inputs, required });
   let candidates = "";
-  if (steps.includes("protection") && explicit.ci_checks === undefined && !inputs.ciChecks.length) {
-    const required = await requiredChecks(repo, { token: null }).catch(() => []);
-    if (required.length) {
-      protectionChecks = required;
-      checksFrom = "the default branch's required checks, kept";
-    } else {
-      const repoInfo = await getRepo(repo, { token: null }).catch(() => null);
-      const queue = args.merge_queue !== "false" && !noQueueReason(repoInfo);
-      candidates = candidatesText(await ciCheckCandidates(repo, { token: null }, { queue }));
-    }
+  if (readRequired && !required.length) {
+    const repoInfo = await getRepo(repo, { token: null }).catch(() => null);
+    const queue = args.merge_queue !== "false" && !noQueueReason(repoInfo);
+    candidates = candidatesText(await ciCheckCandidates(repo, { token: null }, { queue }));
   }
   const checksText = protectionChecks.length ? `${protectionChecks.join(", ")} (from ${checksFrom})` : `none${checksFrom ? ` (${checksFrom})` : ""}${candidates}`;
   const presetNote = args.preset && steps.includes("workflow") ? await presetOverrides(repo, args.preset, { token: null }) : "";
