@@ -47,7 +47,7 @@ import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { answerFedHandled, checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -2349,6 +2349,9 @@ async function main() {
   const checkFindings = async () => {
     await besideMarker();
     if (repliesPosted && !outbox.failed) await judgeAnswers(toAnswer, repliesPosted);
+    // A writer's line comment the answer pass was fed as a decision and applied gets the handled reply in its own thread
+    // (#780), after the finding check, whose reply for it (a reviewer's finding that carried it out) goes first.
+    if (!outbox.failed && Object.keys(jobRead).length) await answerFedHandled({ repo, issue, prNumber: pr.number, read: jobRead, decisions, commit: answerTo !== answerFrom ? answerTo : null, answered: toAnswer.map((c) => c.id), thirdParty, opts: token }).catch((e) => log(`handled reply: ${String(e?.message || e).slice(0, 160)}`));
     // Threads a person answered (and no-finding ones) are resolved so a ruleset that requires thread resolution
     // can merge; they stay visible on the PR. Not after a refused push: the answers never reached the branch.
     const resolvedThreads = outbox.failed
