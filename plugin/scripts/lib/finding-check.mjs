@@ -73,6 +73,12 @@ export const BODY_FINDING_QUESTION = Object.freeze({
   choices: FINDING_QUESTION.choices.map((c) => (c.value === "fixed" ? { ...c, description: "The change shown does what the finding asks: the defect it names is gone from the code, or, for a finding on what the pull request's body says, from the body." } : c)),
 });
 
+/**
+ * What the question for a finding whose only ask is a test (logic.mjs findingAsks, #776) says beside its parts, outside
+ * the fenced data: such a finding reaches the decision model when its named test was there before, or is not known new.
+ */
+export const TEST_ONLY_NOTE = "This finding asks only for a test or guard. A test that guards code that was already correct passes on the old code too, so passing without the change is no evidence against the fix; judge whether the test the answer added or extended now covers what the finding asked for.";
+
 /** The verdicts that resolve a finding. */
 const RESOLVING = new Set(["fixed", "rebutted", "decided"]);
 /** Whether a verdict resolves its finding: one of RESOLVING at the floor (`min`, triage.mjs confidenceFloor) or more; a missing confidence never does. */
@@ -287,7 +293,7 @@ export function changeOf(diff, path, { reply = "", body = "", line = null } = {}
  * validation commands) and the maintainers' recorded decisions (`decisions`: session.mjs objectiveDecisions' only, by
  * authors with write access; decisionsPart). Each part is fenced by
  * markers with a random tag, so no text inside can close it. No held secret (inputs.mjs redactSecrets) goes to the
- * gateway in it.
+ * gateway in it. A finding whose only ask is a test (`finding.asks`, #776) gets TEST_ONLY_NOTE before its parts, outside them.
  */
 export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, handover = null, issue = "", rules = "", decisions = [] }, tag = randomBytes(8).toString("hex")) {
   const data = (title, text) => [title, `<<<BEGIN ${tag}>>>`, String(text).trimEnd(), `<<<END ${tag}>>>`, ""];
@@ -302,6 +308,7 @@ export function findingInput({ repo, prNumber, finding, reply, diff, bodyDiff, h
       `Repository: ${repo}`,
       `Pull request: #${prNumber}`,
       "",
+      ...(finding.asks === "test" ? [TEST_ONLY_NOTE, ""] : []),
       ...data(`Finding by ${by}, at ${findingPlace(finding)}${finding.raisedAt ? `, raised ${when(finding.raisedAt)}` : ""}:`, cut(finding.body, INPUT_CAPS.finding)),
       ...data("The author's reply:", cut(reply, INPUT_CAPS.reply)),
       ...(finding.place && finding.path ? placeParts(finding.path, finding.place, data) : []),
@@ -651,7 +658,7 @@ export async function checkAnswers({ repo, issue, prNumber, findings = [], repli
     };
     const places = new Map();
     for (const f of judged) places.set(String(f.id), await placeOf(f));
-    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, body: f.body, ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
+    const items = judged.map((f) => ({ id: f.id, path: f.path ?? null, line: f.line ?? f.original_line ?? null, raisedLine: f.raisedLine ?? f.line ?? null, body: f.body, ...(findingAsks(f) ? { asks: findingAsks(f) } : {}), ...(f.writer ? { writer: f.writer } : f.from ? { from: f.from } : {}), ...(f.raisedAt ? { raisedAt: f.raisedAt } : {}), ...(places.get(String(f.id)) ? { place: places.get(String(f.id)) } : {}), reply: replies.get(String(f.id)).body, fixed: !!replies.get(String(f.id)).fixed, diff: diffs.get(f.raisedOn || since) ?? null, ...(inBody(f) ? { bodyDiff: bodies.get(f.raisedAt ?? null) ?? null } : {}) }));
     const verdicts = await check.judge(items, { repo: repo.full, prNumber, issue: issueBody, rules, decisions, handover });
     // The question may have shown a decision a later one, left out for length, overruled: then `decided` settles nothing.
     const overruled = newerLeftOut(decisionsPart(decisions));

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, testExisted, testRoute } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, checkAnswers, decisionsPart, followUpRecord, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testExisted, testRoute } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { RETRY, resolvePendulumThreads } from "../scripts/lib/github.mjs";
 import { parseReplies, postReplies, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -1052,6 +1052,10 @@ test("#776: a finding whose only ask is a test is fixed by a named test that was
   assert.deepEqual([existed, testRoute(asks, { green: true, existed }), testRoute(asks, { passes: true })], [true, "decider", "decider"]);
   // Every other finding keeps today's rules: a new passing test is no evidence for one that asks for more than a test.
   assert.equal(testRoute(findingAsks({ ...finding, body: classLine("follow-up", "A missing case.") }), { green: true, existed: false }), "decider");
+  // A test-only finding the decider judges is told, outside the fenced parts, that passing on the old code is no evidence against it.
+  const ask = (f) => findingInput({ repo: "acme/app", prNumber: 12, finding: f, reply: reply.body, diff: "" }, "tag");
+  assert.ok(ask({ ...finding, asks }).split("<<<BEGIN tag>>>")[0].includes(TEST_ONLY_NOTE));
+  assert.ok(!ask({ ...finding, body: "A missing case." }).includes(TEST_ONLY_NOTE));
 });
 
 test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them in one follow-up issue; an open blocking finding Blocks naming it", async () => {
