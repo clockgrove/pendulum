@@ -483,11 +483,20 @@ export async function secretChecks({ inputs, repo, accounts = "" }) {
 /**
  * With a cloud sandbox and the vendor's credentials in this run: the snapshot storage now, this repository's and the
  * vendor project's, against the plan's limit when the vendor's API states one (Vercel's does not: its HTTP 402 is the
- * only sign). WARN at 80% of a stated limit. Without the credentials (a developer's run) nothing is read; the sweep job's
- * summary shows the same numbers every run.
+ * only sign). WARN at 80% of a stated limit. Without the credentials (a developer's run), or before the SDK is installed
+ * for the adapter's lockfile (doctor installs nothing), nothing is read; the sweep job's summary shows the same numbers
+ * every run.
  */
-export async function sandboxStorageChecks({ inputs, repo, token = null, repoId = null }) {
+export async function sandboxStorageChecks({ inputs, repo, token = null, repoId = null, home = homedir(), read = vercelSdk }) {
   if (!inputs.sandbox || !inputs.vercelToken || !inputs.vercelTeamId || !inputs.vercelProjectId) return [];
+  // Doctor changes nothing: opening the adapter would install its SDK first (the vercel sdk row says how).
+  let installed = false;
+  try {
+    installed = read({ home }).installed;
+  } catch {
+    installed = false;
+  }
+  if (!installed) return [PASS("sandbox storage", "not read: the Vercel SDK is not installed yet (see the vercel sdk row)")];
   try {
     const { openSandbox } = await import("./lib/adapters/sandbox.mjs");
     const { storageReport, storageLine } = await import("./sweep.mjs");

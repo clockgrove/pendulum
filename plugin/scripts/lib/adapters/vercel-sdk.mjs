@@ -111,13 +111,30 @@ export function installVercelSdk({ source = VERCEL_SDK_SOURCE, home = homedir(),
   return pending.get(sdk.dir);
 }
 
+/**
+ * The file a package's manifest names for `import`: its `exports` "." entry's `import` condition (a path, or conditions
+ * read as `default`, then `node`), else `main`. Throws when it names none.
+ */
+export function sdkEntry(pkg) {
+  const pick = (v) => (typeof v === "string" ? v : v && typeof v === "object" ? (pick(v.default) ?? pick(v.node)) : null);
+  const dot = typeof pkg?.exports === "string" ? pkg.exports : pkg?.exports?.["."];
+  const entry = (typeof dot === "string" ? dot : pick(dot?.import)) ?? (typeof pkg?.main === "string" ? pkg.main : null);
+  if (!entry) throw new Error("no exports import entry and no main");
+  return entry;
+}
+
 /** The SDK's module ({Sandbox, Snapshot, ...}), installed first when needed (installVercelSdk), by absolute path. */
 export async function loadVercelSdk(opts = {}) {
   const dir = await installVercelSdk(opts);
   const at = join(dir, "node_modules", ...PACKAGE.split("/"));
+  const manifest = join(at, "package.json");
+  let entry;
   try {
-    const pkg = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
-    const entry = pkg.exports?.["."]?.import ?? pkg.module ?? pkg.main ?? "index.js";
+    entry = sdkEntry(JSON.parse(readFileSync(manifest, "utf8")));
+  } catch (e) {
+    throw new SandboxError("unavailable", `vercel: ${PACKAGE}'s manifest, ${manifest}, names no module entry Pendulum can import (${e.code || e.message})`, { vendor: "vercel", cause: e });
+  }
+  try {
     return await import(pathToFileURL(join(at, entry)).href);
   } catch (e) {
     throw new SandboxError("unavailable", `vercel: the install in ${dir} does not load (${e.code || e.message}); remove that folder and run \`${sdkCommand()}\``, { vendor: "vercel", cause: e });

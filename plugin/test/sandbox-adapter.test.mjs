@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { SandboxError, checkCreateSpec, openSandbox } from "../scripts/lib/adapters/sandbox.mjs";
 import { open, userCommand } from "../scripts/lib/adapters/sandbox-vercel.mjs";
-import { NPM_CI, VERCEL_SDK_SOURCE, loadVercelSdk, sdkCacheDir, sdkCommand } from "../scripts/lib/adapters/vercel-sdk.mjs";
+import { NPM_CI, VERCEL_SDK_SOURCE, loadVercelSdk, sdkCacheDir, sdkCommand, sdkEntry } from "../scripts/lib/adapters/vercel-sdk.mjs";
 
 const spec = { vcpus: 1, timeoutMs: 60_000, tags: { pendulum: "objective", issue: "12" }, network: { allow: ["registry.npmjs.org", "*.github.com"] } };
 const code = (fn) => {
@@ -85,4 +85,6 @@ fs.writeFileSync(at + "/index.js", "export const Sandbox = { version: " + JSON.s
   writeFileSync(join(source, "package-lock.json"), JSON.stringify(changed));
   await assert.rejects(loadVercelSdk({ source, home, env: { PATH: join(root, "none"), HOME: home } }), (e) => e instanceof SandboxError && e.code === "unavailable" && e.message.includes("npm is not on PATH") && e.message.includes(sdkCommand()));
   assert.equal(readdirSync(sdkCacheDir(home)).length, 2, "a failed install leaves nothing");
+  assert.equal(sdkEntry({ exports: { ".": { import: { types: "./i.d.ts", node: "./n.js", default: "./d.js" } } } }), "./d.js", "import conditions: default, then node");
+  assert.equal(sdkEntry({ exports: { ".": { require: "./i.cjs" } }, main: "./m.cjs" }), "./m.cjs", "else main");
 });
