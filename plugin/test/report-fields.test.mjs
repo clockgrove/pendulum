@@ -9,12 +9,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RETRY } from "../scripts/lib/github.mjs";
-import { decisionSpendMarker, harnessMarker, ledgerMarker, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
+import { decisionSpendMarker, harnessMarker, ledgerMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { pendulumBuild } from "../scripts/lib/release.mjs";
-import { parseArgs, reportCommand } from "../scripts/local.mjs";
-
-RETRY.sleep = async () => {};
+import { reportOf } from "./fixtures/report-read.mjs";
 
 const PENDULUM_VERSION = pendulumBuild();
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
@@ -29,7 +26,8 @@ const issueUrl = (n) => `https://api.github.com/repos/${REPO.full}/issues/${n}`;
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
 let nextId = 9000;
 
-const blank = () => ({ comments: [], issues: [], pulls: [] });
+// The teammate can push; anyone else's permission is none.
+const blank = () => ({ comments: [], issues: [], pulls: [], permissions: { teammate: "write" } });
 const objective = (w, n, { state = "closed", labels = [] } = {}) => w.issues.push({ number: n, title: `Objective ${n}`, state, labels: ["pendulum:objective", ...labels].map((name) => ({ name })), created_at: at(-10), user: ME });
 const comment = (n, body, { user = ME, when = at(0), app = null } = {}) => ({ id: (nextId += 1), issue_url: issueUrl(n), user, author_association: user === ME ? "OWNER" : "CONTRIBUTOR", ...(app ? { performed_via_github_app: { id: app.id, slug: app.slug } } : {}), created_at: when, updated_at: when, body });
 
@@ -52,65 +50,8 @@ function stage(w, n, kind, key, passes, { model = kind === "review" ? FABLE : OP
   w.comments.push(comment(n, lines.join("\n"), { when }));
 }
 
-function fakeGitHub(w) {
-  const calls = [];
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace(`/repos/${REPO.full}`, "");
-    calls.push(`${init.method || "GET"} ${p}${u.search}`);
-    if ((init.method || "GET") !== "GET") return json({ message: "a report writes nothing" }, 405);
-    if (u.pathname === "/user") return json(ME);
-    if (p === "/issues/comments") return json(w.comments);
-    let m = /^\/issues\/(\d+)\/comments$/.exec(p);
-    if (m) return json(w.comments.filter((c) => c.issue_url === issueUrl(Number(m[1]))));
-    m = /^\/issues\/(\d+)$/.exec(p);
-    if (m) {
-      const i = w.issues.find((x) => x.number === Number(m[1]));
-      return i ? json({ ...i, comments: w.comments.filter((c) => c.issue_url === issueUrl(i.number)).length }) : json({ message: "Not Found" }, 404);
-    }
-    if (p === "/issues") return json(w.issues);
-    // Each comment author's permission (`w.permissions`; the teammate is a writer unless it says otherwise): none, a 404.
-    m = /^\/collaborators\/([^/]+)\/permission$/.exec(p);
-    if (m) return (w.permissions ?? { teammate: "write" })[decodeURIComponent(m[1])] ? json({ permission: (w.permissions ?? { teammate: "write" })[decodeURIComponent(m[1])] }) : json({ message: "Not Found" }, 404);
-    if (p === "/pulls") {
-      const head = u.searchParams.get("head");
-      return json(w.pulls.filter((x) => !head || `${REPO.owner}:${x.head?.ref}` === head));
-    }
-    if (p === "/actions/artifacts") {
-      const list = (w.artifacts?.[u.searchParams.get("name")] || []).map(({ record, ...a }) => a);
-      return json({ total_count: list.length, artifacts: list });
-    }
-    return json({ message: "Not Found" }, 404);
-  };
-  const download = async (_repo, a) => Object.values(w.artifacts || {}).flat().find((x) => x.id === a.id)?.record ?? null;
-  return { fetch, calls, download };
-}
-
-/** `pendulum report --json` through its real command on the fake: {code, json}. */
-async function report(w, flags) {
-  const fake = fakeGitHub(w);
-  let out = "";
-  let err = "";
-  const parsed = parseArgs(["report", "--repo", REPO.full, "--checkout", tmpdir(), "--json", "--app", String(APP.id), ...flags]);
-  const saved = { api: process.env.GITHUB_API_URL, cache: process.env.XDG_CACHE_HOME };
-  const realFetch = globalThis.fetch;
-  process.env.GITHUB_API_URL = "https://github.test";
-  process.env.XDG_CACHE_HOME = mkdtempSync(join(tmpdir(), "cache-"));
-  globalThis.fetch = fake.fetch;
-  try {
-    const code = await reportCommand(parsed.flags, { out: (t) => (out += t), err: (t) => (err += t), token: "t", download: fake.download, now: Date.parse("2026-11-18T00:00:00Z") });
-    assert.ok(code === 0, err);
-    return { code, json: JSON.parse(out) };
-  } finally {
-    globalThis.fetch = realFetch;
-    setSelf(null);
-    for (const [k, v] of [["GITHUB_API_URL", saved.api], ["XDG_CACHE_HOME", saved.cache]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
+/** `pendulum report --json` with `flags` over `w` (fixtures/report-read.mjs reportOf), Pendulum's App given: {json, read}. */
+const report = (w, flags) => reportOf(w, ["--app", String(APP.id), ...flags], { repo: REPO, login: ME.login, now: Date.parse("2026-11-18T00:00:00Z") });
 const byIssue = (r, n) => r.objectives.find((o) => o.issue === n);
 
 /**

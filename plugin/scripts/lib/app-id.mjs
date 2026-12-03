@@ -151,6 +151,27 @@ export const appIdSetLine = (repoFull) => `gh variable set ${APP_ID_VARIABLE} --
 export const appIdWhyText = (v) => (v.from === "forbidden" ? "could not be read" : v.notId ? "is no App id (a number)" : "is not set");
 
 /**
+ * One read of the repository variable PENDULUM_APP_ID as GitHub answered it (readAppIdVariable): `v`, the variable read,
+ * or `e`, the read's failure. Returns {id, from, notId}: `variable`, or why there is no id, `unset` (a 404, or a value
+ * that is no App id: `notId`) or `forbidden` (a 403). A rate limit or any other failure throws `e`.
+ */
+export function appIdAnswer(v, e = null) {
+  if (e) {
+    if (!e?.rateLimited && e?.status === 404) return { id: null, from: "unset" };
+    if (!e?.rateLimited && e?.status === 403) return { id: null, from: "forbidden" };
+    throw e;
+  }
+  const id = appIdOf(v?.value);
+  return id === null ? { id: null, from: "unset", notId: true } : { id, from: "variable" };
+}
+
+/** Whether a first read's answer (appIdAnswer) is read once more with another token: no id, and no value that is no App id. */
+export const appIdAgain = (first) => first.id === null && !first.notId;
+
+/** The answer of the read made again with the gh login's token (appIdAnswer): its id is `variable-gh`'s; else its reason. */
+export const appIdSecond = (second) => (second.id !== null ? { id: second.id, from: "variable-gh" } : second);
+
+/**
  * The repository variable PENDULUM_APP_ID, read with `token`; when GitHub refuses that token (403) or says it is not
  * there (404, also what a token without Variables: read may get) and `fallback()` gives another token (the gh login's,
  * github.mjs ghLoginToken), read once more with that. `take()` comes before each read, `plan()` before the second (the
@@ -164,24 +185,21 @@ export const appIdWhyText = (v) => (v.from === "forbidden" ? "could not be read"
 export async function readAppIdVariable(repo, { token, fallback = null, take = () => {}, plan = () => {}, isStop = () => false, log = () => {}, read = {} } = {}) {
   const once = async (t) => {
     take();
+    let v;
     try {
-      const v = await rest(`repos/${repo.full}/actions/variables/${APP_ID_VARIABLE}`, { ...read, token: t });
-      const id = appIdOf(v?.value);
-      return id === null ? { id: null, from: "unset", notId: true } : { id, from: "variable" };
+      v = await rest(`repos/${repo.full}/actions/variables/${APP_ID_VARIABLE}`, { ...read, token: t });
     } catch (e) {
-      if (!e?.rateLimited && e?.status === 404) return { id: null, from: "unset" };
-      if (!e?.rateLimited && e?.status === 403) return { id: null, from: "forbidden" };
-      throw e;
+      return appIdAnswer(null, e);
     }
+    return appIdAnswer(v);
   };
   const first = await once(token);
-  if (first.id !== null || first.notId) return first;
+  if (!appIdAgain(first)) return first;
   const other = fallback ? fallback() : null;
   if (!other || other === token) return first;
   try {
     plan();
-    const second = await once(other);
-    return second.id !== null ? { id: second.id, from: "variable-gh" } : second;
+    return appIdSecond(await once(other));
   } catch (e) {
     if (isStop(e)) throw Object.assign(e, { appFirst: first.from });
     log(`the gh login's read of the repository variable ${APP_ID_VARIABLE} failed (${e?.status ? `HTTP ${e.status}${e.rateLimited ? ", rate limited" : ""}` : String(e?.message || e).slice(0, 80)}); the first read's answer stands`);

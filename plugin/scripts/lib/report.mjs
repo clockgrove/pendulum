@@ -465,6 +465,132 @@ export function summaryFor(n, comments, scope, { mine, pushed, by = [], stages =
 }
 
 /**
+ * The merged Objectives a report reads from their finish card's summary (summaryFor), by number: of the issues read
+ * (`issues`, by number) and of every Objective a comment's marker names.
+ */
+export function summariesOf(issues, comments, scope, { mine, pushed, by = [], stages = false }) {
+  const out = new Map();
+  for (const n of new Set([...issues.keys(), ...comments.map(markerIssue).filter((x) => x !== null)])) {
+    const found = summaryFor(n, comments, scope, { mine, pushed, by, stages });
+    if (found) out.set(n, found);
+  }
+  return out;
+}
+
+/**
+ * The App id a report takes with no `--app` (#564), from the variable's read `v` (app-id.mjs readAppIdVariable: {id,
+ * from, notId}): the variable's, else the local copy's (`localCopy`, app-id.mjs readLocalAppId; never one with a
+ * `problem`), else `envAppId` (local mode's notice App), the last two said through `log` as unverified. Returns {app,
+ * appFrom, appWhy, appNotId}: `appWhy`, why the variable gave no id, kept when the copy or the env stands in for it.
+ */
+export function reportAppId(v, { localCopy = null, envAppId = null, log = () => {} } = {}) {
+  const out = { app: v.id, appFrom: v.from, appWhy: v.id === null ? v.from : null, appNotId: !!v.notId };
+  const why = `the repository variable PENDULUM_APP_ID ${appIdWhyText(v)}`;
+  if (out.app === null && localCopy?.id) {
+    out.app = localCopy.id;
+    out.appFrom = "local-copy";
+    log(`pendulum report: the App id is the local copy's, ${out.app} (${localCopy.file}), unverified: ${why}`);
+  } else if (out.app === null && localCopy?.problem) log(`pendulum report: the local copy of the App id is not taken: ${localCopy.problem}`);
+  if (out.app === null && envAppId !== null) {
+    out.app = envAppId;
+    out.appFrom = "env";
+    log(`pendulum report: the App id is PENDULUM_LOCAL_APP_ID's, ${out.app}, unverified: ${why}`);
+  }
+  return out;
+}
+
+/**
+ * The MEMBER or COLLABORATOR authors whose permission a report reads (#607), sorted: of the comments with a marker
+ * (markerIssue, legacyIssue) that are not Pendulum's own login or App (`app`) and not through another App, not yet in
+ * `authors`; in a set (`setMode`), only those on its issues (`issues`, by number).
+ */
+export function authorsToRead(comments, { app = null, setMode = false, issues = new Map(), authors = new Map() } = {}) {
+  const own = pendulumOwn(app);
+  const inScope = (c) => !setMode || issues.has(markerIssue(c) ?? legacyIssue(c));
+  const voices = comments.filter((c) => (markerIssue(c) !== null || legacyIssue(c) !== null) && MEMBER_ASSOCIATIONS.has(c?.author_association) && !own(c) && !throughApp(c) && inScope(c));
+  return [...new Set(voices.map((c) => loginKey(c.user?.login)).filter((l) => l && !authors.has(l)))].sort();
+}
+
+/** An author's entry in readReport's `authors` from its permission read: `unverifiable` on a 403 (`forbidden`), else whether it can push. */
+export const authorVerdict = (login, { permissions, forbidden }) => (forbidden.has(login) ? "unverifiable" : WRITE_PERMISSIONS.has(permissions.get(login)));
+
+/**
+ * The Objectives of a period whose thread from before its `floor` is read (#563): each with a record of Pendulum's own
+ * (`mine`) or of someone who can push (`pushed`) among the comments read, whose issue was opened before the floor.
+ */
+export function threadsToRead(issues, comments, { floor, mine, pushed }) {
+  const recorded = new Set(comments.filter((c) => mine(c) || pushed(c)).map(markerIssue).filter((n) => n !== null));
+  return [...issues.values()].filter((i) => recorded.has(i.number) && !(ms(i.created_at) >= ms(floor))).map((i) => i.number).sort((a, b) => a - b);
+}
+
+/**
+ * The Objectives merged in the period whose thread is still unread (#570 V5: not in `threadsWhole`), so no merged
+ * Objective counts as $0: merged by its PRs (outcomeOf, unknown for those in `pullsUnread`), its merge in the period.
+ */
+export function mergedThreads(issues, pulls, comments, { scope, mine, threadsWhole, pullsUnread = null }) {
+  return [...issues.values()].filter((i) => !threadsWhole.has(i.number) && outcomeOf(i, pulls, { pullsRead: !pullsUnread?.has(i.number) }) === "merged" && inWindow(mergedAt(i.number, comments, pulls, mine), scope)).map((i) => i.number).sort((a, b) => a - b);
+}
+
+/** Whether the period's PR list (newest updated first) stops at this page: its last PR was updated before the floor. */
+export const pullsStopEarly = (items, floor) => !!floor && ms(items.at(-1)?.updated_at) < ms(floor);
+
+/**
+ * The Objectives whose usage artifacts a report reads, Objectives with a stage that has no spend line first: each with a
+ * stage of Pendulum's own (`mine`) in the period and no summary (`summaries`) whose record the report needs, one with no
+ * spend line (its dollars), or one whose comment has no per-pass ledger line beside its spend line (logic.mjs
+ * ledgerOfComment: an older stage, or one whose ledger did not fit) and that no local record (`localOf(n)`, by stage
+ * key) gives the ledger of; or a stage whose harness line and ledger line name no model (Copilot at its default model),
+ * as the finish card reads it (finish-card.mjs modellessStages), unless its local record names it.
+ */
+export function wantedArtifacts(issues, comments, { summaries = new Map(), scope, mine, localOf }) {
+  const stageKey = (c) => /^<!-- pendulum:\d+:progress:(?:work|review):([A-Za-z0-9-]{1,100}) -->/.exec(c.body || "")?.[1] ?? null;
+  const needs = (n) => !summaries.has(n) && comments.some((c) => markerIssue(c) === n && mine(c) && /^<!-- pendulum:\d+:progress:(?:work|review):/.test(c.body || "") && inWindow(c.created_at, scope) && (!spendParts(c.body) || (!Array.isArray(ledgerOfComment(c.body)?.ledger) && !Array.isArray(localOf(n).get(stageKey(c))?.ledger))));
+  // Dollars before ledgers: a budget that runs out costs per-pass detail before it costs a dollar figure.
+  const unlinedIn = (n) => comments.some((c) => markerIssue(c) === n && mine(c) && /^<!-- pendulum:\d+:progress:(?:work|review):/.test(c.body || "") && inWindow(c.created_at, scope) && !spendParts(c.body));
+  const modelless = (n) => !summaries.has(n) && modellessStages(comments.filter((c) => markerIssue(c) === n && inWindow(c.created_at, scope)), n, mine).some((s) => !modelKey(localOf(n).get(s.key)?.model));
+  return [...issues.keys()].filter((n) => needs(n) || modelless(n)).sort((a, b) => Number(unlinedIn(b)) - Number(unlinedIn(a)) || a - b);
+}
+
+/**
+ * What a report does with one listed usage artifact `a`: `invalid` (an id or name it never passes on), `foreign` (a
+ * fork's run's, or one naming no repository: github.mjs ownRunArtifact; never read), `before` (uploaded before the
+ * period began: of no stage in it), `cached` (its `result` from `cached(id)`, the cache here), `no-run` (naming no
+ * workflow run), `expired`, else `download`. `cached` is called only for an artifact that gets that far.
+ */
+export function artifactVerdict(a, { scope, cached = () => null }) {
+  if (!Number.isSafeInteger(a?.id) || typeof a.name !== "string" || !/^[A-Za-z0-9._-]+$/.test(a.name)) return { kind: "invalid" };
+  if (!ownRunArtifact(a)) return { kind: "foreign" };
+  if (scope.since && ms(a.created_at) < ms(scope.since)) return { kind: "before" };
+  const kept = cached(a.id);
+  if (kept) return { kind: "cached", result: kept.result };
+  if (!Number.isSafeInteger(a.workflow_run?.id)) return { kind: "no-run" };
+  if (a.expired) return { kind: "expired" };
+  return { kind: "download" };
+}
+
+/**
+ * The usage record a report counts for artifact `a` of workflow run `run` (or null) from its result (recordFields):
+ * the result's, or, with none it reads, one run of unknown cost (`noResult: true`), never $0.
+ */
+export const usageRecordOf = (a, run, result) => (result && typeof result === "object" && result.harness ? { ...result, runs: result.runs ?? 1, artifact: a.name, ...(run !== null ? { workflowRun: run } : {}) } : noResult(a.name, run));
+
+/**
+ * The Objectives whose comments a call budget stop left the report short of (buildReport `comments-stopped`), by number:
+ * `later`, the comments after those read (the read cut short: `reading`, {n} a named issue's own, {n: null} the
+ * repository's); `earlier`, those from before the `floor` (its thread still in `threadsLeft`, or with no thread list
+ * known, an issue not read or opened before the floor).
+ */
+export function cutOf(comments, { reading = null, floor = null, threadsLeft = null, issues = new Map() }) {
+  const out = new Map();
+  for (const n of new Set(comments.map(markerIssue).filter((x) => x !== null))) {
+    const later = !!reading && (reading.n === null || reading.n === n);
+    const earlier = !!floor && (threadsLeft ? threadsLeft.has(n) : !(ms(issues.get(n)?.created_at) >= ms(floor)));
+    if (later || earlier) out.set(n, { later, earlier });
+  }
+  return out;
+}
+
+/**
  * Read what a report needs from GitHub and the user's disk, within `maxCalls` GitHub API calls. `scope`: {since, until
  * (ISO or null), issues (numbers), label, parent}. `appId`: Pendulum's App id (pendulumOwn), else the repository variable
  * PENDULUM_APP_ID (one call; on a 403, one more with `fallback()`'s token, the gh login's), else `localCopy`'s id
@@ -487,11 +613,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
   // The merged Objectives read from their finish card's summary (summaryFor), from the comments read so far.
   const readSummaries = () => {
     summaries.clear();
-    const mine = ownPredicate(app, self, authors);
-    for (const n of new Set([...issues.keys(), ...comments.map(markerIssue).filter((x) => x !== null)])) {
-      const found = summaryFor(n, comments, scope, { mine, pushed: pushedBy(authors), by, stages });
-      if (found) summaries.set(n, found);
-    }
+    for (const [n, found] of summariesOf(issues, comments, scope, { mine: ownPredicate(app, self, authors), pushed: pushedBy(authors), by, stages })) summaries.set(n, found);
   };
   const local = new Map();
   // Local mode's own records of an Objective in this clone, read once (no call).
@@ -544,19 +666,14 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
   const authors = new Map();
   const permissions = new Map();
   const forbidden = new Set();
-  const unread = () => {
-    const own = pendulumOwn(app);
-    const inScope = (c) => !setMode || issues.has(markerIssue(c) ?? legacyIssue(c));
-    const voices = comments.filter((c) => (markerIssue(c) !== null || legacyIssue(c) !== null) && MEMBER_ASSOCIATIONS.has(c?.author_association) && !own(c) && !throughApp(c) && inScope(c));
-    return [...new Set(voices.map((c) => loginKey(c.user?.login)).filter((l) => l && !authors.has(l)))].sort();
-  };
+  const unread = () => authorsToRead(comments, { app, setMode, issues, authors });
   const vouch = async () => {
     const want = unread();
     const toRead = want.filter((l) => !permissions.has(l));
     if (toRead.length) budget.plan(toRead.length, `the permission of ${toRead.length} comment author(s) with a marker whose association says only that they belong to the organization or were added to the repository`);
     for (const login of want) {
       if (!permissions.has(login)) await readPermission(repo, login, { budget, opts, permissions, forbidden });
-      authors.set(login, forbidden.has(login) ? "unverifiable" : WRITE_PERMISSIONS.has(permissions.get(login)));
+      authors.set(login, authorVerdict(login, { permissions, forbidden }));
     }
   };
   try {
@@ -585,22 +702,11 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
         stop = e;
         v = { id: null, from: e.appFirst };
       }
-      app = v.id;
-      source.appFrom = v.from;
-      // Why the variable gave no id, kept when the copy or the env stands in for it.
-      source.appWhy = v.id === null ? v.from : null;
-      source.appNotId = !!v.notId;
-      const why = `the repository variable PENDULUM_APP_ID ${appIdWhyText(v)}`;
-      if (app === null && localCopy?.id) {
-        app = localCopy.id;
-        source.appFrom = "local-copy";
-        log(`pendulum report: the App id is the local copy's, ${app} (${localCopy.file}), unverified: ${why}`);
-      } else if (app === null && localCopy?.problem) log(`pendulum report: the local copy of the App id is not taken: ${localCopy.problem}`);
-      if (app === null && envAppId !== null) {
-        app = envAppId;
-        source.appFrom = "env";
-        log(`pendulum report: the App id is PENDULUM_LOCAL_APP_ID's, ${app}, unverified: ${why}`);
-      }
+      const taken = reportAppId(v, { localCopy, envAppId, log });
+      app = taken.app;
+      source.appFrom = taken.appFrom;
+      source.appWhy = taken.appWhy;
+      source.appNotId = taken.appNotId;
       if (stop) throw stop;
     }
     const mine = ownPredicate(app, self, authors);
@@ -673,9 +779,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
       // the floor, so the thread is read page by page until a comment written at or after it, each kept once.
       threadsLeft = new Set();
       if (floor) {
-        const pushed = pushedBy(authors);
-        const recorded = new Set(comments.filter((c) => mine(c) || pushed(c)).map(markerIssue).filter((n) => n !== null));
-        const begun = [...issues.values()].filter((i) => recorded.has(i.number) && !(ms(i.created_at) >= ms(floor))).map((i) => i.number).sort((a, b) => a - b);
+        const begun = threadsToRead(issues, comments, { floor, mine, pushed: pushedBy(authors) });
         threadsLeft = new Set(begun);
         if (begun.length) budget.plan(begun.length, `the comments from before ${floor} of ${begun.length} Objective(s) with a record since (a thread's first page each, each further page planned as it is reached)`, { atLeast: true });
         for (const n of begun) await readThread(n);
@@ -683,14 +787,14 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
       }
       // The PRs on pendulum/<n> branches, newest first, until they are older than the comments read.
       let early = false;
-      pulls.push(...(await paged(`${base}/pulls?state=all&sort=updated&direction=desc`, budget, "pulls", opts, { stop: (items) => (early = !!floor && ms(items.at(-1)?.updated_at) < ms(floor)) })));
+      pulls.push(...(await paged(`${base}/pulls?state=all&sort=updated&direction=desc`, budget, "pulls", opts, { stop: (items) => (early = pullsStopEarly(items, floor)) })));
       source.pullsRead = true;
       if (early) await olderPulls({ base, repo, floor, issues, pulls, comments, mine, pushed: pushedBy(authors), setMode, budget, opts, source });
       // Each Objective merged in the period whose thread from before the floor is still unread (#570 V5: the per-merged
       // figures count every stage of it): read as above, planned the same way, so no merged Objective counts as $0.
       if (floor) {
         for (const i of issues.values()) if (ms(i.created_at) >= ms(floor)) source.threadsWhole.add(i.number);
-        const merged = [...issues.values()].filter((i) => !source.threadsWhole.has(i.number) && outcomeOf(i, pulls, { pullsRead: !source.pullsUnread?.has(i.number) }) === "merged" && inWindow(mergedAt(i.number, comments, pulls, mine), scope)).map((i) => i.number).sort((a, b) => a - b);
+        const merged = mergedThreads(issues, pulls, comments, { scope, mine, threadsWhole: source.threadsWhole, pullsUnread: source.pullsUnread });
         for (const n of merged) threadsLeft.add(n);
         if (merged.length) budget.plan(merged.length, `the comments from before ${floor} of ${merged.length} Objective(s) merged in the period (a thread's first page each, each further page planned as it is reached)`, { atLeast: true });
         for (const n of merged) await readThread(n);
@@ -704,16 +808,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
     // with no spend line (its dollars), or one whose comment has no per-pass ledger line beside its spend line (logic.mjs
     // ledgerOfComment: an older stage, or one whose ledger did not fit) and that no local record on this machine gives the
     // ledger of. A spend line's dollars stay the stage's (buildReport); the ledger gives its passes alone.
-    const stageKey = (c) => /^<!-- pendulum:\d+:progress:(?:work|review):([A-Za-z0-9-]{1,100}) -->/.exec(c.body || "")?.[1] ?? null;
-    const needs = (n) => !summaries.has(n) && comments.some((c) => markerIssue(c) === n && mine(c) && /^<!-- pendulum:\d+:progress:(?:work|review):/.test(c.body || "") && inWindow(c.created_at, scope) && (!spendParts(c.body) || (!Array.isArray(ledgerOfComment(c.body)?.ledger) && !Array.isArray(localOf(n).get(stageKey(c))?.ledger))));
-    // Dollars before ledgers: the Objectives with a stage that has no spend line are read first, so a budget that runs
-    // out costs per-pass detail before it costs a dollar figure.
-    const unlinedIn = (n) => comments.some((c) => markerIssue(c) === n && mine(c) && /^<!-- pendulum:\d+:progress:(?:work|review):/.test(c.body || "") && inWindow(c.created_at, scope) && !spendParts(c.body));
-    // A stage whose harness line and ledger line name no model (Copilot at its default model) has it only in its usage
-    // record, read for it as the finish card reads it (finish-card.mjs modellessStages), unless local mode's own record of
-    // it on this machine names it.
-    const modelless = (n) => !summaries.has(n) && modellessStages(comments.filter((c) => markerIssue(c) === n && inWindow(c.created_at, scope)), n, mine).some((s) => !modelKey(localOf(n).get(s.key)?.model));
-    const wanted = [...issues.keys()].filter((n) => needs(n) || modelless(n)).sort((a, b) => Number(unlinedIn(b)) - Number(unlinedIn(a)) || a - b);
+    const wanted = wantedArtifacts(issues, comments, { summaries, scope, mine, localOf });
     source.artifactsWanted = new Set(wanted);
     if (wanted.length) budget.plan(wanted.length * 2, `the usage artifact lists of ${wanted.length} Objective(s) with a stage whose dollars, per-pass ledger or model only its usage record holds`);
     for (const n of wanted) {
@@ -727,30 +822,29 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
         }
       }
       // An artifact uploaded before the period began is of no stage in it (a stage's artifact follows its start).
-      const own = found.filter((a) => Number.isSafeInteger(a?.id) && typeof a.name === "string" && /^[A-Za-z0-9._-]+$/.test(a.name) && ownRunArtifact(a) && (!scope.since || !(ms(a.created_at) < ms(scope.since))));
-      const downloads = own.filter((a) => !cachedRecord(cacheDir, a.id) && Number.isSafeInteger(a.workflow_run?.id) && !a.expired).length;
+      const cached = (id) => cachedRecord(cacheDir, id);
+      const downloads = found.filter((a) => artifactVerdict(a, { scope, cached }).kind === "download").length;
       if (downloads) budget.plan(downloads * 2, `downloading #${n}'s ${downloads} usage artifact(s) not yet cached`);
       const recs = [];
       for (const a of found) {
-        if (!Number.isSafeInteger(a?.id) || typeof a.name !== "string" || !/^[A-Za-z0-9._-]+$/.test(a.name)) continue;
+        const verdict = artifactVerdict(a, { scope, cached });
+        if (verdict.kind === "invalid" || verdict.kind === "before") continue;
         // A fork's run can upload an artifact of any name: never Pendulum's record.
-        if (!ownRunArtifact(a)) {
+        if (verdict.kind === "foreign") {
           source.artifacts.foreign += 1;
           source.foreignIssues.add(n);
           continue;
         }
-        if (scope.since && ms(a.created_at) < ms(scope.since)) continue;
         source.artifacts.listed += 1;
         const run = Number.isSafeInteger(a.workflow_run?.id) ? a.workflow_run.id : null;
-        const kept = cachedRecord(cacheDir, a.id);
         let result;
-        if (kept) {
+        if (verdict.kind === "cached") {
           source.artifacts.cached += 1;
-          result = kept.result;
-        } else if (run === null) {
+          result = verdict.result;
+        } else if (verdict.kind === "no-run") {
           source.artifacts.unreadable += 1;
           continue;
-        } else if (a.expired) {
+        } else if (verdict.kind === "expired") {
           source.artifacts.expired += 1;
           continue;
         } else {
@@ -765,11 +859,9 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
           source.artifacts.downloaded += 1;
           keepRecord(cacheDir, a.id, result ?? null);
         }
-        if (result && typeof result === "object" && result.harness) recs.push({ ...result, runs: result.runs ?? 1, artifact: a.name, ...(run !== null ? { workflowRun: run } : {}) });
-        else {
-          source.artifacts.noResult += 1;
-          recs.push(noResult(a.name, run));
-        }
+        const rec = usageRecordOf(a, run, result);
+        if (rec.noResult) source.artifacts.noResult += 1;
+        recs.push(rec);
       }
       artifacts.set(n, recs);
       source.artifactsRead.add(n);
@@ -788,11 +880,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
   if (source.stopped) {
     // The authors whose permission the budget stopped the report before reading: never trusted (unverifiedBy).
     for (const login of unread()) authors.set(login, "unchecked");
-    for (const n of new Set(comments.map(markerIssue).filter((x) => x !== null))) {
-      const later = !!reading && (reading.n === null || reading.n === n);
-      const earlier = !!floor && (threadsLeft ? threadsLeft.has(n) : !(ms(issues.get(n)?.created_at) >= ms(floor)));
-      if (later || earlier) source.cut.set(n, { later, earlier });
-    }
+    for (const [n, cut] of cutOf(comments, { reading, floor, threadsLeft, issues })) source.cut.set(n, cut);
   }
   // A budget stop during the label check leaves issues no label was found to count for: none of their records is read.
   if (arms.length) for (const n of [...issues.keys()]) if (!armCounted(arms, n)) issues.delete(n);
@@ -801,6 +889,19 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
   for (const n of issues.keys()) localOf(n);
   source.localRecords = [...local.values()].reduce((s, m) => s + m.size, 0);
   return { repo, scope, appId: app, self: [...new Set((self || []).map(loginKey))], authors, issues, pulls, comments, artifacts, summaries, local, renamed, timelines, ...(arms.length ? { arms, started } : {}), source: { ...source, calls: budget } };
+}
+
+/**
+ * The Objectives whose timeline clockTimelines reads, sorted: each whose newest finish card of Pendulum's own (`mine`)
+ * records no `clockWhy` and names a labelled start (an old card with none gives no clock to check: its row's `clockWhy`
+ * is `no-label`), its timeline not yet read (`timelines`).
+ */
+export function oldCardsWanted(issues, comments, { mine, timelines }) {
+  const old = (n) => {
+    const card = lastCard(n, comments.filter((c) => markerIssue(c) === n && mine(c)));
+    return !!card && card.clockWhy === undefined && !!card.labelled;
+  };
+  return [...issues.keys()].filter((n) => !timelines.has(n) && old(n)).sort((a, b) => a - b);
 }
 
 /**
@@ -813,12 +914,7 @@ export async function readReport(repo, scope, { token, fallback = null, maxCalls
  * `timeline-unread`).
  */
 async function clockTimelines(repo, { issues, comments, mine, budget, opts, renamed, timelines }) {
-  // An old card with no labelled start gives no clock to check (its row's `clockWhy` is `no-label`): no read for it.
-  const old = (n) => {
-    const card = lastCard(n, comments.filter((c) => markerIssue(c) === n && mine(c)));
-    return !!card && card.clockWhy === undefined && !!card.labelled;
-  };
-  const want = [...issues.keys()].filter((n) => !timelines.has(n) && old(n)).sort((a, b) => a - b);
+  const want = oldCardsWanted(issues, comments, { mine, timelines });
   if (!want.length) return;
   budget.plan(want.length, `the timelines of ${want.length} Objective(s) whose finish card does not record why a clock is not known: whether each was labelled before the rename (a paged read's first page each)`);
   for (const n of want) {
@@ -846,12 +942,7 @@ async function clockTimelines(repo, { issues, comments, mine, budget, opts, rena
  * the call budget stopped (their outcome is then null).
  */
 async function olderPulls({ base, repo, floor, issues, pulls, comments, mine, pushed, setMode, budget, opts, source }) {
-  const marked = new Set(comments.filter((c) => mine(c) || pushed(c)).map(markerIssue).filter((n) => n !== null));
-  const decided = (i) => (i.labels || []).some((l) => ["Blocked", "Question"].includes(STATE_LABELS[typeof l === "string" ? l : l?.name]));
-  const want = [...issues.values()]
-    .filter((i) => i.state === "closed" && !decided(i) && ms(i.created_at) < ms(floor) && (setMode || marked.has(i.number)) && !(ms(newestPull(i.number, pulls)?.created_at) >= ms(floor)))
-    .map((i) => i.number)
-    .sort((a, b) => a - b);
+  const want = olderPullsWanted(issues, pulls, comments, { floor, mine, pushed, setMode });
   if (!want.length) return;
   source.pullsUnread = new Set(want);
   budget.plan(want.length, `the PRs of ${want.length} closed Objective(s) created before the PR list's stop, on their own branches (a paged read's first page each)`);
@@ -866,16 +957,26 @@ async function olderPulls({ base, repo, floor, issues, pulls, comments, mine, pu
   }
 }
 
+/** The closed Objectives olderPulls reads the branch PRs of, sorted (its JSDoc says which). */
+export function olderPullsWanted(issues, pulls, comments, { floor, mine, pushed, setMode }) {
+  const marked = new Set(comments.filter((c) => mine(c) || pushed(c)).map(markerIssue).filter((n) => n !== null));
+  const decided = (i) => (i.labels || []).some((l) => ["Blocked", "Question"].includes(STATE_LABELS[typeof l === "string" ? l : l?.name]));
+  return [...issues.values()]
+    .filter((i) => i.state === "closed" && !decided(i) && ms(i.created_at) < ms(floor) && (setMode || marked.has(i.number)) && !(ms(newestPull(i.number, pulls)?.created_at) >= ms(floor)))
+    .map((i) => i.number)
+    .sort((a, b) => a - b);
+}
+
 /** Whether a vetted label's check ended for issue `n` (trusted, untrusted or not verifiable). */
 const checked = (arm, n) => arm.trusted.includes(n) || arm.untrusted.includes(n) || arm.unverifiable.includes(n);
 /**
  * Whether the vetted labels count issue `n`: every arm that lists it was checked, and exactly one of them trusts its label
  * (one both arms count for is in neither).
  */
-const armCounted = (arms, n) => arms.every((a) => !a.listed.includes(n) || checked(a, n)) && arms.filter((a) => a.trusted.includes(n)).length === 1;
+export const armCounted = (arms, n) => arms.every((a) => !a.listed.includes(n) || checked(a, n)) && arms.filter((a) => a.trusted.includes(n)).length === 1;
 
 /** The latest `labeled` event of `label` (its name in any case, as GitHub matches labels) among timeline `events`: {at, actor}. */
-const latestLabeled = (events, label) => {
+export const latestLabeled = (events, label) => {
   let out = null;
   for (const e of events || []) if (e?.event === "labeled" && String(e.label?.name ?? "").toLowerCase() === label.toLowerCase() && (!out || ms(e.created_at) > ms(out.at))) out = { at: e.created_at, actor: e.actor ?? null };
   return out;
@@ -911,10 +1012,20 @@ async function vetArms(repo, arms, { budget, opts, issues, started, renamed = ne
     for (const arm of arms.filter((a) => a.listed.includes(n))) {
       const last = latestLabeled(events, arm.label);
       const refused = await labelsVouched(repo, n, [arm.label], opts, { labelers: async () => ({ [arm.label]: last }), permission });
-      arm[!refused ? "trusted" : last?.actor?.login && unreadable.has(loginKey(last.actor.login)) ? "unverifiable" : "untrusted"].push(n);
+      arm[armVerdict(refused, last, unreadable)].push(n);
     }
   }
 }
+
+/**
+ * Where a vetted label's check puts its issue (vetArms), from labelsVouched's refusal (`refused`, null when vouched for)
+ * and the label's latest `labeled` event (`last`): `trusted`; `unverifiable` when its labeller's permission could not be
+ * read (`unreadable`, by login: a 403); else `untrusted`.
+ */
+export const armVerdict = (refused, last, unreadable) => (!refused ? "trusted" : last?.actor?.login && unreadable.has(loginKey(last.actor.login)) ? "unverifiable" : "untrusted");
+
+/** Whether a permission read's failure `e` is the token being refused (a 403 that is no rate limit): else it throws. */
+export const permissionRefused = (e) => e?.status === 403 && !e?.rateLimited;
 
 /**
  * One login's permission on the repository (github.mjs collaboratorPermission), one call taken from the budget (planned
@@ -927,7 +1038,7 @@ async function readPermission(repo, login, { budget, opts, permissions, forbidde
   try {
     permissions.set(login, await collaboratorPermission(repo, login, opts));
   } catch (e) {
-    if (e?.status !== 403 || e?.rateLimited) throw e;
+    if (!permissionRefused(e)) throw e;
     permissions.set(login, null);
     forbidden.add(login);
   }

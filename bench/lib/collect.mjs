@@ -81,6 +81,21 @@ export async function parkedSince(api, repoFull, { since, label = OBJECTIVE_LABE
 }
 
 /**
+ * The artifacts of an artifact list's `pages` (each an array, or GitHub's {artifacts}) split by whose run uploaded them:
+ * `own`, a run of the repository's own code (plugin github.mjs ownRunArtifact); `foreign`, the names of the others (a
+ * fork's run's, or one naming no repository), never a record of Pendulum's.
+ */
+export function splitForeign(pages) {
+  const own = [];
+  const foreign = [];
+  for (const a of pages.flatMap((p) => (Array.isArray(p) ? p : p?.artifacts || []))) {
+    if (ownRunArtifact(a)) own.push(a);
+    else foreign.push(a.name);
+  }
+  return { own, foreign };
+}
+
+/**
  * This issue's usage artifacts by their exact names (the `name=` filter is exact), expired ones included: they still name
  * their run. An artifact a fork's run uploaded (plugin github.mjs ownRunArtifact) is no record of Pendulum's: left out,
  * its name pushed to `foreign`.
@@ -95,10 +110,9 @@ async function listArtifacts(api, repoFull, issue, foreign = []) {
       if (error.status === 404) continue;
       throw error;
     }
-    for (const a of pages.flatMap((p) => (Array.isArray(p) ? p : p?.artifacts || []))) {
-      if (ownRunArtifact(a)) out.push(a);
-      else foreign.push(a.name);
-    }
+    const split = splitForeign(pages);
+    out.push(...split.own);
+    foreign.push(...split.foreign);
   }
   return out.filter((a, i, arr) => arr.findIndex((b) => b.id === a.id) === i).map((a) => ({ id: a.id, name: a.name, created_at: a.created_at, expired: !!a.expired, workflow_run: a.workflow_run?.id ?? null }));
 }

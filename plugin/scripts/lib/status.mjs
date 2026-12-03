@@ -41,6 +41,81 @@ const refused = (e) =>
 /** An open issue's Pendulum state: Draft, or its state label's (logic.mjs stateOf, no board), or Queued; closed: Done. */
 const objectiveState = (i) => (i.state === "closed" ? "Done" : names(i).includes(DRAFT_LABEL) ? "Draft" : stateOf(i, null));
 
+/** Whether an issue is an Objective: it carries `objectiveLabel`, or the Draft label. */
+const objectiveBy = (objectiveLabel) => (i) => names(i).includes(objectiveLabel) || names(i).includes(DRAFT_LABEL);
+
+/**
+ * The view's rows from the open issues (`open`, pull requests left out): the Objectives (`objectiveLabel` or the Draft
+ * label) by state and route; each ordinary issue assigned (who) or needing an owner, with that evidence and nothing
+ * more (never ready on it), its linked PRs still unknown (null); and each parent with sub-issues, its children not yet
+ * read. `ordinary`: the ordinary issues' numbers, in order; `blocked`: the Blocked Objectives' rows, by `repo#number`,
+ * whose reason the caller reads.
+ */
+export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objective" }) {
+  const isObjective = objectiveBy(objectiveLabel);
+  const rows = { needsOwner: [], assigned: [], objectives: [], parents: [], ordinary: [], blocked: new Map() };
+  const row = (i) => ({ number: i.number, title: plain(i.title), url: i.html_url, labels: names(i) });
+  for (const i of open) {
+    if (isObjective(i)) {
+      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null };
+      rows.objectives.push(o);
+      if (o.state === "Blocked") rows.blocked.set(`${repoFull}#${i.number}`, { repo: repoFull, number: i.number, rows: [o] });
+    } else {
+      rows.ordinary.push(i.number);
+      const assignees = (i.assignees || []).map((a) => a.login);
+      const r = { ...row(i), assignees, linkedPrs: null };
+      if (assignees.length) rows.assigned.push(r);
+      // No assignee: needs an owner, and nothing more; never ready on that evidence.
+      else rows.needsOwner.push({ ...r, evidence: ["no assignee", `no ${objectiveLabel} label`] });
+    }
+  }
+  for (const p of open.filter((i) => i.sub_issues_summary?.total > 0)) {
+    const s = p.sub_issues_summary;
+    rows.parents.push({ ...row(p), owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], unknown: s.total, unknownWhy: "not read (call budget)" });
+  }
+  return rows;
+}
+
+/** The open PRs GitHub links to issue `n` (closing references) in a linked-PR query's data `d`, or null when it gave none. */
+export function linkedPrsOf(d, n) {
+  const nodes = d?.repository?.[`i${n}`]?.closedByPullRequestsReferences?.nodes;
+  return Array.isArray(nodes) ? nodes.filter((x) => x?.state === "OPEN").map((x) => ({ number: x.number, url: x.url, draft: !!x.isDraft })) : null;
+}
+
+/**
+ * A parent's sub-issues as read (`kids`) into its row `p`: each child with its kind and Pendulum state, the Blocked ones
+ * also in `p.blocked` and in `blocked` (by `repo#number`, whose reason the caller reads); and what GitHub's summary
+ * counts that the list did not give (another repository's issue this token cannot read, say) as unknown.
+ */
+export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum:objective", blocked = new Map() }) {
+  const isObjective = objectiveBy(objectiveLabel);
+  for (const k of kids) {
+    const kidRepo = repoOfUrl(k.repository_url, repoFull);
+    const objective = isObjective(k);
+    const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null };
+    p.children.push(c);
+    if (c.pendulumState === "Blocked") {
+      p.blocked.push(c);
+      const key = `${kidRepo}#${k.number}`;
+      if (!blocked.has(key)) blocked.set(key, { repo: kidRepo, number: k.number, rows: [] });
+      blocked.get(key).rows.push(c);
+    }
+  }
+  p.unknown = Math.max(0, p.total - p.children.length);
+  p.unknownWhy = p.unknown ? "counted by GitHub, not readable with this token" : null;
+  return p;
+}
+
+/**
+ * Blocked Objective `number`'s reason from its `comments`: the newest Blocked notice of Pendulum's own (`own`), never
+ * anyone else's paste, as {stage, cause, text, url}; null when there is none.
+ */
+export function blockedReasonOf(comments, number, own) {
+  const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).at(-1);
+  const line = notice && /^Blocked \(([^)\n]*)\): ([^\n]*)/m.exec(notice.body);
+  return line ? { stage: plain(line[1], 40), cause: blockCauseOf(notice.body), text: plain(line[2], 300), url: notice.html_url ?? null } : null;
+}
+
 /**
  * Read the view of `repo` ({owner, name, full}) within `maxCalls` GitHub calls: `token`, `appId` (Pendulum's App, whose
  * notices count as Pendulum's own beside the token's login), `objectiveLabel`. A call budget stop keeps what was read
@@ -50,8 +125,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
   const budget = new Budget(maxCalls, log, "pendulum status");
   const opts = { token };
   const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
-  const isObjective = (i) => names(i).includes(objectiveLabel) || names(i).includes(DRAFT_LABEL);
-  const blocked = new Map();
+  let blocked = new Map();
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
     budget.take("user");
@@ -73,27 +147,12 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
     }
     view.issuesRead = !stop;
     const open = listed.filter((i) => !i.pull_request);
-    const ordinary = open.filter((i) => !isObjective(i));
-    const row = (i) => ({ number: i.number, title: plain(i.title), url: i.html_url, labels: names(i) });
-    const prs = new Map(ordinary.map((i) => [i.number, null]));
-    for (const i of open) {
-      if (isObjective(i)) {
-        const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null };
-        view.objectives.push(o);
-        if (o.state === "Blocked") blocked.set(`${repo.full}#${i.number}`, { repo: repo.full, number: i.number, rows: [o] });
-      } else {
-        const assignees = (i.assignees || []).map((a) => a.login);
-        const r = { ...row(i), assignees, linkedPrs: null };
-        if (assignees.length) view.assigned.push(r);
-        // No assignee: needs an owner, and nothing more; never ready on that evidence.
-        else view.needsOwner.push({ ...r, evidence: ["no assignee", `no ${objectiveLabel} label`] });
-      }
-    }
+    const rows = statusRows(open, { repoFull: repo.full, objectiveLabel });
+    for (const k of ["needsOwner", "assigned", "objectives"]) view[k].push(...rows[k]);
+    blocked = rows.blocked;
+    const prs = new Map(rows.ordinary.map((n) => [n, null]));
     if (open.some((i) => !i.sub_issues_summary)) view.unknown.push("sub-issues of the issues GitHub gave no sub-issue summary for");
-    for (const p of open.filter((i) => i.sub_issues_summary?.total > 0)) {
-      const s = p.sub_issues_summary;
-      view.parents.push({ ...row(p), owner: isObjective(p) ? "pendulum" : (p.assignees || []).map((a) => a.login), total: s.total, completed: s.completed ?? null, children: [], blocked: [], unknown: s.total, unknownWhy: "not read (call budget)" });
-    }
+    view.parents.push(...rows.parents);
     if (stop) throw stop;
     // The open PRs GitHub links to each ordinary issue (closing references), one GraphQL query per LINK_BATCH issues.
     const numbers = [...prs.keys()];
@@ -111,8 +170,8 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
         view.unknown.push(`some linked PRs of ${batch.map((n) => `#${n}`).join(", ")} (${httpWhy(e)})`);
       }
       for (const n of batch) {
-        const nodes = d?.repository?.[`i${n}`]?.closedByPullRequestsReferences?.nodes;
-        if (Array.isArray(nodes)) prs.set(n, nodes.filter((x) => x?.state === "OPEN").map((x) => ({ number: x.number, url: x.url, draft: !!x.isDraft })));
+        const linked = linkedPrsOf(d, n);
+        if (linked) prs.set(n, linked);
       }
       // Set per batch, so a stop at the next batch keeps this one's.
       for (const r of [...view.assigned, ...view.needsOwner]) if (batch.includes(r.number)) r.linkedPrs = prs.get(r.number);
@@ -126,21 +185,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
         p.unknownWhy = `unreadable (${httpWhy(e)})`;
         continue;
       }
-      for (const k of kids) {
-        const kidRepo = repoOfUrl(k.repository_url, repo.full);
-        const objective = isObjective(k);
-        const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null };
-        p.children.push(c);
-        if (c.pendulumState === "Blocked") {
-          p.blocked.push(c);
-          const key = `${kidRepo}#${k.number}`;
-          if (!blocked.has(key)) blocked.set(key, { repo: kidRepo, number: k.number, rows: [] });
-          blocked.get(key).rows.push(c);
-        }
-      }
-      // What the summary counts and the list did not give (another repository's issue this token cannot read, say).
-      p.unknown = Math.max(0, p.total - p.children.length);
-      p.unknownWhy = p.unknown ? "counted by GitHub, not readable with this token" : null;
+      subIssueChildren(p, kids, { repoFull: repo.full, objectiveLabel, blocked });
     }
     // Each Blocked Objective's reason: the newest Blocked notice of Pendulum's own, never anyone else's.
     const own = pendulumOwn(appId);
@@ -148,10 +193,7 @@ export async function readStatus(repo, { token, appId = null, objectiveLabel = "
       let why = "no Blocked notice of Pendulum's own";
       let reason = null;
       try {
-        const comments = await paged(`repos/${b.repo}/issues/${b.number}/comments`, budget, "comments", opts);
-        const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${b.number}:blocked:`)).at(-1);
-        const line = notice && /^Blocked \(([^)\n]*)\): ([^\n]*)/m.exec(notice.body);
-        if (line) reason = { stage: plain(line[1], 40), cause: blockCauseOf(notice.body), text: plain(line[2], 300), url: notice.html_url ?? null };
+        reason = blockedReasonOf(await paged(`repos/${b.repo}/issues/${b.number}/comments`, budget, "comments", opts), b.number, own);
       } catch (e) {
         if (!refused(e)) throw e;
         why = `comments unreadable (${httpWhy(e)})`;

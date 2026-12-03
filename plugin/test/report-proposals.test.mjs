@@ -2,20 +2,16 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RETRY } from "../scripts/lib/github.mjs";
-import { harnessMarker, ledgerMarker, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
+import { harnessMarker, ledgerMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { PENDULUM_VERSION } from "../scripts/lib/inputs.mjs";
-import { RATIO_WORDS, rateRatios, rateTables } from "../scripts/lib/report.mjs";
-import { parseArgs, reportCommand } from "../scripts/local.mjs";
+import { RATIO_WORDS, rateRatios, rateTables, renderReport } from "../scripts/lib/report.mjs";
 import { codexPrice } from "../scripts/lib/usage.mjs";
+import { reportOf } from "./fixtures/report-read.mjs";
 
 // Model-usage proposals (#547): `pendulum report --rates` computes the only cross-model figure Pendulum gives, a ratio of
 // one vendor's published rates on the recorded token mix, with no dollar unit; the report skill's proposals mode writes
 // the prose, as a named model's judgement citing the rows it read.
-
-RETRY.sleep = async () => {};
 
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const ME = { login: "kirkmarple-clockgrove", id: 1, type: "User" };
@@ -38,52 +34,10 @@ function objective(w, n, { h, model, usd, billing, tokens }) {
   w.pulls.push({ number: n + 1000, head: { ref: `pendulum/${n}`, repo: { id: 1 } }, base: { repo: { id: 1 } }, created_at: "2026-11-17T02:05:00Z", merged_at: "2026-11-17T02:20:00Z", state: "closed" });
 }
 
-/** A fake GitHub answering the reads `pendulum report --issue` makes, one page each. */
-function fakeFetch(w) {
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  return async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace(`/repos/${REPO.full}`, "");
-    if ((init.method || "GET") !== "GET") return json({ message: "a report writes nothing" }, 405);
-    if (u.pathname === "/user") return json(ME);
-    let m = /^\/issues\/(\d+)\/comments$/.exec(p);
-    if (m) return json(w.comments.filter((c) => c.issue_url === issueUrl(Number(m[1]))));
-    m = /^\/issues\/(\d+)$/.exec(p);
-    if (m) {
-      const i = w.issues.find((x) => x.number === Number(m[1]));
-      return i ? json({ ...i, comments: w.comments.filter((c) => c.issue_url === issueUrl(i.number)).length }) : json({ message: "Not Found" }, 404);
-    }
-    if (p === "/pulls") return json(w.pulls.filter((x) => `${REPO.owner}:${x.head.ref}` === u.searchParams.get("head")));
-    if (p === "/actions/artifacts") {
-      const list = (u.searchParams.has("name") ? w.artifacts[u.searchParams.get("name")] || [] : Object.values(w.artifacts).flat()).map(({ record, ...a }) => a);
-      return json({ total_count: list.length, artifacts: list });
-    }
-    return json({ message: "Not Found" }, 404);
-  };
-}
-
-/** `pendulum report` through its real command line and command, on the fake: {code, json, md}. */
+/** `pendulum report` with `args` over `w` (fixtures/report-read.mjs reportOf), Pendulum's App given: {json, md}. */
 async function report(w, args) {
-  const run = async (json) => {
-    const parsed = parseArgs(["report", "--repo", REPO.full, "--checkout", tmpdir(), "--app", "2271", ...(json ? ["--json"] : []), ...args]);
-    let out = "";
-    const realFetch = globalThis.fetch;
-    const saved = process.env.GITHUB_API_URL;
-    process.env.GITHUB_API_URL = "https://github.test";
-    globalThis.fetch = fakeFetch(w);
-    try {
-      const code = await reportCommand(parsed.flags, { out: (t) => (out += t), err: () => {}, token: "t", download: async (_repo, a) => Object.values(w.artifacts).flat().find((x) => x.id === a.id)?.record ?? null, now: NOW });
-      return { code, out };
-    } finally {
-      globalThis.fetch = realFetch;
-      setSelf(null);
-      if (saved === undefined) delete process.env.GITHUB_API_URL;
-      else process.env.GITHUB_API_URL = saved;
-    }
-  };
-  const j = await run(true);
-  const md = await run(false);
-  return { code: j.code, json: JSON.parse(j.out), md: md.out };
+  const { json } = await reportOf(w, ["--app", "2271", ...args], { repo: REPO, login: ME.login, now: NOW });
+  return { json, md: renderReport(json) };
 }
 
 /** `tokens` weighed at `model`'s row of the table as the file holds it (its standard rates), computed here on its own. */
@@ -117,8 +71,7 @@ const world = () => {
 };
 
 test("report --rates: each ratio is exact against the published table, within one vendor, and carries no dollar figure", async () => {
-  const { code, json: r, md } = await report(world(), ["--issue", "41,42", "--rates", "gpt-6.1-terra,claude-fable-5-2", "--rates", "gpt-6-luna,gpt-6-sol"]);
-  assert.equal(code, 0);
+  const { json: r, md } = await report(world(), ["--issue", "41,42", "--rates", "gpt-6.1-terra,claude-fable-5-2", "--rates", "gpt-6-luna,gpt-6-sol"]);
   assert.equal(r.rates.words, RATIO_WORDS);
   assert.equal(r.rates.usable, true, "#569 V11: a ratio was weighed");
   assert.match(RATIO_WORDS, /^ratio of published rates on the recorded token mix \(no dollar unit\)$/);

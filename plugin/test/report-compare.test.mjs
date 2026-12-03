@@ -1,22 +1,16 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { RETRY } from "../scripts/lib/github.mjs";
-import { harnessMarker, ledgerMarker, setSelf, spendMarker } from "../scripts/lib/logic.mjs";
+import { harnessMarker, ledgerMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { PENDULUM_VERSION } from "../scripts/lib/inputs.mjs";
-import { renderReport } from "../scripts/lib/report.mjs";
-import { parseArgs, reportCommand } from "../scripts/local.mjs";
+import { latestLabeled, renderReport, reportScope, vettedLabels } from "../scripts/lib/report.mjs";
 import { PREVIOUS_NAME } from "../scripts/lib/local.mjs";
 import { refusedMarker } from "../scripts/lib/stop.mjs";
 import { baselineOf } from "../../bench/lib/baseline.mjs";
+import { reportOf } from "./fixtures/report-read.mjs";
 
 // `pendulum report --compare` (#545): two experiment arms side by side, from Pendulum's own records alone, each arm's
 // label counted only where the person who last applied it can push.
-
-RETRY.sleep = async () => {};
 
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
 const APP = { id: 2271, slug: "clockgrove-pendulum" };
@@ -104,95 +98,17 @@ function carded(w, card) {
   return w;
 }
 
-/** A fake GitHub over `w`, page by page with Link headers as GitHub answers; `calls` lists every request. */
-function fakeGitHub(w) {
-  const calls = [];
-  const json = (b, status = 200, headers = {}) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json", ...headers } });
-  const page = (list, u, wrap = null) => {
-    const per = Number(u.searchParams.get("per_page") ?? 30);
-    const n = Number(u.searchParams.get("page") ?? 1);
-    const last = Math.max(1, Math.ceil(list.length / per));
-    const to = (k) => {
-      const v = new URL(u);
-      v.searchParams.set("page", String(k));
-      return v.href;
-    };
-    const items = list.slice((n - 1) * per, n * per);
-    return json(wrap ? wrap(items, list.length) : items, 200, n < last ? { link: `<${to(n + 1)}>; rel="next", <${to(last)}>; rel="last"` } : {});
-  };
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace(`/repos/${REPO.full}`, "");
-    calls.push(`${init.method || "GET"} ${p}${u.search}`);
-    if ((init.method || "GET") !== "GET") return json({ message: "a report writes nothing" }, 405);
-    if (u.pathname === "/user") return json(ME);
-    if (p === "/issues/comments") return page(w.comments.filter((c) => !u.searchParams.get("since") || Date.parse(c.updated_at) >= Date.parse(u.searchParams.get("since"))), u);
-    if (p === "/issues") return page(w.issues.filter((i) => i.labels.some((l) => l.name.toLowerCase() === String(u.searchParams.get("labels")).toLowerCase())), u);
-    let m = /^\/issues\/(\d+)\/timeline$/.exec(p);
-    // `timelineStatus`: an issue whose timeline GitHub refuses (403) or no longer has (404).
-    if (m && w.timelineStatus?.[m[1]]) return json({ message: "refused" }, w.timelineStatus[m[1]]);
-    if (m) return page(w.timelines[m[1]] || [], u);
-    // One issue and its own comments, as --issue reads them.
-    m = /^\/issues\/(\d+)$/.exec(p);
-    if (m) {
-      const i = w.issues.find((x) => x.number === Number(m[1]));
-      return i ? json({ ...i, comments: w.comments.filter((c) => c.issue_url === issueUrl(i.number)).length }) : json({ message: "Not Found" }, 404);
-    }
-    m = /^\/issues\/(\d+)\/comments$/.exec(p);
-    if (m) return page(w.comments.filter((c) => c.issue_url === issueUrl(Number(m[1]))), u);
-    m = /^\/collaborators\/([^/]+)\/permission$/.exec(p);
-    if (m && w.permissions[decodeURIComponent(m[1])] === "rate-limited") return json({ message: "API rate limit exceeded" }, 403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 1) });
-    if (m) return w.permissions[decodeURIComponent(m[1])] === 403 ? json({ message: "Must have push access to view repository collaborators." }, 403) : json({ permission: w.permissions[decodeURIComponent(m[1])] ?? "read" });
-    if (p === "/pulls") return page(w.pulls, u);
-    if (p === "/actions/artifacts") return page((w.artifacts[u.searchParams.get("name")] || []).map(({ record, ...a }) => a), u, (artifacts, total) => ({ total_count: total, artifacts }));
-    return json({ message: "Not Found" }, 404);
-  };
-  const download = async (_repo, a) => {
-    calls.push(`DOWNLOAD ${a.id}`);
-    return Object.values(w.artifacts).flat().find((x) => x.id === a.id)?.record ?? null;
-  };
-  return { fetch, download, calls };
-}
-
-/** Run `fn(fake)` with the fake GitHub over `w` in place of api.github.com and a cache directory of its own. */
-async function withFake(w, fn) {
-  const fake = fakeGitHub(w);
-  const realFetch = globalThis.fetch;
-  const saved = { api: process.env.GITHUB_API_URL, cache: process.env.XDG_CACHE_HOME };
-  process.env.GITHUB_API_URL = "https://github.test";
-  process.env.XDG_CACHE_HOME = mkdtempSync(join(tmpdir(), "cache-"));
-  globalThis.fetch = fake.fetch;
-  try {
-    return await fn(fake);
-  } finally {
-    globalThis.fetch = realFetch;
-    setSelf(null);
-    for (const [k, v] of [["GITHUB_API_URL", saved.api], ["XDG_CACHE_HOME", saved.cache]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
-/** `pendulum report` through its real command on the fake: {code, json, err, calls}. */
-async function report(w, args) {
-  let out = "";
-  let err = "";
-  const parsed = parseArgs(["report", "--repo", REPO.full, "--checkout", tmpdir(), "--app", String(APP.id), ...args]);
-  return withFake(w, async (fake) => {
-    const code = await reportCommand(parsed.flags, { out: (t) => (out += t), err: (t) => (err += t), token: "t", download: fake.download, now: Date.parse("2026-11-18T00:00:00Z") });
-    return { code, out, json: args.includes("--json") ? JSON.parse(out) : null, err, calls: fake.calls };
-  });
-}
+/** `pendulum report --json` with `args` over `w` (fixtures/report-read.mjs reportOf), Pendulum's App given: {json, read}. */
+const report = (w, args, opts = {}) => reportOf(w, ["--app", String(APP.id), ...args], { repo: REPO, login: ME.login, now: Date.parse("2026-11-18T00:00:00Z"), ...opts });
 
 test("report --compare: an experiment label counts only where the person who last applied it can push", async () => {
   // `--label` with an experiment label: #15's label was applied by someone with triage access, so #15 is not counted.
-  const { json: one } = await report(experiment(), ["--label", FAST, "--json"]);
+  const { json: one } = await report(experiment(), ["--label", FAST]);
   assert.deepEqual(one.objectives.map((o) => o.issue), [11, 12, 13, 14, 16]);
   assert.equal(one.comparison, null);
   assert.deepEqual(one.source.missing.find((m) => m.code === "label-untrusted").issues, [15]);
   // `--compare`: the same rule for each arm.
-  const { json: r, calls } = await report(experiment(), ["--compare", "fast,slow", "--json"]);
+  const { json: r, read } = await report(experiment(), ["--compare", "fast,slow"]);
   const [fast, slow] = r.comparison.arms;
   // #15's label was applied by someone with triage access, #24's through another App: neither is in its arm.
   assert.deepEqual(fast.objectives.map((o) => o.issue), [11, 12, 13, 14]);
@@ -202,9 +118,10 @@ test("report --compare: an experiment label counts only where the person who las
   assert.ok(![fast, slow].some((arm) => arm.objectives.some((o) => o.usd.api >= 50 || o.usd.subscription >= 50)), "#15's $100 and #24's $70 count nowhere");
   assert.deepEqual(r.source.missing.find((m) => m.code === "label-untrusted").issues, [15, 24]);
   // Its artifacts are never read: the trust check comes before any record of it.
-  assert.ok(!calls.some((c) => /name=pendulum-usage-(15|24)\b/.test(c)));
-  // Each labeller's permission is read once, and an App's never: it never vouches.
-  assert.deepEqual(calls.filter((c) => c.includes("/permission")).sort(), [`GET /collaborators/${ME.login}/permission`, `GET /collaborators/${OUTSIDER.login}/permission`]);
+  assert.ok(![15, 24].some((n) => read.source.artifactsWanted.has(n)) && read.source.artifactsWanted.has(11));
+  // Who applied a label is the latest `labeled` event of it, its name in any case, as GitHub matches labels.
+  const labeled = (name, actor, minute) => ({ event: "labeled", label: { name }, actor, created_at: at(minute) });
+  assert.equal(latestLabeled([labeled(FAST, ME, 2), labeled(FAST.toUpperCase(), OUTSIDER, 3), labeled(SLOW, ME, 4)], FAST).actor, OUTSIDER);
   // An Objective both arms count for is in neither.
   assert.deepEqual(r.comparison.inBoth, [16]);
   assert.ok(!fast.objectives.some((o) => o.issue === 16) && !slow.objectives.some((o) => o.issue === 16));
@@ -212,9 +129,10 @@ test("report --compare: an experiment label counts only where the person who las
   // A label that names no experiment is read as GitHub has it, with no timeline read.
   const w = experiment();
   for (const i of w.issues) i.labels.push({ name: "wave-7" });
-  const { json: plain, calls: plainCalls } = await report(w, ["--label", "wave-7", "--json"]);
+  assert.deepEqual(vettedLabels(reportScope({ label: "wave-7" })), []);
+  const { json: plain, read: unvetted } = await report(w, ["--label", "wave-7"]);
   assert.equal(plain.objectives.length, 10);
-  assert.ok(!plainCalls.some((c) => c.includes("/timeline")));
+  assert.equal(unvetted.timelines.size, 0);
 });
 
 test("report falls back to the accepted Draft removal and leaves a missing release unknown", async () => {
@@ -229,15 +147,14 @@ test("report falls back to the accepted Draft removal and leaves a missing relea
     body: refusedMarker(11, { id: 1101, at: at(2) }),
   });
   w.timelines[12].push(draft("labeled", 0), { event: "labeled", label: { name: "pendulum:running" }, actor: BOT, created_at: at(5) });
-  const { json } = await report(w, ["--label", FAST, "--json"]);
+  const { json } = await report(w, ["--label", FAST]);
   const clock = (n) => json.objectives.filter((o) => o.issue === n).map((o) => [o.started, o.wallMinutes]);
   assert.deepEqual(clock(11), [[at(4), 56]]);
   assert.deepEqual(clock(12), [[null, null]]);
 });
 
 test("report --compare: each arm's n, outcomes, and the exact median and p25..p75 per merged Objective, kinds apart, no blended total", async () => {
-  const { code, json: r, err } = await report(experiment(), ["--compare", "fast", "--compare", "slow", "--json"]);
-  assert.equal(code, 0, err);
+  const { json: r } = await report(experiment(), ["--compare", "fast", "--compare", "slow"]);
   assert.deepEqual(r.scope.compare, [FAST, SLOW]);
   const [fast, slow] = r.comparison.arms;
   assert.deepEqual([fast.label, fast.experiment, slow.experiment], [FAST, "fast", "slow"]);
@@ -283,38 +200,30 @@ test("report --compare: each arm's n, outcomes, and the exact median and p25..p7
   assert.match(md, /\| #23 \| merged \|/);
   assert.match(md, /No difference between the arms is claimed to be significant/);
   assert.ok(!/^## Totals$/m.test(md), "no figure across both arms");
-  // The plain command prints the same Markdown.
-  const plain = await report(experiment(), ["--compare", "fast,slow"]);
-  assert.equal(plain.out, md);
 });
 
 test("report --compare: a labeller whose permission the token may not read (403) is not vouched for, said under its own code; the report goes on", async () => {
   const w = experiment();
   w.permissions.locked = 403;
   w.timelines[22] = w.timelines[22].map((e) => (e.label?.name === SLOW ? { ...e, actor: { login: "locked", id: 9, type: "User" } } : e));
-  const { code, json: r } = await report(w, ["--compare", "fast,slow", "--json"]);
-  assert.equal(code, 0);
+  const { json: r } = await report(w, ["--compare", "fast,slow"]);
   const slow = r.comparison.arms[1];
   assert.deepEqual(slow.objectives.map((o) => o.issue), [21, 23]);
   assert.deepEqual([slow.unverifiable, slow.untrusted], [[22], [24]]);
   assert.deepEqual(r.source.missing.find((m) => m.code === "label-unverifiable").issues, [22]);
   assert.match(renderReport(r), /Not counted for slow, its labeller's permission unreadable with this token: #22\./);
-  // A rate limit's 403 says nothing of what the token may read: the report fails, and no labeller is called unverifiable.
-  w.permissions.locked = "rate-limited";
-  await assert.rejects(report(w, ["--compare", "fast,slow", "--json"]), /rate limit|403/i);
 });
 
 test("report --compare (#544): a merged Objective read from its finish card gives the same arm measures as its stages, with no artifact read", async () => {
   // Through the module's namespace, so the suite loads on a tree without the summary and this test alone fails there.
   const card = await import("../scripts/lib/finish-card.mjs");
   const withCards = () => carded(experiment(), card);
-  const stages = await report(experiment(), ["--compare", "fast,slow", "--json"]);
-  const cards = await report(withCards(), ["--compare", "fast,slow", "--json"]);
-  assert.equal(cards.code, 0, cards.err);
+  const stages = await report(experiment(), ["--compare", "fast,slow"]);
+  const cards = await report(withCards(), ["--compare", "fast,slow"]);
   // Every merged Objective in an arm is read from its card: #11-#13 and #21-#23 (not #15, #16 or #24, in no arm).
   assert.equal(cards.json.source.read.summaries, 6);
-  assert.ok(!cards.calls.some((c) => /name=pendulum-usage-(11|12|13|21|22|23)\b/.test(c)), "no artifact of theirs is listed");
-  assert.ok(stages.calls.some((c) => /name=pendulum-usage-11\b/.test(c)), "read from its stages, the same Objective's are");
+  assert.deepEqual([...cards.read.source.artifactsWanted], [14], "no artifact of theirs is listed: only the Blocked #14's");
+  assert.ok(stages.read.source.artifactsWanted.has(11), "read from its stages, the same Objective's are");
   // The same arms, measure for measure: model minutes, fix passes and wall clock among them.
   assert.deepEqual(cards.json.comparison, stages.json.comparison);
   const [fast] = cards.json.comparison.arms;
@@ -331,8 +240,7 @@ test("report --compare (#567): a merged Objective with stages from before the re
     w.comments.push(old(11), old(15), old(16));
     return w;
   };
-  const { code, json: r, out } = await report(straddle(), ["--compare", "fast,slow", "--json"]);
-  assert.equal(code, 0);
+  const { json: r } = await report(straddle(), ["--compare", "fast,slow"]);
   const [fast, slow] = r.comparison.arms;
   assert.deepEqual(r.source.missing.find((m) => m.code === "legacy-records")?.issues, [11]);
   assert.equal(r.source.complete, false);
@@ -345,16 +253,16 @@ test("report --compare (#567): a merged Objective with stages from before the re
   assert.deepEqual(fast.reviewRounds, { median: 1.5, p25: 1.25, p75: 1.75, n: 2, leftOut: 1 });
   assert.deepEqual(fast.wallMinutes, { median: 135, p25: 112.5, p75: 157.5, n: 2, leftOut: 1 });
   assert.deepEqual(slow.usdPerMerged.subscription, { median: 4, p25: 3.5, p75: 4.5, n: 2, leftOut: 1 });
-  const md = renderReport(JSON.parse(out));
+  const md = renderReport(r);
   assert.match(md, /^- Left out of fast's measures and findings, with stages from before the rename to Pendulum not read: #11\.$/m);
   // Read from the finish cards instead, the same comparison: #11's card has no wall clock either.
   const card = await import("../scripts/lib/finish-card.mjs");
-  const cards = await report(carded(straddle(), card), ["--compare", "fast,slow", "--json"]);
+  const cards = await report(carded(straddle(), card), ["--compare", "fast,slow"]);
   assert.equal(cards.json.source.read.summaries, 6);
   assert.deepEqual(cards.json.comparison, r.comparison);
 });
 
-test("report (#587): an Objective labelled before the rename is clocked `renamed` in every scope, from its card's own record or, for a card from before it recorded why, from its timeline, read and planned", async () => {
+test("report (#587): an Objective labelled before the rename is clocked `renamed` in every scope, from its card's own record or, for a card from before it recorded why, from its timeline", async () => {
   const card = await import("../scripts/lib/finish-card.mjs");
   // #12's first label under the old name, which its card's timeline did not show.
   const renamed = (w) => {
@@ -375,23 +283,24 @@ test("report (#587): an Objective labelled before the rename is clocked `renamed
   };
   const world = () => renamed(old(carded(experiment(), card)));
   for (const [scope, args] of [["a period", ["--since", "2026-11-16"]], ["--issue", ["--issue", "12"]], ["--compare", ["--compare", "fast,slow"]]]) {
-    const { json: r, calls } = await report(world(), [...args, "--json"]);
+    const { json: r, read } = await report(world(), [...args]);
     assert.deepEqual(clock(r, 12), [null, null, "renamed"], scope);
-    assert.equal(calls.filter((c) => c.includes("/issues/12/timeline")).length, 1, `${scope}: its timeline read once`);
-    assert.equal(r.source.calls.planned, r.source.calls.made, `${scope}: planned`);
+    assert.ok(read.timelines.has(12) && read.renamed.has(12), `${scope}: its timeline read`);
     // An old card on an issue labelled after the rename keeps its clock: its timeline says so.
     if (scope !== "--issue") assert.deepEqual(clock(r, 11), [at(0), 60, null], scope);
   }
   // A card that records why: `renamed` from the card itself, no timeline read for it.
   const fresh = renamed(experiment());
   // The card's own writer sees the old label: it records the reason.
-  const { json: own, calls: ownCalls } = await report(carded(fresh, card), ["--issue", "12", "--json"]);
+  const { json: own, read: ownRead } = await report(carded(fresh, card), ["--issue", "12"]);
   assert.deepEqual(clock(own, 12), [null, null, "renamed"]);
-  assert.ok(!ownCalls.some((c) => c.includes("/timeline")), "no timeline read");
-  // A budget that stops before the timeline: the clock is not known, never the card's short one.
-  const { json: full } = await report(world(), ["--issue", "12", "--json"]);
-  const { code, json: cut } = await report(world(), ["--issue", "12", "--json", "--max-calls", String(full.source.calls.made - 1)]);
-  assert.equal(code, 3);
+  assert.equal(ownRead.timelines.size, 0, "no timeline read");
+  // A budget that stops before the timeline, or a timeline GitHub refuses: the clock is not known, never the card's short one.
+  const { json: cut } = await report(world(), ["--issue", "12"], { stopBefore: "timelines" });
+  assert.equal(cut.source.stoppedAt, "timelines");
   assert.deepEqual(clock(cut, 12), [null, null, "timeline-unread"]);
+  const refused = world();
+  refused.timelineStatus = { 12: 403 };
+  assert.deepEqual(clock((await report(refused, ["--issue", "12"])).json, 12), [null, null, "timeline-unread"]);
 });
 

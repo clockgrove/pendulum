@@ -1989,14 +1989,19 @@ export function localSpendOf(comments, dateIso) {
 export const artifactRecord = (a, rec) => (rec ? { artifact: a.name, ...rec } : { artifact: a.name, ...NO_RESULT });
 
 /**
+ * Whether artifact `a` is one of today's (`dateIso`, UTC) usage records of Pendulum's (todaysUsage): a name of its own
+ * under `prefix` (names and run ids go to `gh` as arguments) and a numeric run id, from a run of this repository's own
+ * code (ownRunArtifact: never a fork's), not expired.
+ */
+export const ourUsageArtifact = (a, { prefix = "pendulum-usage-", dateIso }) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso);
+
+/**
  * Usage artifacts uploaded today (UTC), as parsed result.json records. An artifact with no result.json (a stage killed
  * before it wrote one; the upload runs whatever happened) is one run of unknown cost (usage.mjs UNKNOWN_WHY), never
  * dropped and never priced from its raw stream.
  */
 export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download, cache = null } = {}) {
-  // Names and run ids go to `gh` as arguments: only Pendulum's own artifact names and numeric ids.
-  const ours = (a) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso);
-  const today = (await todaysArtifacts(repo, { token, dateIso, cache })).filter(ours);
+  const today = (await todaysArtifacts(repo, { token, dateIso, cache })).filter((a) => ourUsageArtifact(a, { prefix, dateIso }));
   // One download is about a second and a busy day has a hundred artifacts, so eight at a time. With a cloud sandbox
   // the dispatcher reads none of them (dispatch.mjs todaysSpend): each stage's dollars are in its spend line.
   const one = async (a) => {
