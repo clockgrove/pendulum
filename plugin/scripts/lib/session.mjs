@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
 import { runValidation } from "./checkout.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
-import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, recoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
+import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
 import {
   addLabels,
   awaitChecks,
@@ -85,6 +85,7 @@ import { noticeFromParent } from "./app-token.mjs";
 import { agentPrereqs, prepareAgent, readTokenFiles } from "./agent.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
+import { drive } from "./steps.mjs";
 import { lfsHook } from "./lfs.mjs";
 import { HANDOVER_DIR, HANDOVER_FILE, WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
@@ -707,14 +708,9 @@ export async function objectiveDecisions(repo, { issue, prNumber = null }, opts,
   const can = new Map();
   await primeWriters(repo, opts);
   for (const login of new Set(candidates.map((d) => d.author))) {
-    // The repository's writer list, a pinned maintainer or this window's permission read (logic.mjs verifiedWriter)
-    // answers without a call; a per-author read only when none does, its answer kept for the trust checks too.
-    if (knownWriter(login) || candidates.some((d) => d.author === login && pinnedMaintainer({ id: d.authorId }))) {
-      can.set(login, true);
-      continue;
-    }
-    if (verifiedWriter(login) !== null) {
-      can.set(login, verifiedWriter(login));
+    const known = decisionWriter(login, candidates);
+    if (known !== null) {
+      can.set(login, known);
       continue;
     }
     const before = failed.length;
@@ -727,6 +723,17 @@ export async function objectiveDecisions(repo, { issue, prNumber = null }, opts,
   // Structured enough to tell "nobody answered" from "an answer was dropped" when a Question does not resume.
   if (!quiet || failed.length) log(`decisions: ${all.length} comment(s) read, ${candidates.length} by people, ${[...can.values()].filter(Boolean).length} of ${can.size} author(s) with write access, ${kept.length} kept${failed.length ? `; read failed for ${failed.join(", ")}` : ""}`);
   return kept;
+}
+
+/**
+ * Whether `login`, the author of some of the decision `candidates` (logic.mjs maintainerDecisions), can push, as far as
+ * known without a call: the repository's writer list or a pinned maintainer (by a candidate's `authorId`) says true;
+ * this window's permission read (logic.mjs verifiedWriter) says what it found; null when only a permission read of
+ * theirs can tell (objectiveDecisions then reads it, and keeps its answer for the trust checks too).
+ */
+export function decisionWriter(login, candidates) {
+  if (knownWriter(login) || candidates.some((d) => d.author === login && pinnedMaintainer({ id: d.authorId }))) return true;
+  return verifiedWriter(login);
 }
 
 /**
@@ -801,10 +808,25 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * raised on, and `raisedAt`, when, as far as GitHub gives them.
  */
 export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, { token, reviewIds = null, thirdParty = [], unlisted = async () => false, decided = new Set() }) {
-  const comments = await listReviewComments(repo, prNumber, { token });
+  const opts = { token };
+  return drive(openFindings(reviewerLogin, { reviewIds, thirdParty, decided }), (s) =>
+    s.read === "lineComments" ? listReviewComments(repo, prNumber, opts) : s.read === "reviews" ? listReviews(repo, prNumber, opts) : s.read === "threads" ? reviewThreads(repo, prNumber, 0, opts, { thirdParty, unlisted: true }) : s.read === "unlisted" ? unlisted() : listComments(repo, prNumber, opts),
+  );
+}
+
+/**
+ * unaddressedReviewComments' reads as steps (steps.mjs), its whole decision of which findings are open: `{read:
+ * "lineComments"}` and `{read: "reviews"}`, the PR's (their authors' push access verified: trustedAuthor); `{read:
+ * "threads"}`, its review threads as github.mjs reviewThreads classifies them (issue 0, `unlisted` true), read only when
+ * a root comment is there; `{read: "unlisted"}`, whether the base's rules require every conversation resolved, asked
+ * only for a thread an unlisted reviewer opened; `{read: "comments"}`, the PR's comments, read only when a review of
+ * Pendulum's holds findings in its body. Returns the open findings, as unaddressedReviewComments says.
+ */
+export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = [], decided = new Set() } = {}) {
+  const comments = yield { read: "lineComments" };
   const byId = new Map(comments.map((c) => [c.id, c]));
   // Pendulum's own reviews (its marker at the start, by Pendulum or someone who can push); a failed read throws.
-  const reviews = await listReviews(repo, prNumber, { token });
+  const reviews = yield { read: "reviews" };
   const marked = reviews.filter((r) => REVIEW_AT_START.test(r.body || "") && trustedAuthor(r));
   // A root is Pendulum's reviewer's by its review ids; not given, by the App's login. With neither (local mode, the ids'
   // read failed) the ids are those of the reviews just read: never every root, so no other text passes as the reviewer's,
@@ -816,11 +838,11 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
   // GraphQL name some Apps differently: Copilot's reviewer is `Copilot` in REST). Read when a root is not Pendulum's or
   // a root of Pendulum's may be resolved.
   const foreign = comments.filter((c) => !c.in_reply_to_id && !ours(c));
-  const threads = roots.length || foreign.length ? new Map((await reviewThreads(repo, prNumber, 0, { token }, { thirdParty, unlisted: true })).filter((t) => t.rootId != null).map((t) => [t.rootId, t])) : new Map();
+  const threads = roots.length || foreign.length ? new Map((yield { read: "threads" }).filter((t) => t.rootId != null).map((t) => [t.rootId, t])) : new Map();
   const kind = (c) => (namedReviewer(c, thirdParty) ? "named" : threads.get(c.id)?.by);
   // A reviewer nobody named, whose thread the base's rules require resolved: the answer pass takes it (#595).
   const others = foreign.filter((c) => kind(c) === "unlisted");
-  const theirs = [...foreign.filter((c) => kind(c) === "named"), ...(others.length && (await unlisted()) ? others : [])];
+  const theirs = [...foreign.filter((c) => kind(c) === "named"), ...(others.length && (yield { read: "unlisted" }) ? others : [])];
   const fromOf = (c) => namedReviewer(c, thirdParty) ?? loginKey(threads.get(c.id)?.author ?? c.user?.login);
   // A writer's thread: settled only by the finding check's yes or a person resolving it, never by a reply.
   const writerIds = new Set(theirs.filter((c) => threads.get(c.id)?.writer).map((c) => c.id));
@@ -848,7 +870,7 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
   const own = marked.filter((r) => (ids ? ids.has(r.id) : r.user?.login === reviewerLogin));
   const inBody = own.flatMap((r) => bodyFindings(r.body).map((f) => ({ id: bodyFindingId(r.id, f.n), path: f.path, line: f.line, body: f.body, inBody: true, ...(r.commit_id ? { raisedOn: r.commit_id } : {}), ...(r.submitted_at ? { raisedAt: r.submitted_at } : {}) })));
   if (!inBody.length) return open;
-  const trusted = (await listComments(repo, prNumber, { token })).filter(trustedAuthor);
+  const trusted = (yield { read: "comments" }).filter(trustedAuthor);
   const done = new Set(trusted.map((c) => BODY_RESOLVED.exec(c.body || "")?.[1]).filter(Boolean));
   const said = new Map(trusted.map((c) => [BODY_REPLY.exec(c.body || "")?.[1], c.body]).filter(([id]) => id));
   return [...open, ...inBody.filter((f) => !done.has(f.id)).map((f) => (said.has(f.id) ? { ...f, earlier: answerText(said.get(f.id)), ...(PR_BODY_REPLY.test(said.get(f.id)) ? { earlierPrBody: true } : {}) } : f))];
@@ -860,12 +882,14 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
  */
 export async function ownReviewIds(repo, prNumber, issue, opts) {
   try {
-    return new Set((await listReviews(repo, prNumber, opts)).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review"))).map((r) => r.id));
+    return ownReviewIdsOf(await listReviews(repo, prNumber, opts), issue);
   } catch (e) {
     log(`#${issue}: Pendulum's reviews on PR #${prNumber} could not be read (${errCode(e)})`);
     return null;
   }
 }
+/** The ids of Pendulum's own reviews among a PR's `reviews` on Objective `issue` (ownReviewIds). */
+export const ownReviewIdsOf = (reviews, issue) => new Set((reviews || []).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review"))).map((r) => r.id));
 /** Pendulum's earlier answer as the next answer pass reads it: its marker and heading off, sanitised and cut. */
 const answerText = (body) =>
   sanitize(
@@ -3191,8 +3215,21 @@ export async function exitStep(decision, what, step) {
   try {
     return await step();
   } catch (e) {
-    Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `${what}: ${String(e?.stderr || e?.message || e).slice(0, 160)}`, outage: outageMet(e) });
+    exitBlock(decision, what, e);
     return undefined;
+  }
+}
+
+/** The Block of an exit step `what` that failed with `e` (exitStep): Pendulum's, or the outage's it met. */
+const exitBlock = (decision, what, e) => Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `${what}: ${String(e?.stderr || e?.message || e).slice(0, 160)}`, outage: outageMet(e) });
+
+/** exitStep as steps (steps.mjs): yields `step`; `{value}`, its answer, or null when it failed and `decision` Blocks. */
+function* exitSteps(decision, what, step) {
+  try {
+    return { value: yield step };
+  } catch (e) {
+    exitBlock(decision, what, e);
+    return null;
   }
 }
 
@@ -3325,7 +3362,11 @@ export async function postNoProgress(repo, prNumber, issue, sha, { token }) {
  * records on it (coveredHead).
  */
 export async function headMarks(repo, prNumber, issue, sha, { token }) {
-  const comments = (await listComments(repo, prNumber, { token }).catch(() => [])) || [];
+  return headMarksOf((await listComments(repo, prNumber, { token }).catch(() => [])) || [], issue, sha);
+}
+
+/** headMarks from the PR's `comments` as read. */
+export function headMarksOf(comments, issue, sha) {
   const has = (m) => comments.some((c) => trustedAuthor(c) && (c.body || "").includes(m));
   return { validated: has(validatedMarker(issue, sha)), handedOff: has(handedOffMarker(issue, sha)), noProgress: has(noProgressMarker(issue, sha)), comments };
 }
@@ -3602,7 +3643,7 @@ export async function rebaseMarkers(repo, { issue, pr, objectiveLabel }, opts, n
   const none = { effective: 0, recent: 0, already: false, record: null, stuck: null };
   // A read that fails leaves the count unknown: `unread`, so the caller holds the PR this tick rather than count none.
   let unread = null;
-  const since = await recoveryEpoch(repo, issue, objectiveLabel, opts).catch((e) => ((unread = e), null));
+  const since = await readRecoveryEpoch(repo, issue, objectiveLabel, opts).catch((e) => ((unread = e), null));
   if (!pr) return { ...none, since };
   // Only Pendulum's own comments: a writer's pasted marker is no send-back or rebase of Pendulum's.
   if (!unread && !(selfLogin() || (await primeSelf(opts)))) unread = new Error("Pendulum's own login is unknown");
@@ -3903,7 +3944,7 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
     return { state: "requeued", line: `merge queue run red${where}: ${q.reason}; not known to be the PR's change (${q.kind}), enqueued again as any drop` };
   }
   // The fix passes since the Objective's last re-entry (an unread timeline counts every one).
-  const entered = await recoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart", "pendulum:blocked"] }).catch(() => null);
+  const entered = await readRecoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart", "pendulum:blocked"] }).catch(() => null);
   const fixes = records.filter((r) => r.state === "fixed" && !(Date.parse(entered) > Date.parse(r.at)));
   // The red the last fix pass was handed, and every one fixed since the re-entry, against this one (fix-progress.mjs),
   // with what passed on the queue's commit, and for a decision call the before-red's failure lines and the fix pass's own
@@ -4144,10 +4185,15 @@ const ROUNDS_RECORD = (issue) => `<!-- pendulum:${issue}:answer-rounds-record `;
  * Throws when it cannot be read.
  */
 export async function readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts) {
-  const [comments, since] = await Promise.all([
-    listComments(repo, issue, opts),
-    recoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked", "pendulum:restart"] }),
-  ]);
+  const [comments, since] = await Promise.all([listComments(repo, issue, opts), readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked", "pendulum:restart"] })]);
+  return answerRoundsOf(comments, { issue, prNumber, since });
+}
+
+/**
+ * readAnswerRounds from the issue's `comments` as read and `since`, the Objective's last activation, restart or Block
+ * (stop.mjs recoveryEpoch; null for none): only what was recorded after it counts.
+ */
+export function answerRoundsOf(comments, { issue, prNumber, since = null }) {
   const after = (t) => Number.isFinite(Date.parse(t)) && (!since || Date.parse(t) > Date.parse(since));
   const rounds = [];
   const checks = [];
@@ -4193,9 +4239,35 @@ export const lastTests = (rec) => new Map((rec?.checks?.at(-1)?.tests || []).map
 /** The most failed named tests one record keeps (the newest check's only): a record is one issue comment. */
 const TESTS_KEPT = 5;
 
-// The record's JSON sits in an HTML comment: `<` and `>` in a test's output are escaped so none can close it.
-const writeAnswerRecord = (repo, { issue, prNumber }, rec, opts) =>
-  upsertComment(repo, issue, marker(issue, "answer-rounds"), `${ROUNDS_RECORD(issue)}${JSON.stringify({ pr: Number(prNumber), rounds: rec.rounds, checks: rec.checks.slice(-FINDING_CHECK_TRIES - 1).map(({ tests, ...x }, i, all) => (i === all.length - 1 && tests?.length ? { ...x, tests: tests.slice(0, TESTS_KEPT) } : x)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->\nPendulum: PR #${Number(prNumber)} had review findings still open after its answer pass; the review ran again to answer them ${rec.rounds.length} time(s) since its last re-entry (at most ${ANSWER_ROUNDS}).`, opts);
+/**
+ * The body of the answer rounds record on Objective `issue` for PR `prNumber` (`rec`: {rounds, checks}), which
+ * answerRoundsOf reads back: the last checks only, the newest one's failed tests cut to TESTS_KEPT. Its JSON sits in an
+ * HTML comment: `<` and `>` in a test's output are escaped so none can close it.
+ */
+export const answerRecordBody = (issue, prNumber, rec) =>
+  `${ROUNDS_RECORD(issue)}${JSON.stringify({ pr: Number(prNumber), rounds: rec.rounds, checks: rec.checks.slice(-FINDING_CHECK_TRIES - 1).map(({ tests, ...x }, i, all) => (i === all.length - 1 && tests?.length ? { ...x, tests: tests.slice(0, TESTS_KEPT) } : x)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->\nPendulum: PR #${Number(prNumber)} had review findings still open after its answer pass; the review ran again to answer them ${rec.rounds.length} time(s) since its last re-entry (at most ${ANSWER_ROUNDS}).`;
+const writeAnswerRecord = (repo, { issue, prNumber }, rec, opts) => upsertComment(repo, issue, marker(issue, "answer-rounds"), answerRecordBody(issue, prNumber, rec), opts);
+
+/**
+ * When an answer round taken at `now` (ms) is recorded: later than the last one in `rounds`, since the record is read
+ * back as a set of times (records two routes wrote may repeat one), so two rounds taken in one millisecond would count
+ * as one.
+ */
+export const nextRoundAt = (rounds, now) => new Date(Math.max(now, Math.max(...rounds.map(Date.parse).filter(Number.isFinite), -Infinity) + 1)).toISOString();
+
+/**
+ * One more answer round on the record `rec` (answerRoundsOf) at `now`, with the stage's finding check (`check`, {ids,
+ * error, limit, tests}) beside it: under `bound`, `{taken: true, round, record}` (the record to write); at the bound,
+ * `{taken: false, rounds}`. The round and the check it follows share their time: that stage answers (checkState
+ * judgeOnly).
+ */
+export function answerRound(rec, { check = null, bound = ANSWER_ROUNDS, now = Date.now() } = {}) {
+  const at = nextRoundAt(rec.rounds, now);
+  const checks = check ? [...rec.checks, { at, ids: check.ids, ...(check.error ? { error: check.error } : {}), ...(check.limit ? { limit: true } : {}), ...(check.tests?.length ? { tests: check.tests } : {}) }] : rec.checks;
+  if (rec.rounds.length >= bound) return { taken: false, rounds: rec.rounds.length };
+  const rounds = [...rec.rounds, at];
+  return { taken: true, round: rounds.length, record: { rounds, checks } };
+}
 
 /**
  * Start one more answer round on `prNumber` when the bound allows: under `bound` (ANSWER_ROUNDS; answerRounds) since the
@@ -4205,24 +4277,17 @@ const writeAnswerRecord = (repo, { issue, prNumber }, rec, opts) =>
  * Throws when the record or the timeline cannot be read or written.
  */
 export async function takeAnswerRound(repo, ctx, opts, { check = null, rec = null, bound = ANSWER_ROUNDS } = {}) {
-  const now = rec ?? (await readAnswerRounds(repo, ctx, opts));
-  // Each round's time is later than the last one recorded: the record is read back as a set of times (records two routes
-  // wrote may repeat one), so two rounds taken in one millisecond would count as one.
-  const last = Math.max(...now.rounds.map(Date.parse).filter(Number.isFinite), -Infinity);
-  const at = new Date(Math.max(Date.now(), last + 1)).toISOString();
-  const checks = check ? [...now.checks, { at, ids: check.ids, ...(check.error ? { error: check.error } : {}), ...(check.limit ? { limit: true } : {}), ...(check.tests?.length ? { tests: check.tests } : {}) }] : now.checks;
-  if (now.rounds.length >= bound) return { taken: false, rounds: now.rounds.length };
-  // The round and the check it follows share their time: that stage answers (checkState judgeOnly).
-  const rounds = [...now.rounds, at];
-  await writeAnswerRecord(repo, ctx, { rounds, checks }, opts);
-  return { taken: true, round: rounds.length };
+  const r = answerRound(rec ?? (await readAnswerRounds(repo, ctx, opts)), { check, bound });
+  if (!r.taken) return r;
+  await writeAnswerRecord(repo, ctx, r.record, opts);
+  return { taken: true, round: r.round };
 }
 
 const placeOf = (t) => `${t.path ?? "the PR"}${Number.isInteger(t.line) ? `:${t.line}` : ""}`;
 const listed = (items) => `${items.slice(0, THREADS_NAMED).join("; ")}${items.length > THREADS_NAMED ? `, and ${items.length - THREADS_NAMED} more` : ""}`;
 
 /** The Block cause of a finding check the decider answered with no verdict, from its code (adapters/decider.mjs). */
-const checkCause = (error) => (error === "auth" ? "setup" : error === "rate_limited" || error === "billing" ? "provider-quota" : "outage");
+export const checkCause = (error) => (error === "auth" ? "setup" : error === "rate_limited" || error === "billing" ? "provider-quota" : "outage");
 
 /**
  * The review stage's exit with findings still open after its answer pass (decideExit's `findingsOpen`; `open`, those
@@ -4254,26 +4319,44 @@ const checkCause = (error) => (error === "auth" ? "setup" : error === "rate_limi
  * Returns `decision`, changed.
  */
 export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], decider = null, limit = null, sendBack = false, policy = "all", thirdParty = [] }, opts) {
+  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, decider, limit, sendBack, policy, thirdParty }), (s) =>
+    s.write === "follow-ups"
+      ? fileFollowUps(repo, { issue, prNumber, findings: s.findings, thirdParty }, opts)
+      : s.read === "rounds"
+        ? readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts)
+        : s.write === "record"
+          ? upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts)
+          : addLabels(repo, prNumber, [REVIEW_LABEL], opts),
+  );
+}
+
+/**
+ * openFindingsExit's reads and writes as steps (steps.mjs), its whole decision: `{write: "follow-ups", findings}` (the
+ * follow-up findings to file: finding-check.mjs fileFollowUps), `{read: "rounds"}` (the answer rounds record:
+ * readAnswerRounds), `{write: "record", body}` (that record, written whole: answerRecordBody) and `{write: "label"}`
+ * (the review label back on). A step that fails Blocks as exitStep does. Returns `decision`, changed.
+ */
+export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], decider = null, limit = null, sendBack = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
   delete decision.findingsOpen;
-  const ctx = { issue, prNumber, objectiveLabel };
   if (policy === SAFETY_ONLY) {
     const follow = open.filter((c) => findingClass(c, { thirdParty }) === "follow-up");
     if (follow.length) {
-      const filed = await exitStep(decision, `the follow-up issue for ${follow.length} follow-up finding(s) on PR #${prNumber} could not be filed`, () => fileFollowUps(repo, { issue, prNumber, findings: follow, thirdParty }, opts));
+      const filed = yield* exitSteps(decision, `the follow-up issue for ${follow.length} follow-up finding(s) on PR #${prNumber} could not be filed`, { write: "follow-ups", findings: follow });
       if (!filed) return decision;
-      decision.followUp = filed;
-      log(`#${issue}: ${follow.length} follow-up finding(s) on PR #${prNumber} went to follow-up issue #${filed.number}`);
+      decision.followUp = filed.value;
+      note(`#${issue}: ${follow.length} follow-up finding(s) on PR #${prNumber} went to follow-up issue #${filed.value.number}`);
     }
     open = open.filter((c) => !follow.includes(c));
     if (!open.length) {
       Object.assign(decision, { exit: "delivered", reason: `${follow.length} follow-up finding(s) still open after the answer round went to follow-up issue #${decision.followUp.number}; no blocking finding is open, so the PR goes on` });
       delete decision.cause;
-      log(decision.reason);
+      note(decision.reason);
       return decision;
     }
   }
-  const rec = await exitStep(decision, `the answer rounds on PR #${prNumber} could not be read`, () => readAnswerRounds(repo, ctx, opts));
-  if (!rec) return decision;
+  const read = yield* exitSteps(decision, `the answer rounds on PR #${prNumber} could not be read`, { read: "rounds" });
+  if (!read) return decision;
+  const rec = read.value;
   const errors = new Map(unjudged.map((u) => [String(u.id), u.error]));
   const pending = open.filter((c) => errors.has(String(c.id)));
   const judged = open.filter((c) => !errors.has(String(c.id)));
@@ -4293,25 +4376,25 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
     Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. ${fix}, then ${RESUME_OBJECTIVE}` });
     return decision;
   }
-  const relabel = (what) => exitStep(decision, `${what} and the review label could not be re-applied`, () => addLabels(repo, prNumber, [REVIEW_LABEL], opts));
+  const relabel = (what) => exitSteps(decision, `${what} and the review label could not be re-applied`, { write: "label" });
   if (!judged.length) {
-    const ok = await exitStep(decision, `the finding check's record on PR #${prNumber} could not be written`, () => writeAnswerRecord(repo, ctx, { rounds: rec.rounds, checks: [...rec.checks, { at: new Date().toISOString(), ...check }] }, opts).then(() => true));
+    const ok = yield* exitSteps(decision, `the finding check's record on PR #${prNumber} could not be written`, { write: "record", body: answerRecordBody(issue, prNumber, { rounds: rec.rounds, checks: [...rec.checks, { at: new Date(now()).toISOString(), ...check }] }) });
     if (!ok) return decision;
     // The stage harness's usage limit: the stage ends on it as a pass meeting it does; the next stage judges them again.
     if (check.limit) {
       Object.assign(decision, { usageLimit: limit, reason: `the stage's own harness met its usage limit judging the answers to ${pending.length} reviewer finding(s) (${where(pending)}); they are judged again after it` });
       delete decision.cause;
-      log(decision.reason);
+      note(decision.reason);
       return decision;
     }
     Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) (${where(pending)}); the review ${sendBack ? "after the rebase judges them" : "runs again to judge them"}, with no worker pass (${tries} of ${FINDING_CHECK_TRIES} stages without a verdict)` });
     delete decision.cause;
-    log(decision.reason);
-    if (!sendBack) await relabel(`the answers to ${pending.length} reviewer finding(s) are still to be judged`);
+    note(decision.reason);
+    if (!sendBack) yield* relabel(`the answers to ${pending.length} reviewer finding(s) are still to be judged`);
     return decision;
   }
-  const round = await exitStep(decision, `the answer rounds on PR #${prNumber} could not be recorded`, () => takeAnswerRound(repo, ctx, opts, { check, rec, bound: answerRounds(policy) }));
-  if (!round) return decision;
+  const round = answerRound(rec, { check, bound: answerRounds(policy), now: now() });
+  if (round.taken && !(yield* exitSteps(decision, `the answer rounds on PR #${prNumber} could not be recorded`, { write: "record", body: answerRecordBody(issue, prNumber, round.record) }))) return decision;
   if (!round.taken) {
     // The named tests that failed, each with its output's tail, as the Block's detail (applyExit's Last output).
     if (tests.length) decision.detail = tests.map((t) => `${placeOf(judged.find((c) => String(c.id) === String(t.id)) ?? {})}: ${t.note}\n${t.output}`).join("\n\n");
@@ -4321,8 +4404,8 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
   }
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${ANSWER_ROUNDS})` });
   delete decision.cause;
-  log(decision.reason);
-  if (!sendBack) await relabel(`${judged.length} reviewer finding(s) are still open`);
+  note(decision.reason);
+  if (!sendBack) yield* relabel(`${judged.length} reviewer finding(s) are still open`);
   return decision;
 }
 
@@ -4495,23 +4578,37 @@ const keptSaid = (repo, issue, opts) => (line, step = { step: "edit" }) => progr
  * Throws when the comments cannot be read again, as unreadNow does: the caller never merges.
  */
 async function unreadCleared(repo, { issue, prNumber, pr, issueData, unread, check, objectiveLabel, self }, opts) {
-  const r = await judgeUnread({ check, repo, issue, issueData, pr, unread });
-  const held = (why) => (log(`#${issue}: ${unread.length} maintainer decision(s) no pass has read (${why}); the review runs again to apply them`), "unread");
+  return drive(unreadClearSteps({ issue, unread, objectiveLabel, judge: () => judgeUnread({ check, repo, issue, issueData, pr, unread }) }), async (s) => {
+    if (s.read === "unread") return (await unreadNow(repo, { issue, prNumber, self }, opts)).unread;
+    if (s.read === "issue") return getIssue(repo, issue, opts).catch((e) => (log(`#${issue}: the issue could not be read after the comment check (${errCode(e)}); next try`), null));
+    // The record: the comment check's call outside a stage (the dispatcher's, a local loop's) is carried by it; a held
+    // merge writes none, and the caller's flush writes it. One that is not written leaves them unread.
+    const progress = progressReporter(repo, issue, opts, { stage: "merge", runId: `${progressRunId()}-${s.key}`, soFar: null });
+    await carryDecisionSpend(repo.full, issue, async (extra) => {
+      progress.decisionSpend(extra);
+      if (!(await progress.decisionsRead(s.judged, s.line, { step: "comments", count: Object.keys(s.judged).length }))) throw new Error("the read record was not written");
+    }).catch(() => {});
+  });
+}
+
+/**
+ * unreadCleared's reads and writes as steps (steps.mjs), its whole decision: `{await}` the comment check's verdict
+ * (`judge`: comment-check.mjs judgeUnread), then `{read: "unread"}` (the unread writer comments read again: unreadNow),
+ * `{read: "issue"}` (the issue now, null when it could not be read: mergeGate) and `{write: "read-record", judged, line,
+ * key}` (the record of `judged`, keyed by the newest comment's version `key`, with the comment check's `line`). Returns
+ * "clear", "unread", "stopped" or "pending".
+ */
+export function* unreadClearSteps({ issue, unread, objectiveLabel, judge, note = log }) {
+  const r = yield { await: judge() };
+  const held = (why) => (note(`#${issue}: ${unread.length} maintainer decision(s) no pass has read (${why}); the review runs again to apply them`), "unread");
   if (!r.clear) return held(`${r.why}${r.limited ? `; ${r.limited}` : ""}`);
   // The call took a while: a comment posted or edited meanwhile was never judged, and a stop may have come.
   const judged = decisionsRead(unread);
-  const fresh = (await unreadNow(repo, { issue, prNumber, self }, opts)).unread.filter((d) => judged[d.key] !== (d.seen ?? d.at));
+  const fresh = (yield { read: "unread" }).filter((d) => judged[d.key] !== (d.seen ?? d.at));
   if (fresh.length) return held(`${fresh.length} arrived or changed while the comment check ran`);
-  const issueNow = await getIssue(repo, issue, opts).catch((e) => (log(`#${issue}: the issue could not be read after the comment check (${errCode(e)}); next try`), null));
-  if (!issueNow) return "pending";
-  if (stopCause(issueNow, objectiveLabel)) return "stopped";
-  const progress = progressReporter(repo, issue, opts, { stage: "merge", runId: `${progressRunId()}-${versionKey(unread.at(-1))}`, soFar: null });
-  // The comment check's call outside a stage (the dispatcher's, a local loop's) is carried by this record; a held merge
-  // writes none, and the caller's flush writes it.
-  await carryDecisionSpend(repo.full, issue, async (extra) => {
-    progress.decisionSpend(extra);
-    if (!(await progress.decisionsRead(judged, r.line, { step: "comments", count: Object.keys(judged).length }))) throw new Error("the read record was not written");
-  }).catch(() => {});
+  const gate = mergeGate(yield { read: "issue" }, objectiveLabel);
+  if (gate) return gate;
+  yield { write: "read-record", judged, line: r.line, key: versionKey(unread.at(-1)) };
   return "clear";
 }
 
@@ -4729,7 +4826,7 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     let since = reviewedAt;
     if (removals.length) {
       let unread = null;
-      const marks = await recoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked"], events }).catch((e) => ((unread = e), null));
+      const marks = await readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked"], events }).catch((e) => ((unread = e), null));
       const head = await getCommit(repo, pr.head.sha, opts).catch((e) => ((unread = e), null));
       if (unread) {
         log(`#${issue}: the issue's timeline or PR #${prNumber}'s head is unreadable (${errCode(unread)}); next tick`);

@@ -245,6 +245,13 @@ const twoAccounts = (issue) => backend().name !== "local" && routeAccounts(proce
 const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], reviewHeld: [], reviewResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
+ * Whether an unlabelled PR's comments, unread this tick (`unread`), hold it: with third-party reviewers named (`named`)
+ * it may be waiting for one (third-party-review.mjs waitState), so nothing else runs on it this tick. A PR under review
+ * (`reviewing`) is its stage's.
+ */
+export const waitReadHold = ({ unread, reviewing, named }) => !!unread && !reviewing && !!named?.length;
+
+/**
  * Whether a closed Objective's PR still open (`pr`, its open PR on pendulum/<n>, null for none or a failed read) is to
  * be stopped while its state label waits for its finish card (#589): only when there is something to stop (the PR out
  * of draft, or still carrying the review label), so a tick that finds it stopped writes nothing.
@@ -1417,8 +1424,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // review label goes back on, which starts the review stage again on this route (the review job, a sandbox launch,
         // serve's review). The bound's end is a wake of its own; the reviewer's review ticks this job by its event.
         const waiting = !reviewing ? await waitState({ repo, issue: issue.number, pr, wait, opts, now: Date.now(), reads: thirdPartyReads }) : null;
-        // The PR's comments unread: with third-party reviewers named it may be waiting, so nothing else runs on it this tick.
-        if (unread && !reviewing && inputs.thirdPartyReviewers?.length) {
+        if (waitReadHold({ unread, reviewing, named: inputs.thirdPartyReviewers })) {
           retry(`PR #${open.number}'s comments`);
           continue;
         }

@@ -4,19 +4,18 @@
 // for the review stage's answer pass, as before.
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { COMMENT_QUESTION, INPUT_CAPS, commentInput, openCommentCheck } from "../scripts/lib/comment-check.mjs";
-import { RETRY } from "../scripts/lib/github.mjs";
+import { COMMENT_QUESTION, INPUT_CAPS, commentInput, judgeUnread, openCommentCheck } from "../scripts/lib/comment-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { decisionsReadOf, marker, setSelf } from "../scripts/lib/logic.mjs";
-import { mergeReadyOne, unreadNow } from "../scripts/lib/session.mjs";
+import { decisionsReadOf, maintainerDecisions, marker, setSelf, setWriters, unreadDecisions } from "../scripts/lib/logic.mjs";
+import { decisionWriter, progressReporter, unreadClearSteps } from "../scripts/lib/session.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
-
-RETRY.sleep = async () => {};
+import { runSteps } from "./fixtures/review-steps.mjs";
 
 const SELF = "pendulum-app[bot]";
 const repo = { full: "o/r", owner: "o", name: "r" };
-const HEAD = "a".repeat(40);
 
 /** A decider that answers `verdict` at `confidence` (or `error`), recording each question. */
 function fakeCheck(verdict, confidence = 0.95, error = null) {
@@ -24,85 +23,28 @@ function fakeCheck(verdict, confidence = 0.95, error = null) {
   return { asked, check: openCommentCheck({ decider: { name: "fake", decide: async (input, question) => (asked.push({ input, question }), error ? { verdict: null, confidence: null, error } : { verdict, confidence }) } }) };
 }
 
-/**
- * GitHub as the merge pass reads it (session.mjs mergeReadyOne, no merge queue): Objective #7, its reviewed PR #70 with
- * its head recorded mergeable and green, and `comments` on the issue (a writer's, `kirk`, among them). Writes recorded.
- */
-function world(comments, { reviews = [], lines = [] } = {}) {
-  const state = { issue: [...comments], reviews: [...reviews], lines: [...lines], issueLabels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }], pr: [{ id: 500, user: { login: SELF, type: "Bot" }, body: `<!-- pendulum:7:mergeable:${HEAD} -->\nPendulum: reviewed.`, created_at: "2026-11-15T09:00:00Z" }], labelled: [], merged: false, writes: [] };
-  let id = 1000;
-  const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-  const fetch = async (url, init = {}) => {
-    const u = new URL(String(url));
-    const p = u.pathname.replace(/^\/repos\/o\/r/, "");
-    const method = init.method || "GET";
-    const body = init.body ? JSON.parse(init.body) : null;
-    let m;
-    if (method !== "GET") state.writes.push(`${method} ${p}`);
-    if (p === "/graphql") {
-      const q = body.query;
-      if (q.includes("reviewThreads")) return json(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
-      if (q.includes("refUpdateRule")) return json(200, { data: { repository: { ref: { refUpdateRule: null } } } });
-      return json(200, { data: {} });
-    }
-    if (method === "GET" && p === "/issues/7") return json(200, { number: 7, state: "open", title: "Save the report as CSV", body: "## Acceptance\n- A: the report saves as CSV.", labels: state.issueLabels });
-    if (method === "GET" && p === "/pulls/70") return json(200, { number: 70, state: "open", draft: false, node_id: "PR_70", title: "Save the report as CSV", mergeable_state: "clean", head: { sha: HEAD, ref: "pendulum/7" }, base: { ref: "main" }, labels: [] });
-    if (method === "GET" && p === "/pulls/70/reviews") return json(200, [{ id: 1, user: { login: SELF, type: "Bot" }, body: `${marker(7, "review")}\nPendulum reviewer`, state: "COMMENTED", submitted_at: "2026-11-15T09:00:00Z" }, ...state.reviews]);
-    if (method === "GET" && p === "/pulls/70/comments") return json(200, state.lines);
-    if (method === "GET" && (m = /^\/issues\/(7|70)\/comments$/.exec(p))) return json(200, m[1] === "7" ? state.issue : state.pr);
-    if (method === "POST" && p === "/issues/7/comments") {
-      const c = { id: id++, user: { login: SELF, type: "Bot" }, body: body.body, created_at: new Date().toISOString() };
-      state.issue.push(c);
-      return json(201, c);
-    }
-    if (method === "PATCH" && (m = /^\/issues\/comments\/(\d+)$/.exec(p))) {
-      const c = state.issue.find((x) => x.id === Number(m[1]));
-      c.body = body.body;
-      return json(200, c);
-    }
-    if (method === "POST" && p === "/issues/70/labels") {
-      state.labelled.push(...body.labels);
-      return json(200, body.labels.map((name) => ({ name })));
-    }
-    if (method === "DELETE" && /^\/issues\/70\/labels\//.test(p)) return json(404, { message: "Label does not exist" });
-    if (method === "GET" && p === "/collaborators") return json(200, [{ login: "kirk" }]);
-    if (method === "GET" && /^\/collaborators\/[^/]+\/permission$/.test(p)) return json(200, { permission: p.includes("kirk") ? "write" : "read" });
-    if (method === "GET" && /\/check-runs$/.test(p)) return json(200, { total_count: 1, check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }] });
-    if (method === "GET" && /\/commits\/[0-9a-f]+\/status$/.test(p)) return json(200, { statuses: [] });
-    if (method === "GET" && /^\/rules\/branches\//.test(p)) return json(200, []);
-    if (method === "GET" && /\/timeline$/.test(p)) return json(200, []);
-    if (method === "PUT" && p === "/pulls/70/merge") {
-      state.merged = true;
-      return json(200, { merged: true });
-    }
-    return json(404, { message: `Not Found: ${method} ${p}` });
-  };
-  return { state, fetch };
-}
-
+const ISSUE = { number: 7, state: "open", title: "Save the report as CSV", body: "## Acceptance\n- A: the report saves as CSV.", labels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }] };
+const PR = { number: 70, title: "Save the report as CSV" };
 const writer = (body, id = 11, at = "2026-11-15T10:00:00Z") => ({ id, user: { login: "kirk", id: 4, type: "User" }, body, created_at: at, updated_at: at });
+const review = (id, state, body, at = "2026-11-15T10:00:00Z") => ({ id, user: { login: "kirk", id: 4, type: "User" }, body, state, submitted_at: at });
 
-/** One merge pass over `w` with `commentCheck`; the fake GitHub in place only for it. */
-async function merge(w, commentCheck) {
-  const real = globalThis.fetch;
-  setSelf(SELF);
-  globalThis.fetch = w.fetch;
-  try {
-    return await mergeReadyOne(repo, { issue: 7, prNumber: 70, queue: false, checkNames: ["ci"], objectiveLabel: "pendulum:objective", commentCheck }, { token: "t" });
-  } finally {
-    globalThis.fetch = real;
-  }
+/**
+ * The writers' decisions no pass has read (session.mjs unreadNow) on issue #7 and PR #70: `comments` on the issue,
+ * `reviews` and `lines` on the PR, as objectiveDecisions shapes them; kirk can push.
+ */
+function unreadOf({ comments = [], reviews = [], lines = [] }, read = {}) {
+  setWriters(repo.full, ["kirk"]);
+  const all = [...comments.map((c) => ({ ...c, on: "issue" })), ...reviews.map((r) => ({ ...r, kind: "review", created_at: r.submitted_at, on: "pr" })), ...lines.map((c) => ({ ...c, kind: "line", body: `${c.path}:${c.line}: ${c.body}`, on: "pr" }))];
+  const candidates = maintainerDecisions(all);
+  return unreadDecisions(candidates.filter((d) => decisionWriter(d.author, candidates)), read);
 }
 
-async function unreadOf(w) {
-  const real = globalThis.fetch;
-  globalThis.fetch = w.fetch;
-  try {
-    return (await unreadNow(repo, { issue: 7, prNumber: 70, self: SELF }, { token: "t" })).unread;
-  } finally {
-    globalThis.fetch = real;
-  }
-}
+/**
+ * The merge pass's comment check on `unread` (session.mjs unreadClearSteps, comment-check.mjs judgeUnread with
+ * `check`): `fresh`, the unread comments read again after the call (by default the same ones); `issue`, the issue then.
+ */
+const clear = (unread, check, { fresh = unread, issue = ISSUE } = {}) =>
+  runSteps(unreadClearSteps({ issue: 7, unread, objectiveLabel: "pendulum:objective", judge: () => judgeUnread({ check, repo, issue: 7, issueData: ISSUE, pr: PR, unread }) }), { unread: fresh, issue });
 
 test("comment check: one typed question; the issue, the PR and each comment whole, fenced as data; a held secret never sent", () => {
   assert.deepEqual(COMMENT_QUESTION.choices.map((c) => c.value), ["asks", "nothing_asked"]);
@@ -124,31 +66,34 @@ test("comment check: one typed question; the issue, the PR and each comment whol
   }
 });
 
-test("#416: a writer's comment that asks nothing no longer holds the merge: the merge pass asks once, records it read and merges", async () => {
-  const w = world([writer("LGTM, thanks!")]);
+test("#416: a writer's comment that asks nothing no longer holds the merge: the merge pass asks once and records it read", async () => {
+  const unread = unreadOf({ comments: [writer("LGTM, thanks!")] });
   const { asked, check } = fakeCheck("nothing_asked", 0.92);
   // On main the merge pass holds on any unread writer comment: "unread", the review label back on.
-  assert.equal(await merge(w, () => check), "merged");
-  assert.equal(w.state.merged, true);
-  assert.deepEqual(w.state.labelled, [], "no review stage for it");
+  const r = await clear(unread, () => check);
+  assert.equal(r.result, "clear");
+  assert.deepEqual(r.names, ["unread", "issue", "read-record"], "read again after the call, then the record");
   assert.equal(asked.length, 1);
   assert.match(asked[0].input, /LGTM, thanks!/);
   assert.match(asked[0].input, /Pull request: #70, open, reviewed, its required checks green, about to merge/);
   assert.match(asked[0].input, /A Question to the issue's owner is open: no/);
-  // The record is Pendulum's own progress comment, which every later reader trusts: the comment is read now.
-  const record = w.state.issue.find((c) => c.body.startsWith(marker(7, "progress", "merge:").replace(/ -->$/, "")));
-  assert.ok(record, "a progress comment of the merge pass's own");
-  assert.match(record.body, /comment check: 1 unread writer comment\(s\), the newest by kirk, read as asking nothing by fake \(perplexity\/pplx-decider-v1\.2\) \(0\.92\); recorded as read, the merge goes on/);
-  assert.deepEqual(Object.keys(decisionsReadOf(w.state.issue, { issue: 7, self: SELF })), ["comment:11"]);
-  assert.deepEqual(await unreadOf(w), []);
-  // One write: the record and the line that explains it land together, never the record alone.
-  assert.deepEqual(w.state.writes.filter((x) => x.includes("/issues/7/") || x.includes("/issues/comments/")), ["POST /issues/7/comments"]);
+  // The record and the line that explains it land together, never the record alone: one step.
+  const record = r.steps.at(-1);
+  assert.deepEqual(record.judged, { "comment:11": "2026-11-15T10:00:00Z" });
+  assert.match(record.line, /^comment check: 1 unread writer comment\(s\), the newest by kirk, read as asking nothing by fake \(perplexity\/pplx-decider-v1\.2\) \(0\.92\); recorded as read, the merge goes on$/);
   // The record's key names the comment's version, so the merge pass's other progress writes in the same run never replace it.
-  assert.match(record.body.split("\n")[0], /:merge:\d+-comment-11-\d+ -->$/);
-  // An edit is a new version: unread again, and asked about once more.
-  w.state.issue[0].body = "LGTM. Actually, rename `save` to `export` first.";
-  w.state.issue[0].updated_at = "2026-11-15T11:00:00Z";
-  assert.equal((await unreadOf(w)).length, 1);
+  assert.match(record.key, /^comment-11-\d+$/);
+  // The record is Pendulum's own progress comment, which every later reader trusts: the comment is read now.
+  const bodies = [];
+  const progress = progressReporter(repo, 7, { token: "t" }, { stage: "merge", runId: `1-${record.key}`, soFar: null, writer: { write: async (b) => (bodies.push(b), 1), writeNow: (id, b) => (bodies.push(b), { ok: true }) } });
+  assert.ok(await progress.decisionsRead(record.judged, record.line, { step: "comments", count: 1 }));
+  const comment = { id: 1, user: { login: SELF, type: "Bot" }, body: `${marker(7, "progress", `merge:1-${record.key}`)}\n${bodies.at(-1)}` };
+  const read = decisionsReadOf([comment], { issue: 7, self: SELF });
+  assert.deepEqual(Object.keys(read), ["comment:11"]);
+  assert.deepEqual(unreadOf({ comments: [writer("LGTM, thanks!")] }, read), []);
+  // mergeReadyOne merges on "clear" (session.mjs): the comment check runs only when something is unread.
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "session.mjs"), "utf8");
+  assert.match(src, /const cleared = unread\.length \? await unreadCleared\(repo, \{ issue, prNumber, pr, issueData: issueNow, unread, check: commentCheck, objectiveLabel, self \}, opts\) : "clear";\n\s+if \(cleared === "unread"\) \{\n\s+await removeLabel\(repo, prNumber, REVIEW_LABEL, opts\)\.catch\(\(\) => \{\}\);\n\s+await addLabels\(repo, prNumber, \[REVIEW_LABEL\], opts\);\n\s+return "unread";\n\s+\}\n\s+if \(cleared !== "clear"\) return cleared;/);
 });
 
 test("#416: `asks`, a confidence under the floor, no answer, no decider or a comment too long to show whole holds the merge for the review stage", async () => {
@@ -158,68 +103,48 @@ test("#416: `asks`, a confidence under the floor, no answer, no decider or a com
     ["no answer", fakeCheck(null, null, "unavailable")],
   ];
   for (const [what, { asked, check }] of cases) {
-    const w = world([writer("Please also write a header row.")]);
-    assert.equal(await merge(w, () => check), "unread", what);
+    const r = await clear(unreadOf({ comments: [writer("Please also write a header row.")] }), () => check);
+    assert.equal(r.result, "unread", what);
     assert.equal(asked.length, 1, what);
-    assert.deepEqual(w.state.labelled, ["pendulum:review"], `${what}: the review stage applies it`);
-    assert.equal(w.state.merged, false, what);
-    assert.equal(w.state.issue.length, 1, `${what}: nothing recorded as read`);
+    assert.deepEqual(r.names, [], `${what}: nothing read again, nothing recorded as read`);
   }
   // No decider here (decision_route off, or no gateway key in the dispatcher's process): asked nothing, held as before.
   for (const commentCheck of [null, () => openCommentCheck({ inputs: { decisionRoute: "off" } })]) {
-    const w = world([writer("LGTM")]);
-    assert.equal(await merge(w, commentCheck), "unread");
-    assert.deepEqual(w.state.labelled, ["pendulum:review"]);
+    const r = await clear(unreadOf({ comments: [writer("LGTM")] }), commentCheck);
+    assert.deepEqual([r.result, r.names], ["unread", []]);
   }
   // A comment longer than one question shows whole is never judged cut.
   const long = fakeCheck("nothing_asked", 0.99);
-  const w = world([writer(`LGTM ${"x".repeat(INPUT_CAPS.comment)}`)]);
-  assert.equal(await merge(w, () => long.check), "unread");
+  assert.equal((await clear(unreadOf({ comments: [writer(`LGTM ${"x".repeat(INPUT_CAPS.comment)}`)] }), () => long.check)).result, "unread");
   assert.equal(long.asked.length, 0);
 });
-
-const review = (id, state, body, at = "2026-11-15T10:00:00Z") => ({ id, user: { login: "kirk", id: 4, type: "User" }, body, state, submitted_at: at });
 
 test("#416: a writer's review requesting changes holds the merge whatever its text, and no model is asked", async () => {
   // A terse body the model could read as asking nothing; the review's state says otherwise.
   const terse = fakeCheck("nothing_asked", 0.99);
-  const w = world([], { reviews: [review(31, "CHANGES_REQUESTED", "Hmm.")] });
-  assert.equal(await merge(w, () => terse.check), "unread");
+  assert.equal((await clear(unreadOf({ reviews: [review(31, "CHANGES_REQUESTED", "Hmm.")] }), () => terse.check)).result, "unread");
   assert.equal(terse.asked.length, 0, "the structure decides; the decider is never asked");
-  assert.deepEqual(w.state.labelled, ["pendulum:review"]);
-  assert.equal(w.state.merged, false);
   // A request for changes with no body of its own: its inline comment carries the review's state and holds the merge too.
   const inline = fakeCheck("nothing_asked", 0.99);
-  const w2 = world([], { reviews: [review(32, "CHANGES_REQUESTED", "")], lines: [{ id: 41, pull_request_review_id: 32, user: { login: "kirk", id: 4, type: "User" }, path: "src/save.js", line: 9, body: "See above.", created_at: "2026-11-15T10:00:00Z" }] });
-  assert.equal(await merge(w2, () => inline.check), "unread");
+  const unread = unreadOf({ reviews: [review(32, "CHANGES_REQUESTED", "")], lines: [{ id: 41, pull_request_review_id: 32, user: { login: "kirk", id: 4, type: "User" }, path: "src/save.js", line: 9, body: "See above.", created_at: "2026-11-15T10:00:00Z" }] });
+  assert.deepEqual(unread.map((d) => [d.key, d.state]), [["line:41", "CHANGES_REQUESTED"]]);
+  assert.equal((await clear(unread, () => inline.check)).result, "unread");
   assert.equal(inline.asked.length, 0);
-  assert.equal(w2.state.merged, false);
 });
-
-/** A decider that answers `nothing_asked` and, while it answers, runs `during` (a person acting on GitHub meanwhile). */
-function slowCheck(during) {
-  const asked = [];
-  return { asked, check: openCommentCheck({ decider: { name: "fake", decide: async (input) => (asked.push(input), during(), { verdict: "nothing_asked", confidence: 0.95 }) } }) };
-}
 
 test("#416: a writer comment posted or edited while the comment check runs holds the merge; so does a stop", async () => {
+  const { check } = fakeCheck("nothing_asked", 0.95);
+  const unread = unreadOf({ comments: [writer("LGTM")] });
   // "LGTM", then "wait" during the call: the second was never judged, so this pass does not merge.
-  const w = world([writer("LGTM")]);
-  const posted = slowCheck(() => w.state.issue.push(writer("Wait, do not merge yet: rename save to export.", 12, new Date().toISOString())));
-  assert.equal(await merge(w, () => posted.check), "unread");
-  assert.equal(w.state.merged, false);
-  assert.deepEqual(w.state.labelled, ["pendulum:review"]);
-  assert.deepEqual((await unreadOf(w)).map((d) => d.key), ["comment:11", "comment:12"], "nothing recorded as read");
+  const posted = await clear(unread, () => check, { fresh: unreadOf({ comments: [writer("LGTM"), writer("Wait, do not merge yet: rename save to export.", 12, "2026-11-15T10:05:00Z")] }) });
+  assert.deepEqual([posted.result, posted.names], ["unread", ["unread"]], "nothing recorded as read");
   // The judged comment edited during the call: a version never judged.
-  const w2 = world([writer("LGTM")]);
-  const edited = slowCheck(() => Object.assign(w2.state.issue[0], { body: "LGTM once save is renamed to export.", updated_at: new Date().toISOString() }));
-  assert.equal(await merge(w2, () => edited.check), "unread");
-  assert.equal(w2.state.merged, false);
+  const edited = await clear(unread, () => check, { fresh: unreadOf({ comments: [{ ...writer("LGTM once save is renamed to export."), updated_at: "2026-11-15T10:05:00Z" }] }) });
+  assert.deepEqual([edited.result, edited.names], ["unread", ["unread"]]);
   // The Objective stopped (its label removed) during the call: nothing merges and nothing is recorded.
-  const w3 = world([writer("LGTM")]);
-  const stopped = slowCheck(() => (w3.state.issueLabels = [{ name: "pendulum:in-review" }]));
-  assert.equal(await merge(w3, () => stopped.check), "stopped");
-  assert.equal(w3.state.merged, false);
-  assert.equal(w3.state.issue.length, 1);
+  const stopped = await clear(unread, () => check, { issue: { ...ISSUE, labels: [{ name: "pendulum:in-review" }] } });
+  assert.deepEqual([stopped.result, stopped.names], ["stopped", ["unread", "issue"]]);
+  // The issue could not be read again: the merge pass tries again, nothing recorded.
+  const unreadIssue = await clear(unread, () => check, { issue: null });
+  assert.deepEqual([unreadIssue.result, unreadIssue.names], ["pending", ["unread", "issue"]]);
 });
-

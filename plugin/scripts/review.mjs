@@ -46,6 +46,7 @@ import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay
 import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
+import { drive } from "./lib/steps.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { answerFedHandled, checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -406,15 +407,36 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
  * Returns {pr, moved} (`moved` "" when the marker went up).
  */
 export async function validatedOn({ repo, issue, prNumber, sha, token }) {
-  const pr = await getPr(repo, prNumber, token);
+  return drive(validatedSteps({ prNumber, sha }), labelStep({ repo, prNumber, token, validated: () => postValidated(repo, prNumber, issue, sha, token) }));
+}
+
+/**
+ * validatedOn's read and writes as steps (steps.mjs): `{read: "pr"}`, then `{write: "validated"}` on the same head, or
+ * `{write: "unlabel"}` (a failure is no matter) and `{write: "label"}` (the review label back on) on a moved one.
+ */
+export function* validatedSteps({ prNumber, sha }) {
+  const pr = yield { read: "pr" };
   if (pr.head.sha === sha) {
-    await postValidated(repo, prNumber, issue, sha, token);
+    yield { write: "validated" };
     return { pr, moved: "" };
   }
-  await removeLabel(repo, prNumber, REVIEW_LABEL, token).catch(() => {});
-  await addLabels(repo, prNumber, [REVIEW_LABEL], token);
+  yield* relabelSteps();
   return { pr, moved: `PR #${prNumber}'s head moved to ${pr.head.sha.slice(0, 7)} while ${sha.slice(0, 7)} was validated; the review runs again on the new head` };
 }
+
+/** The review label off and on again as steps: so the review runs again; a failed removal is no matter. */
+function* relabelSteps() {
+  try {
+    yield { write: "unlabel" };
+  } catch {
+    // Not there, or not removed: adding it is what starts the review again.
+  }
+  yield { write: "label" };
+}
+
+/** Each step of validatedSteps and headMovedSteps done on GitHub, on PR `prNumber`; `validated` posts the marker, `before` is the stop check. */
+const labelStep = ({ repo, prNumber, token, validated = null, before = null }) => (s) =>
+  s.read === "pr" ? getPr(repo, prNumber, token) : s.write === "validated" ? validated() : s.check === "stop" ? before?.() : s.write === "unlabel" ? removeLabel(repo, prNumber, REVIEW_LABEL, token) : addLabels(repo, prNumber, [REVIEW_LABEL], token);
 
 /**
  * The review stage's step for the repository's third-party reviewers, before its answer pass (thirdPartyStep). A review
@@ -534,11 +556,18 @@ export async function reviewRead({ scope, head, rescope, wholeDiff }) {
  * review runs again on the new head.
  */
 export async function headMovedFrom({ repo, prNumber, own, token, before = null }) {
-  const now = await getPr(repo, prNumber, token);
+  return drive(headMovedSteps(own), labelStep({ repo, prNumber, token, before }));
+}
+
+/**
+ * headMovedFrom's read and writes as steps (steps.mjs): `{read: "pr"}`, then, moved, `{check: "stop"}` (the stage's stop
+ * check: a stop thrown in ends it there) before relabelSteps' `{write: "unlabel"}` and `{write: "label"}`.
+ */
+export function* headMovedSteps(own) {
+  const now = yield { read: "pr" };
   if (now.head.sha === own) return null;
-  await before?.();
-  await removeLabel(repo, prNumber, REVIEW_LABEL, token).catch(() => {});
-  await addLabels(repo, prNumber, [REVIEW_LABEL], token);
+  yield { check: "stop" };
+  yield* relabelSteps();
   return now.head.sha;
 }
 
