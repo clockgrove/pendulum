@@ -240,11 +240,12 @@ export async function stageChanges(checkout, start, env = process.env) {
  * Actions, as the agent uid). `asRunner`: the repository's `setup`, which may need sudo, runs as the runner uid on a
  * clean default-branch tree Pendulum made, never on branch code.
  */
-export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true } = {}) {
+export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, extraEnv);
-  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv);
+  // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
+  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, probe ? { probe } : undefined);
   const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo });
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
   return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim() };

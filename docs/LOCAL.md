@@ -945,6 +945,23 @@ For one Objective's stages alone they also reach the hosts its approved `pendulu
   The Blocked comment names it with both fixes: a `pendulum:host:<host>` label for this Objective, or the host in `PENDULUM_LOCAL_DOMAINS` for every Objective (`serve` reads it when it starts), then resume through Draft.
   Allowing it stays your decision.
 
+### The sandbox probe
+
+`pendulum doctor --probe` runs the repository's local setup (`PENDULUM_LOCAL_SETUP`), install and validation commands once, on a fresh copy of the default branch under `.pendulum/probe` (removed after), in the sandbox a work stage gets: the same srt settings (`Local.stageEnv`), hosts, caches, temp directory and env, with no secret.
+It runs them through srt's library rather than its CLI (`lib/probe-srt.mjs`), so it can read the hosts srt's proxy refused, which the CLI keeps to itself.
+Each gap is a FAIL row with its fix, and doctor exits 1 (`--json` adds the record as `probe`):
+- a refused host: the exact `PENDULUM_LOCAL_DOMAINS` entry (an address or `localhost`, which no entry allows, belongs in CI);
+- a refused socket or process start, where srt records one (its macOS monitor): it belongs in CI under `PENDULUM_CI_CHECKS`, out of `PENDULUM_LOCAL_VALIDATION`;
+- a `PENDULUM_WORKER_SECRETS` entry whose source this shell does not export: the entry and where its value goes;
+- any other failed command: the command, its exit and the tail of its output.
+
+On Linux srt's seccomp filter refuses a Unix socket (`AF_UNIX`) without recording it, so the probe names such a failure only as a failed command with its tail.
+On Actions the install and validation run as the agent's user with no proxy in front of them, so there is nothing of this kind to probe.
+Setup runs the probe once at its end, from a clone of the repository with srt installed.
+`serve` keeps the result in `.pendulum/probe.json` with a key of its inputs: the default branch's lockfiles, the install, validation, local setup, hosts and worker-secrets settings, and the hosts the sandbox allows.
+When the key changes (or no probe ran yet), `serve` runs the probe again in the background and starts no new Objective until a probe of the current key passes, saying why once in its log; a failed probe holds new starts until the inputs change again.
+Resumes, reviews and running stages go on.
+
 ### Git LFS media is uploaded by Pendulum, not the sandbox
 
 - Each stage fetches the LFS objects the clone's store lacks into Pendulum's mirror and hands them to the clone (a warning if it fails), so a reused clone downloads only new media.

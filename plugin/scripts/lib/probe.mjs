@@ -1,0 +1,149 @@
+// The sandbox probe (#805, `pendulum doctor --probe`): the repository's own setup, install and validation commands, run
+// once in the sandbox a local worker gets (Local.stageEnv's settings, checkout.mjs sh), and every gap they met there
+// named with the setting that fixes it. Here: what the probe reads and decides, as plain values; the run itself is
+// Local.sandboxProbe (scripts/local.mjs), and serve's hold on new starts is probeHold.
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { INSTALLS } from "./checkout.mjs";
+import { isSandboxHost } from "./local.mjs";
+import { parseWorkerSecrets } from "./worker-secrets.mjs";
+
+/** The settings whose values are the probe's inputs, besides the lockfiles. */
+export const PROBE_SETTINGS = ["PENDULUM_INSTALL", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_LOCAL_SETUP", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_ALLOWED_DOMAINS", "PENDULUM_WORKER_SECRETS"];
+
+/** Where serve and setup keep the probe's last result for a clone: beside the Objectives' directories. */
+export const probeFile = (dev) => join(dev, ".pendulum", "probe.json");
+
+/** CI is where a command the local sandbox cannot run belongs. */
+export const CI_FIX = "belongs in CI under PENDULUM_CI_CHECKS (and out of PENDULUM_LOCAL_VALIDATION, which then lists the commands this machine's sandbox can run)";
+
+/**
+ * The probe's inputs, as plain values: the default branch's lockfiles (`lockfiles`: {name: git blob id}), the settings
+ * the probe runs with (`settings`: PROBE_SETTINGS' values) and the hosts the sandbox allows (`hosts`). `key`: one hash
+ * of all of it, which changes when any of them does.
+ */
+export function probeInputs({ lockfiles = {}, settings = {}, hosts = [] }) {
+  const lock = Object.fromEntries(Object.keys(lockfiles).sort().map((k) => [k, String(lockfiles[k])]));
+  const set = Object.fromEntries(PROBE_SETTINGS.map((k) => [k, String(settings[k] ?? "")]));
+  const allowed = [...new Set(hosts.map(String))].sort();
+  const key = createHash("sha256").update(JSON.stringify({ lock, set, allowed })).digest("hex").slice(0, 16);
+  return { key, lockfiles: lock, settings: set, hosts: allowed };
+}
+
+/**
+ * The lockfiles INSTALLS knows on `branch` of the clone `dev`, each as git's blob id (no file is read into Pendulum's
+ * memory); a lockfile the branch lacks is left out.
+ */
+export function branchLockfiles(dev, branch, { git = (args) => spawnSync("git", ["-C", dev, ...args], { encoding: "utf8", timeout: 30_000 }) } = {}) {
+  const out = {};
+  for (const name of new Set(INSTALLS.map((i) => i.lockfile))) {
+    const r = git(["rev-parse", "-q", "--verify", `${branch}:${name}`]);
+    if (r.status === 0 && r.stdout.trim()) out[name] = r.stdout.trim();
+  }
+  return out;
+}
+
+/**
+ * The hosts srt's violation lines name as refused (`deny network-outbound HOST:PORT (reason)`, the proxy's), and the
+ * sockets or process starts they name (`network-outbound /path`, `network-bind`, `process-exec`, the macOS monitor's),
+ * each once. Lines of any other kind (a file write) are no gap the probe maps.
+ */
+export function violationGaps(lines = []) {
+  const hosts = new Set();
+  const sockets = new Set();
+  for (const raw of lines) {
+    const line = String(raw).trim();
+    const net = /^deny network-outbound (\S+?)(?::(\d+))? \(/.exec(line) || /^deny network-outbound (\S+?)(?::(\d+))?$/.exec(line);
+    if (net && !net[1].startsWith("/")) hosts.add(net[1].replace(/^\[|\]$/g, "").toLowerCase());
+    else if (/network-outbound \/|network-bind|process-exec|process-fork/.test(line)) sockets.add(line.slice(0, 200));
+  }
+  return { hosts: [...hosts].sort(), sockets: [...sockets] };
+}
+
+/**
+ * The worker secrets declared (`spec`, PENDULUM_WORKER_SECRETS) whose SOURCE has no value in the shell that runs serve
+ * (`env`): names only.
+ */
+export function missingWorkerSecrets(spec = "", env = {}) {
+  return parseWorkerSecrets(spec)
+    .entries.filter((e) => !(typeof env[e.source] === "string" && env[e.source].trim() && !/[\r\n]/.test(env[e.source])))
+    .map((e) => e.name);
+}
+
+/**
+ * Each gap the probe found, with the setting that fixes it: `{kind, subject, fix}`. `route` "local" (this machine's
+ * sandbox: PENDULUM_LOCAL_DOMAINS) or "runner" (the workflow's `allowed_domains`).
+ *  - a refused host: the exact entry to add; a host no entry can allow (an address, a port, localhost) belongs in CI;
+ *  - a refused socket or process start (a browser launch among them): CI_FIX;
+ *  - a declared worker secret with no value: its PENDULUM_WORKER_SECRETS entry and where its value goes;
+ *  - a command that failed: the command, its exit and the tail of its output, when no other gap came with it.
+ */
+export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = [] }, { route = "local", spec = "" } = {}) {
+  const rows = [];
+  for (const host of hosts) {
+    if (!isSandboxHost(host)) rows.push({ kind: "host", subject: host, fix: `not a host name a sandbox entry can allow: the command that reaches it ${CI_FIX}` });
+    else if (route === "runner") rows.push({ kind: "host", subject: host, fix: `add \`${host}\` to the workflow's allowed_domains input (PENDULUM_ALLOWED_DOMAINS in its env block)` });
+    else rows.push({ kind: "host", subject: host, fix: `add \`${host}\` to PENDULUM_LOCAL_DOMAINS (the workflow's env block for every machine, or this shell's for this one)` });
+  }
+  for (const s of sockets) rows.push({ kind: "socket", subject: s, fix: CI_FIX });
+  const entries = parseWorkerSecrets(spec).entries;
+  for (const name of secrets) {
+    const e = entries.find((x) => x.name === name);
+    rows.push({ kind: "secret", subject: name, fix: e ? `PENDULUM_WORKER_SECRETS has \`${e.name}=${e.source}\`: export ${e.source} in the shell that runs \`pendulum serve\`` : `add \`${name}=SOURCE\` to PENDULUM_WORKER_SECRETS and export SOURCE in the shell that runs \`pendulum serve\`` });
+  }
+  // A failed command whose run met a refusal is that refusal's: its fix is the row above.
+  const explained = hosts.length + sockets.length > 0;
+  for (const c of commands) {
+    if (c.ok) continue;
+    const status = c.timedOut ? "timed out" : `exited ${c.code ?? "on a signal"}`;
+    if (explained && c.refused) continue;
+    rows.push({ kind: "command", subject: `${c.step}: ${c.command}`, fix: `${c.command} ${status}; its output ends:\n${String(c.tail || "").trim()}` });
+  }
+  return rows;
+}
+
+/**
+ * Serve's decision before it starts NEW Objectives (#805): `recorded`, the probe record kept for this clone (null for
+ * none: {key, passed}); `current`, probeInputs' key now; `running`, whether a probe runs now. Returns {start, rerun,
+ * line}: `rerun` when the inputs changed (or no probe ran yet) and none is running, `start` only when the last probe of
+ * these same inputs passed, and `line` the hold's log line otherwise. Running Objectives are never this decision's.
+ */
+export function probeHold({ recorded = null, current, running = false }) {
+  const same = !!recorded && recorded.key === current;
+  if (same && recorded.passed) return { start: true, rerun: false, line: null };
+  if (same && !running) return { start: false, rerun: false, line: `the sandbox probe of this repository's setup, install and validation found gaps (${recorded.gaps ?? "?"}): no new Objective starts here until it passes; pendulum doctor --probe names each with its fix` };
+  return { start: false, rerun: !running, line: `the sandbox probe runs again (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): no new Objective starts here until it passes; running ones go on` };
+}
+
+/** The probe record for `dev`, or null when none can be read. */
+export function readProbe(dev) {
+  try {
+    const r = JSON.parse(readFileSync(probeFile(dev), "utf8"));
+    return r && typeof r.key === "string" ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps `record` as the clone's probe record, replaced whole. */
+export function writeProbe(dev, record) {
+  const f = probeFile(dev);
+  mkdirSync(dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  renameSync(tmp, f);
+  return f;
+}
+
+/**
+ * The probe's record as doctor's rows ({name, status, detail, fix}): one PASS or FAIL per command it ran, then one
+ * FAIL per gap with its fix.
+ */
+export function probeRows(record) {
+  const rows = (record.commands || []).map((c) => ({ name: `probe: ${c.step}`, status: c.ok ? "PASS" : "FAIL", detail: `${c.command}: ${c.ok ? "passed" : c.timedOut ? "timed out" : `exited ${c.code ?? "on a signal"}`} in the local worker's sandbox`, fix: c.ok ? "" : "the gap rows below name the fix" }));
+  for (const g of record.rows || []) rows.push({ name: `probe gap: ${g.kind}`, status: "FAIL", detail: g.subject, fix: g.fix });
+  if (!rows.length) rows.push({ name: "probe", status: "PASS", detail: "no setup, install or validation command to run", fix: "" });
+  return rows;
+}

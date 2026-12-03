@@ -52,6 +52,8 @@ import { APP_SECRETS, appName, appPreflight, createAppFromManifest, manifestPerm
 import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
 import { cloneRepo } from "./lib/local.mjs";
+import { probeRows } from "./lib/probe.mjs";
+import { whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { DEFAULTS, PENDULUM_VERSION, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
@@ -1247,6 +1249,25 @@ async function main() {
     process.stdout.write(`${s}: ${note}\n`);
   }
   process.stdout.write(`done; run node ${join(PLUGIN_ROOT, "scripts/doctor.mjs")} --repo ${repo.full} to confirm\n`);
+  // Last, before the first Objective (#805): the sandbox probe, where this is a clone a local loop could serve from.
+  const ownClone = () => {
+    try {
+      return cloneRepo(checkout) === repo.full;
+    } catch {
+      return false;
+    }
+  };
+  if (steps.length && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
+    process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
+    try {
+      const { probeHere } = await import("./local.mjs");
+      const rows = probeRows(await probeHere({ checkout, repo: repo.full }));
+      for (const r of rows) process.stdout.write(`${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
+      if (rows.some((r) => r.status === "FAIL")) process.exitCode = 1;
+    } catch (e) {
+      process.stdout.write(`probe: could not run (${String(e?.message || e).slice(0, 300)}); pendulum doctor --probe runs it again\n`);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
