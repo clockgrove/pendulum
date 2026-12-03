@@ -2687,7 +2687,7 @@ const JUDGED_AT_START = /^<!-- pendulum:\d+:judged:\S+ -->/;
 /**
  * Whether `reply` is the finding check's yes in a thread a person started (#752): its judged marker at the start, by
  * Pendulum or someone who can push. It settles the finding for the review stage, never the thread: only a person
- * resolves that, and the merge pass waits until one does (session.mjs conversationsGate).
+ * resolves that, and the merge pass waits until one does (session.mjs conversationSteps).
  */
 export const judgedReply = (reply) => trustedAuthor(reply) && JUDGED_AT_START.test(String(reply?.body ?? ""));
 

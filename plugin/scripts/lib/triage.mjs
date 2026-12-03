@@ -27,6 +27,7 @@ import { deciderKeyState, openDecider } from "./decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
 import { TRIAGE_MODEL_DEFAULT, log, redactSecrets } from "./inputs.mjs";
 import { isSelf } from "./logic.mjs";
+import { drive } from "./steps.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 export { failedStep, failingStep };
@@ -221,7 +222,7 @@ const RUNNER_PREFIX = new RegExp(`(?:file://)?(?:/${PC}+?)?/_?work/${SEG}/${SEG}
  */
 export function foldPaths(line) {
   return String(line)
-    .replace(WIN_PATH, (_, drive, tail) => `/${drive.toUpperCase()}${tail.replace(/\\/g, "/")}`)
+    .replace(WIN_PATH, (_, letter, tail) => `/${letter.toUpperCase()}${tail.replace(/\\/g, "/")}`)
     .replace(TEMP_PATH, "<tmp>")
     .replace(RUNNER_PREFIX, "")
     .replace(/([./-])(?:(?=[0-9a-f]*\d)[0-9a-f]{6,}|(?=[A-Za-z0-9_-]*(?:\d|[a-z][A-Za-z0-9_-]*[A-Z]|[A-Z][A-Za-z0-9_-]*[a-z]))[A-Za-z0-9_-]{8})(?=\.(?:[cm]?js|css|map)\b)/g, "$1HASH")
@@ -677,7 +678,16 @@ const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * (a path in this repository at the head) and, for one in another repository, any name under the caller. Returns
  * {checks, filters}: `filters` the `paths` or `paths-ignore` of its `pull_request` trigger, else null.
  */
-export async function workflowChecks(text, readLocal = async () => "", depth = 0) {
+export async function workflowChecks(text, readLocal = async () => "") {
+  return drive(workflowCheckSteps(text), (s) => readLocal(s.path));
+}
+
+/**
+ * workflowChecks as steps (steps.mjs): `{read: "file", path}`, a reusable workflow in this repository at the head that
+ * a job calls (`./path`, three calls deep at most), its text or null (a failed read is null too). Returns what
+ * workflowChecks says, with `chained`: it runs `on: workflow_run`, or a workflow it calls could not be read.
+ */
+export function* workflowCheckSteps(text, depth = 0) {
   let doc;
   try {
     doc = parseYaml(String(text || ""));
@@ -692,8 +702,13 @@ export async function workflowChecks(text, readLocal = async () => "", depth = 0
     const uses = typeof job?.uses === "string" ? job.uses.trim() : "";
     if (!uses) checks.push(own);
     else if (uses.startsWith("./") && depth < 3) {
-      const text = await readLocal(uses.slice(2).replace(/@.*$/, "")).catch(() => null);
-      const called = await workflowChecks(text, readLocal, depth + 1);
+      let text = null;
+      try {
+        text = yield { read: "file", path: uses.slice(2).replace(/@.*$/, "") };
+      } catch {
+        // Unread: null, as for no file.
+      }
+      const called = yield* workflowCheckSteps(text, depth + 1);
       unread ||= text === null || called.chained;
       for (const c of called.checks) checks.push(`${own} / ${c}`);
     }
@@ -1115,16 +1130,54 @@ export function filterSkips(filters, files) {
  */
 export async function checkSources({ repo, sha, names, checkRuns = [], token, actionsToken = token, history = async () => [], files = async () => null, cache = new Map() }) {
   const actions = { token: actionsToken };
+  // A workflow file at the head is read once per stage (`cache`, the caller's), however often the wait is classified.
+  const read = (path) => {
+    const key = `${sha}:${path}`;
+    if (!cache.has(key)) cache.set(key, rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, () => null));
+    return cache.get(key);
+  };
+  return drive(sourceSteps({ names, checkRuns }), async (s) => {
+    if (s.read === "workflowRuns") return (await rest(`repos/${repo.full}/actions/runs?head_sha=${sha}&per_page=100`, actions))?.workflow_runs || [];
+    if (s.read === "job") return rest(`repos/${repo.full}/actions/jobs/${s.id}`, actions);
+    if (s.read === "workflows") return (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, actions))?.workflows || [];
+    if (s.read === "file") return read(s.path);
+    if (s.read === "files") return files();
+    if (s.read === "history") return history();
+    if (s.read === "olderRun") return (await rest(`repos/${repo.full}/commits/${s.sha}/check-runs?check_name=${encodeURIComponent(s.name)}&filter=all&per_page=5`, { token }))?.check_runs?.[0];
+    if (s.read === "suiteRun") return (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${s.suite}&per_page=1`, actions))?.workflow_runs?.[0];
+    return (await rest(`repos/${repo.full}/commits/${s.sha}/status`, { token }))?.statuses || [];
+  });
+}
+
+/**
+ * checkSources' reads as steps (steps.mjs), its whole decision: `{read: "workflowRuns"}`, the head's workflow runs (a
+ * failed read gives `workflowRuns` null and `readError`, its status); `{read: "job", id}`, the Actions job of each
+ * required check run not started yet (unread: null); then, for a required check with no check run, `{read:
+ * "workflows"}`, the repository's workflows, `{read: "file", path}`, each one's file at the head (null: unread; the
+ * reusable workflows it calls too, workflowCheckSteps), `{read: "files"}`, the PR's changed paths (null: unknown),
+ * read for a producer with a path filter until known, `{read: "history"}`, older commits that ran the checks (read only
+ * when a check has no producer yet), and for each, `{read: "olderRun", sha, name}`, its newest run of that check,
+ * `{read: "suiteRun", suite}`, that run's workflow run, and `{read: "statuses", sha}`, its commit statuses (each
+ * commit's once). Any failed read but the first is read as nothing found. Returns what checkSources says.
+ */
+export function* sourceSteps({ names, checkRuns = [] }) {
+  const asked = function* (step, failed) {
+    try {
+      return yield step;
+    } catch {
+      return failed;
+    }
+  };
   let workflowRuns;
   try {
-    workflowRuns = (await rest(`repos/${repo.full}/actions/runs?head_sha=${sha}&per_page=100`, actions))?.workflow_runs || [];
+    workflowRuns = yield { read: "workflowRuns" };
   } catch (e) {
     return { workflowRuns: null, readError: String(e?.status || "error"), jobs: new Map(), producers: new Map(), skips: new Map() };
   }
   const jobs = new Map();
   for (const n of names) {
     const r = latestRun(checkRuns, n);
-    if (r && UNSTARTED.includes(r.status) && (!r.app || r.app === ACTIONS_APP)) jobs.set(r.id, await rest(`repos/${repo.full}/actions/jobs/${r.id}`, actions).catch(() => null));
+    if (r && UNSTARTED.includes(r.status) && (!r.app || r.app === ACTIONS_APP)) jobs.set(r.id, yield* asked({ read: "job", id: r.id }, null));
   }
   const producers = new Map();
   const skips = new Map();
@@ -1133,37 +1186,31 @@ export async function checkSources({ repo, sha, names, checkRuns = [], token, ac
   const add = (n, id) => producers.set(n, new Set([...(producers.get(n) || []), id]));
   const missing = names.filter((n) => !latestRun(checkRuns, n));
   if (missing.length) {
-    // A workflow file at the head is read once per stage (`cache`, the caller's), however often the wait is classified.
-    const read = (path) => {
-      const key = `${sha}:${path}`;
-      if (!cache.has(key)) cache.set(key, rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, () => null));
-      return cache.get(key);
-    };
     // Every workflow of the repository, a path-filtered one that never ran on the head included, and those that ran.
-    const listed = ((await rest(`repos/${repo.full}/actions/workflows?per_page=100`, actions).catch(() => null))?.workflows || []).filter((w) => w.state === "active").map((w) => ({ id: w.id, path: w.path }));
+    const listed = ((yield* asked({ read: "workflows" }, [])) || []).filter((w) => w.state === "active").map((w) => ({ id: w.id, path: w.path }));
     const all = new Map([...listed, ...workflowRuns.map((w) => ({ id: w.workflow_id, path: w.path }))].filter((w) => w.id && w.path).map((w) => [w.id, String(w.path).replace(/@.*$/, "")]));
     let changed;
     for (const [id, path] of all) {
       if (/(^|\/)pendulum\.ya?ml$/.test(path)) continue;
-      const text = await read(path);
-      const { checks, filters, chained: after } = await workflowChecks(text, read);
+      const text = yield* asked({ read: "file", path }, null);
+      const { checks, filters, chained: after } = yield* workflowCheckSteps(text);
       // A file that could not be read may run `on: workflow_run`: that is never read as no such workflow.
       chained ||= after || text === null;
       const its = missing.filter((n) => checks.some((c) => reports(c, n)));
       for (const n of its) add(n, id);
       // Every producer is recorded, filtered or not: a check is filtered out only when each of them skips the change.
       if (its.length) {
-        if (filters) changed ??= await files().catch(() => null);
+        if (filters) changed ??= yield* asked({ read: "files" }, null);
         skips.set(id, filters ? { key: filters.key, skips: filterSkips(filters, changed) } : { key: null, skips: false });
       }
     }
     const left = missing.filter((n) => !producers.has(n));
-    const older = left.length ? await history().catch(() => []) : [];
+    const older = left.length ? yield* asked({ read: "history" }, []) : [];
     for (const n of left) {
       for (const c of older) {
-        const run = (await rest(`repos/${repo.full}/commits/${c}/check-runs?check_name=${encodeURIComponent(n)}&filter=all&per_page=5`, { token }).catch(() => null))?.check_runs?.[0];
+        const run = yield* asked({ read: "olderRun", sha: c, name: n }, null);
         if (!run?.check_suite?.id) continue;
-        const w = (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${run.check_suite.id}&per_page=1`, actions).catch(() => null))?.workflow_runs?.[0];
+        const w = yield* asked({ read: "suiteRun", suite: run.check_suite.id }, null);
         if (w?.workflow_id) {
           add(n, w.workflow_id);
           break;
@@ -1175,8 +1222,8 @@ export async function checkSources({ repo, sha, names, checkRuns = [], token, ac
     const statusesOf = new Map();
     for (const n of left.filter((x) => !producers.has(x))) {
       for (const c of older) {
-        if (!statusesOf.has(c)) statusesOf.set(c, rest(`repos/${repo.full}/commits/${c}/status`, { token }).then((st) => new Set((st?.statuses || []).map((x) => x?.context)), () => new Set()));
-        if ((await statusesOf.get(c)).has(n)) {
+        if (!statusesOf.has(c)) statusesOf.set(c, new Set(((yield* asked({ read: "statuses", sha: c }, [])) || []).map((x) => x?.context)));
+        if (statusesOf.get(c).has(n)) {
           posted.add(n);
           break;
         }

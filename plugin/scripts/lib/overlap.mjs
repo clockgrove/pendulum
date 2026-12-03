@@ -1,7 +1,7 @@
 // Sibling Objectives that change the same files (#277, #340, #365, #366). Every Objective with work to write starts: a
 // work stage started beside a sibling costs at most one rebase later, while holding it holds the whole stage. What waits
 // is the hand-off to review: a work stage delivering a head no review has seen, while a sibling whose head it conflicts
-// with is ahead of it (aheadOf), leaves its PR ready but unlabelled, with a record on the PR and a note on its issue
+// with is ahead of it (aheadSteps), leaves its PR ready but unlabelled, with a record on the PR and a note on its issue
 // (reviewHold). Whether two heads conflict is a trial merge of the two (git merge-tree in a scratch mirror,
 // siblingTrials), never a count of shared files. The dispatcher releases waiting hand-offs one at a time, in the order
 // they began waiting (reviewWaitResume): the review label goes on, or a PR that conflicts by then goes back for its
@@ -18,6 +18,7 @@ import { REVIEW_LABEL, isSelf, marker, priorityOf, selfLogin, stateOf, trustedAu
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
 import { waitOf, waitUntil } from "./third-party-review.mjs";
+import { drive } from "./steps.mjs";
 
 /** The plan line that names a checklist item's files (pendulum-objective-plan): `Files: a/b.mjs, c.md`. */
 export const PLAN_FILES_KEY = "Files";
@@ -341,14 +342,19 @@ export const reviewWaitOf = (comments, n) => waitRecordOf(comments, n, "review-w
 /** The PR's sendback-wait record (sendBackOrder), as reviewWaitOf. */
 export const rebaseWaitOf = (comments, n) => waitRecordOf(comments, n, "sendback-wait");
 
+/**
+ * A wait record's first line after its prefix (waitRecordOf's form): `<on>-<since, epoch s>`, `-u<sha>...` for the
+ * sibling heads it could not fetch, then `-over` or `-released` once its wait is over.
+ */
+export const recordHead = ({ on, since, unread = [], released = false, over = false }) => `${on}-${Math.floor(since / 1000)}${unread?.length ? `-u${unread.join(".")}` : ""}${over ? "-over" : released ? "-released" : ""} -->`;
+
 /** Write issue `n`'s PR record of `kind` (waitRecordOf's form), over Pendulum's earlier one. */
-function writeRecord(repo, n, prNumber, kind, { on, since, unread = [], released = false, over = false }, text, opts) {
-  return upsertComment(repo, prNumber, recordPrefix(n, kind), text, opts, { head: `${on}-${Math.floor(since / 1000)}${unread?.length ? `-u${unread.join(".")}` : ""}${over ? "-over" : released ? "-released" : ""} -->` });
+function writeRecord(repo, n, prNumber, kind, wait, text, opts) {
+  return upsertComment(repo, prNumber, recordPrefix(n, kind), text, opts, { head: recordHead(wait) });
 }
-const writeWait = (repo, n, prNumber, wait, text, opts) => writeRecord(repo, n, prNumber, "review-wait", wait, text, opts);
 
 /** The release order of waiting hand-offs: the oldest first wait, then priority, then number. */
-const keyOf = (since, issue) => [since, priorityOf(issue), issue.number];
+export const keyOf = (since, issue) => [since, priorityOf(issue), issue.number];
 const before = (a, b) => (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) < 0;
 
 /** Whether a trusted comment among `comments` starts with marker `mark` (any id after it). */
@@ -386,26 +392,34 @@ function siblingState(repo, n, opts, prOf, memo, now = Date.now()) {
         if (!pr) return { pr: null, record: null, rebaseWait: null, cause: null };
         const comments = await listComments(repo, pr.number, opts);
         const cause = await waitingCause(repo, n, pr, comments, opts, now);
-        return { pr, record: reviewWaitOf(comments, n), rebaseWait: rebaseWaitOf(comments, n), cause, sentBack: handedOff(comments, n) && hasMark(comments, marker(n, "rebase")) };
+        return { pr, ...siblingRecords(comments, n), cause };
       })(),
     );
   return memo.get(n);
 }
 
+/**
+ * What sibling `n`'s PR `comments` say of it (siblingState): its hand-off's record (`record`, reviewWaitOf), its
+ * send-back's (`rebaseWait`), and `sentBack`, whether it was handed to review before (its validated or handed-off marker)
+ * and sent back for a rebase (its rebase marker).
+ */
+export const siblingRecords = (comments, n) => ({ record: reviewWaitOf(comments, n), rebaseWait: rebaseWaitOf(comments, n), sentBack: handedOff(comments, n) && hasMark(comments, marker(n, "rebase")) });
+
 /** A wait's cause when sibling heads could not be fetched. */
 const unreadCause = (unread) => `${unread.length > 1 ? `${unread.length} sibling heads` : "its head"} could not be fetched for a trial merge`;
 
-/** The release order of siblings (aheadOf, sendBackOrder): priority, then number. */
-const byRelease = (a, b) => priorityOf(a) - priorityOf(b) || a.number - b.number;
+/** The release order of siblings (aheadSteps, sendBackOrder): priority, then number. */
+export const byRelease = (a, b) => priorityOf(a) - priorityOf(b) || a.number - b.number;
 
 /**
- * The trial merge of `head` with a sibling's `theirs`: `{conflict, files}`, or `{unread: theirs}` when the server did not
+ * The trial merge of `head` with a sibling's `theirs` as a step (`{check: "trial", scope, head, theirs}`: `scope`, whose
+ * judgement it counts toward, siblingTrials scope): `{conflict, files}`, or `{unread: theirs}` when the server did not
  * have the sibling's head (a push in flight, a branch moved), or null when that same head could not be fetched last time
  * either (`skip`, the heads the waiting PR's record names): it is left out. Anything else unread throws.
  */
-async function trial(trials, head, theirs, skip = []) {
+function* trialSteps(scope, head, theirs, skip = []) {
   try {
-    return await trials.conflicts(head, theirs);
+    return yield { check: "trial", scope, head, theirs };
   } catch (e) {
     if (!(e instanceof TrialUnread) || !e.missing.includes(theirs) || e.missing.includes(head)) throw e;
     return skip.includes(theirs) ? null : { unread: theirs };
@@ -413,37 +427,45 @@ async function trial(trials, head, theirs, skip = []) {
 }
 
 /**
- * The first sibling, by priority then number, whose PR head conflicts with `head` (this Objective's PR head) by a trial
- * merge against the default branch (siblingTrials), and that is ahead of it: `{on, files, cause, unread}` (`files` the
- * paths the merge conflicts in), or null. `others` are the other Objectives In review or Running, `stateOf(s)` the state
- * of one, `key` this Objective's place in the release order (keyOf), `stuck(s)` whether one can run no stage now (two
- * account labels, as Blocked) or will not merge soon (a person took it out of the merge queue), and a sibling whose own
- * review waits now (waitingCause: a third-party reviewer, an account label) will not merge soon either: neither is
- * ahead. `trials` a siblingTrials, `skip` a sibling head this Objective's record says could not be fetched before.
- * Ahead is: In review with no record (in review or in the merge queue); Running the send-back rebase of an open ready
- * PR it handed to review before; a record whose wait is over, on an open ready PR (In review, or Running
- * its rebase after the wait); a record still waiting, In review, earlier in the release order. A Running sibling that
- * has not handed off is not ahead: the first to hand off goes first. A sibling with no open ready PR has no head to
- * merge: it is not ahead. One ahead whose head cannot be fetched is taken as conflicting once (`unread` its head, for
- * the record): the next time, still unfetched, it is left out. Anything else unread throws (TrialUnread, TrialCap).
+ * Whether sibling `sibling`, whose head conflicts with a hand-off's at `key` (its place in the release order, keyOf), is
+ * ahead of it, from what its PR says (siblingState: `record`, its hand-off's; `sentBack`; `cause`, why its own
+ * review waits now) and `state`, its state: one whose review waits now (a third-party reviewer, an account label) will not
+ * merge soon, so is never ahead. Else ahead is: a record whose wait is over (In review, or Running its rebase after the
+ * wait); a record still waiting, In review, earlier in the release order; no record, In review, or Running the send-back
+ * rebase of a PR it handed to review before. A Running sibling that has not handed off is not ahead: the first to hand
+ * off goes first.
  */
-async function aheadOf(repo, { issue, head, key, others, state, stuck = () => false, skip = [] }, opts, prOf, memo, trials) {
+export function aheadVerdict({ sibling, record = null, state, sentBack = false, cause = null, key }) {
+  if (cause) return false;
+  return !!(record?.released || (record ? state === "In review" && before(keyOf(record.since, sibling), key) : state === "In review" || (state === "Running" && sentBack)));
+}
+
+/**
+ * The first sibling, by priority then number, whose PR head conflicts with `head` (this Objective's PR head) by a trial
+ * merge against the default branch (siblingTrials), and that is ahead of it (aheadVerdict), as steps (steps.mjs): `{on,
+ * files, cause, unread}` (`files` the paths the merge conflicts in), or null. `others` are the other Objectives In review
+ * or Running, `state(s)` the state of one, `key` this Objective's place in the release order (keyOf), `scope` the trial
+ * merges' scope (trialSteps). Per sibling, in turn: `{check: "stuck", issue}`, whether it can run no stage now (two
+ * account labels, as Blocked) or will not merge soon (a person took it out of the merge queue): then it is not ahead;
+ * `{read: "pr", n}`, its open PR (prFinder; none, or a draft, has no head to merge: not ahead); the trial merge; and
+ * only for a head that conflicts, `{read: "sibling", n}` (siblingState). `skip` a sibling head this Objective's record
+ * says could not be fetched before. One ahead whose head cannot be fetched is taken as conflicting once (`unread` its
+ * head, for the record): the next time, still unfetched, it is left out. Anything else unread throws (TrialUnread,
+ * TrialCap).
+ */
+function* aheadSteps({ issue, head, key, others, state, skip = [], scope }) {
   if (!head) return null;
   // Siblings ahead whose heads could not be fetched: every one of them is named, so none alternates with another.
   const unread = [];
   let first = null;
   for (const s of [...others].filter((x) => x.number !== issue.number).sort(byRelease)) {
-    if (stuck(s)) continue;
-    const theirs = await prOf(s.number);
+    if (yield { check: "stuck", issue: s }) continue;
+    const theirs = yield { read: "pr", n: s.number };
     if (!theirs?.head?.sha || theirs.draft) continue;
-    const r = await trial(trials, head, theirs.head.sha, skip);
+    const r = yield* trialSteps(scope, head, theirs.head.sha, skip);
     if (!r || (!r.unread && !r.conflict)) continue;
-    const { record, sentBack, cause } = await siblingState(repo, s.number, opts, prOf, memo);
-    // Its own review waits now for a third-party reviewer or one account label: it will not merge soon, as sendBackOrder holds.
-    if (cause) continue;
-    const st = state(s);
-    const ahead = record?.released || (record ? st === "In review" && before(keyOf(record.since, s), key) : st === "In review" || (st === "Running" && sentBack));
-    if (!ahead) continue;
+    const { record, sentBack, cause } = yield { read: "sibling", n: s.number };
+    if (!aheadVerdict({ sibling: s, record, state: state(s), sentBack, cause, key })) continue;
     if (r.unread) {
       unread.push(r.unread);
       first ??= s.number;
@@ -452,6 +474,60 @@ async function aheadOf(repo, { issue, head, key, others, state, stuck = () => fa
     return { on: s.number, files: r.files, cause: record && !record.released ? `it waits for #${record.on} itself` : null, unread };
   }
   return unread.length ? { on: first, files: [], cause: unreadCause(unread), unread } : null;
+}
+
+/**
+ * The I/O of this file's steps: `{check: "stuck", issue}` asks `stuck`; `{check: "trial", scope}` merges in that scope of
+ * `trials()` (a siblingTrials, one scope per `scope` key); `{read: "pr", n}` asks `prOf`; `{read: "sibling", n}` reads
+ * siblingState, once per `memo`; `{read: "note", issue}` the issue's comments (commentsOf); `{write: "note"}` writes the
+ * overlap comment (say); the rest are the GitHub reads and writes they name.
+ */
+function overlapIO(repo, opts, { prOf = null, memo = new Map(), trials = null, stuck = () => false, log = () => {}, now = Date.now() } = {}) {
+  const scopes = new Map();
+  return (s) => {
+    if (s.check === "stuck") return stuck(s.issue);
+    if (s.check === "trial") {
+      if (!scopes.has(s.scope)) scopes.set(s.scope, trials().scope());
+      return scopes.get(s.scope).conflicts(s.head, s.theirs);
+    }
+    if (s.read === "issues") return listIssuesByLabel(repo, s.label, opts);
+    if (s.read === "comments") return listComments(repo, s.pr, opts);
+    if (s.read === "issue") return getIssue(repo, s.n, opts);
+    if (s.read === "pr") return prOf(s.n);
+    if (s.read === "sibling") return siblingState(repo, s.n, opts, prOf, memo, now);
+    if (s.read === "labelledAt") return objectiveLabeledAt(repo, s.pr, REVIEW_LABEL, opts);
+    if (s.read === "note") return commentsOf(repo, s.issue, opts);
+    if (s.write === "record") return writeRecord(repo, s.n, s.pr, s.kind, s.wait, s.text, opts);
+    if (s.write === "delete") return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "DELETE" });
+    if (s.write === "unlabel") return removeLabel(repo, s.pr, REVIEW_LABEL, opts);
+    if (s.write === "label") return addLabels(repo, s.pr, [REVIEW_LABEL], opts);
+    if (s.write === "note") return say(repo, s.n, s.old, s.kind, s.text, opts, log);
+    throw new Error(`no such step: ${JSON.stringify(s)}`);
+  };
+}
+
+/**
+ * Issue `issue`'s overlap comment set to `kind` and `text`, as steps: `{read: "note", issue}`, its comments (a failed
+ * read is none: overlapOf finds no old comment), then `{write: "note", n, old, kind, text}` (say: written over `old`,
+ * unless it already says exactly that).
+ */
+function* noteSteps(issue, kind, text) {
+  let comments = null;
+  try {
+    comments = yield { read: "note", issue };
+  } catch {
+    comments = null;
+  }
+  yield { write: "note", n: issue.number, old: overlapOf(comments, issue.number), kind, text };
+}
+
+/** Issue `issue`'s old overlap comment, as steps (its comments read, a failed read none: null). */
+function* oldNote(issue) {
+  try {
+    return overlapOf(yield { read: "note", issue }, issue.number);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -486,6 +562,28 @@ export function waitStart({ reviewWait = null, rebaseWait = null, released = fal
  * in the release order, each with `wait` (`{on, files, since, unread, cause}`, or null: sent back) and `since`.
  */
 export async function sendBackOrder(repo, { dirty, issues, statuses = {}, landed = [], held = new Set(), released = new Set(), stuck = () => false, prOf, memo = new Map(), trials, waitMaxMs = WAIT_MAX_MS }, opts, { log = () => {}, now = Date.now() } = {}) {
+  return drive(sendBackSteps({ dirty, issues, statuses, landed, held, released, waitMaxMs }, { log, now }), overlapIO(repo, opts, { prOf, memo, trials: () => trials, stuck, log, now }));
+}
+
+/**
+ * Whether sibling `s`, earlier in the release order than a dirty PR and conflicting with its head, holds its send-back
+ * (sendBackOrder), from what its PR says (siblingState: `record`, its hand-off's; `sentBack`; `cause`, why its own review
+ * waits now), `released` (this tick released its hand-off) and `state`, its state: not while its hand-off waits (it would
+ * not merge first) unless this tick released it; not while its own review waits (a third-party reviewer, an account
+ * label); Running, only while it rebases a PR that went to review (its send-back, or the rebase after its wait).
+ */
+export function sendBackVerdict({ record = null, released = false, cause = null, state, sentBack = false }) {
+  if (record && !record.released && !released) return false;
+  if (cause) return false;
+  return !(state === "Running" && !sentBack && !record?.released);
+}
+
+/**
+ * sendBackOrder as steps (steps.mjs; aheadSteps' per sibling: stuck, pr, trial, sibling), its whole decision; each
+ * dirty PR's trial merges are a scope of their own (its issue's number). Returns what sendBackOrder says, each with
+ * `gaveUp` too: its wait passed `waitMaxMs` from waitStart, so it goes back now whatever is ahead.
+ */
+export function* sendBackSteps({ dirty, issues, statuses = {}, landed = [], held = new Set(), released = new Set(), waitMaxMs = WAIT_MAX_MS }, { log = () => {}, now = Date.now() } = {}) {
   const sorted = [...dirty].sort((a, b) => byRelease(a.issue, b.issue));
   const out = [];
   for (const [i, d] of sorted.entries()) {
@@ -494,25 +592,19 @@ export async function sendBackOrder(repo, { dirty, issues, statuses = {}, landed
     let wait = null;
     if (now - since < waitMaxMs) {
       // This PR's own trial merges (its scope of the tick's), and the sibling heads its record says could not be fetched.
-      const scope = trials.scope();
       const skip = d.rebaseWait && !d.rebaseWait.released ? d.rebaseWait.unread : [];
       const unread = [];
       let first = null;
       try {
         const earlier = issues.filter((s) => s.number !== d.issue.number && byRelease(s, d.issue) < 0 && !landed.includes(s.number) && !held.has(s.number) && ["In review", "Running"].includes(stateOf(s, statuses[s.number] ?? null))).sort(byRelease);
         for (const s of head ? earlier : []) {
-          if (await stuck(s)) continue;
-          const theirs = await prOf(s.number);
+          if (yield { check: "stuck", issue: s }) continue;
+          const theirs = yield { read: "pr", n: s.number };
           if (!theirs?.head?.sha || theirs.draft) continue;
-          const r = await trial(scope, head, theirs.head.sha, skip);
+          const r = yield* trialSteps(d.issue.number, head, theirs.head.sha, skip);
           if (!r || (!r.unread && !r.conflict)) continue;
-          const { record, sentBack, cause } = await siblingState(repo, s.number, opts, prOf, memo, now);
-          // Its hand-off waits (it waits for others; it would not merge first), unless this tick released it.
-          if (record && !record.released && !released.has(s.number)) continue;
-          // Its own review waits now for a third-party reviewer or one account label: it will not merge soon.
-          if (cause) continue;
-          // Running: ahead only while it rebases a PR that went to review (its send-back, or the rebase after its wait).
-          if (stateOf(s, statuses[s.number] ?? null) === "Running" && !sentBack && !record?.released) continue;
+          const { record, sentBack, cause } = yield { read: "sibling", n: s.number };
+          if (!sendBackVerdict({ record, released: released.has(s.number), cause, state: stateOf(s, statuses[s.number] ?? null), sentBack })) continue;
           if (r.unread) {
             unread.push(r.unread);
             first ??= s.number;
@@ -528,16 +620,18 @@ export async function sendBackOrder(repo, { dirty, issues, statuses = {}, landed
         wait = i === 0 ? null : { on: sorted[i - 1].issue.number, files: [], since, unread: [], order: true, cause: "the trial merges could not be computed this tick, so the release order decides" };
       }
     }
-    out.push({ ...d, wait, since });
+    out.push({ ...d, wait, since, gaveUp: now - since >= waitMaxMs });
   }
   return out;
 }
 
 /** Issue `n`'s note on its waiting hand-off (`wait`, from `since`), written only when its text changed. */
 export async function sayWaiting(repo, issue, prNumber, wait, since, opts, { log = () => {}, waitMaxMs = WAIT_MAX_MS } = {}) {
-  const comments = await commentsOf(repo, issue, opts).catch(() => null);
-  await say(repo, issue.number, overlapOf(comments, issue.number), `waits-${wait.on}-${Math.floor(since / 1000)}`, waitNote(wait, prNumber, waitMaxMs), opts, log);
+  await drive(waitingSteps(issue, prNumber, wait, since, waitMaxMs), overlapIO(repo, opts, { log }));
 }
+
+/** sayWaiting as steps (noteSteps): the note's kind names the sibling and the wait's start (epoch s). */
+const waitingSteps = (issue, prNumber, wait, since, waitMaxMs = WAIT_MAX_MS) => noteSteps(issue, `waits-${wait.on}-${Math.floor(since / 1000)}`, waitNote(wait, prNumber, waitMaxMs));
 
 /**
  * A conflicting PR's send-back waiting (sendBackOrder): its sendback-wait record on the PR (unless it already says this)
@@ -555,62 +649,83 @@ export async function sayRebaseWait(repo, { issue, prNumber, wait, record }, opt
  * back now), "gaveUp" (sent back at WAIT_MAX_MS) or "over" (the PR conflicts no more, or left review: nothing to rebase).
  */
 export async function clearRebaseWait(repo, { issue, prNumber, record, how = "sent" }, opts, { log = () => {}, waitMaxMs = WAIT_MAX_MS } = {}) {
+  await drive(clearSteps({ issue, prNumber, record, how }, { waitMaxMs }), overlapIO(repo, opts, { log }));
+}
+
+/**
+ * clearRebaseWait as steps: `{write: "record"}`, the sendback-wait record released (`over` for "over"); the issue's
+ * comments (`{read: "note"}`); and `{write: "note"}`, the note cleared, only when it says the rebase waits.
+ */
+export function* clearSteps({ issue, prNumber, record, how = "sent" }, { waitMaxMs = WAIT_MAX_MS } = {}) {
   const text = { sent: `this Objective's rebase no longer waits for #${record.on}; it rebases now`, gaveUp: `this Objective's rebase stopped waiting for #${record.on} after ${hours(waitMaxMs)} h, the longest Pendulum holds one for a sibling; it rebases now`, over: `this Objective's PR no longer waits for #${record.on} to rebase: it conflicts no more, or left review` }[how];
-  await writeRecord(repo, issue.number, prNumber, "sendback-wait", { on: record.on, since: record.since, unread: record.unread, released: true, over: how === "over" }, `Pendulum: ${text}.`, opts);
-  const old = overlapOf(await commentsOf(repo, issue, opts).catch(() => null), issue.number);
-  if (old?.kind === "rebasewait") await say(repo, issue.number, old, "cleared", `Pendulum: ${text}.`, opts, log);
+  yield { write: "record", n: issue.number, pr: prNumber, kind: "sendback-wait", wait: { on: record.on, since: record.since, unread: record.unread, released: true, over: how === "over" }, text: `Pendulum: ${text}.` };
+  const old = yield* oldNote(issue);
+  if (old?.kind === "rebasewait") yield { write: "note", n: issue.number, old, kind: "cleared", text: `Pendulum: ${text}.` };
 }
 
 /**
  * The work stage's hand-off of a head no review has seen (worker.mjs, its PR `pr` delivered and ready, the review label
- * off, `head` the commit Pendulum pushed). With `autoMerge`, a sibling ahead of it (aheadOf) holds it: the record goes on
+ * off, `head` the commit Pendulum pushed). With `autoMerge`, a sibling ahead of it (aheadSteps) holds it: the record goes on
  * the PR first, keeping the Objective's first wait start when it waited before, then the note on the issue, and the
  * review label stays off; the stage ends delivered and the Objective In review, its slot free. Returns the wait (`{on,
  * files, cause, unread}`) or null: the caller puts the review label on. With `hold` off (sibling_hold) nothing waits.
  * Nothing holds a reviewed head Pendulum rebased (`rebaseMode` and `reviewed`), nor the rebase of a PR that was ahead
  * already (its wait over, or handed to review before and sent back): it goes next. A hold within WAIT_MAX_MS of the
  * Objective's last one keeps that one's start (one episode); a later one starts its own. A read or a trial merge that
- * fails holds nothing (the review goes on, as without siblings), except a sibling head that cannot be fetched (aheadOf);
+ * fails holds nothing (the review goes on, as without siblings), except a sibling head that cannot be fetched (aheadSteps);
  * a record that cannot be written holds nothing either.
  */
 export async function reviewHold(repo, { issue, pr, head = pr?.head?.sha, autoMerge, hold = true, objectiveLabel = "pendulum:objective", rebaseMode = false, reviewed = false, waitMaxMs = WAIT_MAX_MS }, opts, { log = () => {}, now = Date.now() } = {}) {
+  // One scratch mirror for the hand-off's trial merges, made at the first one.
+  let box = null;
+  try {
+    return await drive(holdSteps({ issue, pr, head, autoMerge, hold, objectiveLabel, rebaseMode, reviewed, waitMaxMs }, { log, now }), overlapIO(repo, opts, { prOf: prFinder(repo, opts, { [issue]: pr }), trials: () => (box ??= siblingTrials(repo, opts)), log }));
+  } finally {
+    box?.close();
+  }
+}
+
+/**
+ * reviewHold as steps (steps.mjs), its whole decision: nothing is read when nothing can hold it; then `{read: "issues",
+ * label}` for the In-review and Running Objectives; `{read: "comments", pr}`, its own PR's (its record, its hand-off
+ * markers); `{read: "issue", n}`, its own issue; aheadSteps over the others (one trial scope, its issue's number); and
+ * when one is ahead, `{write: "record"}` (its review-wait record) before noteSteps (the issue's note). Any step that
+ * fails holds nothing.
+ */
+export function* holdSteps({ issue, pr, head = pr?.head?.sha, autoMerge, hold = true, objectiveLabel = "pendulum:objective", rebaseMode = false, reviewed = false, waitMaxMs = WAIT_MAX_MS }, { log = () => {}, now = Date.now() } = {}) {
   if (!autoMerge || !hold || !pr || !head || (rebaseMode && reviewed)) return null;
-  const trials = siblingTrials(repo, opts);
   try {
     const has = (i, name) => (i.labels || []).some((l) => (typeof l === "string" ? l : l.name) === name);
     const others = new Map();
-    for (const label of ["pendulum:in-review", "pendulum:running"]) for (const i of await listIssuesByLabel(repo, label, opts)) if (i.number !== issue && has(i, objectiveLabel)) others.set(i.number, i);
+    for (const label of ["pendulum:in-review", "pendulum:running"]) for (const i of yield { read: "issues", label }) if (i.number !== issue && has(i, objectiveLabel)) others.set(i.number, i);
     if (!others.size) return null;
-    const ownComments = await listComments(repo, pr.number, opts);
+    const ownComments = yield { read: "comments", pr: pr.number };
     const own = reviewWaitOf(ownComments, issue);
     // A rebase of a PR that was ahead already (its wait over, or handed to review before and sent back) is next.
     if (rebaseMode && (own?.released || (!own && handedOff(ownComments, issue)))) return null;
-    const self = await getIssue(repo, issue, opts);
+    const self = yield { read: "issue", n: issue };
     // One hold episode keeps its first start; held again past the bound, a new episode starts.
     const since = own && now - own.since < waitMaxMs ? own.since : now;
-    const prOf = prFinder(repo, opts, { [issue]: pr });
-    const wait = await aheadOf(repo, { issue: self, head, key: keyOf(since, self), others: [...others.values()], state: (s) => (has(s, "pendulum:in-review") ? "In review" : "Running") }, opts, prOf, new Map(), trials);
+    const wait = yield* aheadSteps({ issue: self, head, key: keyOf(since, self), others: [...others.values()], state: (s) => (has(s, "pendulum:in-review") ? "In review" : "Running"), scope: issue });
     if (!wait) return null;
-    await writeWait(repo, issue, pr.number, { on: wait.on, since, unread: wait.unread }, `Pendulum: ${waitReason(wait)}; the dispatcher puts \`${REVIEW_LABEL}\` on this PR once it has.`, opts);
-    await sayWaiting(repo, self, pr.number, wait, since, opts, { log, waitMaxMs });
+    yield { write: "record", n: issue, pr: pr.number, kind: "review-wait", wait: { on: wait.on, since, unread: wait.unread }, text: `Pendulum: ${waitReason(wait)}; the dispatcher puts \`${REVIEW_LABEL}\` on this PR once it has.` };
+    yield* waitingSteps(self, pr.number, wait, since, waitMaxMs);
     return wait;
   } catch (e) {
     log(`#${issue}: siblings on the same files unread (${String(e?.message || e).slice(0, 120)}); handed to review`);
     return null;
-  } finally {
-    trials.close();
   }
 }
 
 /**
  * The dispatcher's half (dispatch.mjs, an In-review Objective `issue` whose PR `pr` is unlabelled with a waiting record
  * `wait`): `issues` and `statuses` the tick's Objectives, `landed` those whose PR the tick merged, `memo` the siblings
- * this tick read (siblingState), `stuck(s)` whether a sibling can run no stage now or will not merge soon (aheadOf),
+ * this tick read (siblingState), `stuck(s)` whether a sibling can run no stage now or will not merge soon (aheadSteps),
  * `trials` the tick's siblingTrials. Returns, writing nothing when `dryRun`:
  * - "draft": the PR went back to a draft (a stop, a Block); the record goes and no label goes on;
  * - "stale": the review label went on after the record (a person, or a review resumed): the record is released and the
  *   PR handled as any In-review PR;
- * - `{waiting}`: a sibling is ahead of it (aheadOf) and it has waited less than WAIT_MAX_MS since its first wait; a
+ * - `{waiting}`: a sibling is ahead of it (aheadSteps) and it has waited less than WAIT_MAX_MS since its first wait; a
  *   sibling head that could not be fetched is named in its record, so the next tick goes on without it;
  * - "deferred": the trial merges could not be computed this tick (past TRIALS.max, or a fetch failed); it still waits
  *   and the next tick decides;
@@ -621,19 +736,33 @@ export async function reviewHold(repo, { issue, pr, head = pr?.head?.sha, autoMe
  * note says when the wait is over. A failed read or write throws (the next tick tries again).
  */
 export async function reviewWaitResume(repo, { issue, pr, wait, issues, statuses = {}, landed = [], autoMerge = true, hold = true, stuck = () => false, prOf, memo = new Map(), trials, waitMaxMs = WAIT_MAX_MS }, opts, { dryRun = false, log = () => {}, now = Date.now() } = {}) {
+  return drive(resumeSteps({ issue, pr, wait, issues, statuses, landed, autoMerge, hold, waitMaxMs }, { dryRun, log, now }), overlapIO(repo, opts, { prOf, memo, trials: () => trials, stuck, log }));
+}
+
+/**
+ * reviewWaitResume as steps (steps.mjs), its whole decision: `{write: "delete", id}` the record of a draft; `{read:
+ * "labelledAt", pr}`, the review label's latest time; `{write: "record"}`, the record released or naming the sibling
+ * heads not fetched; aheadSteps (one trial scope, its issue's number); for "released", `{write: "unlabel"}` then
+ * `{write: "label"}` before the record; then the issue's comments and its cleared note (`{write: "note"}`) when the note
+ * says it waits. Nothing is written when `dryRun`.
+ */
+export function* resumeSteps({ issue, pr, wait, issues, statuses = {}, landed = [], autoMerge = true, hold = true, waitMaxMs = WAIT_MAX_MS }, { dryRun = false, log = () => {}, now = Date.now() } = {}) {
   if (pr.draft) {
-    if (!dryRun) await rest(`repos/${repo.full}/issues/comments/${wait.id}`, { ...opts, method: "DELETE" });
+    if (!dryRun) yield { write: "delete", id: wait.id };
     return "draft";
   }
-  const release = (how, text) => writeWait(repo, issue.number, pr.number, { on: wait.on, since: wait.since, released: true }, text, opts).then(() => how);
-  const labelledAt = await objectiveLabeledAt(repo, pr.number, REVIEW_LABEL, opts);
-  if (labelledAt && wait.at && Date.parse(labelledAt) > wait.at) return dryRun ? "stale" : release("stale", "Pendulum: the review label went on after this PR's wait began; it waits no more.");
+  const release = (text) => ({ write: "record", n: issue.number, pr: pr.number, kind: "review-wait", wait: { on: wait.on, since: wait.since, released: true }, text });
+  const labelledAt = yield { read: "labelledAt", pr: pr.number };
+  if (labelledAt && wait.at && Date.parse(labelledAt) > wait.at) {
+    if (!dryRun) yield release("Pendulum: the review label went on after this PR's wait began; it waits no more.");
+    return "stale";
+  }
   const gaveUp = now - wait.since >= waitMaxMs;
   if (autoMerge && hold && !gaveUp) {
     const others = issues.filter((i) => i.number !== issue.number && !landed.includes(i.number) && ["In review", "Running"].includes(stateOf(i, statuses[i.number] ?? null)));
     let on;
     try {
-      on = await aheadOf(repo, { issue, head: pr.head?.sha, key: keyOf(wait.since, issue), others, state: (s) => stateOf(s, statuses[s.number] ?? null), stuck, skip: wait.unread }, opts, prOf, memo, trials.scope());
+      on = yield* aheadSteps({ issue, head: pr.head?.sha, key: keyOf(wait.since, issue), others, state: (s) => stateOf(s, statuses[s.number] ?? null), skip: wait.unread, scope: issue.number });
     } catch (e) {
       if (e instanceof TrialUnread || e instanceof TrialCap) {
         log(`  #${issue.number}: its trial merges are unread this tick (${String(e.message).slice(0, 120)}); it still waits`);
@@ -643,7 +772,7 @@ export async function reviewWaitResume(repo, { issue, pr, wait, issues, statuses
     }
     if (on) {
       // A sibling head that could not be fetched: named in the record, so the next tick goes on without it.
-      if (!dryRun && on.unread.length && on.unread.join(".") !== wait.unread.join(".")) await writeWait(repo, issue.number, pr.number, { on: on.on, since: wait.since, unread: on.unread }, `Pendulum: ${waitReason(on)}; the dispatcher puts \`${REVIEW_LABEL}\` on this PR once it has.`, opts);
+      if (!dryRun && on.unread.length && on.unread.join(".") !== wait.unread.join(".")) yield { write: "record", n: issue.number, pr: pr.number, kind: "review-wait", wait: { on: on.on, since: wait.since, unread: on.unread }, text: `Pendulum: ${waitReason(on)}; the dispatcher puts \`${REVIEW_LABEL}\` on this PR once it has.` };
       return { waiting: on };
     }
   }
@@ -652,12 +781,12 @@ export async function reviewWaitResume(repo, { issue, pr, wait, issues, statuses
   if (dryRun) return how;
   // The label first: once it is on, the record's wait is over whatever its text says (its time is earlier).
   if (how === "released") {
-    await removeLabel(repo, pr.number, REVIEW_LABEL, opts);
-    await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
+    yield { write: "unlabel", pr: pr.number };
+    yield { write: "label", pr: pr.number };
   }
-  await release(how, how === "rebase" ? `Pendulum: this PR's wait for #${wait.on} is over; it rebases, then goes to review.` : `Pendulum: this PR's wait for #${wait.on} is over; it goes to review.`);
-  const old = overlapOf(await commentsOf(repo, issue, opts).catch(() => null), issue.number);
-  if (old?.kind === "waits" || old?.kind === "rebasewait") await say(repo, issue.number, old, "cleared", clearedNote(wait.on, gaveUp && autoMerge && hold, waitMaxMs), opts, log);
+  yield release(how === "rebase" ? `Pendulum: this PR's wait for #${wait.on} is over; it rebases, then goes to review.` : `Pendulum: this PR's wait for #${wait.on} is over; it goes to review.`);
+  const old = yield* oldNote(issue);
+  if (old?.kind === "waits" || old?.kind === "rebasewait") yield { write: "note", n: issue.number, old, kind: "cleared", text: clearedNote(wait.on, gaveUp && autoMerge && hold, waitMaxMs) };
   return how;
 }
 
@@ -668,7 +797,7 @@ export async function reviewWaitResume(repo, { issue, pr, wait, issues, statuses
 export async function reviewNow(repo, { issue, prNumber, wait }, opts) {
   await removeLabel(repo, prNumber, REVIEW_LABEL, opts);
   await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
-  await writeWait(repo, issue, prNumber, { on: wait.on, since: wait.since, released: true }, "Pendulum: a run named by hand for this Objective started its review.", opts);
+  await writeRecord(repo, issue, prNumber, "review-wait", { on: wait.on, since: wait.since, released: true }, "Pendulum: a run named by hand for this Objective started its review.", opts);
   const old = overlapOf(await listComments(repo, issue, opts).catch(() => null), issue);
   if (old?.kind === "waits") await say(repo, issue, old, "cleared", `Pendulum: this Objective no longer waits for #${wait.on}: a run named for it by hand started its review.`, opts, () => {});
 }

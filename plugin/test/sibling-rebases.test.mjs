@@ -1,201 +1,120 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { REBASE_LIMIT, marker, ontoRecord } from "../scripts/lib/logic.mjs";
-import { RETRY } from "../scripts/lib/github.mjs";
-
-// The fakes here fail some GitHub reads for good: the client's retries (#168) go at once, not after real backoff waits.
-RETRY.sleep = async () => {};
+import { REBASE_LIMIT, marker, ontoRecord, setSelf, staleDecision } from "../scripts/lib/logic.mjs";
+import { rebaseBlock, rebaseSeen } from "../scripts/lib/session.mjs";
+import { sendBackStep } from "../scripts/dispatch.mjs";
+import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 // #243: three to five Objectives run at once on shared files; their PRs merge minutes apart. One In-review PR conflicts
-// each time a sibling merges. These ticks run the real dispatcher over a fake GitHub (an Actions route, one Objective #7
-// with PR #12) and play the worker's part between them: its rebase record and its push.
+// each time a sibling merges. The dispatcher counts its send-backs from the PR's comments (session.mjs rebaseSeen, the
+// steps of rebaseMarkers), driven here with GitHub's answers as plain values: Objective #7, PR #12.
 
-const REPO = "acme/app";
 const SELF = "pendulum-app[bot]";
 const sha = (c) => c.repeat(40);
-const ago = (ms) => new Date(Date.now() - ms).toISOString();
 const HOUR = 3600_000;
+const NOW = Date.parse("2026-12-01T12:00:00Z");
+const ago = (ms) => new Date(NOW - ms).toISOString();
+setSelf(SELF);
 
-/** GitHub as the dispatcher reads it: the Objective, its PR, the PR's comments, the default branch and the merge queue. */
-function world({ queue = false } = {}) {
-  const state = {
-    main: sha("d"),
-    queued: 0,
-    pr: { number: 12, state: "open", draft: false, merged: false, node_id: "PR_12", title: "Objective 7", labels: [], head: { sha: sha("0"), ref: "pendulum/7" }, base: { ref: "main" }, mergeable: false, mergeable_state: "dirty" },
-    comments: { 7: [], 12: [] },
-    writes: [],
-  };
-  let id = 100;
-  const issue = { number: 7, state: "open", labels: ["pendulum:objective", "pendulum:in-review"].map((name) => ({ name })), body: "", updated_at: new Date().toISOString(), user: { login: "maintainer" } };
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace(`/repos/${REPO}`, "");
-    const method = init.method || "GET";
-    const body = init.body ? JSON.parse(init.body) : null;
-    if (u.pathname === "/graphql") {
-      if (body.query.includes("mergeQueue(branch")) return json({ data: { repository: { ref: { target: { oid: state.main, committedDate: ago(HOUR) } }, mergeQueue: { entries: { totalCount: state.queued } } } } });
-      return json({ data: {} });
-    }
-    let m;
-    if (method !== "GET") state.writes.push(`${method} ${p}${body?.body ? ` ${body.body}` : ""}`);
-    if (method === "GET" && u.pathname === "/user") return json({ login: SELF, type: "Bot" });
-    if (method === "GET" && p === "/issues") return json(u.searchParams.get("state") === "closed" ? [] : [issue]);
-    if (method === "GET" && p === "") return json({ default_branch: "main" });
-    if (method === "GET" && p === "/rulesets") return json(queue ? [{ id: 1, target: "branch", enforcement: "active" }] : []);
-    if (method === "GET" && p === "/rulesets/1") return json({ conditions: { ref_name: { include: ["~DEFAULT_BRANCH"] } }, rules: [{ type: "merge_queue" }] });
-    if (method === "GET" && u.pathname.endsWith("/collaborators")) return json([{ login: "maintainer" }]);
-    if (method === "GET" && /^\/issues\/7\/timeline$/.test(p)) return state.timelineStatus ? json({ message: "Server Error" }, state.timelineStatus) : json([{ event: "labeled", label: { name: "pendulum:objective" }, created_at: ago(30 * HOUR) }]);
-    if (method === "PUT" && p === "/pulls/12/update-branch") return state.updateStatus ? json({ message: "refused" }, state.updateStatus) : json({ message: "Updating pull request branch." }, 202);
-    if (method === "GET" && (m = /^\/issues\/(\d+)\/comments$/.exec(p))) return json(state.comments[m[1]] || []);
-    if (method === "POST" && (m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
-      const c = { id: id++, user: { login: SELF, type: "Bot" }, body: body.body, created_at: new Date().toISOString() };
-      (state.comments[m[1]] ||= []).push(c);
-      return json(c, 201);
-    }
-    if (method === "GET" && p === "/pulls") return json(state.pr.state === "open" ? [state.pr] : []);
-    if (method === "GET" && p === "/pulls/12") return json(state.pr);
-    if (method === "GET" && /\/actions\/(workflows\/[^/]+\/)?runs$/.test(p)) return json({ workflow_runs: [] });
-    if (method === "DELETE" || method === "POST" || method === "PATCH" || method === "PUT") return json({}, 200);
-    return json({ message: "Not Found" }, 404);
-  };
-  // A sibling merges: the default branch moves and the PR conflicts with it.
-  const siblingMerges = (next) => {
-    state.main = next;
-    Object.assign(state.pr, { mergeable: false, mergeable_state: "dirty" });
-  };
-  // The worker's send-back: its record of the rebase (onto the default branch now, conflicting in `files`), then its
-  // push, which resolves the conflict (clean) or not (still dirty).
-  const workerRebases = async (files, pushed, { resolved = true } = {}) => {
-    await fetch(`https://github.test/repos/${REPO}/issues/12/comments`, { method: "POST", body: JSON.stringify({ body: ontoRecord(7, { from: state.pr.head.sha, base: state.main, files }) }) });
-    state.pr.head = { ...state.pr.head, sha: pushed };
-    Object.assign(state.pr, resolved ? { mergeable: true, mergeable_state: "clean" } : { mergeable: false, mergeable_state: "dirty" });
-  };
-  return { state, fetch, siblingMerges, workerRebases };
-}
+const pr = (head, state = "dirty") => ({ number: 12, head: { sha: sha(head), ref: "pendulum/7" }, base: { ref: "main" }, mergeable_state: state });
+const own = (body, at = ago(HOUR)) => ({ user: { login: SELF, type: "Bot" }, body, created_at: at });
+/** The send-back's notice that saw head `h` (the dispatcher's marker), and the worker's record of its rebase onto `base`. */
+const notice = (h, at) => own(`${marker(7, "rebase", sha(h))}\nPendulum: the branch conflicts`, at);
+const onto = (from, base, files, at) => own(ontoRecord(7, { from: sha(from), base: sha(base), files }), at);
 
-async function tick(w, more = {}) {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const realFetch = globalThis.fetch;
-  const saved = Object.fromEntries(["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "GITHUB_API_URL"].map((k) => [k, process.env[k]]));
-  process.env.GITHUB_API_URL = "https://github.test";
-  delete process.env.PENDULUM_LOCAL;
-  delete process.env.PENDULUM_LOCAL_ALL;
-  globalThis.fetch = w.fetch;
-  const from = w.state.writes.length;
-  try {
-    const r = await dispatch({ repo: REPO, objectiveLabel: "pendulum:objective", maxConcurrent: 5, dailyUsd: 0, ciChecks: [], timeoutMinutes: 60, autoMerge: true, notify: "", ...more }, { token: "t" });
-    const writes = w.state.writes.slice(from);
-    return { r, writes, blocked: writes.find((x) => x.startsWith("POST /issues/7/comments") && x.includes(marker(7, "blocked").replace(/ -->$/, ""))) };
-  } finally {
-    globalThis.fetch = realFetch;
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-}
-
-const notices = (w) => w.state.comments[12].filter((c) => c.body.startsWith(marker(7, "rebase").replace(/ -->$/, "")));
-
-for (const queue of [false]) {
-  test(`#243: three successive sibling merges each send the PR back for a new rebase, never a Block (${queue ? "a merge queue dequeues it for the conflict" : "no merge queue"})`, async () => {
-    const w = world({ queue });
-    const files = ["docs/decisions.md", "test/fixtures/env.ts"];
-    // The first sibling merged: the PR conflicts (with a queue, the queue dropped it for that conflict).
-    let t = await tick(w);
-    assert.deepEqual(t.r.sentBack, [7]);
-    assert.equal(t.blocked, undefined);
-    for (const [n, next] of [[1, sha("e")], [2, sha("f")]]) {
-      await w.workerRebases(files, sha(String(n)));
-      // Clean after the rebase: nothing to send back.
-      t = await tick(w);
-      assert.deepEqual(t.r.sentBack, []);
-      // The next sibling merges on the same files: a new base, so a new send-back, not a Block.
-      w.siblingMerges(next);
-      t = await tick(w);
-      assert.deepEqual(t.r.sentBack, [7], `send-back ${n + 1}`);
-      assert.equal(t.blocked, undefined, `no Block after ${n} rebase(s): ${t.blocked}`);
-    }
-    assert.equal(notices(w).length, 3, "one notice per send-back, each naming the head it saw");
-    assert.ok(notices(w)[2].body.startsWith(marker(7, "rebase", sha("2"))));
-  });
-}
+/** rebaseSeen on PR `p` at NOW, its reads answered from `a` (by step: since, self, comments, tip). */
+const seen = (p, a) => stepsOf(rebaseSeen({ issue: 7, pr: p }, NOW), inOrder(Object.fromEntries(Object.entries({ since: ago(30 * HOUR), self: SELF, ...a }).map(([k, v]) => [k, [v]])), (s) => s.read));
+const reads = (r) => r.asked.map((s) => s.read);
 
 test("#243: the same conflict back on the same base after the worker's resolution Blocks, naming the files, as the work's", async () => {
-  const w = world();
-  await tick(w);
-  // The worker's push did not take the base: the PR still conflicts, and nothing merged since.
-  await w.workerRebases(["docs/decisions.md", "src/commands/run.ts"], sha("1"), { resolved: false });
-  const t = await tick(w);
-  assert.deepEqual(t.r.sentBack, [], "no third pass on the same conflict");
-  assert.ok(t.blocked, "Blocked");
-  assert.match(t.blocked, /rebasing makes no progress: the branch still conflicts with `main` at ddddddd/);
-  assert.match(t.blocked, /`docs\/decisions\.md`, `src\/commands\/run\.ts`/);
-  assert.match(t.blocked, /"cause":"work"/);
+  // The worker rebased head 0 onto d, conflicting in two files, and pushed head 1; the PR still conflicts.
+  const comments = [notice("0"), onto("0", "d", ["docs/decisions.md", "src/commands/run.ts"])];
+  const r = await seen(pr("1"), { comments, tip: { head: sha("d") } });
+  assert.deepEqual(r.asked.at(-1), { read: "tip", branch: "main" });
+  assert.equal(r.value.stuck?.base, sha("d"), "nothing merged since: the base the rebase resolved");
+  const why = staleDecision({ pr: pr("1"), rebases: r.value.recent, stuck: r.value.stuck });
+  assert.equal(why, "stuck", "no third pass on the same conflict");
+  const block = rebaseBlock({ issue: 7, pr: pr("1"), why, record: r.value.stuck, since: r.value.since, stage: "dispatch" });
+  assert.match(block.reason, /rebasing makes no progress: the branch still conflicts with `main` at ddddddd/);
+  assert.match(block.reason, /`docs\/decisions\.md`, `src\/commands\/run\.ts`/);
+  assert.equal(block.cause, "work");
 
   // A sibling merging meanwhile is a new base instead: sent back again.
-  const v = world();
-  await tick(v);
-  await v.workerRebases(["docs/decisions.md"], sha("1"), { resolved: false });
-  v.siblingMerges(sha("e"));
-  const u = await tick(v);
-  assert.deepEqual(u.r.sentBack, [7]);
-  assert.equal(u.blocked, undefined);
+  const v = await seen(pr("1"), { comments, tip: { head: sha("e") } });
+  assert.equal(v.value.stuck, null);
+  assert.equal(staleDecision({ pr: pr("1"), rebases: v.value.recent, stuck: v.value.stuck }), "rebase");
+  // The branch unreadable: no stuck base, so the send-back goes ahead (the worker Blocks what it cannot resolve).
+  const u = await seen(pr("1"), { comments, tip: refusal(502) });
+  assert.equal(u.value.stuck, null);
+  assert.equal(u.value.unread, undefined);
+  // The branch is read only for a PR that needs a rebase, and only with a record of one.
+  assert.deepEqual(reads(await seen(pr("1", "clean"), { comments })), ["since", "self", "comments"]);
+  assert.deepEqual(reads(await seen(pr("1"), { comments: [notice("0")] })), ["since", "self", "comments"]);
+  assert.equal((await seen(pr("1", "behind"), { comments, tip: { head: sha("d") } })).value.stuck?.base, sha("d"));
+  // The record of the head now is no pass that pushed: no stuck base from it.
+  assert.equal((await seen(pr("0"), { comments })).value.record, null);
 });
 
 test(`#243: the bound: ${REBASE_LIMIT} rebases in 24 h, then the next conflict Blocks; older rebases do not count`, async () => {
-  const w = world();
-  const bases = ["e", "f", "1", "2", "3", "4"].map(sha);
-  await tick(w);
-  for (let n = 0; n < REBASE_LIMIT; n += 1) {
-    await w.workerRebases(["docs/decisions.md"], sha(String.fromCharCode(97 + n)));
-    w.siblingMerges(bases[n]);
-    const t = await tick(w);
-    if (n < REBASE_LIMIT - 1) {
-      assert.deepEqual(t.r.sentBack, [7], `rebase ${n + 2} goes ahead`);
-      assert.equal(t.blocked, undefined);
-    } else {
-      assert.deepEqual(t.r.sentBack, [], "no sixth rebase");
-      assert.match(t.blocked, new RegExp(`the branch was rebased ${REBASE_LIMIT} times in 24 h as other PRs merged.*last conflict: \`docs/decisions\\.md\`.*blocked_by`));
-      assert.match(t.blocked, /"cause":"work"/);
-    }
-  }
+  // Each send-back saw a head its worker then pushed past; the last one names the head now (no push yet).
+  const pushed = Array.from({ length: REBASE_LIMIT }, (_, n) => notice(String(n), ago((REBASE_LIMIT - n) * HOUR)));
+  const r = await seen(pr("9"), { comments: [...pushed, onto("4", "e", ["docs/decisions.md"])], tip: { head: sha("f") } });
+  assert.deepEqual([r.value.recent, r.value.effective, r.value.already], [REBASE_LIMIT, REBASE_LIMIT, false]);
+  const why = staleDecision({ pr: pr("9"), rebases: r.value.recent, stuck: r.value.stuck });
+  assert.equal(why, "limit", `no rebase ${REBASE_LIMIT + 1}`);
+  const block = rebaseBlock({ issue: 7, pr: pr("9"), why, record: r.value.record, stage: "dispatch" });
+  assert.match(block.reason, new RegExp(`the branch was rebased ${REBASE_LIMIT} times in 24 h as other PRs merged.*last conflict: \`docs/decisions\\.md\`.*blocked_by`));
+  assert.equal(block.cause, "work");
+  assert.equal(staleDecision({ pr: pr("9"), rebases: REBASE_LIMIT - 1 }), "rebase");
 
   // The same history a day old: the window has passed, so it goes back again.
-  const v = world();
-  await tick(v);
-  for (let n = 0; n < REBASE_LIMIT; n += 1) {
-    await v.workerRebases(["docs/decisions.md"], sha(String.fromCharCode(97 + n)));
-    v.siblingMerges(bases[n]);
-    if (n < REBASE_LIMIT - 1) await tick(v);
-  }
-  for (const c of v.state.comments[12]) c.created_at = ago(25 * HOUR);
-  const t = await tick(v);
-  assert.deepEqual(t.r.sentBack, [7]);
-  assert.equal(t.blocked, undefined);
+  const old = pushed.map((c) => ({ ...c, created_at: ago(25 * HOUR) }));
+  const v = await seen(pr("9"), { since: null, comments: old });
+  assert.deepEqual([v.value.recent, v.value.effective], [0, REBASE_LIMIT]);
+  // A marker naming the head now is a send-back whose worker never pushed: no rebase toward the bound, no second notice.
+  const w = await seen(pr("4"), { comments: pushed });
+  assert.deepEqual([w.value.recent, w.value.effective, w.value.already], [REBASE_LIMIT - 1, REBASE_LIMIT - 1, true]);
+  // A human recovery starts the count over: what came before it is not counted.
+  const x = await seen(pr("9"), { since: ago(2 * HOUR + 1), comments: pushed });
+  assert.deepEqual([x.value.recent, x.value.effective], [2, 2]);
 });
 
 test("#243: send-backs that cannot be counted (the issue's timeline unread) hold the PR this tick, never counting old markers as new", async () => {
-  const w = world();
-  await tick(w);
-  for (let n = 0; n < REBASE_LIMIT; n += 1) {
-    await w.workerRebases(["docs/decisions.md"], sha(String.fromCharCode(97 + n)));
-    w.siblingMerges(sha(String(n + 1)));
-    if (n < REBASE_LIMIT - 1) await tick(w);
-  }
-  w.state.timelineStatus = 502;
-  const t = await tick(w);
-  assert.deepEqual([t.r.sentBack, t.blocked], [[], undefined], "no send-back and no Block on an unread count");
-  assert.ok(t.r.deadlines.some((d) => d.kind === "retry"));
-  w.state.timelineStatus = null;
-  assert.match((await tick(w)).blocked, /rebased 5 times in 24 h/, "read again: the bound");
+  const comments = Array.from({ length: REBASE_LIMIT }, (_, n) => notice(String(n)));
+  // The recovery time unread: nothing else is read, and the count is unknown.
+  const r = await seen(pr("9"), { since: refusal(502), comments });
+  assert.deepEqual(reads(r), ["since"]);
+  assert.equal(r.value.unread, true);
+  assert.equal(r.value.recent, 0);
+  // Pendulum's own login unknown, or the comments unread: the same.
+  const s = await seen(pr("9"), { self: null, comments });
+  assert.deepEqual([reads(s), s.value.unread], [["since", "self"], true]);
+  assert.equal((await seen(pr("9"), { comments: refusal(500) })).value.unread, true);
+  // No PR: the recovery time only.
+  const n = await stepsOf(rebaseSeen({ issue: 7, pr: null }, NOW), inOrder({ since: ago(HOUR) }, (q) => q.read));
+  assert.deepEqual([reads(n), n.value.since, n.value.unread], [["since"], ago(HOUR), undefined]);
+
+  // The dispatcher holds such a PR this tick: no update, send-back or Block, and the next tick reads it again.
+  for (const decision of ["rebase", "limit", "stuck", "update"]) assert.equal(sendBackStep({ decision, unread: true }), "retry", decision);
+  assert.equal(sendBackStep({ decision: "ignore", unread: true }), null);
+  assert.equal(sendBackStep({ decision: "limit", unread: false }), null);
+  // Two account labels on the routes: no rebase goes to a worker, but a Block or an update is no stage and goes ahead.
+  assert.equal(sendBackStep({ decision: "rebase", unread: false, twoAccounts: true }), "accounts");
+  assert.equal(sendBackStep({ decision: "limit", unread: false, twoAccounts: true }), null);
+  // The hold comes before the update, the send-back and the Block.
+  const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
+  const at = src.indexOf("const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) })");
+  assert.ok(at > 0 && /if \(sendHeld === "retry"\) \{\s*retry\([^)]*\);\s*continue;/.test(src.slice(at, at + 400)));
+  assert.ok(at < src.indexOf('if (decision === "update") await updateBranch()'));
 });
 
 test("#243: only Pendulum's own markers and records count: a writer's pasted ones are neither rebases toward the bound nor a stuck base", async () => {
-  const w = world();
-  const writer = { user: { login: "maintainer", type: "User" }, created_at: new Date().toISOString() };
-  for (let n = 0; n < REBASE_LIMIT; n += 1) w.state.comments[12].push({ ...writer, id: n + 1, body: `${marker(7, "rebase", sha(String(n + 1)))}\npasted` });
-  w.state.comments[12].push({ ...writer, id: 9, body: ontoRecord(7, { from: sha("9"), base: w.state.main, files: ["x"] }) });
-  const t = await tick(w);
-  assert.deepEqual([t.r.sentBack, t.blocked], [[7], undefined]);
+  const writer = (c) => ({ ...c, user: { login: "maintainer", type: "User" } });
+  const comments = [...Array.from({ length: REBASE_LIMIT }, (_, n) => writer(notice(String(n + 1)))), writer(onto("9", "d", ["x"]))];
+  const r = await seen(pr("0"), { comments });
+  assert.deepEqual(reads(r), ["since", "self", "comments"], "no record of Pendulum's: the branch is not read");
+  assert.deepEqual([r.value.recent, r.value.effective, r.value.record, r.value.stuck], [0, 0, null, null]);
+  assert.equal(staleDecision({ pr: pr("0"), rebases: r.value.recent, stuck: r.value.stuck }), "rebase");
 });

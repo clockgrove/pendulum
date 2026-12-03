@@ -1436,29 +1436,6 @@ export async function jobLogTail(repo, jobId, opts, chars = 4000) {
   }
 }
 
-/**
- * Wait for the named required checks on `sha`: polls the check-runs until every name has a
- * completed run, or `timeoutMs` passes. A name with no run at all after `appearMs` is a
- * failure (no workflow ran for this head). Returns {green, checks, output, timedOut} where
- * `output` is the failed jobs' log tails (every failed check-run on the head, named or not,
- * since the required check is usually an aggregate of the jobs that actually fail). `conflicted` (async, optional) is
- * asked on every poll; when it says yes the wait ends at once with `conflict: true` (a conflicting PR gets no runs).
- * `failedRuns` are those failed check-runs ({id, name, conclusion, suite, started_at, completed_at}); `ignoreIds` are check-runs a rerun replaces, read
- * as not there yet, so the wait lasts until the rerun's own runs finish. `maxPollMs` above `pollMs` backs the reads off.
- * `ended(runs)` (async, optional) is asked on a read with check runs that leaves a required check with none; yes ends
- * the wait unfinished. A required name no check run has is read from the head's commit statuses too (a pending status is
- * a check in progress, a failing one a failed run). `progress(checks)` (async, optional) is asked on a read that leaves a
- * required check unfinished, given the checks as queueCommitChecks shapes them, and answers `{running, hung}`: hung
- * checks (session.mjs hangsOn) end the wait unfinished, returned as `hung`, and so does `idleMs` with no required check
- * running. `timeoutMs` is the caller's bound (the stage's wall clock); the reads back off only past `backoffAfterMs`.
- * A required check red only by a `cancelled` run whose workflow run a newer run of its workflow on this head replaced
- * (supersededRun, its reads through `cache`, the caller's: triage's) is read as not finished. `select(checkRuns)` (async,
- * optional) keeps only the check runs that count, as GitHub returns them (the cross-OS legs' own workflow run's:
- * cross-os.mjs), with no commit status read; the cancel rule above reads what it kept. `onRead(state, runs)` (optional) gets
- * each reading's evaluateChecks state as it is made, with every check run read on the head; `onPoll(state, minutes, runs)`
- * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
- * unfinished, at its next pause.
- */
 /** `ms` of sleep, cut short when `signal` aborts. */
 const pause = (ms, signal = null) =>
   new Promise((r) => {
@@ -1491,14 +1468,68 @@ export async function supersededRun(repo, r, { actionsToken, cache = new Map() }
 /** A check run as awaitChecks returns it (and checksNotStarted reads it). */
 const runShape = (r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion ?? null, suite: r.check_suite?.id ?? null, app: r.app?.slug ?? null, started_at: r.started_at ?? null });
 
+/**
+ * Wait for the named required checks on `sha`: polls the check-runs until every name has a
+ * completed run, or `timeoutMs` passes. A name with no run at all after `appearMs` is a
+ * failure (no workflow ran for this head). Returns {green, checks, output, timedOut} where
+ * `output` is the failed jobs' log tails (every failed check-run on the head, named or not,
+ * since the required check is usually an aggregate of the jobs that actually fail). `conflicted` (async, optional) is
+ * asked on every poll; when it says yes the wait ends at once with `conflict: true` (a conflicting PR gets no runs).
+ * `failedRuns` are those failed check-runs ({id, name, conclusion, suite, started_at, completed_at}); `ignoreIds` are check-runs a rerun replaces, read
+ * as not there yet, so the wait lasts until the rerun's own runs finish. `maxPollMs` above `pollMs` backs the reads off.
+ * `ended(runs)` (async, optional) is asked on a read with check runs that leaves a required check with none; yes ends
+ * the wait unfinished. A required name no check run has is read from the head's commit statuses too (a pending status is
+ * a check in progress, a failing one a failed run). `progress(checks)` (async, optional) is asked on a read that leaves a
+ * required check unfinished, given the checks as queueCommitChecks shapes them, and answers `{running, hung}`: hung
+ * checks (session.mjs hangsOn) end the wait unfinished, returned as `hung`, and so does `idleMs` with no required check
+ * running. `timeoutMs` is the caller's bound (the stage's wall clock); the reads back off only past `backoffAfterMs`.
+ * A required check red only by a `cancelled` run whose workflow run a newer run of its workflow on this head replaced
+ * (supersededRun, its reads through `cache`, the caller's: triage's) is read as not finished. `select(checkRuns)` (async,
+ * optional) keeps only the check runs that count, as GitHub returns them (the cross-OS legs' own workflow run's:
+ * cross-os.mjs), with no commit status read; the cancel rule above reads what it kept. `onRead(state, runs)` (optional) gets
+ * each reading's evaluateChecks state as it is made, with every check run read on the head; `onPoll(state, minutes, runs)`
+ * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
+ * unfinished, at its next pause.
+ */
 export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = 60_000, maxPollMs = pollMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
-  const started = Date.now();
+  // Conditional reads (rest's ETag cache): a page unchanged since the last poll answers 304, outside the rate limit.
+  const etags = new Map();
+  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
+  return drive(steps, (s) =>
+    s.read === "checkRuns"
+      ? checkRuns(repo, sha, { token, cache: etags }).then((rs) => (select ? select(rs) : rs))
+      : s.read === "statuses"
+        ? rest(`repos/${repo.full}/commits/${sha}/status`, { token, cache: etags }).then((st) => st?.statuses || [])
+        : s.read === "superseded"
+          ? supersededRun(repo, s.run, { actionsToken, cache })
+          : s.check === "conflicted"
+            ? conflicted()
+            : s.check === "ended"
+              ? ended(s.runs)
+              : s.check === "progress"
+                ? progress(s.checks)
+                : s.sleep !== undefined
+                  ? sleep(s.sleep)
+                  : jobLogTail(repo, s.id, { token }),
+  );
+}
+
+/**
+ * awaitChecks' reads as steps (steps.mjs), its whole wait: `{read: "checkRuns"}`, the head's check runs (`select`ed,
+ * `selected` true: no commit status is then read); `{read: "statuses"}`, the head's commit statuses as GitHub lists
+ * them, read only on a good reading that leaves a required name with no check run (a failed read keeps the last ones);
+ * `{read: "superseded", run}`, whether a cancelled run's workflow run was replaced (supersededRun), for a done reading
+ * with a cancelled red; `{check: "conflicted"}`, `{check: "ended", runs}` and `{check: "progress", checks}`, the
+ * caller's (asked only when given: `conflicted`, `ended`, `progress` true), as awaitChecks says, a failed one read as no
+ * (progress: as running); `{sleep: ms}`, the pause before the next read; `{read: "logTail", id}`, each failed check
+ * run's log tail (none for a commit status) once the wait ends. `now()` is the clock. Returns what awaitChecks says.
+ */
+export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = 60_000, maxPollMs = pollMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
+  const started = now();
   // When a required check was last seen running (progress), from the wait's start.
   let ranAt = started;
   // The head's commit statuses as check runs, read while a required name has no check run.
   let statuses = [];
-  // Conditional reads (rest's ETag cache): a page unchanged since the last poll answers 304, outside the rate limit.
-  const etags = new Map();
   // The pause between reads: `pollMs`, doubling after each read up to `maxPollMs` (a backoff), never past the timeout.
   let pause = pollMs;
   let runs = [];
@@ -1511,15 +1542,25 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
   // as not finished, so the wait goes on for the newer run's own; `view` is the runs as the wait reads them.
   const replaced = new Set();
   const view = (rs) => rs.map((r) => (replaced.has(r.id) ? { ...r, status: "queued", conclusion: null } : r));
+  const asked = function* (step, failed) {
+    try {
+      return yield step;
+    } catch {
+      return failed;
+    }
+  };
   for (;;) {
     // A failed read is no reading: once one has succeeded, the last good one stands and the wait goes on to its own
     // deadline; with none yet, the wait ends at `appearMs` as for nothing ran.
-    // `select` (cross-os.mjs): only the check runs of one workflow run count, and commit statuses never do.
-    const read = await checkRuns(repo, sha, { token, cache: etags }).then((rs) => (select ? select(rs) : rs)).catch(() => null);
+    // `selected` (cross-os.mjs): only the check runs of one workflow run count, and commit statuses never do.
+    const read = yield* asked({ read: "checkRuns" }, null);
     if (read) {
       runs = read.filter((r) => !ignoreIds?.has(r.id));
       readOnce = true;
-      if (!select && names.some((n) => !runs.some((r) => r.name === n))) statuses = await rest(`repos/${repo.full}/commits/${sha}/status`, { token, cache: etags }).then((st) => (st?.statuses || []).map(statusRun), () => statuses);
+      if (!selected && names.some((n) => !runs.some((r) => r.name === n))) {
+        const st = yield* asked({ read: "statuses" }, null);
+        if (st) statuses = st.map(statusRun);
+      }
       runs = [...runs, ...statuses.filter((x) => !runs.some((r) => r.name === x.name))];
     }
     state = evaluateChecks(names, view(runs));
@@ -1529,46 +1570,46 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
       let more = false;
       for (const r of latestRuns(runs)) {
         if (replaced.has(r.id) || r.commitStatus || r.status !== "completed" || r.conclusion !== "cancelled") continue;
-        if (await supersededRun(repo, r, { actionsToken, cache }).catch(() => false)) (replaced.add(r.id), (more = true));
+        if (yield* asked({ read: "superseded", run: r }, false)) (replaced.add(r.id), (more = true));
       }
       if (more) state = evaluateChecks(names, view(runs));
     }
     // Each reading as it is made (session.mjs validationLoop's `onRead`: whether the head is known red yet).
     onRead?.(state, view(runs).map(runShape));
     if (state.done) break;
-    if (conflicted && (await conflicted().catch(() => false))) {
+    if (conflicted && (yield* asked({ check: "conflicted" }, false))) {
       conflict = true;
       break;
     }
-    const elapsed = Date.now() - started;
+    const elapsed = now() - started;
     if (signal?.aborted) break;
     if ((read || !readOnce) && state.missing.length && elapsed > appearMs && !state.pending.length && runs.length === 0) break; // nothing ran for this head
-    // A required check with no run while others reported (with none, appearMs above ends the wait), and `ended` (async,
-    // optional, given the runs as returned below) says it will get none: its own workflow runs ended before their jobs
+    // A required check with no run while others reported (with none, appearMs above ends the wait), and `ended` (the
+    // caller's, given the runs as returned below) says it will get none: its own workflow runs ended before their jobs
     // ran. The wait ends at once, unfinished.
-    if (read && state.missing.length && runs.length > 0 && ended && (await ended(view(runs).map(runShape)).catch(() => false))) break;
+    if (read && state.missing.length && runs.length > 0 && ended && (yield* asked({ check: "ended", runs: view(runs).map(runShape) }, false))) break;
     // A required check that made no progress (its step past its usual duration) ends it too, and so does `idleMs` with
     // none running (queued, waiting or not reported: GitHub's not-started bound). An unanswered reading is running.
     if (read && progress) {
-      const p = await progress(view(runs).map(commitCheck)).catch(() => null);
-      if (!p || p.running) ranAt = Date.now();
+      const p = yield* asked({ check: "progress", checks: view(runs).map(commitCheck) }, null);
+      if (!p || p.running) ranAt = now();
       if ((hangs = p?.hung || []).length) break;
     }
-    if (progress && Date.now() - ranAt > idleMs) break;
+    if (progress && now() - ranAt > idleMs) break;
     if (elapsed > timeoutMs) break;
-    if (onPoll) await onPoll(state, Math.round(elapsed / 60000), view(runs).map(runShape));
-    await sleep(Math.max(1, Math.min(pause, timeoutMs - elapsed + 1)));
+    if (onPoll) yield { await: onPoll(state, Math.round(elapsed / 60000), view(runs).map(runShape)) };
+    yield { sleep: Math.max(1, Math.min(pause, timeoutMs - elapsed + 1)) };
     if (elapsed >= backoffAfterMs) pause = Math.min(pause * 2, Math.max(pollMs, maxPollMs));
   }
   const timedOut = !state.done && !conflict;
   // The latest run of each name only (evaluateChecks): a run a re-run or a newer run on this head superseded is no red.
   const failedRuns = latestRuns(view(runs)).filter((r) => r.status === "completed" && !["success", "neutral", "skipped"].includes(r.conclusion));
   const parts = [];
-  for (const r of failedRuns.slice(0, 4)) parts.push(`--- ${r.name}: ${r.conclusion}\n${r.commitStatus ? `commit status${r.details_url ? ` ${r.details_url}` : ""}` : await jobLogTail(repo, r.id, { token })}`);
-  if (timedOut) parts.unshift(`required check(s) not finished after ${Math.round((Date.now() - started) / 60000)} min: missing ${state.missing.join(", ") || "none"}; pending ${state.pending.join(", ") || "none"}`);
+  for (const r of failedRuns.slice(0, 4)) parts.push(`--- ${r.name}: ${r.conclusion}\n${r.commitStatus ? `commit status${r.details_url ? ` ${r.details_url}` : ""}` : yield { read: "logTail", id: r.id }}`);
+  if (timedOut) parts.unshift(`required check(s) not finished after ${Math.round((now() - started) / 60000)} min: missing ${state.missing.join(", ") || "none"}; pending ${state.pending.join(", ") || "none"}`);
   if (conflict) parts.unshift("the PR conflicts with its base branch: GitHub starts no required-check run for it");
   // `runs` and `minutes`: what a wait that timed out with nothing failed is read against (triage.mjs checksNotStarted).
-  return { green: state.done && state.green, checks: state, output: parts.join("\n"), timedOut, conflict, hung: hangs, minutes: Math.round((Date.now() - started) / 60000), runs: view(runs).map(runShape), failedNames: state.failed.map((f) => f.name), failedRuns: failedRuns.map((r) => ({ id: r.id, name: r.name, conclusion: r.conclusion, suite: r.check_suite?.id ?? null, started_at: r.started_at ?? null, completed_at: r.completed_at ?? null })) };
+  return { green: state.done && state.green, checks: state, output: parts.join("\n"), timedOut, conflict, hung: hangs, minutes: Math.round((now() - started) / 60000), runs: view(runs).map(runShape), failedNames: state.failed.map((f) => f.name), failedRuns: failedRuns.map((r) => ({ id: r.id, name: r.name, conclusion: r.conclusion, suite: r.check_suite?.id ?? null, started_at: r.started_at ?? null, completed_at: r.completed_at ?? null })) };
 }
 
 /** GitHub merges the base branch into the PR's branch (its "Update branch" button): 202 accepted; 422 when it is up to date or conflicting. */
@@ -1704,7 +1745,7 @@ export async function checksStarted(repo, sha, gate, opts) {
 const commitCheck = (r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion ?? null, started_at: r.started_at ?? null, completed_at: r.completed_at ?? null, app: r.app?.id ?? null });
 
 /** A commit status as a check run: `in_progress` while pending, else completed, `success` or failed; from its creation. */
-const statusRun = (x) => ({ id: x.id, name: x.context, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "pending" ? null : x.state === "success" ? "success" : x.state, started_at: x.created_at ?? null, completed_at: x.state === "pending" ? null : (x.updated_at ?? x.created_at ?? null), details_url: x.target_url ?? null, commitStatus: true });
+export const statusRun = (x) => ({ id: x.id, name: x.context, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "pending" ? null : x.state === "success" ? "success" : x.state, started_at: x.created_at ?? null, completed_at: x.state === "pending" ? null : (x.updated_at ?? x.created_at ?? null), details_url: x.target_url ?? null, commitStatus: true });
 
 /**
  * The checks on a queue commit as logic.mjs queueHangs and hungOutcome read them: each check run `{id, name, status,

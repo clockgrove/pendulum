@@ -5,13 +5,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { RETRY, repoOf } from "../scripts/lib/github.mjs";
-import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
-import { forgetFiles, plannedFiles, reviewHold, reviewWaitOf, siblingOrder, waitReason } from "../scripts/lib/overlap.mjs";
+import { repoOf } from "../scripts/lib/github.mjs";
+import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, setWriters, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
+import { TrialCap, aheadVerdict, clearSteps, forgetFiles, holdSteps, keyOf, plannedFiles, rebaseWaitReason, recordHead, resumeSteps, sendBackSteps, siblingOrder, siblingRecords, siblingTrials, waitReason } from "../scripts/lib/overlap.mjs";
 import { progressReporter, rebaseExitLine, rebaseNotice } from "../scripts/lib/session.mjs";
+import { noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 import { markdownTable, rebaseCell, rebasesOf, spendRecords } from "../../bench/lib/objective.mjs";
-
-RETRY.sleep = async () => {};
 
 // #277: Objectives that change the same files ran at once and rebased over each other one merge at a time (one spent
 // $18.32 against a median of $8.55, almost all of it rebases). Every rebase's cost is on the issue and in the scorecard.
@@ -20,7 +19,6 @@ RETRY.sleep = async () => {};
 
 const REPO = "acme/app";
 const SELF = "pendulum-app[bot]";
-const PLAN = (n, files) => ({ id: 500 + n, user: { login: SELF, type: "Bot" }, body: `${marker(n, "plan")}\n## Checklist\n1. The change\n   Files: ${files.join(", ")}\n`, created_at: new Date(Date.now() - 60_000).toISOString() });
 
 /**
  * acme/app on the test's git server (temp.mjs GITHUB_SERVER_URL), where the trial merges fetch from: `main` starts with
@@ -123,423 +121,348 @@ test("#340: siblingOrder starts every pick while slots last, overlap or not, and
   assert.equal(r.waits, undefined);
 });
 
-/** GitHub as the dispatcher reads it: Objectives, their comments, one open PR per In-review Objective with its files. */
-function world(issues, { comments = {}, prs = {} } = {}) {
-  const state = { issues, comments: { ...comments }, prs, writes: [], reads: [], timelines: {} };
-  let id = 1000;
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace(`/repos/${REPO}`, "");
-    const method = init.method || "GET";
-    const body = init.body ? JSON.parse(init.body) : null;
-    // The merge queue's reads (github.mjs inMergeQueue, mergeQueueRemovals, mergeQueueEntry), from `state.queue` by PR.
-    if (u.pathname === "/graphql") {
-      const q = state.queue?.[body?.variables?.n];
-      if (!q) return json({ data: {} });
-      const pullRequest = body.query.includes("isInMergeQueue") ? { isInMergeQueue: !!q.entry } : body.query.includes("timelineItems") ? { timelineItems: { nodes: q.removals || [] } } : { mergeQueueEntry: q.entry ?? null };
-      return json({ data: { repository: { pullRequest } } });
-    }
-    let m;
-    if (method === "GET") state.reads.push(`${p}${u.search}`);
-    else state.writes.push(`${method} ${p}${body?.body ? ` ${body.body}` : ""}`);
-    if (method === "GET" && u.pathname === "/user") return json({ login: SELF, type: "Bot" });
-    if (method === "GET" && p === "/issues") return json(u.searchParams.get("state") === "closed" ? [] : state.issues.filter((i) => i.labels.some((l) => l.name === u.searchParams.get("labels"))));
-    if (method === "GET" && p === "") return json({ default_branch: "main" });
-    // `state.queue` set: a ruleset with a merge queue on the default branch.
-    if (method === "GET" && p === "/rulesets") return json(state.queue ? [{ id: 1, target: "branch", enforcement: "active" }] : []);
-    if (method === "GET" && p === "/rulesets/1" && state.queue) return json({ conditions: { ref_name: { include: ["~DEFAULT_BRANCH"] } }, rules: [{ type: "merge_queue", parameters: {} }] });
-    if (method === "GET" && u.pathname.endsWith("/collaborators")) return json([{ login: "maintainer" }]);
-    // kirk, a developer whose local loop writes records as their own login, can write; anyone else's permission is unread.
-    if (method === "GET" && p === "/collaborators/kirk/permission") return json({ permission: "write" });
-    if (method === "GET" && (m = /^\/issues\/(\d+)\/comments$/.exec(p))) return json(state.comments[m[1]] || []);
-    if (method === "POST" && (m = /^\/issues\/(\d+)\/comments$/.exec(p))) {
-      const c = { id: id++, user: { login: SELF, type: "Bot" }, body: body.body, created_at: new Date().toISOString() };
-      (state.comments[m[1]] ||= []).push(c);
-      return json(c, 201);
-    }
-    if (method === "PATCH" && (m = /^\/issues\/comments\/(\d+)$/.exec(p))) {
-      for (const list of Object.values(state.comments)) for (const c of list) if (c.id === Number(m[1])) c.body = body.body;
-      return json({ id: Number(m[1]) });
-    }
-    if (method === "DELETE" && (m = /^\/issues\/comments\/(\d+)$/.exec(p))) {
-      for (const k of Object.keys(state.comments)) state.comments[k] = state.comments[k].filter((c) => c.id !== Number(m[1]));
-      return new Response(null, { status: 204 });
-    }
-    // Labels on PRs (an issue number that is a PR's): kept on the PR, with the label's time in its timeline.
-    if ((m = /^\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(p))) {
-      const x = Object.values(state.prs).find((y) => y.pr.number === Number(m[1]));
-      if (x && method === "POST") {
-        x.pr.labels = [...x.pr.labels.filter((l) => !body.labels.includes(l.name)), ...body.labels.map((name) => ({ name }))];
-        (state.timelines[m[1]] ||= []).push(...body.labels.map((name) => ({ event: "labeled", label: { name }, created_at: new Date().toISOString() })));
-        return json(x.pr.labels);
-      }
-      if (x && method === "DELETE") {
-        x.pr.labels = x.pr.labels.filter((l) => l.name !== decodeURIComponent(m[2]));
-        return json(x.pr.labels);
-      }
-    }
-    if (method === "GET" && p === "/pulls") {
-      const head = u.searchParams.get("head");
-      // A fork's PR from a branch of the same name: never one of Pendulum's.
-      const fork = { number: 99, state: "open", head: { ref: "pendulum/8", sha: "f".repeat(40), repo: { full_name: "mallory/app" } }, base: { ref: "main" } };
-      if (!head) return json([...Object.values(state.prs).map((x) => x.pr), fork]);
-      const n = /:pendulum\/(\d+)$/.exec(head)?.[1];
-      return json(n && state.prs[n] ? [state.prs[n].pr] : []);
-    }
-    if (method === "GET" && (m = /^\/pulls\/(\d+)\/files$/.exec(p))) return json(Number(m[1]) === 99 ? ["src/parse.ts", "a.md", "b.md", "c.md"].map((filename) => ({ filename })) : (Object.values(state.prs).find((x) => x.pr.number === Number(m[1]))?.files || []).map((filename) => ({ filename })));
-    if (method === "GET" && (m = /^\/pulls\/(\d+)$/.exec(p))) return json(Object.values(state.prs).find((x) => x.pr.number === Number(m[1]))?.pr ?? {});
-    if (method === "GET" && /\/actions\/(workflows\/[^/]+\/)?runs$/.test(p)) return json({ workflow_runs: [] });
-    if (method === "GET" && (m = /^\/issues\/(\d+)\/timeline$/.exec(p))) return json(state.timelines[m[1]] || []);
-    // The merge pass's reads and its merge (session.mjs mergeReadyOne): the Objective, the PR's review, green CI.
-    if (method === "GET" && (m = /^\/issues\/(\d+)$/.exec(p))) return json(state.issues.find((i) => i.number === Number(m[1])) ?? { message: "Not Found" }, state.issues.some((i) => i.number === Number(m[1])) ? 200 : 404);
-    if (method === "GET" && /^\/pulls\/\d+\/comments$/.test(p)) return json([]);
-    if (method === "GET" && (m = /^\/pulls\/(\d+)\/reviews$/.exec(p))) return json([{ id: 1, user: { login: SELF, type: "Bot" }, body: `${marker(7, "review")}\nPendulum reviewer`, submitted_at: state.reviewedAt ?? new Date().toISOString() }]);
-    if (method === "GET" && /\/check-runs$/.test(p)) return json({ total_count: 1, check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "success", app: { id: 15368 } }] });
-    if (method === "GET" && /\/commits\/[0-9a-f]+\/status$/.test(p)) return json({ statuses: [] });
-    if (method === "GET" && (m = /^\/commits\/([0-9a-f]+)$/.exec(p))) return json({ sha: m[1], parents: [], commit: { committer: { date: "2026-01-01T00:00:00Z" } } });
-    if (method === "PUT" && (m = /^\/pulls\/(\d+)\/merge$/.exec(p))) {
-      const x = Object.values(state.prs).find((y) => y.pr.number === Number(m[1]));
-      Object.assign(x.pr, { state: "closed", merged: true });
-      state.mergedPrs = [...(state.mergedPrs || []), x.pr.number];
-      state.onMerge?.(x.pr.number);
-      return json({ merged: true });
-    }
-    if (method !== "GET") return json({}, 200);
-    return json({ message: "Not Found" }, 404);
-  };
-  return { state, fetch };
-}
+/** The progress comment's writer (session.mjs progressReporter `writer`): each body written goes to `bodies`. */
+const writerTo = (bodies) => ({ write: async (b) => (bodies.push(b), 1), writeNow: async (id, b) => (bodies.push(b), { ok: true }) });
 
-/** One dispatcher tick over `w`; `inputs` and `opts` on top of an auto-merging Actions route with two slots. */
-async function tick(w, inputs = {}, opts = {}) {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const realFetch = globalThis.fetch;
-  const saved = Object.fromEntries(["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "GITHUB_API_URL"].map((k) => [k, process.env[k]]));
-  process.env.GITHUB_API_URL = "https://github.test";
-  delete process.env.PENDULUM_LOCAL;
-  delete process.env.PENDULUM_LOCAL_ALL;
-  globalThis.fetch = w.fetch;
-  try {
-    return await dispatch({ repo: REPO, objectiveLabel: "pendulum:objective", maxConcurrent: 2, dailyUsd: 0, ciChecks: [], timeoutMinutes: 60, autoMerge: true, notify: "", ...inputs }, { token: "t", ...opts });
-  } finally {
-    globalThis.fetch = realFetch;
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-}
-
-const UPDATED = new Date(Date.now() - 3600_000).toISOString();
-const issue = (n, labels = [], comments = 0) => ({ number: n, state: "open", title: `Objective ${n}`, labels: ["pendulum:objective", ...labels].map((name) => ({ name })), body: "", comments, updated_at: UPDATED, user: { login: "maintainer" } });
-const overlap = (w, n) => (w.state.comments[n] || []).filter((c) => c.body.startsWith(marker(n, "overlap").replace(/ -->$/, "")));
-const SHARED3 = ["test/fixtures/env.ts", "docs/commands.md", "src/commands/run.ts"];
-// #7's head and #8's both write line 2 of the fixture, docs and command files: a trial merge conflicts in those three.
-const H7 = G.head("seven", edits([...SHARED3, "README.md"], 2));
-const H8 = G.head("eight", { ...edits(SHARED3, 2), "src/new.ts": [0] });
-// #7 is In review with PR #12 under review (its label on: no merge this tick) on the fixture, docs and command files.
-const PR7 = () => ({ 7: { pr: { number: 12, state: "open", draft: false, mergeable: true, mergeable_state: "clean", head: { sha: H7, ref: "pendulum/7", repo: { full_name: REPO } }, base: { ref: "main" }, labels: [{ name: "pendulum:review" }] }, files: ["test/fixtures/env.ts", "docs/commands.md", "src/commands/run.ts", "README.md"] } });
-// #8 is Running or In review with PR #13 on #7's files and one more.
-const PR8 = (extra = {}) => ({ pr: { number: 13, state: "open", draft: false, mergeable: true, mergeable_state: "clean", head: { sha: H8, ref: "pendulum/8", repo: { full_name: REPO } }, base: { ref: "main" }, labels: [], ...extra }, files: [...SHARED3, "src/new.ts"] });
-/** Pendulum's review-wait record on `n`'s PR, waiting for `on` since `sinceMs` (overlap.mjs reviewHold writes it). */
-const holdRecord = (n, on, sinceMs, id = 950 + n, released = false) => ({ id, user: { login: SELF, type: "Bot" }, body: `${marker(n, "review-wait").replace(/ -->$/, "")}:${on}-${Math.floor(sinceMs / 1000)}${released ? "-released" : ""} -->\nPendulum: its review waits for #${on}.`, created_at: new Date(sinceMs).toISOString(), updated_at: new Date(sinceMs).toISOString() });
-const prLabels = (w, n) => w.state.prs[n].pr.labels.map((l) => l.name);
+// The hand-off's and the dispatcher's sibling decisions (overlap.mjs holdSteps, resumeSteps, sendBackSteps, clearSteps)
+// run as steps (steps.mjs), each answered from plain values: the Objectives, their PRs, the siblings' records, and what a
+// trial merge of two heads finds. Nothing answers an HTTP request.
+setSelf(SELF);
+const NOW = Date.parse("2026-12-01T12:00:00Z");
+const HOUR = 3600_000;
+const sha = (c) => c.repeat(40);
+const SHARED3 = ["test/fixtures/env.ts", "docs/commands.md", "src/commands/run.ts"].sort();
+/** Objective `n` In review or Running (its state label), with `comments` comments. */
+const objective = (n, state, comments = 1) => ({ number: n, labels: ["pendulum:objective", state === "In review" ? "pendulum:in-review" : "pendulum:running"].map((name) => ({ name })), comments });
+const openPr = (number, head, more = {}) => ({ number, state: "open", draft: false, mergeable_state: "clean", head: { sha: head }, base: { ref: "main" }, labels: [], ...more });
+/** A wait record as reviewWaitOf reads it: waiting for `on` since `since` (ms). */
+const waiting = (on, since, more = {}) => ({ id: 950, on, since, unread: [], released: false, over: false, at: since, ...more });
+/** What siblingState says of a sibling: its hand-off's `record`, whether it was `sentBack`, why its own review waits. */
+const sibling = (record = null, more = {}) => ({ record, rebaseWait: null, sentBack: false, cause: null, ...more });
+/** Pendulum's review-wait record comment on `n`'s PR (reviewHold's form), waiting for `on` since `sinceMs`. */
+const holdRecord = (n, on, sinceMs, released = false) => ({ id: 950 + n, user: { login: SELF, type: "Bot" }, body: `${marker(n, "review-wait").replace(/ -->$/, "")}:${recordHead({ on, since: sinceMs, released })}\nPendulum: its review waits for #${on}.`, created_at: new Date(sinceMs).toISOString(), updated_at: new Date(sinceMs).toISOString() });
+/** Pendulum's overlap note on issue `n` that it waits for `on` since `sinceMs`. */
 const waitsComment = (n, on, sinceMs) => ({ id: 900 + n, user: { login: SELF, type: "Bot" }, body: `${marker(n, "overlap", `waits-${on}-${Math.floor(sinceMs / 1000)}`)}\nPendulum: this Objective waits for #${on}.`, created_at: new Date(sinceMs).toISOString() });
 
-/** `fn` with `w` as GitHub (its fetch and URL), Pendulum's login known. */
-async function withWorld(w, fn) {
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = w.fetch;
-  setSelf(SELF);
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = realFetch;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
-}
+/** Trial merges as plain values: each `[a, b, files]` conflicts in `files` (empty: merges cleanly), or throws an Error given there. Any other pair is unanswered. */
+const trialOf = (pairs) => (x, y) => {
+  const hit = pairs.find(([a, b]) => (a === x && b === y) || (a === y && b === x));
+  if (!hit) throw noAnswer({ check: "trial", head: x, theirs: y });
+  if (hit[2] instanceof Error) throw hit[2];
+  return { conflict: hit[2].length > 0, files: hit[2] };
+};
+
+/**
+ * The answer to an overlap step from `w`: `issues` by label, `comments` (the PR's own), `self` (its issue), `prs` and
+ * `siblings` by Objective (each a map or a function of the number), `stuck` (Objectives), `trial(head, theirs)`,
+ * `labelledAt`, `notes` (the issue's comments). An Error answer is the step's refusal; a write is taken, and handed to
+ * `w.onWrite`. A step `w` has no answer for fails the test.
+ */
+const answer = (w) => (s) => {
+  const of = (k, key) => {
+    const v = w[k];
+    if (v === undefined) throw noAnswer(s);
+    if (key === undefined) return v;
+    if (typeof v === "function") return v(key);
+    if (!Object.hasOwn(v, key)) throw noAnswer(s);
+    return v[key];
+  };
+  let v;
+  if (s.write) return w.onWrite?.(s);
+  if (s.check === "stuck") v = of("stuck").includes(s.issue.number);
+  else if (s.check === "trial") return of("trial")(s.head, s.theirs);
+  else if (s.read === "issues") v = of("issues", s.label);
+  else if (s.read === "comments") v = of("comments");
+  else if (s.read === "issue") v = of("self");
+  else if (s.read === "pr") v = of("prs", s.n);
+  else if (s.read === "sibling") v = of("siblings", s.n);
+  else if (s.read === "labelledAt") v = of("labelledAt");
+  else if (s.read === "note") v = of("notes");
+  else throw noAnswer(s);
+  if (v instanceof Error) throw v;
+  return v;
+};
+const names = (asked) => asked.map((s) => s.read ?? s.write ?? s.check);
+const written = (asked, what) => asked.filter((s) => s.write === what);
 
 test("#340: the work stage's hand-off waits, unlabelled, while a sibling it overlaps heavily is ahead of it: a record on the PR, a note on the issue; a Running sibling, a later waiter, or no auto_merge holds nothing", async () => {
-  forgetFiles();
-  const now = Date.now();
-  const w = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, [...SHARED3, "src/new.ts"])] }, prs: { ...PR7(), 8: PR8() } });
-  const held = await withWorld(w, () => reviewHold(repoOf(REPO), { issue: 8, pr: w.state.prs[8].pr, autoMerge: true }, { token: "t" }, { now }));
-  assert.deepEqual(held, { on: 7, files: [...SHARED3].sort(), cause: null, unread: [] });
-  assert.equal(waitReason(held), "its review waits for #7 to merge: a trial merge of the two heads conflicts in 3 file(s) (`docs/commands.md`, `src/commands/run.ts`, `test/fixtures/env.ts`)");
-  const record = w.state.comments[13].at(-1);
-  assert.ok(record.body.startsWith(`<!-- pendulum:8:review-wait:7-${Math.floor(now / 1000)} -->`), record.body);
-  assert.deepEqual(prLabels(w, 8), [], "no review label: no review starts");
-  const [note] = overlap(w, 8);
-  assert.ok(note.body.startsWith(marker(8, "overlap", `waits-7-${Math.floor(now / 1000)}`)), note.body);
-  assert.match(note.body, /PR #13 is ready, and its review waits for #7 to merge: a trial merge of the two heads conflicts in 3 file\(s\) \(`docs\/commands\.md`, `src\/commands\/run\.ts`, `test\/fixtures\/env\.ts`\)\..*after 6 h of waiting at most since its first wait.*sends it back for its rebase when it conflicts/);
+  const [H7, H8] = [sha("7"), sha("8")];
+  const pr8 = openPr(13, H8);
+  // #7 In review with PR #12 under review; #8 Running, its hand-off of PR #13; their heads conflict in the three hot files.
+  const base = { issues: { "pendulum:in-review": [objective(7, "In review")], "pendulum:running": [objective(8, "Running")] }, comments: [], self: objective(8, "Running"), prs: { 7: openPr(12, H7) }, stuck: [], trial: trialOf([[H8, H7, SHARED3]]), siblings: { 7: sibling() }, notes: [] };
+  const hold = (w, more = {}) => stepsOf(holdSteps({ issue: 8, pr: pr8, autoMerge: true, ...more }, { now: NOW }), answer({ ...base, ...w }));
+  const r = await hold({});
+  assert.deepEqual(r.value, { on: 7, files: SHARED3, cause: null, unread: [] });
+  assert.equal(waitReason(r.value), "its review waits for #7 to merge: a trial merge of the two heads conflicts in 3 file(s) (`docs/commands.md`, `src/commands/run.ts`, `test/fixtures/env.ts`)");
+  // The record on the PR first, then the note on the issue; no review label (the worker labels only what is not held).
+  assert.deepEqual(names(r.asked), ["issues", "issues", "comments", "issue", "stuck", "pr", "trial", "sibling", "record", "note", "note"]);
+  const [record] = written(r.asked, "record");
+  assert.deepEqual([record.n, record.pr, record.kind, record.wait], [8, 13, "review-wait", { on: 7, since: NOW, unread: [] }]);
+  assert.equal(recordHead(record.wait), `7-${NOW / 1000} -->`);
+  const [note] = written(r.asked, "note");
+  assert.equal(note.kind, `waits-7-${NOW / 1000}`);
+  assert.match(note.text, /PR #13 is ready, and its review waits for #7 to merge: a trial merge of the two heads conflicts in 3 file\(s\) \(`docs\/commands\.md`, `src\/commands\/run\.ts`, `test\/fixtures\/env\.ts`\)\..*after 6 h of waiting at most since its first wait.*sends it back for its rebase when it conflicts/);
 
   // #7 Running its work stage (no record: not handed off yet): the first to hand off goes first.
-  forgetFiles();
-  const running = world([issue(7, ["pendulum:running"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, SHARED3)] }, prs: { ...PR7(), 8: PR8() } });
-  running.state.prs[7].pr.labels = [];
-  assert.equal(await withWorld(running, () => reviewHold(repoOf(REPO), { issue: 8, pr: running.state.prs[8].pr, autoMerge: true }, { token: "t" })), null);
-  assert.equal(running.state.writes.length, 0);
+  const running = { issues: { "pendulum:in-review": [], "pendulum:running": [objective(7, "Running"), objective(8, "Running")] } };
+  const v = await hold(running);
+  assert.equal(v.value, null);
+  assert.deepEqual(written(v.asked, "record"), []);
   // #7 Running the rebase that follows its own wait (its record released): it is ahead.
-  running.state.comments[12] = [holdRecord(7, 6, now - 3600_000, 957, true)];
-  forgetFiles();
-  assert.equal((await withWorld(running, () => reviewHold(repoOf(REPO), { issue: 8, pr: running.state.prs[8].pr, autoMerge: true }, { token: "t" })))?.on, 7);
+  assert.equal((await hold({ ...running, siblings: { 7: sibling(waiting(6, NOW - HOUR, { released: true })) } })).value?.on, 7);
 
-  // #7 waits itself (for #6), from earlier: it is ahead, and the note says why it holds. A local loop wrote #7's record
-  // as its developer: a writer's record counts.
-  forgetFiles();
-  const dev = { ...holdRecord(7, 6, now - 60_000), user: { login: "kirk", type: "User" }, author_association: "MEMBER" };
-  const chain = world([issue(7, ["pendulum:in-review", "pendulum:local"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, SHARED3)], 12: [dev] }, prs: { ...PR7(), 8: PR8() } });
-  chain.state.prs[7].pr.labels = [];
-  const behind = await withWorld(chain, () => reviewHold(repoOf(REPO), { issue: 8, pr: chain.state.prs[8].pr, autoMerge: true }, { token: "t" }, { now }));
-  assert.equal(behind?.cause, "it waits for #6 itself");
-  assert.match(overlap(chain, 8)[0].body, /waits for #7 to merge \(it waits for #6 itself\)/);
-  // #8 waited before (its own record, released, from two hours ago): it keeps that start, so #7, waiting since a
-  // minute ago, comes after it in the release order and does not hold it.
-  forgetFiles();
-  chain.state.comments[13] = [holdRecord(8, 5, now - 2 * 3600_000, 958, true)];
-  chain.state.writes.length = 0;
-  assert.equal(await withWorld(chain, () => reviewHold(repoOf(REPO), { issue: 8, pr: chain.state.prs[8].pr, autoMerge: true }, { token: "t" }, { now })), null);
-  // Held again, it keeps its first wait start (the bound is per Objective).
-  chain.state.comments[12] = [];
-  forgetFiles();
-  await withWorld(chain, () => reviewHold(repoOf(REPO), { issue: 8, pr: chain.state.prs[8].pr, autoMerge: true }, { token: "t" }, { now }));
-  assert.ok(chain.state.comments[13].at(-1).body.startsWith(`<!-- pendulum:8:review-wait:7-${Math.floor((now - 2 * 3600_000) / 1000)} -->`), chain.state.comments[13].at(-1).body);
+  // #7 waits itself (for #6), from earlier: it is ahead, and the note says why it holds.
+  const chain = { siblings: { 7: sibling(waiting(6, NOW - 60_000)) } };
+  const c = await hold(chain);
+  assert.equal(c.value?.cause, "it waits for #6 itself");
+  assert.match(written(c.asked, "note")[0].text, /waits for #7 to merge \(it waits for #6 itself\)/);
+  // #8 waited before (its own record, released, from two hours ago): it keeps that start, so #7, waiting since a minute
+  // ago, comes after it in the release order and does not hold it.
+  const before = [holdRecord(8, 5, NOW - 2 * HOUR, true)];
+  const e = await hold({ ...chain, comments: before });
+  assert.equal(e.value, null);
+  assert.deepEqual(written(e.asked, "record"), []);
+  // Held again, it keeps its first wait start (the bound is per Objective); past the bound a new episode starts.
+  assert.equal(written((await hold({ comments: before })).asked, "record")[0].wait.since, NOW - 2 * HOUR);
+  assert.equal(written((await hold({ comments: [holdRecord(8, 5, NOW - 7 * HOUR, true)] })).asked, "record")[0].wait.since, NOW);
 
-  // The rebase that follows #8's own wait (its record released) goes to review: it is next. So does a reviewed head
-  // Pendulum rebased, with nothing read.
-  forgetFiles();
-  const next = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, SHARED3)], 13: [holdRecord(8, 7, now - 60_000, 958, true)] }, prs: { ...PR7(), 8: PR8() } });
-  assert.equal(await withWorld(next, () => reviewHold(repoOf(REPO), { issue: 8, pr: next.state.prs[8].pr, autoMerge: true, rebaseMode: true }, { token: "t" })), null);
-  assert.equal(next.state.writes.length, 0);
-  next.state.reads.length = 0;
-  assert.equal(await withWorld(next, () => reviewHold(repoOf(REPO), { issue: 8, pr: next.state.prs[8].pr, autoMerge: true, rebaseMode: true, reviewed: true }, { token: "t" })), null);
-  assert.deepEqual(next.state.reads, []);
-
-  // Without auto_merge a person merges In-review PRs, as long as they take: nothing waits, nothing is read.
-  forgetFiles();
-  const manual = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, SHARED3)] }, prs: { ...PR7(), 8: PR8() } });
-  assert.equal(await withWorld(manual, () => reviewHold(repoOf(REPO), { issue: 8, pr: manual.state.prs[8].pr, autoMerge: false }, { token: "t" })), null);
-  assert.deepEqual(manual.state.reads, []);
+  // The rebase that follows #8's own wait (its record released) goes to review: it is next. So does the rebase of a PR
+  // handed to review before, and a reviewed head Pendulum rebased, with nothing read.
+  const next = await hold({ comments: [holdRecord(8, 7, NOW - 60_000, true)] }, { rebaseMode: true });
+  assert.deepEqual([next.value, names(next.asked)], [null, ["issues", "issues", "comments"]]);
+  const handed = { id: 708, user: { login: SELF, type: "Bot" }, body: `${marker(8, "validated", H8)}\nPendulum: validated.` };
+  assert.deepEqual(names((await hold({ comments: [handed] }, { rebaseMode: true })).asked), ["issues", "issues", "comments"]);
+  assert.equal((await hold({ comments: [handed] })).value?.on, 7, "a first hand-off with that marker still waits");
+  assert.deepEqual((await hold({}, { rebaseMode: true, reviewed: true })).asked, []);
+  // Without auto_merge a person merges In-review PRs, as long as they take: nothing waits, nothing is read. Nor with
+  // sibling_hold off.
+  assert.deepEqual((await hold({}, { autoMerge: false })).asked, []);
+  assert.deepEqual((await hold({}, { hold: false })).asked, []);
+  // No other Objective In review or Running: nothing more is read.
+  assert.deepEqual(names((await hold({ issues: { "pendulum:in-review": [], "pendulum:running": [objective(8, "Running")] } })).asked), ["issues", "issues"]);
+  // A sibling that will merge nothing soon (stuck), or whose PR is a draft, is not ahead.
+  assert.equal((await hold({ stuck: [7] })).value, null);
+  assert.equal((await hold({ prs: { 7: openPr(12, H7, { draft: true }) } })).value, null);
+  // A read that fails holds nothing: the review goes on, as without siblings.
+  const failed = await hold({ siblings: { 7: refusal(502) } });
+  assert.deepEqual([failed.value, written(failed.asked, "record")], [null, []]);
 
   // The worker hands off through reviewHold with its rebase state, and labels only what it does not hold.
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "worker.mjs"), "utf8");
   assert.match(src, /const held = await reviewHold\(repo, \{ issue, pr, head: outbox\?\.expected\(\) \|\| pr\.head\?\.sha, autoMerge: inputs\.autoMerge, hold: inputs\.siblingHold, objectiveLabel: inputs\.objectiveLabel, rebaseMode, reviewed, waitMaxMs: inputs\.siblingWaitMs \}, token, \{ log \}\);\n\s*if \(held\) decision\.reason = [^\n]*\n\s*else await exitStep\(decision, "the review label could not be applied[^\n]*addLabels\(repo, pr\.number, \[REVIEW_LABEL\], token\)\);/);
 });
 
-/**
- * The worker's rebase of a PR the dispatcher sent back, as far as GitHub sees it: a new head (one more commit on the
- * old, so it still conflicts with the siblings it conflicted with), no conflict with main, its hand-off.
- */
-async function rebased(w, n, { held = null, onto = null } = {}) {
-  const x = w.state.prs[n];
-  // `onto`: its edits made again on main's head now (the conflict resolved), else one more commit on its head.
-  x.pr.head.sha = onto ? G.onMain(`rebased ${n}`, onto) : G.next(x.pr.head.sha, `rebased ${n}`, { [`src/rebased${n}.ts`]: [0] });
-  x.pr.mergeable_state = "clean";
-  forgetFiles();
-  const wait = held ?? (await withWorld(w, () => reviewHold(repoOf(REPO), { issue: n, pr: x.pr, autoMerge: true, rebaseMode: true }, { token: "t" })));
-  assert.equal(wait, null, `#${n}'s rebase after its wait goes to review`);
-  x.pr.labels = [{ name: "pendulum:review" }];
-  w.state.issues = w.state.issues.map((i) => (i.number === n ? issue(n, ["pendulum:in-review"], i.comments) : i));
-}
+test("#340: a sibling's records are Pendulum's own or a writer's: a local loop's record counts, a stranger's pasted one does not; sent back means handed to review and a rebase marker since", () => {
+  setWriters(REPO, ["kirk"]);
+  const dev = { ...holdRecord(7, 6, NOW - 60_000), user: { login: "kirk", type: "User" } };
+  const stranger = { ...holdRecord(7, 5, NOW - 60_000), user: { login: "mallory", type: "User" }, author_association: "NONE" };
+  assert.equal(siblingRecords([dev], 7).record?.on, 6);
+  assert.equal(siblingRecords([stranger], 7).record, null);
+  const own = (body) => ({ id: 1, user: { login: SELF, type: "Bot" }, body });
+  const validated = own(`${marker(7, "validated", sha("7"))}\nPendulum: validated.`);
+  const rebase = own(`${marker(7, "rebase", sha("7"))}\nPendulum: rebase.`);
+  assert.deepEqual([[validated, rebase], [rebase], [validated]].map((c) => siblingRecords(c, 7).sentBack), [true, false, false]);
+  // Whose review waits now (a third-party reviewer, an account label) is never ahead; a waiting record later in the release order is not either.
+  const s = objective(7, "In review");
+  assert.equal(aheadVerdict({ sibling: s, state: "In review", cause: "its review waits for one account label", key: keyOf(NOW, objective(8, "Running")) }), false);
+  assert.equal(aheadVerdict({ sibling: s, record: waiting(6, NOW), state: "In review", key: keyOf(NOW - 1, objective(8, "Running")) }), false);
+  assert.equal(aheadVerdict({ sibling: s, record: waiting(6, NOW - 1), state: "Running", key: keyOf(NOW, objective(8, "Running")) }), false);
+  // A Running sibling with no record is ahead only while it rebases a PR it handed to review before (sent back).
+  assert.deepEqual([true, false].map((sentBack) => aheadVerdict({ sibling: s, state: "Running", sentBack, key: keyOf(NOW, objective(8, "Running")) })), [true, false]);
+});
 
 test("#340: three hand-offs waiting on one sibling that conflict once it merges each rebase exactly once: one goes per merge, the oldest wait first, and none is sent back while the one ahead rebases", async () => {
-  forgetFiles();
-  const t0 = Date.now() - 3 * 3600_000;
-  const files = (n) => [...SHARED3, `src/${n}.ts`];
-  // Each head writes line 2 of the three hot files: every two of them conflict.
-  const pr = (n, number) => ({ pr: { number, state: "open", draft: false, mergeable: true, mergeable_state: "dirty", head: { sha: G.head(`h${n}`, { ...edits(SHARED3, 2), [`src/${n}.ts`]: [0] }), ref: `pendulum/${n}`, repo: { full_name: REPO } }, base: { ref: "main" }, labels: [] }, files: files(n) });
+  const t0 = NOW - 3 * HOUR;
+  const heads = { 8: sha("8"), 9: sha("9"), 10: sha("a") };
+  const prOf = { 8: 13, 9: 14, 10: 15 };
   // #10 waited first, then #8, then #9: the release order is #10, #8, #9, whatever their numbers.
   const since = { 10: t0, 8: t0 + 60_000, 9: t0 + 120_000 };
-  const w = world([issue(8, ["pendulum:in-review"], 1), issue(9, ["pendulum:in-review"], 1), issue(10, ["pendulum:in-review"], 1)], {
-    comments: { 8: [PLAN(8, files(8))], 9: [PLAN(9, files(9))], 10: [PLAN(10, files(10))], 13: [holdRecord(8, 7, since[8])], 14: [holdRecord(9, 7, since[9])], 15: [holdRecord(10, 7, since[10])] },
-    prs: { 8: pr(8, 13), 9: pr(9, 14), 10: pr(10, 15) },
-  });
-  const prOf = { 8: 13, 9: 14, 10: 15 };
-  const notices = (n) => (w.state.comments[prOf[n]] || []).filter((c) => c.body.startsWith(marker(n, "rebase").replace(/ -->$/, ""))).length;
-  const merge = (n) => {
-    w.state.issues = w.state.issues.filter((i) => i.number !== n);
-    delete w.state.prs[n];
-    // Each merge on the hot files makes every PR still open conflict again.
-    for (const x of Object.values(w.state.prs)) x.pr.mergeable_state = "dirty";
+  // Each head writes the three hot files: every two of them conflict.
+  const trial = trialOf([[heads[8], heads[9], SHARED3], [heads[8], heads[10], SHARED3], [heads[9], heads[10], SHARED3]]);
+  // What GitHub holds: each Objective's state, its PR's mergeable state and its review-wait record (the steps' writes set it).
+  const state = { 8: "In review", 9: "In review", 10: "In review" };
+  const dirty = { 8: true, 9: true, 10: true };
+  const records = Object.fromEntries([8, 9, 10].map((n) => [n, waiting(7, since[n])]));
+  const issues = () => Object.keys(state).map((n) => objective(Number(n), state[n]));
+  const w = { labelledAt: null, stuck: [], trial, notes: [], prs: (n) => openPr(prOf[n], heads[n], { mergeable_state: dirty[n] ? "dirty" : "clean" }), siblings: (n) => sibling(records[n]), onWrite: (s) => s.write === "record" && (records[s.n] = { ...records[s.n], ...s.wait, released: !!s.wait.released }) };
+  // One tick: each waiting hand-off is settled (resumeSteps); those that rebase go to the send-back order (sendBackSteps).
+  const rebased = { 8: 0, 9: 0, 10: 0 };
+  const tick = async () => {
+    const out = {};
+    for (const n of Object.keys(records).map(Number).filter((n) => !records[n].released)) {
+      const r = await stepsOf(resumeSteps({ issue: objective(n, state[n]), pr: w.prs(n), wait: records[n], issues: issues() }, { now: NOW }), answer(w));
+      out[n] = r.value?.waiting ? "waits" : r.value;
+    }
+    const back = Object.keys(out).filter((n) => out[n] === "rebase").map(Number);
+    const order = await stepsOf(sendBackSteps({ dirty: back.map((n) => ({ issue: objective(n, state[n]), pr: w.prs(n), reviewWait: records[n], rebaseWait: null })), issues: issues(), held: new Set(Object.keys(out).filter((n) => out[n] === "waits").map(Number)), released: new Set(back) }, { now: NOW }), answer(w));
+    assert.deepEqual(order.asked, [], "no hand-off still waiting is read for the send-back order");
+    const sent = order.value.filter((d) => !d.wait).map((d) => d.issue.number);
+    for (const n of sent) rebased[n] += 1;
+    return { sent, held: Object.keys(out).filter((n) => out[n] === "waits").map(Number) };
   };
-  const running = (n) => (w.state.issues = w.state.issues.map((i) => (i.number === n ? issue(n, ["pendulum:running"], i.comments) : i)));
   for (const n of [10, 8, 9]) {
     // #7 (then each earlier one) merged: the first in order goes back for its rebase; the others wait.
-    const r = await tick(w);
-    assert.deepEqual(r.sentBack, [n], `tick after a merge: ${JSON.stringify({ sentBack: r.sentBack, held: r.reviewHeld })}`);
-    assert.deepEqual(r.reviewHeld.sort(), w.state.issues.filter((i) => i.number !== n).map((i) => i.number).sort());
+    const others = Object.keys(state).map(Number).filter((x) => x !== n);
+    assert.deepEqual(await tick(), { sent: [n], held: others }, `after a merge, #${n} goes`);
     // While it rebases (Running, its record released) the others still wait: none is sent back beside it.
-    running(n);
-    const during = await tick(w);
-    assert.deepEqual(during.sentBack, []);
-    assert.deepEqual(during.reviewHeld.sort(), w.state.issues.filter((i) => i.number !== n).map((i) => i.number).sort());
+    state[n] = "Running";
+    assert.deepEqual(await tick(), { sent: [], held: others });
     // Its rebase goes to review; in review it is still ahead.
-    await rebased(w, n);
-    const review = await tick(w);
-    assert.deepEqual(review.sentBack, []);
-    merge(n);
+    [state[n], dirty[n]] = ["In review", false];
+    assert.deepEqual(await tick(), { sent: [], held: others });
+    // It merges: every PR still open conflicts again.
+    delete state[n];
+    delete records[n];
+    for (const x of others) dirty[x] = true;
   }
-  assert.deepEqual([8, 9, 10].map(notices), [1, 1, 1], "each rebased exactly once");
+  assert.deepEqual(rebased, { 8: 1, 9: 1, 10: 1 }, "each rebased exactly once");
 });
 
 test("#365: the hold is a trial merge of the two heads: many shared files that merge cleanly hold nothing, one shared file that conflicts holds", async () => {
   forgetFiles();
-  const ten = [...SHARED3, "README.md", ...FILES.filter((f) => /^src\/m\d\.ts$/.test(f))];
-  // #7 writes line 2 of ten files, #8 line 20 of the same ten: every file shared, no conflict.
-  const prs = { ...PR7(), 8: PR8() };
-  prs[7].pr.head.sha = G.head("seven-wide", edits(ten, 2));
-  prs[7].files = ten;
-  prs[8].pr.head.sha = G.head("eight-wide", edits(ten, 20));
-  prs[8].files = ten;
-  const w = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, ten)], 8: [PLAN(8, ten)] }, prs });
-  assert.equal(await withWorld(w, () => reviewHold(repoOf(REPO), { issue: 8, pr: w.state.prs[8].pr, autoMerge: true }, { token: "t" })), null, "ten shared files that merge cleanly: no hold");
-  assert.deepEqual(w.state.writes, []);
-
-  // #8 shares one of #7's ten files and writes the same line of it: they conflict there, so #8 waits.
-  forgetFiles();
-  const mine = ["README.md", "src/one.ts", "src/two.ts", "src/three.ts", "src/four.ts"];
-  const one = { ...PR7(), 8: PR8() };
-  one[7].pr.head.sha = prs[7].pr.head.sha;
-  one[7].files = ten;
-  one[8].pr.head.sha = G.head("eight-one", { ...edits(mine.slice(1), 0), "README.md": [2] });
-  one[8].files = mine;
-  const v = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:running"], 1)], { comments: { 7: [PLAN(7, ten)], 8: [PLAN(8, mine)] }, prs: one });
-  const held = await withWorld(v, () => reviewHold(repoOf(REPO), { issue: 8, pr: v.state.prs[8].pr, autoMerge: true }, { token: "t" }));
-  assert.deepEqual(held, { on: 7, files: ["README.md"], cause: null, unread: [] });
-  assert.ok(reviewWaitOf(v.state.comments[13], 8), "its record is on the PR");
-
-  // The dispatcher's half decides the same way: a waiting hand-off whose sibling ahead merges cleanly with it goes to
-  // review at the next tick; one that conflicts with it keeps waiting.
-  forgetFiles();
-  const since = Date.now() - 3600_000;
-  const u = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:in-review"], 2)], { comments: { 7: [PLAN(7, ten)], 8: [PLAN(8, ten)], 13: [holdRecord(8, 7, since)] }, prs });
-  const r = await tick(u);
-  assert.deepEqual([r.reviewHeld, r.reviewResumed], [[], [8]]);
-  forgetFiles();
-  const k = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:in-review"], 2)], { comments: { 7: [PLAN(7, ten)], 8: [PLAN(8, mine)], 13: [holdRecord(8, 7, since)] }, prs: one });
-  const t = await tick(k);
-  assert.deepEqual([t.reviewHeld, t.reviewResumed], [[8], []]);
-  assert.match(overlap(k, 8)[0].body, /waits for #7 to merge: a trial merge of the two heads conflicts in 1 file\(s\) \(`README\.md`\)/);
+  const trials = siblingTrials(repoOf(REPO), { token: "t" });
+  try {
+    const ten = [...SHARED3, "README.md", ...FILES.filter((f) => /^src\/m\d\.ts$/.test(f))];
+    // #7 writes line 2 of ten files, #8 line 20 of the same ten: every file shared, no conflict.
+    const h7 = G.head("seven-wide", edits(ten, 2));
+    const wide = G.head("eight-wide", edits(ten, 20));
+    assert.deepEqual(await trials.conflicts(wide, h7), { conflict: false, files: [] });
+    // #8 shares one of #7's ten files and writes the same line of it: they conflict there.
+    const one = G.head("eight-one", { ...edits(["src/one.ts", "src/two.ts", "src/three.ts", "src/four.ts"], 0), "README.md": [2] });
+    assert.deepEqual(await trials.conflicts(one, h7), { conflict: true, files: ["README.md"] });
+    // The hand-off decides on those merges: the clean one holds nothing, the one conflict holds it.
+    const w = { issues: { "pendulum:in-review": [objective(7, "In review")], "pendulum:running": [objective(8, "Running")] }, comments: [], self: objective(8, "Running"), prs: { 7: openPr(12, h7) }, stuck: [], trial: (a, b) => trials.conflicts(a, b), siblings: { 7: sibling() }, notes: [] };
+    const clean = await stepsOf(holdSteps({ issue: 8, pr: openPr(13, wide), autoMerge: true }, { now: NOW }), answer(w));
+    assert.deepEqual([clean.value, written(clean.asked, "record")], [null, []]);
+    const held = await stepsOf(holdSteps({ issue: 8, pr: openPr(13, one), autoMerge: true }, { now: NOW }), answer(w));
+    assert.deepEqual(held.value, { on: 7, files: ["README.md"], cause: null, unread: [] });
+  } finally {
+    trials.close();
+    G.reset();
+  }
 });
 
-/** Objective n In review with PR 10 + n, reviewed and handed off (its validated marker), conflicting with main. */
-const dirtyPr = (n, head) => ({ pr: { number: 10 + n, state: "open", draft: false, mergeable: false, mergeable_state: "dirty", head: { sha: head, ref: `pendulum/${n}`, repo: { full_name: REPO } }, base: { ref: "main" }, labels: [] }, files: ["src/registry.ts"] });
-const validated = (n, head) => ({ id: 700 + n, user: { login: SELF, type: "Bot" }, body: `${marker(n, "validated", head)}\nPendulum: validated.`, created_at: new Date(Date.now() - 3600_000).toISOString() });
+/** A dirty In-review PR the send-back order takes: Objective n with PR 10 + n at `head`, its records. */
+const dirtyPr = (n, head, more = {}) => ({ issue: objective(n, "In review"), pr: openPr(10 + n, head, { mergeable_state: "dirty" }), reviewWait: null, rebaseWait: null, ...more });
 
 test("#366: a conflicting PR that merges cleanly with every sibling ahead of it goes back the same tick; one that conflicts with an In-review sibling ahead waits for it", async () => {
-  forgetFiles();
-  const reg = (n) => G.head(`reg ${n}`, { "src/registry.ts": [29] });
+  const h = Object.fromEntries([20, 21, 22, 23, 24].map((n) => [n, sha(String(n % 10))]));
   // #21 and #22 write the registry line; #23 conflicts with main elsewhere and with neither of them; #24 conflicts with
   // #20, which is In review ahead of it (clean, under review), and with nothing else.
-  const h20 = G.head("twenty", edits(["src/m5.ts"], 7));
-  const heads = { 21: reg(21), 22: reg(22), 23: G.head("twenty-three", edits(["src/m3.ts"], 4)), 24: G.head("twenty-four", edits(["src/m5.ts"], 7)) };
-  const prs = Object.fromEntries(Object.entries(heads).map(([n, h]) => [n, dirtyPr(Number(n), h)]));
-  prs[20] = { pr: { ...dirtyPr(20, h20).pr, mergeable: true, mergeable_state: "clean", labels: [{ name: "pendulum:review" }] }, files: ["src/m5.ts"] };
-  const w = world(
-    [20, 21, 22, 23, 24].map((n) => issue(n, ["pendulum:in-review"], 1)),
-    { comments: Object.fromEntries([20, 21, 22, 23, 24].map((n) => [10 + n, [validated(n, n === 20 ? h20 : heads[n])]])), prs },
-  );
-  const r = await tick(w, { maxConcurrent: 6 });
-  assert.deepEqual([r.sentBack, r.rebaseHeld], [[21, 23], [22, 24]]);
-  assert.equal(w.state.comments[32].filter((c) => c.body.startsWith(marker(22, "rebase").replace(/ -->$/, ""))).length, 0, "no notice on a PR that waits");
+  const trial = trialOf([[h[21], h[20], []], [h[22], h[20], []], [h[22], h[21], ["src/registry.ts"]], [h[23], h[20], []], [h[23], h[21], []], [h[23], h[22], []], [h[24], h[20], ["src/m5.ts"]]]);
+  const w = { stuck: [], trial, prs: (n) => openPr(10 + n, h[n]), siblings: { 20: sibling(), 21: sibling() } };
+  const issues = [20, 21, 22, 23, 24].map((n) => objective(n, "In review"));
+  const dirty = [24, 23, 22, 21].map((n) => dirtyPr(n, h[n]));
+  const r = await stepsOf(sendBackSteps({ dirty, issues }, { now: NOW }), answer(w));
+  assert.deepEqual(r.value.map((d) => [d.issue.number, d.wait?.on ?? null]), [[21, null], [22, 21], [23, null], [24, 20]]);
+  assert.deepEqual(r.value.find((d) => d.issue.number === 22).wait, { on: 21, files: ["src/registry.ts"], since: NOW, unread: [], cause: null });
+  assert.equal(rebaseWaitReason(r.value[1].wait), "its rebase waits for #21 to merge first: a trial merge of the two heads conflicts in 1 file(s) (`src/registry.ts`)");
+  assert.deepEqual(names(r.asked).filter((x) => x === "sibling").length, 2, "a sibling's records are read only for a head that conflicts");
+  // A Running sibling ahead holds it only while it rebases a PR that went to review; a waiting hand-off's never.
+  const run = { ...w, siblings: { 20: sibling(), 21: sibling() } };
+  const ran = (s21) => stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h[22])], issues: [objective(21, "Running"), objective(22, "In review")] }, { now: NOW }), answer({ ...run, siblings: { 21: s21 } }));
+  assert.equal((await ran(sibling())).value[0].wait, null);
+  assert.equal((await ran(sibling(null, { sentBack: true }))).value[0].wait?.on, 21);
+  assert.equal((await stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h[22])], issues: [objective(21, "In review"), objective(22, "In review")] }, { now: NOW }), answer({ ...run, siblings: { 21: sibling(waiting(6, NOW)) } }))).value[0].wait, null);
+  // A sibling ahead whose hand-off this tick released holds it; one that merged this tick, will merge nothing soon
+  // (stuck), or whose own review waits now does not.
+  const two = [objective(21, "In review"), objective(22, "In review")];
+  const behind = (more, s21 = sibling(waiting(6, NOW))) => stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h[22])], issues: two, ...more }, { now: NOW }), answer({ ...run, siblings: { 21: s21 }, stuck: more.stuck ?? [] }));
+  assert.equal((await behind({ released: new Set([21]) })).value[0].wait?.on, 21);
+  assert.equal((await behind({}, sibling())).value[0].wait?.on, 21, "In review with no record: ahead");
+  assert.deepEqual((await behind({ landed: [21] }, sibling())).value[0].wait, null);
+  assert.deepEqual((await behind({ stuck: [21] }, sibling())).value[0].wait, null);
+  assert.deepEqual((await behind({}, sibling(null, { cause: "its review waits for a third-party reviewer" }))).value[0].wait, null);
+  // The trial merges unread (past the bound, a fetch that failed): the release order alone decides.
+  const capped = await stepsOf(sendBackSteps({ dirty, issues }, { now: NOW }), answer({ ...w, trial: () => Promise.reject(new TrialCap("past the bound")) }));
+  assert.deepEqual(capped.value.map((d) => [d.issue.number, d.wait?.on ?? null, !!d.wait?.order]), [[21, null, false], [22, 21, true], [23, 22, true], [24, 23, true]]);
+
   // Without auto_merge a person merges, in an order of their own: each conflicting PR goes back at once, as before.
-  forgetFiles();
-  const m = world(
-    [20, 21, 22, 23, 24].map((n) => issue(n, ["pendulum:in-review"], 1)),
-    { comments: Object.fromEntries([20, 21, 22, 23, 24].map((n) => [10 + n, [validated(n, n === 20 ? h20 : heads[n])]])), prs: Object.fromEntries(Object.entries(prs).map(([n, x]) => [n, { ...x, pr: { ...x.pr } }])) },
-  );
-  const o = await tick(m, { maxConcurrent: 6, autoMerge: false });
-  assert.deepEqual([o.sentBack, o.rebaseHeld], [[21, 22, 23, 24], []]);
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
+  assert.match(src, /if \(inputs\.autoMerge\) dirty\.push\(\{ issue, pr, open, recent, already, reviewWait, rebaseWait \}\);\n\s*else \{\n\s*sentBack\.push\(issue\.number\);\n\s*if \(!dryRun && !already\) await prComment\(repo, open\.number, rebaseNotice\(/);
 });
 
-/** Objective n In review with PR 10 + n, clean, under review (its label on), at `head`. */
-const reviewingPr = (n, head) => ({ pr: { ...dirtyPr(n, head).pr, mergeable: true, mergeable_state: "clean", labels: [{ name: "pendulum:review" }] }, files: [] });
-/** The comments of PR `prNumber` that start with Objective n's record marker of `kind`. */
-const records = (w, n, prNumber, kind) => (w.state.comments[prNumber] || []).filter((c) => c.body.startsWith(marker(n, kind).replace(/ -->$/, ":")));
-/** A record of `kind` on n's PR waiting for `on` since `sinceMs` (overlap.mjs writeRecord's form). */
-const waitRecord = (n, kind, on, sinceMs, id = 960 + n) => ({ id, user: { login: SELF, type: "Bot" }, body: `${marker(n, kind).replace(/ -->$/, "")}:${on}-${Math.floor(sinceMs / 1000)} -->\nPendulum: waits.`, created_at: new Date(sinceMs).toISOString(), updated_at: new Date(sinceMs).toISOString() });
-
 test("#366: a send-back waits 6 h at most for the sibling ahead: waiting since 7 h ago it goes back, and its record is released", async () => {
-  forgetFiles();
-  const h21 = G.head("reg 21", { "src/registry.ts": [29] });
-  const h22 = G.head("reg 22", { "src/registry.ts": [29] });
-  const setup = (comments = {}) => world([issue(21, ["pendulum:in-review"], 1), issue(22, ["pendulum:in-review"], 1)], { comments: { 31: [validated(21, h21)], 32: [validated(22, h22)], ...comments }, prs: { 21: reviewingPr(21, h21), 22: dirtyPr(22, h22) } });
-  // Waiting since 7 h ago: it goes back now, and its record is released.
-  const late = setup({ 32: [validated(22, h22), waitRecord(22, "sendback-wait", 21, Date.now() - 7 * 3600_000)], 22: [] });
-  const l = await tick(late, { maxConcurrent: 6 });
-  assert.deepEqual([l.sentBack, l.rebaseHeld], [[22], []]);
-  assert.match(records(late, 22, 32, "sendback-wait")[0].body, /-released -->/);
-
+  const [h21, h22] = [sha("1"), sha("2")];
+  const w = { stuck: [], trial: trialOf([[h22, h21, ["src/registry.ts"]]]), prs: { 21: openPr(31, h21) }, siblings: { 21: sibling() }, notes: [] };
+  const issues = [objective(21, "In review"), objective(22, "In review")];
+  const send = (since) => stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h22, { rebaseWait: waiting(21, since) })], issues }, { now: NOW }), answer(w));
+  // Waiting since an hour ago: it still waits, from that start.
+  const young = await send(NOW - HOUR);
+  assert.deepEqual([young.value[0].wait?.on, young.value[0].since, young.value[0].gaveUp], [21, NOW - HOUR, false]);
+  // Waiting since 7 h ago: it goes back now, with nothing read.
+  const late = await send(NOW - 7 * HOUR);
+  assert.deepEqual([late.value[0].wait, late.value[0].gaveUp, late.asked], [null, true, []]);
+  // The dispatcher releases its record as given up, and clears the issue's note that says it waits.
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
+  assert.match(src, /if \(!dryRun && rebaseWait && !rebaseWait\.released\) await clearRebaseWait\(repo, \{ issue, prNumber: open\.number, record: rebaseWait, how: gaveUp \? "gaveUp" : "sent" \}/);
+  const note = { id: 922, user: { login: SELF, type: "Bot" }, body: `${marker(22, "overlap", `rebasewait-21-${(NOW - 7 * HOUR) / 1000}`)}\nPendulum: its rebase waits.` };
+  const c = await stepsOf(clearSteps({ issue: objective(22, "In review"), prNumber: 32, record: waiting(21, NOW - 7 * HOUR), how: "gaveUp" }), answer({ notes: [note] }));
+  const [record] = written(c.asked, "record");
+  assert.deepEqual([record.pr, record.kind], [32, "sendback-wait"]);
+  assert.match(recordHead(record.wait), /^21-\d+-released -->$/);
+  assert.match(record.text, /stopped waiting for #21 after 6 h, the longest Pendulum holds one for a sibling; it rebases now/);
+  assert.deepEqual(written(c.asked, "note").map((s) => [s.kind, s.old.id]), [["cleared", 922]]);
+  // A wait that ended with nothing left to rebase is `over`: its bound ends with it.
+  const over = await stepsOf(clearSteps({ issue: objective(22, "In review"), prNumber: 32, record: waiting(21, NOW), how: "over" }), answer({ notes: [waitsComment(22, 21, NOW)] }));
+  assert.match(recordHead(written(over.asked, "record")[0].wait), /-over -->$/);
+  assert.deepEqual(written(over.asked, "note"), [], "a note that says its review waits is not the rebase's to clear");
 });
 
 test("#340: a hand-off waits 6 h at most from its first wait, then its review goes on beside the sibling and the note says why; two that wait on each other go in the release order, never both held", async () => {
-  forgetFiles();
-  const long = Date.now() - 7 * 3600_000;
-  const w = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:in-review"], 2)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, SHARED3), waitsComment(8, 7, long)], 13: [holdRecord(8, 7, long)] }, prs: { ...PR7(), 8: PR8() } });
-  const r = await tick(w);
-  assert.deepEqual(r.reviewResumed, [8]);
-  assert.deepEqual(prLabels(w, 8), ["pendulum:review"]);
-  assert.match(overlap(w, 8)[0].body, /stopped waiting for #7 after 6 h, the longest Pendulum holds a review for a sibling; its review goes on beside it/);
+  const [H7, H8] = [sha("7"), sha("8")];
+  const long = NOW - 7 * HOUR;
+  const issues = [objective(7, "In review"), objective(8, "In review")];
+  const r = await stepsOf(resumeSteps({ issue: objective(8, "In review"), pr: openPr(13, H8), wait: waiting(7, long), issues }, { now: NOW }), answer({ labelledAt: null, notes: [waitsComment(8, 7, long)] }));
+  assert.equal(r.value, "released");
+  // The review label goes on before the record is released; no sibling is read past the bound.
+  assert.deepEqual(names(r.asked), ["labelledAt", "unlabel", "label", "record", "note", "note"]);
+  assert.equal(written(r.asked, "record")[0].wait.released, true);
+  assert.match(written(r.asked, "note")[0].text, /stopped waiting for #7 after 6 h, the longest Pendulum holds a review for a sibling; its review goes on beside it/);
 
   // #7 and #8 both In review, each recorded waiting for the other (two hand-offs in one moment): #8 waited first, so it goes.
-  forgetFiles();
-  const since = Date.now() - 60_000;
-  const prs = { ...PR7(), 8: PR8() };
-  prs[7].pr.labels = [];
-  const v = world([issue(7, ["pendulum:in-review"], 3), issue(8, ["pendulum:in-review"], 2)], { comments: { 7: [PLAN(7, SHARED3)], 8: [PLAN(8, SHARED3)], 12: [holdRecord(7, 8, since)], 13: [holdRecord(8, 7, since - 1000)] }, prs });
-  const t = await tick(v);
-  assert.deepEqual([t.reviewHeld, t.reviewResumed], [[7], [8]]);
-  assert.match(overlap(v, 7)[0].body, /its review waits for #8 to merge/);
+  const since = NOW - 60_000;
+  const records = { 7: waiting(8, since), 8: waiting(7, since - 1000) };
+  const w = { labelledAt: null, stuck: [], trial: trialOf([[H7, H8, SHARED3]]), notes: [], prs: { 7: openPr(12, H7), 8: openPr(13, H8) }, siblings: (n) => sibling(records[n]), onWrite: (s) => s.write === "record" && (records[s.n] = { ...records[s.n], ...s.wait }) };
+  const resume = (n) => stepsOf(resumeSteps({ issue: objective(n, "In review"), pr: w.prs[n], wait: records[n], issues }, { now: NOW }), answer(w));
+  assert.equal((await resume(7)).value?.waiting?.on, 8);
+  assert.equal((await resume(8)).value, "released");
   // The next tick #8 is In review with its label: #7 still waits for it.
-  const again = await tick(v);
-  assert.deepEqual([again.reviewHeld, again.reviewResumed], [[7], []]);
+  assert.equal((await resume(7)).value?.waiting?.on, 8);
+  // #8's issue had no note that it waits: none is cleared.
+  assert.deepEqual(names((await stepsOf(resumeSteps({ issue: objective(8, "In review"), pr: w.prs[8], wait: waiting(7, since), issues: [] }, { now: NOW }), answer(w))).asked), ["labelledAt", "unlabel", "label", "record", "note"]);
+  // Without auto_merge, or with sibling_hold off, nothing waits: no sibling is read and its review goes on.
+  for (const more of [{ autoMerge: false }, { hold: false }]) assert.deepEqual(names((await stepsOf(resumeSteps({ issue: objective(7, "In review"), pr: w.prs[7], wait: records[7], issues, ...more }, { now: NOW }), answer(w))).asked).slice(0, 2), ["labelledAt", "unlabel"]);
+  // The trial merges unread this tick: it still waits, and the next tick decides.
+  assert.equal((await stepsOf(resumeSteps({ issue: objective(7, "In review"), pr: w.prs[7], wait: waiting(8, since), issues }, { now: NOW }), answer({ ...w, trial: () => Promise.reject(new TrialCap("past the bound")) }))).value, "deferred");
+  // The review label went on after the record (a person, or a review resumed): released, handled as any In-review PR.
+  const stale = await stepsOf(resumeSteps({ issue: objective(7, "In review"), pr: w.prs[7], wait: waiting(8, since), issues }, { now: NOW }), answer({ labelledAt: new Date(NOW).toISOString() }));
+  assert.deepEqual([stale.value, names(stale.asked)], ["stale", ["labelledAt", "record"]]);
+  // A PR back to a draft (a stop, a Block): its record goes, no label.
+  const draft = await stepsOf(resumeSteps({ issue: objective(7, "In review"), pr: openPr(12, H7, { draft: true }), wait: waiting(8, since), issues }, { now: NOW }), answer({}));
+  assert.deepEqual([draft.value, draft.asked], ["draft", [{ write: "delete", id: 950 }]]);
 });
 
 test("#439: a waiting hand-off whose sibling merges in the same tick is decided on its PR as read after that merge: one that conflicts by then goes back for its rebase, not to review", async () => {
-  forgetFiles();
-  const since = Date.now() - 3600_000;
-  // No merge queue: #7 is reviewed (its head recorded mergeable, its checks green, no review label), so the merge pass
-  // merges PR #12 this tick; #8's hand-off waits for #7, and its PR #13 conflicts with the default branch once #12 merged.
-  const prs = { ...PR7(), 8: PR8() };
-  prs[7].pr.labels = [];
-  const mergeable = { id: 970, user: { login: SELF, type: "Bot" }, body: `${marker(7, "mergeable", H7)}\nPendulum: mergeable.`, created_at: new Date(since - 3600_000).toISOString() };
-  // GitHub lists the newest first: #8 is read before #7.
-  const w = world([issue(8, ["pendulum:in-review"], 2), issue(7, ["pendulum:in-review"])], { comments: { 8: [PLAN(8, SHARED3), waitsComment(8, 7, since)], 12: [mergeable], 13: [holdRecord(8, 7, since)] }, prs });
-  w.state.reviewedAt = new Date(since - 3600_000).toISOString();
-  w.state.onMerge = (n) => {
-    if (n === 12) w.state.prs[8].pr.mergeable_state = "dirty";
-  };
-  const r = await tick(w, { ciChecks: ["ci"] });
-  assert.deepEqual(w.state.mergedPrs, [12]);
-  assert.deepEqual([r.reviewHeld, r.reviewResumed, r.sentBack], [[], [], [8]]);
-  assert.deepEqual(prLabels(w, 8), [], "no review of a head that conflicts with the default branch");
-  assert.equal(reviewWaitOf(w.state.comments[13], 8)?.released, true);
+  const since = NOW - HOUR;
+  // #7's PR merged this tick (landed): #8's PR conflicts with the default branch now.
+  const r = await stepsOf(resumeSteps({ issue: objective(8, "In review"), pr: openPr(13, sha("8"), { mergeable_state: "dirty" }), wait: waiting(7, since), issues: [objective(7, "In review"), objective(8, "In review")], landed: [7] }, { now: NOW }), answer({ labelledAt: null, notes: [waitsComment(8, 7, since)] }));
+  assert.equal(r.value, "rebase");
+  assert.deepEqual(names(r.asked), ["labelledAt", "record", "note", "note"], "no review label on a head that conflicts with the default branch");
+  const [record] = written(r.asked, "record");
+  assert.deepEqual([record.wait.released, record.text], [true, "Pendulum: this PR's wait for #7 is over; it rebases, then goes to review."]);
+  assert.equal(written(r.asked, "note")[0].text, "Pendulum: this Objective no longer waits for #7: no sibling ahead of it conflicts with it now.");
+  // One GitHub has not worked out yet is decided the next tick.
+  assert.equal((await stepsOf(resumeSteps({ issue: objective(8, "In review"), pr: openPr(13, sha("8"), { mergeable_state: "unknown" }), wait: waiting(7, since), issues: [], landed: [7] }, { now: NOW }), answer({ labelledAt: null }))).value, "unsettled");
 });
 
 test("#277: a rebase stage's progress comment carries its rebase line on every route, and the tally and scorecard read it back", async () => {
-  const written = [];
-  const realFetch = globalThis.fetch;
-  const savedUrl = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = async (url, init = {}) => {
-    const body = init.body ? JSON.parse(init.body) : null;
-    if ((init.method || "GET") === "GET") return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
-    written.push(body.body);
-    return new Response(JSON.stringify({ id: 1 }), { status: 200, headers: { "content-type": "application/json" } });
-  };
-  try {
-    // The Actions route: no spend line in the progress comment (its dollars are in the usage artifact).
-    const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "42", soFar: null });
-    progress.rebase({ usd: 1.25, conflict: true });
-    await progress(`exit: delivered; usd 1.25; ${rebaseLine({ usd: 1.25, conflict: true, passes: 1 }, { count: 2, usd: 0.5, unknown: 0 })}`);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (savedUrl === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = savedUrl;
-  }
-  const body = written.at(-1);
+  const bodies = [];
+  // The Actions route: no spend line in the progress comment (its dollars are in the usage artifact).
+  const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "42", soFar: null, writer: writerTo(bodies) });
+  progress.rebase({ usd: 1.25, conflict: true });
+  await progress(`exit: delivered; usd 1.25; ${rebaseLine({ usd: 1.25, conflict: true, passes: 1 }, { count: 2, usd: 0.5, unknown: 0 })}`);
+  const body = bodies.at(-1);
   assert.deepEqual(rebaseCostOf(body), { usd: 1.25, conflict: true });
   assert.doesNotMatch(body, /pendulum:spend/, "no spend line on the Actions route: the daily sum is unchanged");
   assert.match(body, /rebase 3 of this Objective \(a conflict pass\): \$1\.25; all its rebases: \$1\.75/);
@@ -577,29 +500,14 @@ test("#277: a rebase's runs of unknown cost go from the end's figure to the tall
   assert.deepEqual(rebaseCost({ usd: null }, { records: [{ usd: null }] }), { usd: null, ...one });
   assert.deepEqual(rebaseCost({ usd: 0 }, { records: [{ usd: null, noRun: true }] }), { usd: 0 });
 
-  const written = [];
-  const realFetch = globalThis.fetch;
-  const savedUrl = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = async (url, init = {}) => {
-    if ((init.method || "GET") === "GET") return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
-    written.push(JSON.parse(init.body).body);
-    return new Response(JSON.stringify({ id: 1 }), { status: 200, headers: { "content-type": "application/json" } });
-  };
-  let line;
-  try {
-    const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "43", soFar: null });
-    const cost = rebaseCost({ usd: 1.2, ...one }, { records: [{ usd: 1.2 }, { usd: null }] });
-    const before = `${marker(7, "progress", "work:41")}\nPendulum work: started.\n<!-- pendulum:rebase-cost {"usd":0.5,"conflict":false} -->`;
-    line = await rebaseExitLine(progress, 7, { cost, conflict: true, passes: 2 }, async () => [{ id: 1, user: { login: SELF, type: "Bot" }, body: before }]);
-    await progress(`exit: delivered; ${line}`);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (savedUrl === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = savedUrl;
-  }
+  const bodies = [];
+  const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "43", soFar: null, writer: writerTo(bodies) });
+  const cost = rebaseCost({ usd: 1.2, ...one }, { records: [{ usd: 1.2 }, { usd: null }] });
+  const before = `${marker(7, "progress", "work:41")}\nPendulum work: started.\n<!-- pendulum:rebase-cost {"usd":0.5,"conflict":false} -->`;
+  const line = await rebaseExitLine(progress, 7, { cost, conflict: true, passes: 2 }, async () => [{ id: 1, user: { login: SELF, type: "Bot" }, body: before }]);
+  await progress(`exit: delivered; ${line}`);
   assert.equal(line, "rebase 2 of this Objective (a conflict pass): $1.20 plus 1 run of unknown cost; all its rebases: $1.70 plus 1 run of unknown cost");
-  const body = written.at(-1);
+  const body = bodies.at(-1);
   assert.deepEqual(rebaseCostOf(body), { usd: 1.2, conflict: true, ...one });
 
   const at = (m) => new Date(Date.UTC(2026, 10, 14, 10, m)).toISOString();

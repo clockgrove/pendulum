@@ -164,6 +164,203 @@ const whereFlags = (flags, local) => [flags.repo ? ` --repo ${shellWord(flags.re
 /** `pendulum run`'s and `pendulum review`'s exit status for the end `r` (Local.toEnd). */
 export const runExit = (r) => (r?.exit === "delivered" ? 0 : r?.exit === "paused" ? PAUSED_EXIT : 1);
 
+/**
+ * Local.followMerge as steps (steps.mjs), its whole decision, `inputs` the resolved inputs, `now` the loop's clock and
+ * `stopping` whether the loop stops. Steps: `{read: "has-queue"}` and `{read: "queue-timeout"}` (once, at the start),
+ * then each poll `{read: "merge", queue, report, hungMs, queueTimeout}` (session.mjs mergeReadyOne, which fills
+ * `report`) and `{write: "flush"}` (the decisions spend), or with auto_merge off `{read: "entry"}` (the PR's queue
+ * entry); on a merge Block `{read: "block-pr"}` and `{write: "block", exit}` (applyExit); `{run: "review"}` (the review
+ * stage, waiting), `{run: "send-back"}` (Local.sendBack), `{write: "update-branch"}`; `{read: "pr"}` (the PR now), on its
+ * merge `{read: "project"}`, `{read: "next-part"}` (handoff.mjs nextPart), `{write: "state-label", label}` and `{write:
+ * "card", project, column}`; `{read: "queue-heads", base}` while it waits for the queue ahead; `{wait: ms}` (the poll's
+ * pause), and at a bound `{read: "pending-line"}` (Local.pendingMergeLine). Returns followMerge's answer.
+ */
+export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = Date.now, stopping = () => false }) {
+  let queue = true;
+  try {
+    queue = yield { read: "has-queue" };
+  } catch {
+    queue = true;
+  }
+  // The queue's check timeout and the hung-check bound from it, read once for this follow rather than every poll; with
+  // no Actions token here (the local App has no Actions permission), the merge pass judges a queue check by that time
+  // bound only (session.mjs hangsOn).
+  const queueTimeout = queue ? yield { read: "queue-timeout" } : null;
+  const hungMs = queueHungMs(queueTimeout);
+  const minutes = (ms) => Math.round(ms / 60_000);
+  const timeoutText = queueTimeout ? `the merge queue's ${queueTimeout}-min check timeout` : `setup's default ${SETUP_QUEUE_TIMEOUT_MIN}-min check timeout`;
+  // How long the PR may stay in the queue with no change of its entry, or wait for a queue ahead of it that does not
+  // change: the queue's check timeout plus the hung bound, past which the queue itself would have dropped its head.
+  const stillMs = { queue: (queueTimeout || SETUP_QUEUE_TIMEOUT_MIN) * 60_000 + hungMs };
+  stillMs.wait = stillMs.queue;
+  const inQueue = (entry) => {
+    if (entry === "queued") return { kind: "queue", key: "queued", desc: "just enqueued", text: "put in the merge queue" };
+    const desc = entry ? [entry.state, entry.position && `position ${entry.position}`, entry.head && `merge_group commit ${entry.head.slice(0, 7)}`].filter(Boolean).join(", ") : "unread";
+    return { kind: "queue", key: entry ? `${entry.state}:${entry.position}:${entry.head}` : "unread", desc, text: `in the merge queue (entry ${desc})` };
+  };
+  // When this wait outside the merge queue began (null while the PR is in it, or waits for the queue ahead), and
+  // since when the PR has been in the queue (or waited for it) with nothing changed.
+  let outSince = now();
+  let still = null;
+  let said = null;
+  let pending = "";
+  let stop = null;
+  while (!stopping()) {
+    let phase;
+    if (inputs.autoMerge) {
+      const report = {};
+      let how;
+      try {
+        how = yield { read: "merge", queue, report, hungMs, queueTimeout };
+      } catch (e) {
+        log(`#${issue} merge: ${e.message.slice(0, 160)}`);
+      }
+      yield { write: "flush" };
+      const why = mergeBlockReason(how, report);
+      if (why) {
+        let pr = null;
+        try {
+          pr = yield { read: "block-pr" };
+        } catch {
+          pr = null;
+        }
+        yield { write: "block", exit: { issue, pr, exit: "blocked", reason: why, cause: mergeBlockCause(how, report), notify: inputs.notify, stage: "merge" } };
+        return false;
+      }
+      if (how === "stopped") {
+        log(`#${issue}: the Objective was stopped; PR #${prNumber} is not merged`);
+        return false;
+      }
+      if (how === "held") {
+        log(`#${issue}: a person took PR #${prNumber} out of the merge queue; Pendulum leaves it to them`);
+        return false;
+      }
+      if (how === "re-review" || how === "unread" || how === "answer-threads" || how === "queue-red" || how === "text-edit") {
+        const r = yield { run: "review" };
+        return r.exit === "paused" ? r : r.next ? "next" : r.exit === "delivered";
+      }
+      if (how === "conflict") {
+        const sent = yield { run: "send-back" };
+        if (sent !== "retry") return sent;
+      }
+      // No merge queue and it fell behind (#744): GitHub updates its branch, as the dispatcher's tick does (logic.mjs
+      // staleDecision "update"), its checks run again and a later poll merges that update. A refusal is said; the next
+      // poll reads the PR again (a conflict now goes to the send-back above).
+      if (how === "behind") {
+        try {
+          yield { write: "update-branch" };
+          log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`);
+        } catch (e) {
+          log(`#${issue}: PR #${prNumber} is behind and update-branch failed (${String(e?.message || e).slice(0, 120)}); the next poll reads it again`);
+        }
+      }
+      // A thread a person started holds the merge (#752): the follow waits for that person within the out-of-queue bound.
+      if (how === "person-threads") phase = { kind: "person", text: report.reason };
+      else if (how === "queue-wait") phase = { kind: "wait", text: "out of the merge queue, waiting for the queue ahead of it to move" };
+      else if (how === "queued" || how === "in-queue") phase = inQueue(how === "queued" ? "queued" : report.entry);
+      else {
+        const checks = report.checks;
+        pending = checks ? `its required checks on ${checks.sha.slice(0, 7)} (${[...checks.pending.map((n) => `${n} running`), ...checks.missing.map((n) => `${n} not reported`)].join(", ")})` : `the merge pass (${how ?? "unread"})`;
+        phase = { kind: "out", text: `${queue ? "out of the merge queue, " : ""}waiting on ${pending}` };
+      }
+    } else {
+      // auto_merge off: a person merges it or puts it in the queue; one read of its queue entry tells which.
+      let entry = null;
+      if (queue) {
+        try {
+          entry = yield { read: "entry" };
+        } catch {
+          entry = null;
+        }
+      }
+      phase = entry ? inQueue(entry) : { kind: "out", text: `waiting for a person to merge it${queue ? " or put it in the merge queue" : ""} (auto_merge is off)` };
+    }
+    if (phase.text !== said) log(`#${issue}: following PR #${prNumber}: ${(said = phase.text)}`);
+    let pr = null;
+    try {
+      pr = yield { read: "pr" };
+    } catch {
+      pr = null;
+    }
+    if (pr?.merged_at) {
+      let project = null;
+      try {
+        project = yield { read: "project" };
+      } catch {
+        project = null;
+      }
+      // A split part: the issue stays open and the next part starts from the default branch (handoff.mjs nextPart).
+      let next = null;
+      try {
+        next = yield { read: "next-part" };
+      } catch {
+        next = null;
+      }
+      try {
+        yield { write: "state-label", label: next === "cap" ? "blocked" : null };
+      } catch {
+        // The Done pass's tidy takes it later.
+      }
+      if (project) {
+        try {
+          yield { write: "card", project, column: next === "next" ? "Queued" : next === "cap" ? "Blocked" : "Done" };
+        } catch {
+          // The board catches up on the next tick's move.
+        }
+      }
+      log(`#${issue}: PR #${prNumber} merged; ${next === "next" ? "the next part is queued" : next === "cap" ? `split into ${inputs.maxParts} PRs with work left: Blocked` : "card Done"}`);
+      return next === "next" ? "next" : true;
+    }
+    if (pr?.state === "closed") {
+      log(`#${issue}: PR #${prNumber} closed without a merge`);
+      return false;
+    }
+    if (phase.kind === "wait") {
+      // The queue ahead of it as it stands (session.mjs queueState): any change there is progress for this wait.
+      let ahead = null;
+      if (pr) {
+        try {
+          ahead = yield { read: "queue-heads", base: pr.base?.ref || "main" };
+        } catch {
+          ahead = null;
+        }
+      }
+      const entries = ahead?.entries.filter((e) => e.pr !== prNumber) ?? [];
+      phase.key = ahead ? queueState({ base: ahead.base, entries }) : "unread";
+      phase.desc = ahead ? (entries.length ? entries.map((e) => `#${e.pr}`).join(", ") : "empty") : "unread";
+    }
+    if (phase.kind === "out" || phase.kind === "person") {
+      still = null;
+      outSince ??= now();
+    } else {
+      outSince = null;
+      if (still?.key !== phase.key) still = { kind: phase.kind, key: phase.key, since: now() };
+      still.desc = phase.desc;
+    }
+    if (outSince !== null && now() - outSince >= hungMs) {
+      stop = phase.kind === "person"
+        ? ` after ${minutes(hungMs)} min waiting for a person to resolve a review thread they started (${phase.text})`
+        : inputs.autoMerge
+        ? ` after ${minutes(hungMs)} min ${queue ? "out of the merge queue" : "waiting for its merge"}, the bound for a hung required check (from ${timeoutText}); still pending: ${pending}`
+        : ` after ${minutes(hungMs)} min with no person merging it${queue ? " or putting it in the merge queue" : ""} (auto_merge is off)`;
+      break;
+    }
+    if (still && now() - still.since >= stillMs[still.kind]) {
+      stop =
+        still.kind === "queue"
+          ? `: its merge queue entry (${still.desc}) made no progress in ${minutes(stillMs.queue)} min, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`
+          : ` after ${minutes(stillMs.wait)} min waiting for the merge queue ahead of it (${still.desc}), which did not change, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`;
+      break;
+    }
+    yield { wait: pollMs };
+  }
+  if (stopping()) return false;
+  log(`#${issue}: stopped following PR #${prNumber}${stop}`);
+  log((yield { read: "pending-line" }) || `#${issue}: PR #${prNumber} is merged or closed`);
+  return false;
+}
+
+
 /** The line for an Objective with more than one account label (#265): it moves nowhere and waits. */
 const twoPinsLine = (labels) => `${labels.map(pinLabelText).join(", ")}: more than one account label moves nothing, so the Objective waits, on no account, until one is left`;
 
@@ -3797,137 +3994,56 @@ export class Local {
    * waited `hungMs`, counted from its start or from when it last saw the PR in the queue, held for a thread a person
    * started (mergeReadyOne "person-threads", #752) included: it merges on the poll after they resolve it, within that bound. With auto_merge off, one read of
    * the PR's queue entry per poll tells whether a person put it in the queue. It logs where the PR is whenever that
-   * changes, and its stop line names the bound and what is still pending.
+   * changes, and its stop line names the bound and what is still pending. Its decision is followSteps'; this makes its reads.
    */
   async followMerge(issue, prNumber, { pollMs = 60_000 } = {}) {
-    const now = () => (this.clock ?? Date.now)();
     const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
-    const queue = await hasMergeQueue(this.repo, this.opts).catch(() => true);
-    // The queue's check timeout and the hung-check bound from it, read once for this follow rather than every poll; with
-    // no Actions token here (the local App has no Actions permission), the merge pass judges a queue check by that time
-    // bound only (session.mjs hangsOn).
-    const queueTimeout = queue ? await queueTimeoutMin(this.repo, this.opts) : null;
-    const hungMs = queueHungMs(queueTimeout);
-    const minutes = (ms) => Math.round(ms / 60_000);
-    const timeoutText = queueTimeout ? `the merge queue's ${queueTimeout}-min check timeout` : `setup's default ${SETUP_QUEUE_TIMEOUT_MIN}-min check timeout`;
-    // How long the PR may stay in the queue with no change of its entry, or wait for a queue ahead of it that does not
-    // change: the queue's check timeout plus the hung bound, past which the queue itself would have dropped its head.
-    const stillMs = { queue: (queueTimeout || SETUP_QUEUE_TIMEOUT_MIN) * 60_000 + hungMs };
-    stillMs.wait = stillMs.queue;
-    const inQueue = (entry) => {
-      if (entry === "queued") return { kind: "queue", key: "queued", desc: "just enqueued", text: "put in the merge queue" };
-      const desc = entry ? [entry.state, entry.position && `position ${entry.position}`, entry.head && `merge_group commit ${entry.head.slice(0, 7)}`].filter(Boolean).join(", ") : "unread";
-      return { kind: "queue", key: entry ? `${entry.state}:${entry.position}:${entry.head}` : "unread", desc, text: `in the merge queue (entry ${desc})` };
-    };
     const cache = {};
     // Each poll's reads conditional (#715): an unchanged page answers 304, which the rate limit does not count.
     const reads = { ...this.opts, cache: new ReadCache() };
-    // When this wait outside the merge queue began (null while the PR is in it, or waits for the queue ahead), and
-    // since when the PR has been in the queue (or waited for it) with nothing changed.
-    let outSince = now();
-    let still = null;
-    let said = null;
-    let pending = "";
-    let stop = null;
-    while (!this.stopping) {
-      let phase;
-      // The merge pass the dispatcher runs (session.mjs mergeReadyOne): this loop holds the Objective, so it runs it.
-      if (inputs.autoMerge) {
-        const report = {};
-        const how = await mergeReadyOne(this.repo, { issue, prNumber, queue, checkNames: inputs.ciChecks, report, hungMs, queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, reads).catch((e) => log(`#${issue} merge: ${e.message.slice(0, 160)}`));
+    return drive(followSteps({ issue, prNumber, pollMs, inputs, now: () => (this.clock ?? Date.now)(), stopping: () => this.stopping }), (s) => {
+      if ("wait" in s) return this.pause(s.wait);
+      switch (s.read ?? s.write ?? s.run) {
+        case "has-queue":
+          return hasMergeQueue(this.repo, this.opts);
+        case "queue-timeout":
+          return queueTimeoutMin(this.repo, this.opts);
+        // The merge pass the dispatcher runs (session.mjs mergeReadyOne): this loop holds the Objective, so it runs it.
+        case "merge":
+          return mergeReadyOne(this.repo, { issue, prNumber, queue: s.queue, checkNames: inputs.ciChecks, report: s.report, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) }, reads);
         // Its edit and comment checks outside a stage that no record carried: this loop's decisions comment.
-        await flushDecisionSpend(this.repo, this.opts, { role: "serve" });
-        const why = mergeBlockReason(how, report);
-        if (why) {
-          await applyExit(this.repo, { issue, pr: await getPr(this.repo, prNumber, this.opts).catch(() => null), exit: "blocked", reason: why, cause: mergeBlockCause(how, report), notify: inputs.notify, stage: "merge" }, this.opts);
-          return false;
-        }
-        if (how === "stopped") {
-          log(`#${issue}: the Objective was stopped; PR #${prNumber} is not merged`);
-          return false;
-        }
-        if (how === "held") {
-          log(`#${issue}: a person took PR #${prNumber} out of the merge queue; Pendulum leaves it to them`);
-          return false;
-        }
-        if (how === "re-review" || how === "unread" || how === "answer-threads" || how === "queue-red" || how === "text-edit") return this.review(issue, prNumber, { wait: true }).then((r) => (r.exit === "paused" ? r : r.next ? "next" : r.exit === "delivered"));
-        if (how === "conflict") {
-          const sent = await this.sendBack(issue, prNumber, inputs);
-          if (sent !== "retry") return sent;
-        }
-        // No merge queue and it fell behind (#744): GitHub updates its branch, as the dispatcher's tick does (logic.mjs
-        // staleDecision "update"), its checks run again and a later poll merges that update. A refusal is said; the next
-        // poll reads the PR again (a conflict now goes to the send-back above).
-        if (how === "behind")
-          await updatePrBranch(this.repo, prNumber, this.opts).then(
-            () => log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`),
-            (e) => log(`#${issue}: PR #${prNumber} is behind and update-branch failed (${String(e?.message || e).slice(0, 120)}); the next poll reads it again`),
-          );
-        // A thread a person started holds the merge (#752): the follow waits for that person within the out-of-queue bound.
-        if (how === "person-threads") phase = { kind: "person", text: report.reason };
-        else if (how === "queue-wait") phase = { kind: "wait", text: "out of the merge queue, waiting for the queue ahead of it to move" };
-        else if (how === "queued" || how === "in-queue") phase = inQueue(how === "queued" ? "queued" : report.entry);
-        else {
-          const checks = report.checks;
-          pending = checks ? `its required checks on ${checks.sha.slice(0, 7)} (${[...checks.pending.map((n) => `${n} running`), ...checks.missing.map((n) => `${n} not reported`)].join(", ")})` : `the merge pass (${how ?? "unread"})`;
-          phase = { kind: "out", text: `${queue ? "out of the merge queue, " : ""}waiting on ${pending}` };
-        }
-      } else {
-        // auto_merge off: a person merges it or puts it in the queue; one read of its queue entry tells which.
-        const entry = queue ? await mergeQueueEntry(this.repo, prNumber, this.opts).catch(() => null) : null;
-        phase = entry ? inQueue(entry) : { kind: "out", text: `waiting for a person to merge it${queue ? " or put it in the merge queue" : ""} (auto_merge is off)` };
+        case "flush":
+          return flushDecisionSpend(this.repo, this.opts, { role: "serve" });
+        case "block-pr":
+          return getPr(this.repo, prNumber, this.opts);
+        case "block":
+          return applyExit(this.repo, s.exit, this.opts);
+        case "review":
+          return this.review(issue, prNumber, { wait: true });
+        case "send-back":
+          return this.sendBack(issue, prNumber, inputs);
+        case "update-branch":
+          return updatePrBranch(this.repo, prNumber, this.opts);
+        case "entry":
+          return mergeQueueEntry(this.repo, prNumber, this.opts);
+        case "pr":
+          return getPr(this.repo, prNumber, reads);
+        case "project":
+          return findProject(this.repo, this.opts);
+        case "next-part":
+          return nextPart(this.repo, issue, this.opts, { maxParts: inputs.maxParts });
+        case "state-label":
+          return setStateLabel(this.repo, issue, s.label, this.opts);
+        case "card":
+          return moveCard(s.project, this.repo, issue, s.column, this.opts);
+        case "queue-heads":
+          return mergeQueueHeads(this.repo, s.base, this.opts);
+        case "pending-line":
+          return this.pendingMergeLine(issue);
+        default:
+          throw new Error(`no such follow step: ${JSON.stringify(s)}`);
       }
-      if (phase.text !== said) log(`#${issue}: following PR #${prNumber}: ${(said = phase.text)}`);
-      const pr = await getPr(this.repo, prNumber, reads).catch(() => null);
-      if (pr?.merged_at) {
-        const project = await findProject(this.repo, this.opts).catch(() => null);
-        // A split part: the issue stays open and the next part starts from the default branch (handoff.mjs nextPart).
-        const next = await nextPart(this.repo, issue, this.opts, { maxParts: inputs.maxParts }).catch(() => null);
-        await setStateLabel(this.repo, issue, next === "cap" ? "blocked" : null, this.opts).catch(() => {});
-        if (project) await moveCard(project, this.repo, issue, next === "next" ? "Queued" : next === "cap" ? "Blocked" : "Done", this.opts).catch(() => {});
-        log(`#${issue}: PR #${prNumber} merged; ${next === "next" ? "the next part is queued" : next === "cap" ? `split into ${inputs.maxParts} PRs with work left: Blocked` : "card Done"}`);
-        return next === "next" ? "next" : true;
-      }
-      if (pr?.state === "closed") {
-        log(`#${issue}: PR #${prNumber} closed without a merge`);
-        return false;
-      }
-      if (phase.kind === "wait") {
-        // The queue ahead of it as it stands (session.mjs queueState): any change there is progress for this wait.
-        const ahead = pr ? await mergeQueueHeads(this.repo, pr.base?.ref || "main", this.opts).catch(() => null) : null;
-        const entries = ahead?.entries.filter((e) => e.pr !== prNumber) ?? [];
-        phase.key = ahead ? queueState({ base: ahead.base, entries }) : "unread";
-        phase.desc = ahead ? (entries.length ? entries.map((e) => `#${e.pr}`).join(", ") : "empty") : "unread";
-      }
-      if (phase.kind === "out" || phase.kind === "person") {
-        still = null;
-        outSince ??= now();
-      } else {
-        outSince = null;
-        if (still?.key !== phase.key) still = { kind: phase.kind, key: phase.key, since: now() };
-        still.desc = phase.desc;
-      }
-      if (outSince !== null && now() - outSince >= hungMs) {
-        stop = phase.kind === "person"
-          ? ` after ${minutes(hungMs)} min waiting for a person to resolve a review thread they started (${phase.text})`
-          : inputs.autoMerge
-          ? ` after ${minutes(hungMs)} min ${queue ? "out of the merge queue" : "waiting for its merge"}, the bound for a hung required check (from ${timeoutText}); still pending: ${pending}`
-          : ` after ${minutes(hungMs)} min with no person merging it${queue ? " or putting it in the merge queue" : ""} (auto_merge is off)`;
-        break;
-      }
-      if (still && now() - still.since >= stillMs[still.kind]) {
-        stop =
-          still.kind === "queue"
-            ? `: its merge queue entry (${still.desc}) made no progress in ${minutes(stillMs.queue)} min, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`
-            : ` after ${minutes(stillMs.wait)} min waiting for the merge queue ahead of it (${still.desc}), which did not change, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`;
-        break;
-      }
-      await this.pause(pollMs);
-    }
-    if (this.stopping) return false;
-    log(`#${issue}: stopped following PR #${prNumber}${stop}`);
-    log((await this.pendingMergeLine(issue)) || `#${issue}: PR #${prNumber} is merged or closed`);
-    return false;
+    });
   }
 
   /**

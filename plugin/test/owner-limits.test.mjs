@@ -6,8 +6,9 @@ import { LIMIT } from "../scripts/lib/harness.mjs";
 import { OUTAGE } from "../scripts/lib/network.mjs";
 import { CLAIM_PAUSE_MS } from "../scripts/lib/local.mjs";
 import { WAIT_MAX_MS } from "../scripts/lib/overlap.mjs";
-import { MAX_PARTS, nextPart } from "../scripts/lib/handoff.mjs";
-import { STALL_DEFAULTS, setSelf } from "../scripts/lib/logic.mjs";
+import { MAX_PARTS, partSteps } from "../scripts/lib/handoff.mjs";
+import { STALL_DEFAULTS } from "../scripts/lib/logic.mjs";
+import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 // #423: limits a person owns are settings through the settings layers, with today's values as defaults and an upper
 // bound each, so no value can push a time past what a Date holds.
@@ -53,42 +54,31 @@ test("#423: every owner limit is a setting whose default is today's value; a val
   assert.equal(resolveInputs({ env: { PENDULUM_CLAIM_PAUSE_HOURS: "1" } }).claimPauseMs, CLAIM_PAUSE_MS);
 });
 
-/** A GitHub that answers nextPart's reads for a split Objective with `parts` merged parts and work left. */
-function splitGitHub(issue, parts) {
+/** nextPart's steps for split Objective #7 with `parts` merged parts and work left, GitHub's answers as plain values. */
+const split = (parts, o = {}, more = {}) => {
   const prs = Array.from({ length: parts }, (_, i) => 100 + i);
-  const record = { id: 1, user: { login: "pendulum-app[bot]", type: "Bot" }, created_at: new Date().toISOString(), body: `<!-- pendulum:${issue}:parts ${JSON.stringify({ prs, remaining: 2 })} -->\nPendulum: split.` };
-  const deleted = [];
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    if (method === "DELETE") return deleted.push(u.pathname), new Response(null, { status: 204 });
-    if (u.pathname.endsWith("/pulls") && u.searchParams.get("state") === "open") return json([]);
-    if (u.pathname.endsWith("/pulls") && u.searchParams.get("state") === "closed") return json([...prs].reverse().map((number) => ({ number, merged_at: "2026-11-15T00:00:00Z" })));
-    if (/\/pulls\/\d+$/.test(u.pathname)) return json({ number: Number(/(\d+)$/.exec(u.pathname)[1]), merged_at: "2026-11-15T00:00:00Z" });
-    if (u.pathname.endsWith(`/issues/${issue}/comments`)) return json([record]);
-    return json({ message: "Not Found" }, 404);
-  };
-  return { fetch, deleted };
-}
+  const merged = (number) => ({ number, merged_at: "2026-11-15T00:00:00Z" });
+  const answers = { open: null, parts: { prs, remaining: 2 }, pr: (s) => merged(s.number), closed: [[...prs].reverse().map(merged)], deleteBranch: null, ...more };
+  return stepsOf(partSteps(7, o), inOrder(answers, (s) => s.read ?? s.write));
+};
+const names = (r) => r.asked.map((s) => s.read ?? s.write);
 
 test("#423: max_parts is the part cap: six merged parts with work left Block by default, and go on to a seventh under a cap of ten", async () => {
-  const realFetch = globalThis.fetch;
-  const savedUrl = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  setSelf("pendulum-app[bot]");
-  const repo = { full: "acme/app", owner: "acme", name: "app" };
-  try {
-    const gh = splitGitHub(7, 6);
-    globalThis.fetch = gh.fetch;
-    assert.equal(await nextPart(repo, 7, { token: "t" }), "cap");
-    assert.equal(await nextPart(repo, 7, { token: "t" }, { maxParts: resolveInputs({ env: { PENDULUM_MAX_PARTS: "10" } }).maxParts }), "next");
-    assert.deepEqual(gh.deleted, ["/repos/acme/app/git/refs/heads/pendulum/7"]);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (savedUrl === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = savedUrl;
-    setSelf(null);
-  }
-});
+  const cap = await split(6);
+  assert.equal(cap.value, "cap");
+  assert.deepEqual(names(cap), ["open", "parts", "pr", "closed"], "at the cap the branch is kept");
+  assert.deepEqual(cap.asked[2], { read: "pr", number: 105 }, "the record's last part");
+  const next = await split(6, { maxParts: resolveInputs({ env: { PENDULUM_MAX_PARTS: "10" } }).maxParts });
+  assert.deepEqual([next.value, names(next).at(-1)], ["next", "deleteBranch"], "the branch goes and the next part starts from the default branch");
+  // The branch already gone is no failure; any other refusal is.
+  assert.equal((await split(1, {}, { deleteBranch: refusal(422) })).value, "next");
+  assert.equal((await split(1, {}, { deleteBranch: refusal(500) })).error?.status, 500);
 
+  // Not a split waiting on its next part: an open PR, no work left, the last part unmerged or unread, or a newer merge.
+  assert.deepEqual(names(await split(1, {}, { open: { number: 9 } })), ["open"]);
+  assert.equal((await split(1, {}, { parts: { prs: [100], remaining: 0 } })).value, null);
+  assert.equal((await split(1, {}, { pr: { number: 100, merged_at: null } })).value, null);
+  const unread = await split(1, {}, { pr: refusal(502) });
+  assert.deepEqual([unread.value, names(unread)], [null, ["open", "parts", "pr"]]);
+  assert.equal((await split(1, {}, { closed: [[{ number: 120, merged_at: "2026-11-16T00:00:00Z" }]] })).value, null);
+});

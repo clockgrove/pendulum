@@ -8,6 +8,7 @@ import { planBody, planHanded, planHead, planOf, planTextMarker, planTextOf } fr
 import { EDITED_FIX, EDITED_REASON, mergeEditState, objectiveSha, planGate, planStateNow, planTextState } from "../scripts/lib/objective-trust.mjs";
 import { blockedLine, mergeBlockCause, mergeBlockReason } from "../scripts/lib/session.mjs";
 import { BLOCK_CAUSES } from "../scripts/lib/logic.mjs";
+import { SELF, mergeOf } from "./fixtures/merge-steps.mjs";
 
 // #205: an edit to an Objective's title, body or harness and model labels after its plan was made is never acted on halfway. The plan comment
 // records the text it was made from; the next stage compares, and Blocks or (after a person re-applied the label) plans again.
@@ -107,14 +108,21 @@ test("edit after plan: the record is Pendulum's own, on the plan comment's marke
   assert.equal(planTextOf('<!-- pendulum:plan-text {"sha256":"abc","label":null} -->'), null, "a record that is no SHA-256");
 });
 
-test("edit after plan: the merge Blocks on an edit, cause work, as every other merge Block", () => {
+test("edit after plan: the merge Blocks on an edit, cause work, as every other merge Block", async () => {
   assert.equal(mergeBlockReason("edited"), EDITED_REASON);
   assert.equal(mergeBlockCause("edited"), "work");
-  const src = readFileSync(join(SCRIPTS, "lib", "session.mjs"), "utf8");
-  const merge = src.slice(src.indexOf("export async function mergeReadyOne("));
-  const at = merge.lastIndexOf("await editedSincePlan(repo, issue, opts, { check: editCheck, progress: keptSaid(repo, issue, opts) })");
-  assert.ok(at > merge.indexOf('return "unread"'), "checked once the checks are green, before any merge");
-  assert.ok(merge.indexOf("await mergeVerified(") > at, "the merge only after the check");
+  setSelf(SELF);
+  try {
+    // Checked once the checks are green and no writer comment is unread, and only then the merge.
+    const edited = await mergeOf({}, { edit: "changed" });
+    assert.equal(edited.value, "edited");
+    assert.deepEqual(edited.names.slice(-3), ["self", "unread", "edit"], "nothing asked after the edit check: no merge");
+    const same = await mergeOf();
+    assert.equal(same.value, "queued");
+    assert.ok(same.names.indexOf("edit") > same.names.indexOf("checks") && same.names.indexOf("merge") > same.names.indexOf("edit"));
+  } finally {
+    setSelf(null);
+  }
 });
 
 const own = (body, extra = {}) => ({ id: 2, user: { login: "pendulum-app[bot]" }, body, created_at: L0, ...extra });

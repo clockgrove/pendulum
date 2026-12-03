@@ -852,7 +852,7 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   const byPerson = new Set(replies.filter((c) => !writerIds.has(c.in_reply_to_id) && (ourIds.has(c.in_reply_to_id) ? personAnswer(c) : answersComment(byId.get(c.in_reply_to_id)?.user?.login, c))).map((c) => c.in_reply_to_id));
   const answer = new Map(replies.filter(pendulumReply).map((c) => [c.in_reply_to_id, c.body]));
   // A writer's thread the finding check judged settled (its verdict in the thread, #752) is answered for the stage, though
-  // only a person resolves it: the merge pass waits for that (conversationsGate).
+  // only a person resolves it: the merge pass waits for that (conversationSteps).
   const candidates = [...roots, ...theirs].filter((c) => !byPerson.has(c.id) && !(writerIds.has(c.id) && threads.get(c.id)?.judged));
   // A resolved thread is an answered finding: resolved on the finding check's yes, or by a person.
   const resolved = new Set([...threads.values()].filter((t) => t.resolved).map((t) => t.rootId));
@@ -1537,14 +1537,13 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   let lastLead = "";
   // A running required check's hung reading (hangsOn, as the merge queue's): its bound for a check with no history, the
   // merge queue rule's check_response_timeout_minutes or else the stage's wall clock (read once), and its step history.
-  let hungMs = null;
   const hangCache = {};
   // The rulesets as read for that bound and for each required check's app (requiredCheckSpecs), once per loop: the
   // second read of a page is a conditional one (rest's ETag cache).
   const rulesRead = new Map();
-  let specs = null;
-  // Heads whose "no progress" Block a person answered by re-applying the label (noProgressMarker), read once each.
-  const waived = new Map();
+  // The required checks' apps (`specs`), the hung bound (`hungMs`) and the heads whose "no progress" Block a person
+  // answered by re-applying the label (noProgressMarker, `waived`), each read once a loop.
+  const rules = { specs: null, hungMs: null, waived: new Map() };
   // The head the last fix pass was asked to fix: the same head after it is no new observation (validate).
   let redHead = null;
   // Workflow files read at a head while classifying a wait (triage.mjs checkSources): once per stage.
@@ -1614,69 +1613,30 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // Read each poll, so conditionally (#715): with the wait's other reads' ETags (etags, below).
     const conflicted = async () => conflictsAt(await getPr(checks.repo, checks.prNumber, { token: checks.token, cache: etags }), sha);
     // A required check with no run will get none once every workflow run on the head has completed, so the wait ends
-    // then (classify, checksNotStarted): its own producing workflow runs all ended before their jobs ran (kind `ended`),
-    // or no workflow on the head produces it (`unreported`: a wrong check name) or its workflow skips this change
-    // (`filtered`). Those two only when nothing else may still report it: the ruleset binds it to Actions, or binds it to
-    // no app and no other app's check suite is going on the head (a check bound to another app never ends early, nor
-    // one older commits got as a commit status: classify reads it as not started); no workflow on the head runs
-    // `on: workflow_run` (its run starts after the others); and no triage rerun is awaited (`ignoreIds`). Otherwise the
-    // not-started bound (idleMs) ends the wait. A workflow run the stage asked for (checks.unmade, cross-os.mjs) that
-    // completed, not cancelled, decides alone, as said in `ended`. Read only when every workflow run completed; past one
-    // page of runs (100) it is not read. Classified again only when the runs or the suites read differently.
-    let endedLast = null;
+    // then (endedSteps, classified as below); otherwise the not-started bound (idleMs) ends the wait.
+    const endedSeen = { last: null };
     // Its reads are conditional (rest's ETag cache): an unchanged page answers 304, outside the rate limit.
     const etags = new Map();
-    const ended = async (runs, ignoreIds) => {
-      // A workflow run the stage asked for (checks.request): only its check suites count (checks.select), so no other
-      // workflow or app reports a check it did not make. It alone decides: once it has completed, a check it did not make
-      // is missing for good (checks.unmade), whatever other apps' suites on the head still show; no triage rerun awaited.
-      // A cancelled one is read below, as any run on the head.
-      if (checks.unmade && !ignoreIds?.size && checks.unmade(sha, runs)) return true;
-      const page = await rest(`repos/${checks.repo.full}/actions/runs?head_sha=${sha}&per_page=100`, { token: checks.actionsToken || checks.token, cache: etags });
-      const all = page?.workflow_runs || [];
-      if (!all.length || (page?.total_count ?? 0) > all.length || !all.every((w) => w.status === "completed")) return false;
-      // A workflow run the stage asked for (checks.request): until that run itself has completed, the checks it makes are
-      // still to come, never missing for good.
-      if (checks.runOf && !all.some((w) => w.id === checks.runOf(sha)?.id && w.status === "completed")) return false;
-      const missing = checks.names.filter((n) => !runs.some((r) => r.name === n));
-      specs ??= await requiredCheckSpecs(checks.repo, { token: checks.token, cache: rulesRead }).catch(() => []);
-      const boundTo = (n) => {
-        const apps = specs.filter((x) => x.name === n).map((x) => x.app);
-        return apps.length === 1 ? apps[0] : null;
-      };
-      const free = missing.filter((n) => boundTo(n) !== ACTIONS_APP_ID);
-      // A check bound to another app is that app's to report, whenever it does: never an early end.
-      const foreign = free.some((n) => boundTo(n) !== null);
-      // The apps that may still report an unbound missing check: their suites on the head still going.
-      const going = free.length && !foreign
-        ? await rest(`repos/${checks.repo.full}/commits/${sha}/check-suites?per_page=100`, { token: checks.token, paginate: true, cache: etags }).then(
-            (suites) => (suites || []).filter((x) => x?.status !== "completed").map((x) => x?.app?.id),
-            () => null,
-          )
-        : [];
-      const open = foreign || going === null || (free.length > 0 && going.some((id) => id !== ACTIONS_APP_ID));
-      const key = JSON.stringify([all.map((w) => [w.id, w.conclusion]), runs.map((r) => [r.id, r.status]), open, !!ignoreIds?.size]);
-      if (endedLast?.key === key) return endedLast.answer;
-      const early = all.some((w) => ENDED_EARLY.includes(w.conclusion));
-      const settled = !open && !ignoreIds?.size;
-      const c = early || settled ? await classify({ runs }) : null;
-      const answer = c?.kind === "ended" || (settled && ((c?.kind === "unreported" && !c.chained) || c?.kind === "filtered"));
-      endedLast = { key, answer };
-      return answer;
-    };
-    // Whether a required check is running (in progress, or an aggregate's upstream job), and those that made no progress
-    // (hangsOn, as the merge queue's): a step past its usual duration in recent green runs has hung (logic.mjs jobStall),
-    // and the wait ends unfinished; one still within it is waited for, within the stage's wall clock. Actions are not
-    // read on the local route (its App has no Actions permission): there every check is judged by the time bound. A
-    // head whose "no progress" Block a person answered by re-applying the label is judged by the wall clock only.
-    const progress = async (runs) => {
-      const running = queueTargets(checks.names, runs).targets.length > 0;
-      if (!running) return { running, hung: [] };
-      hungMs ??= await queueCheckTimeout(checks.repo, { token: checks.token, cache: rulesRead }).then((m) => (m ? m * 60_000 : Infinity), () => Infinity);
-      const hung = await hangsOn(checks.repo, sha, { names: checks.names, checks: runs, headAt: new Date(waitedFrom).toISOString(), hungMs, actionsToken: backend().name === "local" ? null : checks.actionsToken || checks.token, cache: hangCache, stall: checks.stall ?? STALL_DEFAULTS }, { token: checks.token });
-      if (hung.length && !waived.has(sha)) waived.set(sha, headMarks(checks.repo, checks.prNumber, checks.issue, sha, { token: checks.token }).then((m) => m.noProgress));
-      return { running, hung: hung.length && !(await waived.get(sha)) ? hung : [] };
-    };
+    const ended = (runs, ignoreIds) =>
+      drive(endedSteps(runs, ignoreIds, { sha, names: checks.names, unmade: checks.unmade, runOf: checks.runOf, memo: rules, seen: endedSeen }), (s) =>
+        s.read === "workflowRuns"
+          ? rest(`repos/${checks.repo.full}/actions/runs?head_sha=${sha}&per_page=100`, { token: checks.actionsToken || checks.token, cache: etags })
+          : s.read === "specs"
+            ? requiredCheckSpecs(checks.repo, { token: checks.token, cache: rulesRead })
+            : s.read === "suites"
+              ? rest(`repos/${checks.repo.full}/commits/${sha}/check-suites?per_page=100`, { token: checks.token, paginate: true, cache: etags })
+              : classify({ runs: s.runs }),
+      );
+    // Whether a required check is running, and those that made no progress (progressSteps). Actions are not read on the
+    // local route (its App has no Actions permission): there every check is judged by the time bound.
+    const progress = (runs) =>
+      drive(progressSteps(runs, { names: checks.names, sha, issue: checks.issue, memo: rules }), (s) =>
+        s.read === "timeout"
+          ? queueCheckTimeout(checks.repo, { token: checks.token, cache: rulesRead })
+          : s.read === "hangs"
+            ? hangsOn(checks.repo, sha, { names: checks.names, checks: runs, headAt: new Date(waitedFrom).toISOString(), hungMs: s.hungMs, actionsToken: backend().name === "local" ? null : checks.actionsToken || checks.token, cache: hangCache, stall: checks.stall ?? STALL_DEFAULTS }, { token: checks.token })
+            : listComments(checks.repo, checks.prNumber, { token: checks.token }),
+      );
     // What is left of the checks' own bound on this head (checks.boundMs), counted from the head's first wait.
     if (!boundFrom.has(sha)) boundFrom.set(sha, Date.now());
     const boundLeft = () => (checks.boundMs !== undefined ? Math.max(0, boundFrom.get(sha) + checks.boundMs - Date.now()) : Infinity);
@@ -1701,14 +1661,6 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // jobs): what is left of the checks' own wait, counted from its start, within the stage's wall clock less
     // CHECKS_WAIT_GUARD_MS.
     const runUntil = () => Math.min(waitedFrom + (checks.timeoutMs ?? 60 * 60_000), Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS));
-    // A wait that ended with no completed failing run is no red: nothing failed for a fix pass to fix. It is read on
-    // structure (triage.mjs checkSources, checksNotStarted): a required check GitHub has not started is waited for here,
-    // on every route, up to CHECKS_WAIT_MS or the stage's wall clock less CHECKS_WAIT_GUARD_MS, the reads backing off;
-    // still not started, or anything else unfinished, it comes back as `stuck` and the stage Blocks with the reason.
-    const unfinished = (x) => !x.green && x.timedOut && !x.failedRuns?.length;
-    // A running check that ended the wait by making no progress: the Block names its step and times, and the way past
-    // the judgement for a PR that slows a step on purpose (noProgressMarker, posted with the Block).
-    const noProgress = (x, s) => (x.hung?.length && s.kind === "running" ? { ...s, noProgress: true, reason: `no progress: ${hungChecks(x.hung)}; ${s.reason}; when this change makes that step slower, resume through Draft: ${sha.slice(0, 7)} is then waited for up to the stage's wall clock` } : s);
     const history = async () => {
       // Older commits that ran the checks: the PR's last green head, then the default branch's newest.
       const green = lastGreenHead(await listComments(checks.repo, checks.prNumber, { token: checks.token }).catch(() => []), checks.issue);
@@ -1726,40 +1678,18 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (signal?.aborted) return { aborted: true };
     const command = `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`;
     if (r.conflict) return { green: false, conflict: true, command };
-    // A stuck result, every one of which comes from settle: a "no progress" one is recorded on the PR first
-    // (noProgressMarker), so the re-applied label its Block promises is the waiver it says.
-    const stuckOf = async (stuck) => {
-      if (stuck.noProgress) await postNoProgress(checks.repo, checks.prNumber, checks.issue, sha, { token: checks.token }).catch((e) => log(`no-progress record: ${String(e?.message || e).slice(0, 120)}`));
-      return { stuck };
-    };
-    // The wait's end, or {stuck} when it ended unfinished and stayed so. `ignoreIds`: a triage rerun's replaced runs.
-    // A wait that reached the checks' own bound (atBound) is no longer waited for: the Block says the bound.
-    const bounded = (s) => ({ ...s, waits: false, reason: `${s.reason}; ${checks.boundText || "the wait reached its bound"}` });
-    const settle = async (x, ignoreIds = null) => {
-      if (!unfinished(x)) return x;
-      // The requested run completed without some of its checks (checks.unmade): the Block names them, no wait.
-      const unmade = checks.unmade?.(sha, x.runs || []);
-      if (unmade) return stuckOf(unmade);
-      let stuck = noProgress(x, await classify(x));
-      if (x.atBound) return stuckOf(bounded(stuck));
-      if (!stuck.waits) return stuckOf(stuck);
-      const capMs = Math.min(checks.stuckWaitMs ?? CHECKS_WAIT_MS, remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), boundLeft());
-      if (capMs <= 0) return stuckOf(stuck);
-      if (onPhase) await onPhase(`${stuck.reason}; waiting up to ${Math.round(capMs / 60000)} min for ${stuck.runs.length > 1 ? "them" : "it"} to start, no fix run`, { step: "ci", sha, red: "late-start", minutes: Math.round(capMs / 60000) });
-      x = await wait(ignoreIds, capMs, { appearMs: Infinity, backoffAfterMs: 0, progress: null });
-      if (x.conflict || !unfinished(x)) return x;
-      stuck = await classify(x);
-      if (x.atBound) return stuckOf(bounded(stuck));
-      // Started during that wait and still running: it is waited for as a check that started at once is.
-      if (stuck.kind === "running") {
-        if (onPhase) await onPhase(`required checks on ${sha.slice(0, 7)} started late; waiting for them as usual`, { step: "ci", sha, late: true });
-        x = await wait(ignoreIds);
-        if (x.conflict || !unfinished(x)) return x;
-        stuck = noProgress(x, await classify(x));
-        if (x.atBound) stuck = bounded(stuck);
-      }
-      return stuckOf(stuck);
-    };
+    // The wait's end, or {stuck} when it ended unfinished and stayed so (settleSteps). `ignoreIds`: a triage rerun's
+    // replaced runs.
+    const settle = (x, ignoreIds = null) =>
+      drive(settleSteps(x, { sha, ignoreIds, unmade: checks.unmade, stuckWaitMs: checks.stuckWaitMs ?? CHECKS_WAIT_MS, guardMs: checks.guardMs ?? CHECKS_WAIT_GUARD_MS, boundText: checks.boundText, left: () => ({ remainingMs: remainingMs(deadlineAt), boundLeftMs: boundLeft() }) }), (s) =>
+        s.check === "classify"
+          ? classify(s.x)
+          : s.write === "phase"
+            ? onPhase?.(s.text, s.step)
+            : s.read === "wait"
+              ? wait(s.ignoreIds, s.capMs, s.more)
+              : postNoProgress(checks.repo, checks.prNumber, checks.issue, sha, { token: checks.token }),
+      );
     r = await settle(r);
     if (r.conflict) return { green: false, conflict: true, command };
     if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
@@ -3491,9 +3421,184 @@ export function requeueRecords(comments, issue) {
 /** The merge queue's own check timeout in minutes (github.mjs queueCheckTimeout), or null when it cannot be read. */
 export const queueTimeoutMin = (repo, opts) => queueCheckTimeout(repo, opts).catch(() => null);
 
+/** A wait on the required checks (github.mjs awaitChecks) that ended with no completed failing run and some unfinished. */
+const unfinished = (x) => !x.green && x.timedOut && !x.failedRuns?.length;
+
+/**
+ * Whether a required check with no run will get none (validationLoop's `ended`, awaitChecks asks it), as steps
+ * (steps.mjs): once every workflow run on the head has completed, its own producing workflow runs all ended before their
+ * jobs ran (kind `ended`), or no workflow on the head produces it (`unreported`: a wrong check name) or its workflow
+ * skips this change (`filtered`). Those two only when nothing else may still report it: the ruleset binds it to Actions,
+ * or binds it to no app and no other app's check suite is going on the head (a check bound to another app never ends
+ * early, nor one older commits got as a commit status: classify reads it as not started); no workflow on the head runs
+ * `on: workflow_run` (`chained`, its run starts after the others); and no triage rerun is awaited (`ignoreIds`).
+ * Otherwise the not-started bound (idleMs) ends the wait. A workflow run the stage asked for (cross-os.mjs) decides
+ * alone once it completed: `unmade(sha, runs)` says a check it did not make is missing for good; `runOf(sha)` is that
+ * run, the checks it makes still to come until it has completed. Steps: `{read: "workflowRuns"}`, the head's first page
+ * of workflow runs as GitHub gives it (past one page it is not read); `{read: "specs"}`, the required checks' apps
+ * (github.mjs requiredCheckSpecs; once per `memo.specs`, unread: none); `{read: "suites"}`, the head's check suites,
+ * read for an unbound missing check only (unread: may still report); `{check: "classify", runs}`, the wait's reading
+ * classified (triage.mjs checksNotStarted with checkSources' reads, and `chained`), asked only when a run ended early or
+ * nothing else may report and only when the runs or the suites read differently from `seen.last`. Returns true to end
+ * the wait.
+ */
+export function* endedSteps(runs, ignoreIds, { sha, names, unmade = null, runOf = null, memo = { specs: null }, seen = { last: null } }) {
+  if (unmade && !ignoreIds?.size && unmade(sha, runs)) return true;
+  const page = yield { read: "workflowRuns" };
+  const all = page?.workflow_runs || [];
+  if (!all.length || (page?.total_count ?? 0) > all.length || !all.every((w) => w.status === "completed")) return false;
+  if (runOf && !all.some((w) => w.id === runOf(sha)?.id && w.status === "completed")) return false;
+  const missing = names.filter((n) => !runs.some((r) => r.name === n));
+  if (memo.specs == null) {
+    try {
+      memo.specs = yield { read: "specs" };
+    } catch {
+      memo.specs = [];
+    }
+  }
+  const boundTo = (n) => {
+    const apps = memo.specs.filter((x) => x.name === n).map((x) => x.app);
+    return apps.length === 1 ? apps[0] : null;
+  };
+  const free = missing.filter((n) => boundTo(n) !== ACTIONS_APP_ID);
+  // A check bound to another app is that app's to report, whenever it does: never an early end.
+  const foreign = free.some((n) => boundTo(n) !== null);
+  // The apps that may still report an unbound missing check: their suites on the head still going.
+  let going = [];
+  if (free.length && !foreign) {
+    try {
+      going = ((yield { read: "suites" }) || []).filter((x) => x?.status !== "completed").map((x) => x?.app?.id);
+    } catch {
+      going = null;
+    }
+  }
+  const open = foreign || going === null || (free.length > 0 && going.some((id) => id !== ACTIONS_APP_ID));
+  const key = JSON.stringify([all.map((w) => [w.id, w.conclusion]), runs.map((r) => [r.id, r.status]), open, !!ignoreIds?.size]);
+  if (seen.last?.key === key) return seen.last.answer;
+  const early = all.some((w) => ENDED_EARLY.includes(w.conclusion));
+  const settled = !open && !ignoreIds?.size;
+  const c = early || settled ? yield { check: "classify", runs } : null;
+  const answer = c?.kind === "ended" || (settled && ((c?.kind === "unreported" && !c.chained) || c?.kind === "filtered"));
+  seen.last = { key, answer };
+  return answer;
+}
+
+/** The hung bound of a running required check with no history: the merge queue rule's check timeout (`timeoutMin`), else none. */
+export const checkHungMs = (timeoutMin) => (timeoutMin ? timeoutMin * 60_000 : Infinity);
+
+/**
+ * Whether a required check is running (in progress, or an aggregate's upstream job), and those that made no progress
+ * (validationLoop's `progress`, awaitChecks asks it), as steps (steps.mjs): a step past its usual duration in recent
+ * green runs has hung (hangsOn, as the merge queue's: logic.mjs jobStall), and the wait ends unfinished; one still
+ * within it is waited for, within the stage's wall clock. Steps, none while nothing required runs: `{read: "timeout"}`,
+ * the merge queue rule's check timeout in minutes (once per `memo.hungMs`; unread: none), the bound for a check with no
+ * history (checkHungMs); `{read: "hangs", hungMs}`, the hung checks (hangsOn); `{read: "comments"}`, the PR's comments,
+ * read once per head in `memo.waived` when one hung (unread: none): a head whose "no progress" Block a person answered
+ * by re-applying the label (a trusted author's noProgressMarker, headMarksOf) is judged by the wall clock only. Returns
+ * `{running, hung}`.
+ */
+export function* progressSteps(runs, { names, sha, issue, memo = { hungMs: null, waived: new Map() } }) {
+  const running = queueTargets(names, runs).targets.length > 0;
+  if (!running) return { running, hung: [] };
+  if (memo.hungMs == null) {
+    try {
+      memo.hungMs = checkHungMs(yield { read: "timeout" });
+    } catch {
+      memo.hungMs = Infinity;
+    }
+  }
+  const hung = yield { read: "hangs", hungMs: memo.hungMs };
+  if (hung.length && !memo.waived.has(sha)) {
+    let comments = [];
+    try {
+      comments = (yield { read: "comments" }) || [];
+    } catch {
+      // Unread: no waiver.
+    }
+    memo.waived.set(sha, headMarksOf(comments, issue, sha).noProgress);
+  }
+  return { running, hung: hung.length && !memo.waived.get(sha) ? hung : [] };
+}
+
+/**
+ * A running check's stuck reading (triage.mjs checksNotStarted, kind `running`) when the wait ended on `hung` (its
+ * checks that made no progress, hangsOn) on head `sha`: the Block names its step and times, and the way past the
+ * judgement for a PR that slows a step on purpose (noProgressMarker, posted with the Block); else `stuck` as it is.
+ */
+export const noProgressStuck = (hung, stuck, sha) => (hung?.length && stuck.kind === "running" ? { ...stuck, noProgress: true, reason: `no progress: ${hungChecks(hung)}; ${stuck.reason}; when this change makes that step slower, resume through Draft: ${String(sha).slice(0, 7)} is then waited for up to the stage's wall clock` } : stuck);
+
+/**
+ * How long a required check not started yet (`stuck`, checksNotStarted `waits`) is waited for in the stage, with no fix
+ * run: up to `stuckWaitMs` (CHECKS_WAIT_MS), within the stage's wall clock less `guardMs` (`remainingMs` left) and the
+ * checks' own bound (`boundLeftMs`); 0 when it Blocks now (it waits for nothing, or no time is left).
+ */
+export const stuckWait = (stuck, { stuckWaitMs, remainingMs, guardMs, boundLeftMs = Infinity }) => (stuck.waits ? Math.max(0, Math.min(stuckWaitMs, remainingMs - guardMs, boundLeftMs)) : 0);
+
+/**
+ * validationLoop's end of a wait on head `sha`'s required checks (`x`, awaitChecks), as steps (steps.mjs): a wait that
+ * ended with no completed failing run is no red, since nothing failed for a fix pass to fix. It is read on structure
+ * (`{check: "classify", x}`: triage.mjs checkSources, checksNotStarted): a required check not started yet is waited
+ * for here (`{read: "wait", ignoreIds, capMs, more}`, after `{write: "phase", text, step}` says so), up to stuckWait,
+ * with no `appearMs`, backoff or progress judgement; one that started during that wait and is still running is waited
+ * for as a check that started at once is. Still not started, or anything else unfinished, it comes back as `{stuck}`
+ * and the stage Blocks with the reason; a "no progress" one (noProgressStuck) is recorded on the PR first (`{write:
+ * "noProgress"}`, a failure logged), so the re-applied label its Block promises is the waiver it says. A requested run
+ * that completed without some of its checks (`unmade(sha, runs)`, cross-os.mjs) Blocks naming them, no wait; a wait
+ * that reached the checks' own bound (`atBound`) is no longer waited for, and the Block says it (`boundText`).
+ * `left()` gives `{remainingMs, boundLeftMs}` now. Returns the wait's end or `{stuck}`.
+ */
+export function* settleSteps(x, { sha, ignoreIds = null, unmade = null, stuckWaitMs, guardMs, boundText = "", left }) {
+  const stuckOf = function* (stuck) {
+    if (stuck.noProgress) {
+      try {
+        yield { write: "noProgress" };
+      } catch (e) {
+        log(`no-progress record: ${String(e?.message || e).slice(0, 120)}`);
+      }
+    }
+    return { stuck };
+  };
+  const bounded = (s) => ({ ...s, waits: false, reason: `${s.reason}; ${boundText || "the wait reached its bound"}` });
+  if (!unfinished(x)) return x;
+  const made = unmade?.(sha, x.runs || []);
+  if (made) return yield* stuckOf(made);
+  let stuck = noProgressStuck(x.hung, yield { check: "classify", x }, sha);
+  if (x.atBound) return yield* stuckOf(bounded(stuck));
+  if (!stuck.waits) return yield* stuckOf(stuck);
+  const capMs = stuckWait(stuck, { stuckWaitMs, guardMs, ...left() });
+  if (capMs <= 0) return yield* stuckOf(stuck);
+  yield { write: "phase", text: `${stuck.reason}; waiting up to ${Math.round(capMs / 60000)} min for ${stuck.runs.length > 1 ? "them" : "it"} to start, no fix run`, step: { step: "ci", sha, red: "late-start", minutes: Math.round(capMs / 60000) } };
+  x = yield { read: "wait", ignoreIds, capMs, more: { appearMs: Infinity, backoffAfterMs: 0, progress: null } };
+  if (x.conflict || !unfinished(x)) return x;
+  stuck = yield { check: "classify", x };
+  if (x.atBound) return yield* stuckOf(bounded(stuck));
+  // Started during that wait and still running: it is waited for as a check that started at once is.
+  if (stuck.kind === "running") {
+    yield { write: "phase", text: `required checks on ${String(sha).slice(0, 7)} started late; waiting for them as usual`, step: { step: "ci", sha, late: true } };
+    x = yield { read: "wait", ignoreIds };
+    if (x.conflict || !unfinished(x)) return x;
+    stuck = noProgressStuck(x.hung, yield { check: "classify", x }, sha);
+    if (x.atBound) stuck = bounded(stuck);
+  }
+  return yield* stuckOf(stuck);
+}
+
 /** The hung-check bound for this pass or watch (logic.mjs queueHungMs), from the queue's own timeout, read once. */
 export async function queueBoundMs(repo, opts) {
   return queueHungMs(await queueTimeoutMin(repo, opts));
+}
+
+/**
+ * Whether hangsOn reads (or reuses its last reading of) the Actions job of a running required check `target` at `now`:
+ * only an Actions check (its app ACTIONS_APP_ID) with an `actionsToken` (none on the local route, whose App has no
+ * Actions permission: every check is then judged by the time fallback) that has run `soonest` (the earliest it could be
+ * stalled); a job whose last read (`kept`, `{job, at}`) failed is not read again sooner either: the time bound judges
+ * it meanwhile.
+ */
+export function jobReadDue({ target, kept, now, soonest, actionsToken }) {
+  const within = (t, ms) => now - Date.parse(t) <= ms;
+  if (target.app !== ACTIONS_APP_ID || !actionsToken || within(target.started_at, soonest)) return false;
+  return !(kept && !kept.job && within(kept.at, soonest - 1));
 }
 
 /**
@@ -3527,11 +3632,8 @@ export async function hangsOn(repo, sha, { names, headAt, now = Date.now(), hung
     return b;
   };
   for (const t of queueTargets(names, checks).targets) {
-    // No Actions token (the local route: its App has no Actions permission): every check is judged by the time fallback.
-    if (t.app !== ACTIONS_APP_ID || !actionsToken || within(t.started_at, soonest)) continue;
     const kept = cache.read.get(t.id);
-    // A job that could not be read is not read again sooner either: the time bound judges it meanwhile.
-    if (kept && !kept.job && within(kept.at, soonest - 1)) continue;
+    if (!jobReadDue({ target: t, kept, now, soonest, actionsToken })) continue;
     let job = kept?.job && within(kept.at, soonest - 1) && within(kept.job.started_at, hungMs) && within(t.started_at, hungMs) && !jobStall(kept.job, { baselineMs: await baseline(kept.job), fallbackMs: hungMs, now, checkStartedAt: t.started_at, stall }) ? kept.job : null;
     if (!job) {
       job = await rest(`repos/${repo.full}/actions/jobs/${t.id}`, aopts).catch(() => null);
@@ -3639,15 +3741,40 @@ export function rebaseBlock({ issue, pr, why, record = null, since = null, notif
  * `unread` means the recovery time, Pendulum's login or the comments could not be read.
  */
 export async function rebaseMarkers(repo, { issue, pr, objectiveLabel }, opts, now = Date.now()) {
+  return drive(rebaseSeen({ issue, pr }, now), (s) =>
+    s.read === "since" ? readRecoveryEpoch(repo, issue, objectiveLabel, opts) : s.read === "self" ? selfLogin() || primeSelf(opts) : s.read === "comments" ? listComments(repo, pr.number, opts) : branchState(repo, s.branch, opts),
+  );
+}
+
+/**
+ * rebaseMarkers' reads as steps (steps.mjs), its whole decision: `{read: "since"}`, the Objective's last activation
+ * (stop.mjs recoveryEpoch); `{read: "self"}`, Pendulum's own login (null when unknown), asked only once the recovery
+ * time is read and a PR is given; `{read: "comments"}`, the PR's comments, asked only when both are known; `{read:
+ * "tip", branch}`, the PR's base branch (github.mjs branchState), read only when a rebase record is there and the PR
+ * is behind or conflicts. Returns what rebaseMarkers says, at `now` (ms).
+ */
+export function* rebaseSeen({ issue, pr }, now = Date.now()) {
   const prefix = marker(issue, "rebase").replace(/ -->$/, "");
   const none = { effective: 0, recent: 0, already: false, record: null, stuck: null };
   // A read that fails leaves the count unknown: `unread`, so the caller holds the PR this tick rather than count none.
   let unread = null;
-  const since = await readRecoveryEpoch(repo, issue, objectiveLabel, opts).catch((e) => ((unread = e), null));
+  let since = null;
+  try {
+    since = yield { read: "since" };
+  } catch (e) {
+    unread = e;
+  }
   if (!pr) return { ...none, since };
   // Only Pendulum's own comments: a writer's pasted marker is no send-back or rebase of Pendulum's.
-  if (!unread && !(selfLogin() || (await primeSelf(opts)))) unread = new Error("Pendulum's own login is unknown");
-  const listed = unread ? [] : await listComments(repo, pr.number, opts).catch((e) => ((unread = e), []));
+  if (!unread && !(yield { read: "self" })) unread = new Error("Pendulum's own login is unknown");
+  let listed = [];
+  if (!unread) {
+    try {
+      listed = yield { read: "comments" };
+    } catch (e) {
+      unread = e;
+    }
+  }
   if (unread) {
     log(`#${issue}: the send-backs on PR #${pr.number} could not be read (${errCode(unread)}); held this tick`);
     return { ...none, since, unread: true };
@@ -3660,7 +3787,12 @@ export async function rebaseMarkers(repo, { issue, pr, objectiveLabel }, opts, n
   const record = comments.map((c) => parseOnto(issue, c.body)).filter((r) => r && r.from !== pr.head?.sha).at(-1) ?? null;
   let stuck = null;
   if (record && ["behind", "dirty"].includes(pr.mergeable_state)) {
-    const tip = await branchState(repo, pr.base?.ref || "main", opts).catch((e) => (log(`#${issue}: ${pr.base?.ref} could not be read (${errCode(e)}); the send-back goes ahead`), null));
+    let tip = null;
+    try {
+      tip = yield { read: "tip", branch: pr.base?.ref || "main" };
+    } catch (e) {
+      log(`#${issue}: ${pr.base?.ref} could not be read (${errCode(e)}); the send-back goes ahead`);
+    }
     if (tip?.head === record.base) stuck = record;
   }
   // The PR's third-party wait record (third-party-review.mjs waitOf), read from the same comments.
@@ -4060,7 +4192,7 @@ export function queueDropBlock({ drops, codes, kinds = [], lines = "" }) {
 const QUEUE_CONFLICT_LINE = /^<!-- pendulum:queue-conflict (\{[^\n]*\}) -->$/m;
 
 /**
- * Pendulum's record of the last time a PR the queue took out for a conflict went back in (queueConflictWait), from the
+ * Pendulum's record of the last time a PR the queue took out for a conflict went back in (queueConflictSteps), from the
  * issue's comments: `{pr, head, removal, queue}`, `queue` the default branch's head and the queue's entries then
  * (queueState), or null.
  */
@@ -4086,13 +4218,26 @@ export const queueState = ({ base, entries }) => [base ?? "", ...entries.map((e)
  * queue's merge group, or a trial that cannot be computed: then the queue itself answers), so each time it goes back in,
  * Pendulum records on the issue the queue's state then (queueState: the default branch's head and every entry's head):
  * taken out again for a conflict, it goes back in only once that state has changed, never on the same queue twice.
- * Returns null to enqueue it now, "queue-wait" while it waits, or "pending" when the queue or the record could not be
- * read or written.
+ * As steps (steps.mjs) of the merge pass (mergeSteps): `{read: "queue", base}` (github.mjs mergeQueueHeads), `{read:
+ * "comments"}` (the issue's), `{read: "trial", head, other}` (the trial merge of `head` with a queued PR's head `other`:
+ * `{conflict, files}`, overlap.mjs siblingTrials; asked for each PR ahead in turn until one conflicts) and `{write:
+ * "queue-conflict", text}` (the record, upserted). Returns null to enqueue it now, "queue-wait" while it waits, or
+ * "pending" when the queue or the record could not be read or written.
  */
-export async function queueConflictWait(repo, { issue, prNumber, head, base, removal }, opts) {
-  const queue = await mergeQueueHeads(repo, base, opts).catch((e) => (log(`#${issue}: ${base}'s merge queue could not be read (${errCode(e)}); next tick`), null));
+export function* queueConflictSteps({ issue, prNumber, head, base, removal }) {
+  let queue = null;
+  try {
+    queue = yield { read: "queue", base };
+  } catch (e) {
+    log(`#${issue}: ${base}'s merge queue could not be read (${errCode(e)}); next tick`);
+  }
   if (!queue) return "pending";
-  const comments = await listComments(repo, issue, opts).catch((e) => (log(`#${issue}: the queue-conflict record could not be read (${errCode(e)}); next tick`), null));
+  let comments = null;
+  try {
+    comments = yield { read: "comments" };
+  } catch (e) {
+    log(`#${issue}: the queue-conflict record could not be read (${errCode(e)}); next tick`);
+  }
   if (!comments) return "pending";
   const ahead = queue.entries.filter((e) => e.pr !== prNumber);
   const state = queueState({ base: queue.base, entries: ahead });
@@ -4101,35 +4246,36 @@ export async function queueConflictWait(repo, { issue, prNumber, head, base, rem
     log(`#${issue}: the merge queue took PR #${prNumber} out at ${removal} for a conflict again, with the queue as it was when it went back in at ${last.removal}; it waits for the queue to change`);
     return "queue-wait";
   }
-  const back = async (why) => {
+  function* back(why) {
     const rec = { pr: prNumber, head, removal, queue: state };
     const text = `<!-- pendulum:queue-conflict ${JSON.stringify(rec)} -->\nPendulum: the merge queue took PR #${prNumber} out at ${removal} for a conflict; it goes back in (${why}). Taken out again for a conflict, it waits until the queue changes.`;
-    const ok = await upsertComment(repo, issue, marker(issue, "queue-conflict"), text, opts).then(() => true, (e) => (log(`#${issue}: the queue-conflict record could not be written (${errCode(e)}); next tick`), false));
-    if (!ok) return "pending";
+    try {
+      yield { write: "queue-conflict", text };
+    } catch (e) {
+      log(`#${issue}: the queue-conflict record could not be written (${errCode(e)}); next tick`);
+      return "pending";
+    }
     log(`#${issue}: the merge queue took PR #${prNumber} out at ${removal} for a conflict; ${why}, so it goes back in`);
     return null;
-  };
-  if (!ahead.length) return back("the queue is empty now");
-  const trials = siblingTrials(repo, opts);
+  }
+  if (!ahead.length) return yield* back("the queue is empty now");
   try {
     for (const e of ahead) {
-      const { conflict, files } = await trials.conflicts(head, e.head);
+      const { conflict, files } = yield { read: "trial", head, other: e.head };
       if (!conflict) continue;
       log(`#${issue}: the merge queue took PR #${prNumber} out at ${removal}; it still conflicts with PR #${e.pr} in the queue (${files.slice(0, 5).join(", ") || "no file named"}), so it waits for that one to leave`);
       return "queue-wait";
     }
   } catch (e) {
     if (!(e instanceof TrialUnread || e instanceof TrialCap)) throw e;
-    return back(`no trial merge with the queue's PRs could be computed (${String(e.message).slice(0, 160)}): the queue answers`);
-  } finally {
-    trials.close();
+    return yield* back(`no trial merge with the queue's PRs could be computed (${String(e.message).slice(0, 160)}): the queue answers`);
   }
-  return back("no PR in the queue now conflicts with it by a trial merge");
+  return yield* back("no PR in the queue now conflicts with it by a trial merge");
 }
 
 /**
  * Why the merge pass's answer Blocks the Objective, or null when it does not: a red required check on the reviewed head,
- * an unresolved review conversation the base's rules require resolved (conversationsGate), the merge queue dropping
+ * an unresolved review conversation the base's rules require resolved (conversationSteps), the merge queue dropping
  * the PR again after Pendulum re-enqueued it, or a refusal nothing explains ("refused": the dispatcher's and a local
  * loop's pass Block on it, the review stage's leaves it to the dispatcher's next pass, #760) (`report` as mergeReadyOne
  * filled it).
@@ -4158,7 +4304,7 @@ const MERGE_SETTLE_READS = 3;
 const THREADS_NAMED = 5;
 /**
  * The most answer rounds per re-entry: review stages started again for findings still open after an answer pass, by the
- * review stage itself (openFindingsExit) or by the merge pass for the threads it sends back (conversationsGate). A stage
+ * review stage itself (openFindingsExit) or by the merge pass for the threads it sends back (conversationSteps). A stage
  * started again only to judge answers the finding check got no verdict on is no answer round (FINDING_CHECK_TRIES).
  */
 export const ANSWER_ROUNDS = 2;
@@ -4166,7 +4312,7 @@ export const ANSWER_ROUNDS = 2;
 /**
  * The answer rounds after the answer pass a review policy allows (inputs.mjs reviewPolicySetting): ANSWER_ROUNDS, and
  * none under `safety-only`, whose one answer round is the review stage's own answer pass; `late`, for the threads the
- * merge pass sends back (conversationsGate), which no answer pass was given: one under `safety-only`.
+ * merge pass sends back (conversationSteps), which no answer pass was given: one under `safety-only`.
  */
 export const answerRounds = (policy, { late = false } = {}) => (policy === SAFETY_ONLY ? (late ? 1 : 0) : ANSWER_ROUNDS);
 
@@ -4246,7 +4392,6 @@ const TESTS_KEPT = 5;
  */
 export const answerRecordBody = (issue, prNumber, rec) =>
   `${ROUNDS_RECORD(issue)}${JSON.stringify({ pr: Number(prNumber), rounds: rec.rounds, checks: rec.checks.slice(-FINDING_CHECK_TRIES - 1).map(({ tests, ...x }, i, all) => (i === all.length - 1 && tests?.length ? { ...x, tests: tests.slice(0, TESTS_KEPT) } : x)) }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->\nPendulum: PR #${Number(prNumber)} had review findings still open after its answer pass; the review ran again to answer them ${rec.rounds.length} time(s) since its last re-entry (at most ${ANSWER_ROUNDS}).`;
-const writeAnswerRecord = (repo, { issue, prNumber }, rec, opts) => upsertComment(repo, issue, marker(issue, "answer-rounds"), answerRecordBody(issue, prNumber, rec), opts);
 
 /**
  * When an answer round taken at `now` (ms) is recorded: later than the last one in `rounds`, since the record is read
@@ -4269,20 +4414,6 @@ export function answerRound(rec, { check = null, bound = ANSWER_ROUNDS, now = Da
   return { taken: true, round: rounds.length, record: { rounds, checks } };
 }
 
-/**
- * Start one more answer round on `prNumber` when the bound allows: under `bound` (ANSWER_ROUNDS; answerRounds) since the
- * last re-entry (readAnswerRounds), one more is recorded and `{taken: true, round}` returned; at the bound, `{taken:
- * false, rounds}`.
- * `check` ({ids, error}), the stage's finding check, goes in the same record. The caller puts the review label back on.
- * Throws when the record or the timeline cannot be read or written.
- */
-export async function takeAnswerRound(repo, ctx, opts, { check = null, rec = null, bound = ANSWER_ROUNDS } = {}) {
-  const r = answerRound(rec ?? (await readAnswerRounds(repo, ctx, opts)), { check, bound });
-  if (!r.taken) return r;
-  await writeAnswerRecord(repo, ctx, r.record, opts);
-  return { taken: true, round: r.round };
-}
-
 const placeOf = (t) => `${t.path ?? "the PR"}${Number.isInteger(t.line) ? `:${t.line}` : ""}`;
 const listed = (items) => `${items.slice(0, THREADS_NAMED).join("; ")}${items.length > THREADS_NAMED ? `, and ${items.length - THREADS_NAMED} more` : ""}`;
 
@@ -4295,7 +4426,7 @@ export const checkCause = (error) => (error === "auth" ? "setup" : error === "ra
  * `found`, what checkAnswers found on each it left open: a test that failed, an answer judged not fixed, a test that
  * could not be run, each named beside its finding in the reason).
  * - A finding with no answer, or one the finding check read as not resolving it: within the answer rounds
- *   (takeAnswerRound), the review label goes back on and the exit is delivered with `rerun`, so the next review stage's
+ *   (answerRound), the review label goes back on and the exit is delivered with `rerun`, so the next review stage's
  *   answer pass takes it, with its earlier answer; past the bound the Block stands, naming each one and how to clear it.
  * - An answer with no verdict costs no answer round: the next stage judges it again with no worker pass, up to
  *   FINDING_CHECK_TRIES stages in a row, and then the stage Blocks naming the decider's failure (its cause from the code)
@@ -4417,14 +4548,14 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
  * (unanswered, or answered and not resolved by the finding check) is the answer pass's; so, when the base's rules require
  * every conversation resolved (branch protection, or an active ruleset's pull_request rule), is a named reviewer's or an
  * unlisted one's that no person answered. Then the review label goes back on and this returns "answer-threads", within
- * the answer rounds per re-entry (takeAnswerRound); past them it Blocks ("threads") naming each one. Any other unresolved
+ * the answer rounds per re-entry (answerRound); past them it Blocks ("threads") naming each one. Any other unresolved
  * thread under that rule (a stranger's, github-actions[bot]'s, or one Pendulum could not resolve) returns "threads" at
  * once, before any answer round, with `report.reason` naming each open one: its author, file and line; it never reaches
  * a model. A thread a person who can push started (reviewThreads `writer`, #752) is never Pendulum's to resolve: under
  * the rule one whose answer the finding check has not judged settled takes the answer round above; any other, under any
  * rule or none, holds the merge as a wait, not a Block: "person-threads", with `report.reason` naming each one's author,
  * file and line, said in the log and once per set of threads on a progress comment of the merge pass's own
- * (personWaitSaid). Nothing else changes: the PR is not drafted, labelled or taken out of anything, and the next pass
+ * (personWaitSteps). Nothing else changes: the PR is not drafted, labelled or taken out of anything, and the next pass
  * merges it once a person resolved each, with no worker run. Otherwise null: the merge goes
  * on. Unreadable threads, or an open thread whose opener's push access could not be read (reviewThreads `unverified`),
  * are "pending": a person's thread may be among them. Unreadable rules are null, and GitHub's own rule decides the
@@ -4432,12 +4563,17 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
  * (logic.mjs findingClass: a named reviewer's, or an App's the answer pass takes) goes to the PR's follow-up issue and is
  * resolved there (finding-check.mjs fileFollowUps), so it never holds the merge (one that cannot be filed: "pending");
  * the rest keep the route above, with one answer round (answerRounds `late`).
+ * As steps (steps.mjs) of the merge pass (mergeSteps): `{read: "threads", thirdParty}` (github.mjs reviewThreads, with
+ * `unlisted`), `{read: "rule", base}` (github.mjs resolutionRule, read once and only when a thread needs it), `{write:
+ * "resolve", id}`, `{read: "line-comments"}` and `{write: "follow-ups", findings, thirdParty}` (finding-check.mjs
+ * fileFollowUps), `{read: "rounds"}` (readAnswerRounds) and `{write: "rounds-record", body}` (the answer rounds record), the
+ * review label's `{write: "unlabel"}` and `{write: "label"}`, and personWaitSteps'.
  */
-async function conversationsGate(repo, ctx, report, opts) {
-  const { issue, prNumber, base, thirdParty = [], objectiveLabel, policy = "all" } = ctx;
+export function* conversationSteps(ctx, report) {
+  const { issue, prNumber, base, thirdParty = [], policy = "all" } = ctx;
   let read;
   try {
-    read = await reviewThreads(repo, prNumber, issue, opts, { thirdParty: answeredReviewers(thirdParty), unlisted: true });
+    read = yield { read: "threads", thirdParty: answeredReviewers(thirdParty) };
   } catch (e) {
     // A thread a person started holds the merge whatever the base's rules (#752), and only this read shows it: no merge.
     log(`#${issue}: PR #${prNumber}'s review threads are unreadable (${errCode(e)}); no merge until they are read, next tick`);
@@ -4445,26 +4581,29 @@ async function conversationsGate(repo, ctx, report, opts) {
   }
   // The base's rule, read once and only when a thread needs it; unreadable is none here, and GitHub's rule decides.
   let rule;
-  const ruleOn = async () => {
+  function* ruleOn() {
     if (rule !== undefined) return rule;
     try {
-      rule = await resolutionRule(repo, base, opts);
+      rule = yield { read: "rule", base };
     } catch (e) {
       log(`#${issue}: the rules on ${base} are unreadable (${errCode(e)}); the merge goes on and GitHub's rules decide`);
       rule = null;
     }
     return rule;
-  };
+  }
   const open = [];
   for (const t of read) {
     if (t.resolved) continue;
     // A reviewer nobody named is Pendulum's to answer only under a rule that requires its thread resolved.
-    if (t.by === "unlisted" && !(await ruleOn())) t.by = null;
+    if (t.by === "unlisted" && !(yield* ruleOn())) t.by = null;
     if (t.by && t.answered) {
-      const done = await resolveThread(t.id, opts).then(
-        () => true,
-        (e) => (log(`#${issue}: an answered review thread on PR #${prNumber} could not be resolved (${errCode(e)})`), false),
-      );
+      let done = true;
+      try {
+        yield { write: "resolve", id: t.id };
+      } catch (e) {
+        log(`#${issue}: an answered review thread on PR #${prNumber} could not be resolved (${errCode(e)})`);
+        done = false;
+      }
       if (done) {
         ctx.resolvedNow = (ctx.resolvedNow || 0) + 1;
         continue;
@@ -4485,13 +4624,13 @@ async function conversationsGate(repo, ctx, report, opts) {
     const follow = open.filter((t) => (t.by === "named" || t.by === "unlisted") && findingClass({ from: t.author, ...(t.writer ? { writer: t.author } : {}) }, { thirdParty: named }) === "follow-up");
     if (follow.length) {
       try {
-        const byId = new Map((await listReviewComments(repo, prNumber, opts)).map((c) => [String(c.id), c]));
+        const byId = new Map((yield { read: "line-comments" }).map((c) => [String(c.id), c]));
         const all = [...byId.values()];
         const findings = follow.map((t) => {
           const reply = all.filter((c) => String(c.in_reply_to_id) === String(t.rootId) && pendulumReply(c)).at(-1);
           return { id: t.rootId, path: t.path, line: t.line, body: byId.get(String(t.rootId))?.body ?? "", from: t.author, ...(reply ? { earlier: answerText(reply.body) } : {}) };
         });
-        await fileFollowUps(repo, { issue, prNumber, findings, thirdParty: named }, opts);
+        yield { write: "follow-ups", findings, thirdParty: named };
       } catch (e) {
         log(`#${issue}: ${follow.length} follow-up thread(s) on PR #${prNumber} could not go to its follow-up issue (${errCode(e)}); next tick`);
         return "pending";
@@ -4500,7 +4639,7 @@ async function conversationsGate(repo, ctx, report, opts) {
       open.splice(0, open.length, ...open.filter((t) => !follow.includes(t)));
     }
   }
-  if (open.some((t) => !scanning(t))) await ruleOn();
+  if (open.some((t) => !scanning(t))) yield* ruleOn();
   // The answer pass's: code scanning's open comment on every repository; under the rule, a named or unlisted reviewer's
   // that no person answered (Pendulum's own answer the finding check did not resolve included), but a person's thread
   // whose answer the finding check already judged settled (its verdict in the thread, #752): only a person resolves that.
@@ -4513,9 +4652,12 @@ async function conversationsGate(repo, ctx, report, opts) {
   // Pendulum's own open thread is no stranger's: it never stops another thread's answer round.
   const stays = rule ? open.filter((t) => !back.includes(t) && !waits.includes(t) && t.by !== "ours") : [];
   if (back.length && !stays.length) {
+    // One more answer round when the bound allows (answerRound, `late`): the rounds since the last re-entry read
+    // (readAnswerRounds), then the one taken recorded; a read or write that fails waits for the next tick.
     let round;
     try {
-      round = await takeAnswerRound(repo, { issue, prNumber, objectiveLabel }, opts, { bound: answerRounds(policy, { late: true }) });
+      round = answerRound(yield { read: "rounds" }, { bound: answerRounds(policy, { late: true }) });
+      if (round.taken) yield { write: "rounds-record", body: answerRecordBody(issue, prNumber, round.record) };
     } catch (e) {
       log(`#${issue}: the answer rounds on PR #${prNumber} could not be read or recorded (${errCode(e)}); next tick`);
       return "pending";
@@ -4526,8 +4668,7 @@ async function conversationsGate(repo, ctx, report, opts) {
         : `${back.length} review thread(s) still open on PR #${prNumber} after ${round.rounds} answer rounds: ${listed(back.map((t) => `${t.author} on ${placeOf(t)}`))}. Fix them on the branch, or answer or resolve each on the PR, then ${RESUME_OBJECTIVE}`;
       return "threads";
     }
-    await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
-    await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+    yield* relabelSteps();
     log(`#${issue}: ${back.length} review thread(s) open on PR #${prNumber} after its answer pass (${[...new Set(back.map((t) => t.author))].join(", ")}); the review runs again to answer them (round ${round.round} of ${ANSWER_ROUNDS})`);
     return "answer-threads";
   }
@@ -4538,24 +4679,40 @@ async function conversationsGate(repo, ctx, report, opts) {
   }
   if (!waits.length) return null;
   report.reason = `the merge waits for ${waits.length} review thread(s) a person started: ${listed(waits.map((t) => `${t.author} on ${placeOf(t)}${t.judged ? " (Pendulum's answer judged settled)" : ""}`))}. Only a person resolves such a thread; the PR merges on the next pass once each is resolved`;
-  await personWaitSaid(repo, issue, waits, `#${issue}: PR #${prNumber}: ${report.reason}`, report.reason, opts);
+  yield* personWaitSteps(issue, waits, `#${issue}: PR #${prNumber}: ${report.reason}`, report.reason);
   return "person-threads";
 }
 
-/**
- * The merge pass's wait for the threads a person started (conversationsGate, #752), said once per set of threads: `logLine`
- * in the log and `line` on a progress comment of the merge pass's own on the issue (stage `merge`), keyed by those
- * threads, so a dispatcher tick or a poll that finds the same wait says nothing. A read or write that fails says the
- * wait in the log; the wait holds either way.
- */
-async function personWaitSaid(repo, issue, waits, logLine, line, opts) {
+/** The review label off (a failure to take it off is no matter) and back on: the review stage runs again. */
+function* relabelSteps() {
+  try {
+    yield { write: "unlabel" };
+  } catch {
+    // Not there, or not taken off: putting it on is what starts the review.
+  }
+  yield { write: "label" };
+}
+
+/** The progress run id and marker that say the merge pass's wait for the person-started threads `waits` (personWaitSteps). */
+export function personWaitKey(issue, waits) {
   const runId = `threads-${waits.map((t) => t.rootId).sort().join("-")}`.slice(0, 120);
-  const key = marker(issue, "progress", `merge:${runId}`);
+  return { runId, key: marker(issue, "progress", `merge:${runId}`) };
+}
+
+/**
+ * The merge pass's wait for the threads a person started (conversationSteps, #752), said once per set of threads:
+ * `logLine` in the log and `line` on a progress comment of the merge pass's own on the issue (stage `merge`), keyed by
+ * those threads (personWaitKey), so a dispatcher tick or a poll that finds the same wait says nothing. Steps: `{read:
+ * "comments"}` (the issue's), then `{write: "progress", runId, line}`. A read or write that fails says the wait in the
+ * log; the wait holds either way.
+ */
+function* personWaitSteps(issue, waits, logLine, line) {
+  const { runId, key } = personWaitKey(issue, waits);
   const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && String(c.body ?? "").startsWith(key);
   try {
-    if ((await listComments(repo, issue, opts)).some(ours)) return;
+    if ((yield { read: "comments" }).some(ours)) return;
     log(logLine);
-    await progressReporter(repo, issue, opts, { stage: "merge", runId, soFar: null })(line, { step: "note" });
+    yield { write: "progress", runId, line };
   } catch (e) {
     log(`${logLine} (not said on the issue: ${errCode(e)})`);
   }
@@ -4617,10 +4774,9 @@ export function* unreadClearSteps({ issue, unread, objectiveLabel, judge, note =
  * review label goes back on, so a review stage, whose start judges the edit with its own decider (planGate), decides
  * whether the PR still merges. Returns "text-edit".
  */
-async function textEdit(repo, issue, prNumber, opts) {
+function* textEditSteps(issue) {
   log(`#${issue}: the Objective's text changed since its plan and no decider here can judge the edit; the review stage judges it`);
-  await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
-  await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+  yield* relabelSteps();
   return "text-edit";
 }
 
@@ -4640,16 +4796,16 @@ export function mergeGate(issueNow, objectiveLabel) {
  * of it), its required checks are green on that head, the review is done and no maintainer decision is unread, or the
  * unread ones ask for nothing (unreadCleared). Returns
  * what happened: "merged", "queued", "pending" (checks not done yet, or the drops would Block and whether a hung removal
- * counts waits for its step's job: clearSlowHangs; `report.retry` when a job read failed), "queue-wait" (the queue took it out for a conflict with a PR ahead of it: queueConflictWait), "in-queue", "not-recorded", "re-review" (a new
+ * counts waits for its step's job: clearSlowHangs; `report.retry` when a job read failed), "queue-wait" (the queue took it out for a conflict with a PR ahead of it: queueConflictSteps), "in-queue", "not-recorded", "re-review" (a new
  * head: the review label goes back on), "unread" (a maintainer's comment no pass has read that `commentCheck`, the
  * comment check this process can ask (comment-check.mjs openCommentCheck), did not read as asking nothing: the review
  * runs again to apply it),
  * "answer-threads" (a review thread the answer pass takes is open after it, code scanning's, or under a rule that
  * requires resolved conversations a named or unlisted reviewer's: the review runs again to answer it), "threads" (an
  * unresolved review conversation the base's rules require resolved and no answer pass takes, read before the merge or
- * after GitHub refused it: conversationsGate, `thirdParty` the named reviewers; the caller Blocks), "person-threads" (a
+ * after GitHub refused it: conversationSteps, `thirdParty` the named reviewers; the caller Blocks), "person-threads" (a
  * thread a person who can push started is unresolved, under any rule or none: a wait for that person, `report.reason`
- * naming each thread; never a Block, and the next pass merges once each is resolved; conversationsGate, #752),
+ * naming each thread; never a Block, and the next pass merges once each is resolved; conversationSteps, #752),
  * "red" (a required check failed on the recorded head; the caller Blocks), "edited" (the Objective's title, body or harness and model labels
  * changed since its plan was made, read before any merge and while the PR waits in the queue, which it is taken out
  * of; the caller Blocks), "text-edit" (such an edit that `editCheck`, the edit check this process can ask (edit-check.mjs
@@ -4680,54 +4836,216 @@ export function mergeGate(issueNow, objectiveLabel) {
  * `entry` (`{state, head, position}`, or null when it could not be read) when the PR was read in the queue, and
  * `watch: true` whenever the PR is left in the queue, so the caller has it watched until it merges or leaves
  * (dispatch.mjs watchQueue) rather than waiting for an event GitHub may hold for approval, or a cron. The PR's
- * conversations are read before each merge or enqueue (conversationsGate), never while it waits in the queue: a PR
+ * conversations are read before each merge or enqueue (conversationSteps), never while it waits in the queue: a PR
  * already queued stays there, since Pendulum's own removal would count as a drop toward the queue's Block, and a writer
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
  */
-export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", editCheck = null, commentCheck = null }, opts) {
-  const pr = await getPr(repo, prNumber, opts);
+export async function mergeReadyOne(repo, ctx, opts) {
+  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null } = ctx;
+  // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
+  let trials = null;
+  const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
+  const perform = (s) => {
+    if ("wait" in s) return RETRY.sleep(s.wait);
+    switch (s.read ?? s.write) {
+      case "pr":
+        return getPr(repo, prNumber, opts);
+      case "issue":
+        return getIssue(repo, issue, opts);
+      case "timeline":
+        return listTimeline(repo, issue, opts);
+      case "draft-hold":
+        return readDraftActivationHold(repo, issue, objectiveLabel, opts, s.events);
+      case "recorded":
+        return recordedMergeable(repo, prNumber, issue, opts);
+      case "in-queue":
+        return inMergeQueue(repo, prNumber, opts);
+      case "queue-checks":
+        return requiredCheckSpecs(repo, opts);
+      case "queue-timeout":
+        return queueTimeoutMin(repo, opts);
+      case "entry":
+        return queueEntryState(repo, prNumber, opts, Date.now(), s.gate, { hungMs: s.hungMs, actionsToken, cache, stall });
+      case "edit":
+        return editedSincePlan(repo, issue, opts, { check: editCheck, progress: keptSaid(repo, issue, opts) });
+      case "dequeue":
+        return dequeuePr(repo, s.node, opts);
+      case "unlabel":
+        return removeLabel(repo, prNumber, REVIEW_LABEL, opts);
+      case "label":
+        return addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+      case "reviews":
+        return listReviews(repo, prNumber, opts);
+      case "commit":
+        return getCommit(repo, s.sha, opts);
+      case "on-default":
+        return onDefaultBranch(repo, s.sha, opts);
+      case "tree":
+        return mergeTree({ remote: `https://github.com/${repo.full}.git`, token: typeof opts.token === "function" ? opts.token : () => opts.token, ours: s.ours, theirs: s.theirs });
+      case "mergeable":
+        return recordMergeable(repo, prNumber, issue, s.sha, opts);
+      case "required":
+        return requiredChecks(repo, opts);
+      case "checks":
+        return checksOn(repo, s.sha, s.names, opts);
+      case "self":
+        return selfLogin() || primeSelf(opts);
+      case "unread":
+        return unreadNow(repo, { issue, prNumber, self: s.self }, opts).then((r) => r.unread);
+      case "cleared":
+        return unreadCleared(repo, { issue, prNumber, pr: s.pr, issueData: s.issueNow, unread: s.unread, check: commentCheck, objectiveLabel, self: s.self }, opts);
+      case "removals":
+        return mergeQueueRemovals(repo, prNumber, opts);
+      case "comments":
+        return listComments(repo, issue, opts);
+      case "epoch":
+        return readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked"], events: s.events });
+      case "slow":
+        return clearSlowHangs(repo, { issue, prNumber, removals: s.removals, since: s.since, names: s.names, actionsToken }, opts);
+      case "requeue-wait":
+        return upsertComment(repo, issue, requeueWaitMarker(issue), s.body, opts);
+      case "queue":
+        return mergeQueueHeads(repo, s.base, opts);
+      case "trial":
+        return (trials ??= siblingTrials(repo, opts)).conflicts(s.head, s.other);
+      case "queue-conflict":
+        return upsertComment(repo, issue, marker(issue, "queue-conflict"), s.text, opts);
+      case "queue-red":
+        return writeQueueRed(repo, issue, prNumber, s.rec, opts);
+      case "not-started":
+        return queueNotStarted(repo, { prNumber, base: s.base, since: s.since, names: s.names, tries: s.tries, actionsToken }, opts);
+      case "failure-lines":
+        return queueFailureLines(repo, { prNumber, base: s.base, since: s.since, actionsToken }, opts);
+      case "threads":
+        return reviewThreads(repo, prNumber, issue, opts, { thirdParty: s.thirdParty, unlisted: true });
+      case "rule":
+        return resolutionRule(repo, s.base, opts);
+      case "resolve":
+        return resolveThread(s.id, opts);
+      case "line-comments":
+        return listReviewComments(repo, prNumber, opts);
+      case "follow-ups":
+        return fileFollowUps(repo, { issue, prNumber, findings: s.findings, thirdParty: s.thirdParty }, opts);
+      case "rounds":
+        return readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts);
+      case "rounds-record":
+        return upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts);
+      case "progress":
+        return progressReporter(repo, issue, opts, { stage: "merge", runId: s.runId, soFar: null })(s.line, { step: "note" });
+      case "parts":
+        return partsRecord(repo, issue, opts);
+      case "merge":
+        return merge(s);
+      case "pr-settled":
+        return getPrSettled(repo, prNumber, opts);
+      case "requeue-notice":
+        return upsertComment(repo, issue, marker(issue, "requeue", String(s.tryNo)), s.body, opts);
+      default:
+        throw new Error(`no such merge step: ${JSON.stringify(s)}`);
+    }
+  };
+  try {
+    return await drive(mergeSteps({ ...ctx, checkNames, report, stall, objectiveLabel }), perform);
+  } finally {
+    trials?.close();
+  }
+}
+
+/**
+ * mergeReadyOne's reads and writes as steps (steps.mjs), its whole decision, with mergeReadyOne's options but those of
+ * its reads (`actionsToken`, `cache`, `editCheck`, `commentCheck`). Each step is a read (`{read}`), a write (`{write}`)
+ * or a wait (`{wait: ms}`, before a read again), named for the call it makes: "pr" (getPr), "issue" (unless `issueData`),
+ * "timeline" (unless `issueEvents`), "draft-hold" (stop.mjs readDraftActivationHold, with `events`), "recorded"
+ * (recordedMergeable), "in-queue" (inMergeQueue), "queue-checks" (requiredCheckSpecs), "queue-timeout"
+ * (queueTimeoutMin, unless `queueTimeout`), "entry" (queueEntryState, `gate` and `hungMs`), "edit" (objective-trust.mjs
+ * editedSincePlan: "same", "changed" or "unjudged"), "dequeue" (`node`), "unlabel" and "label" (the review label), "reviews",
+ * "commit" (`sha`), "on-default" (`sha`), "tree" (outbox.mjs mergeTree of `ours` and `theirs`), "mergeable" (recordMergeable of
+ * `sha`), "required" (requiredChecks), "checks" (checksOn of `sha` and `names`), "self" (Pendulum's login), "unread"
+ * (unreadNow's unread writer comments, by `self`), "cleared" (unreadCleared of `unread`), "removals"
+ * (mergeQueueRemovals), "comments" (the issue's), "epoch" (stop.mjs recoveryEpoch since a Block, over `events`), "slow"
+ * (clearSlowHangs), "requeue-wait" (`body`), "queue-red" (writeQueueRed of `rec`), "not-started" and "failure-lines"
+ * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "parts" (handoff.mjs partsRecord),
+ * "merge" (mergeVerified of `sha`, with `queue`, `title` and `message`), "pr-settled" (getPrSettled) and
+ * "requeue-notice" (`tryNo`, `body`). Returns what mergeReadyOne says.
+ */
+export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
+  const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
   // the dispatcher (with the issue it listed), a review stage that has not seen the stop yet, a local loop following it.
   // An issue that cannot be read merges nothing now: the caller tries again.
-  const issueNow = issueData ?? (await getIssue(repo, issue, opts).catch((e) => (log(`#${issue}: the issue could not be read before the merge (${errCode(e)}); next try`), null)));
+  let issueNow = issueData;
+  if (issueNow == null) {
+    try {
+      issueNow = yield { read: "issue" };
+    } catch (e) {
+      log(`#${issue}: the issue could not be read before the merge (${errCode(e)}); next try`);
+      issueNow = null;
+    }
+  }
   const gate = mergeGate(issueNow, objectiveLabel);
   if (gate) return gate;
-  const events = issueEvents === undefined ? await listTimeline(repo, issue, opts).catch(() => null) : issueEvents;
-  const hold = await readDraftActivationHold(repo, issue, objectiveLabel, opts, events);
+  let events = issueEvents;
+  if (events === undefined) {
+    try {
+      events = yield { read: "timeline" };
+    } catch {
+      events = null;
+    }
+  }
+  const hold = yield { read: "draft-hold", events };
   if (hold) {
     log(`#${issue}: ${hold}; no merge`);
     return "pending";
   }
   // A sibling merged first and this PR conflicts with the default branch: no merge or enqueue can take it (#2647).
   if (pr.mergeable_state === "dirty") return "conflict";
-  let sha = await recordedMergeable(repo, prNumber, issue, opts);
+  let sha = yield { read: "recorded" };
   if (!sha) return "not-recorded";
   let stalledAt = null;
   let hung = null;
   let bound = hungMs;
   // The queue's own check timeout in minutes, null when unread: the caller's, read with its bound, else read here once.
   let timeout = queueTimeout;
-  if (queue && (await inMergeQueue(repo, prNumber, opts).catch(() => false))) {
+  let queued = false;
+  if (queue) {
+    try {
+      queued = yield { read: "in-queue" };
+    } catch {
+      queued = false;
+    }
+  }
+  if (queued) {
     // The checks the queue itself waits on (the ruleset's) and their integration, as the queue watch reads them.
-    const gate = await requiredCheckSpecs(repo, opts).catch(() => checkNames || []);
+    let specs;
+    try {
+      specs = yield { read: "queue-checks" };
+    } catch {
+      specs = checkNames || [];
+    }
     // The pass's one bound: the caller's (the dispatcher reads it once per tick), else read here once.
-    if (timeout === undefined) timeout = await queueTimeoutMin(repo, opts);
+    if (timeout === undefined) timeout = yield { read: "queue-timeout" };
     bound ??= queueHungMs(timeout);
-    const st = await queueEntryState(repo, prNumber, opts, Date.now(), gate, { hungMs: bound, actionsToken, cache, stall }).catch((e) => {
+    let st = null;
+    try {
+      st = yield { read: "entry", gate: specs, hungMs: bound };
+    } catch (e) {
       log(`#${issue}: PR #${prNumber}'s merge queue entry is unreadable (${errCode(e)}); next tick`);
-      return null;
-    });
+    }
     report.entry = st && { state: st.state, head: st.head, position: st.position ?? null };
     // Still in the queue: the caller has it watched until it merges or leaves (dispatch.mjs watchQueue), so a drop is
     // seen by a run nothing holds for approval, not only by the `dequeued` event's (#2683).
     if (!st?.stalled) {
       // The Objective edited since its plan while its PR waits in the queue: taken out, so it does not merge (the
       // caller Blocks, or the review stage judges the edit). A dequeue GitHub refuses is logged.
-      const text = await editedSincePlan(repo, issue, opts, { check: editCheck, progress: keptSaid(repo, issue, opts) });
+      const text = yield { read: "edit" };
       if (text !== "same") {
-        await dequeuePr(repo, pr.node_id, opts).catch((e) => log(`#${issue}: PR #${prNumber} could not be taken out of the merge queue (${errCode(e)})`));
-        return text === "unjudged" ? textEdit(repo, issue, prNumber, opts) : "edited";
+        try {
+          yield { write: "dequeue", node: pr.node_id };
+        } catch (e) {
+          log(`#${issue}: PR #${prNumber} could not be taken out of the merge queue (${errCode(e)})`);
+        }
+        return text === "unjudged" ? yield* textEditSteps(issue) : "edited";
       }
       report.watch = true;
       return "in-queue";
@@ -4737,7 +5055,7 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     // time it Blocks, rather than waiting out the ruleset's check timeout.
     const what = st.hung ? `has ${hungChecks(st.hung)}, with no progress` : `started no check run in ${Math.round(stall.queueMs / 60_000)} min`;
     try {
-      await dequeuePr(repo, pr.node_id, opts);
+      yield { write: "dequeue", node: pr.node_id };
     } catch (e) {
       log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taking it out of the queue failed (${errCode(e)}); next tick`);
       report.watch = true;
@@ -4756,59 +5074,73 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     report.watch = true;
     log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taken out of the merge queue`);
   }
-  const reviews = (await listReviews(repo, prNumber, opts)).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")));
+  const reviews = (yield { read: "reviews" }).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")));
   const reviewed = reviews.length > 0;
   // The review the merge rests on: queue drops before it belong to an earlier head or an earlier review.
   const reviewedAt = reviews.map((r) => r.submitted_at).filter((t) => Number.isFinite(Date.parse(t))).sort().at(-1) ?? null;
   if (pr.head.sha !== sha) {
-    const commit = await getCommit(repo, pr.head.sha, opts).catch(() => null);
+    let commit = null;
+    try {
+      commit = yield { read: "commit", sha: pr.head.sha };
+    } catch {
+      commit = null;
+    }
     const second = commit?.parents?.[1]?.sha;
     // GitHub's update-branch merge of the recorded head, and exactly its tree: an edit made while merging (the web
     // editor's "resolve conflicts") changes the tree and goes back to review.
-    const tree = updateBranchHead(commit, sha, second ? await onDefaultBranch(repo, second, opts) : false) ? await mergeTree({ remote: `https://github.com/${repo.full}.git`, token: typeof opts.token === "function" ? opts.token : () => opts.token, ours: sha, theirs: second }) : null;
+    const tree = updateBranchHead(commit, sha, second ? yield { read: "on-default", sha: second } : false) ? yield { read: "tree", ours: sha, theirs: second } : null;
     if (reviewed && tree && tree === commit?.commit?.tree?.sha) {
       sha = pr.head.sha;
-      await recordMergeable(repo, prNumber, issue, sha, opts);
+      yield { write: "mergeable", sha };
     } else {
-      await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
-      await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+      yield* relabelSteps();
       return "re-review";
     }
   }
   if (!reviewed) return "not-recorded";
-  const names = checkNames?.length ? checkNames : await requiredChecks(repo, opts);
-  const state = await checksOn(repo, sha, names, opts);
+  const names = checkNames?.length ? checkNames : yield { read: "required" };
+  const state = yield { read: "checks", sha, names };
   if (state.failed.length) return "red";
   if (!state.green) {
     report.checks = { sha, pending: state.pending, missing: state.missing };
     return "pending";
   }
-  const self = selfLogin() || (await primeSelf(opts));
-  const { unread } = await unreadNow(repo, { issue, prNumber, self }, opts);
-  const cleared = unread.length ? await unreadCleared(repo, { issue, prNumber, pr, issueData: issueNow, unread, check: commentCheck, objectiveLabel, self }, opts) : "clear";
+  const self = yield { read: "self" };
+  const unread = yield { read: "unread", self };
+  const cleared = unread.length ? yield { read: "cleared", pr, issueNow, unread, self } : "clear";
   if (cleared === "unread") {
-    await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
-    await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+    yield* relabelSteps();
     return "unread";
   }
   if (cleared !== "clear") return cleared;
   // The Objective's text changed since its plan was made (objective-trust.mjs editedSincePlan): code made for the
   // earlier text does not merge; the caller Blocks. An edit no decider here could judge goes to the review stage.
-  const text = await editedSincePlan(repo, issue, opts, { check: editCheck, progress: keptSaid(repo, issue, opts) });
+  const text = yield { read: "edit" };
   if (text === "changed") return "edited";
-  if (text === "unjudged") return textEdit(repo, issue, prNumber, opts);
+  if (text === "unjudged") return yield* textEditSteps(issue);
   // A PR the queue dropped (its checks never ran on the queue's commit, or failed there) goes back in once; dropped
   // again, it Blocks with the queue's reasons rather than waiting with no notice. GitHub's timeline is the record.
   let retry = null;
   let lastHung = null;
   if (queue) {
-    const removals = await mergeQueueRemovals(repo, prNumber, opts).catch((e) => {
+    let removals = null;
+    try {
+      removals = yield { read: "removals" };
+    } catch (e) {
       log(`#${issue}: PR #${prNumber}'s merge queue history is unreadable (${errCode(e)}); next tick`);
-      return null;
-    });
+    }
     if (!removals) return "pending";
     // Pendulum's earlier removals read their codes back from its own requeue records (requeueRecords).
-    const records = removals.length ? requeueRecords(await listComments(repo, issue, opts).catch(() => []), issue) : [];
+    let records = [];
+    if (removals.length) {
+      let comments = [];
+      try {
+        comments = yield { read: "comments" };
+      } catch {
+        comments = [];
+      }
+      records = requeueRecords(comments, issue);
+    }
     for (const r of removals) {
       const rec = records.find((x) => Math.abs(Date.parse(x.at) - Date.parse(r.at)) <= 60_000);
       if (rec && !r.code) r.code = rec.code;
@@ -4826,23 +5158,34 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     let since = reviewedAt;
     if (removals.length) {
       let unread = null;
-      const marks = await readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked"], events }).catch((e) => ((unread = e), null));
-      const head = await getCommit(repo, pr.head.sha, opts).catch((e) => ((unread = e), null));
+      let marks = null;
+      let head = null;
+      try {
+        marks = yield { read: "epoch", events };
+      } catch (e) {
+        unread = e;
+      }
+      try {
+        head = yield { read: "commit", sha: pr.head.sha };
+      } catch (e) {
+        unread = e;
+      }
       if (unread) {
         log(`#${issue}: the issue's timeline or PR #${prNumber}'s head is unreadable (${errCode(unread)}); next tick`);
         return "pending";
       }
       since = queueSince([reviewedAt, head?.commit?.committer?.date ?? null, marks]);
     }
-    const self = selfLogin() || (await primeSelf(opts));
+    const self = yield { read: "self" };
     // A failed-checks drop the review stage read as GitHub's side (its record's kind `infra` or `not-started`) is an
     // outage: it counts toward no try, up to QUEUE_OUTAGE_MAX (queueRetry `outage`).
     const redDrop = (r) => !r.self && String(r.reason || "").toLowerCase() === QUEUE_RED_CODE;
     if (removals.some(redDrop)) {
-      let unread = null;
-      const comments = await listComments(repo, issue, opts).catch((e) => ((unread = e), null));
-      if (unread) {
-        log(`#${issue}: its comments are unreadable (${errCode(unread)}); next tick`);
+      let comments;
+      try {
+        comments = yield { read: "comments" };
+      } catch (e) {
+        log(`#${issue}: its comments are unreadable (${errCode(e)}); next tick`);
         return "pending";
       }
       const outages = queueRedRecords(comments, issue).filter((x) => x.state === "requeued" && QUEUE_OUTAGE_KINDS.includes(x.kind));
@@ -4851,7 +5194,7 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     retry = queueRetry(removals, { since, self });
     // At the Block: a hung removal whose step and job then finished green in time was no hang, and counts toward no try.
     if (retry.block) {
-      const slow = await clearSlowHangs(repo, { issue, prNumber, removals, since, names, actionsToken }, opts);
+      const slow = yield { read: "slow", removals, since, names };
       // A hung step's job still running, or unread, before the queue's own deadline for it: whether that removal counts
       // is not known yet, so nothing Blocks and the PR stays out. The run's end ticks the dispatcher (its workflow_run),
       // as the cron does; an unread job asks for a retry (`report.retry`). Never past that deadline: hungOutcome.
@@ -4861,7 +5204,11 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
         // This pass's own removal has no record yet: one goes on the issue, so the next pass knows what it judged hung.
         if (stalledAt && hung?.length) {
           const by = hung.map((h) => h.by).filter(Boolean).sort()[0] ?? null;
-          await upsertComment(repo, issue, requeueWaitMarker(issue), requeueWaitBody(issue, prNumber, { at: stalledAt, code: HUNG_CODE }, hung, by), opts).catch((e) => log(`#${issue}: hung removal record: ${errCode(e)}`));
+          try {
+            yield { write: "requeue-wait", body: requeueWaitBody(issue, prNumber, { at: stalledAt, code: HUNG_CODE }, hung, by) };
+          } catch (e) {
+            log(`#${issue}: hung removal record: ${errCode(e)}`);
+          }
         }
         log(`#${issue}: whether Pendulum's removal of PR #${prNumber} from the merge queue at ${logTime(slow.pending.at)} counts as a try waits for its hung step's job, at the latest until ${logTime(slow.pending.by)}; the PR stays out until then`);
         return "pending";
@@ -4875,25 +5222,24 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
       return "held";
     }
     // The queue took it out for a conflict with a PR ahead of it (the PR does not conflict with the default branch, or
-    // the send-back would have taken it): no drop. It waits while a PR in the queue conflicts with it (queueConflictWait)
+    // the send-back would have taken it): no drop. It waits while a PR in the queue conflicts with it (queueConflictSteps)
     // rather than bouncing off the same entry; a sibling's merge or drop ticks the dispatcher.
     if (retry.conflict) {
-      const wait = await queueConflictWait(repo, { issue, prNumber, head: pr.head.sha, base: pr.base?.ref || "main", removal: retry.conflict.at }, opts);
+      const wait = yield* queueConflictSteps({ issue, prNumber, head: pr.head.sha, base: pr.base?.ref || "main", removal: retry.conflict.at });
       if (wait) return wait;
     }
     // The newest drop is a red run on the queue's commit (QUEUE_RED_CODE): the review stage reads it first, once per drop
     // (Pendulum's record on the issue), as a red PR check is read: a failure in the PR's own change gets one fix pass there;
     // a flake, GitHub's side or the default branch's goes back here, enqueued again or Blocked as any drop.
     if (retry.last?.code === QUEUE_RED_CODE && !retry.last.pendulum) {
-      const mine = queueRedRecords(await listComments(repo, issue, opts), issue).find((r) => sameDrop(r.at, retry.last.at));
+      const mine = queueRedRecords(yield { read: "comments" }, issue).find((r) => sameDrop(r.at, retry.last.at));
       // Handed before and not read yet (the label taken off, a stage that ended first): handed again, one record.
       if (!mine || mine.state === "handed") {
         // `after`: no merge-group run created before it is this drop's (the removal before it, else the count's bound).
         const before = removals.map((r) => r.at).filter((t) => Date.parse(t) < Date.parse(retry.last.at) - 60_000).sort().at(-1) ?? null;
         const after = queueSince([since, before]);
-        if (!mine) await writeQueueRed(repo, issue, prNumber, { at: retry.last.at, state: "handed", head: sha, ...(after ? { after } : {}) }, opts);
-        await removeLabel(repo, prNumber, REVIEW_LABEL, opts).catch(() => {});
-        await addLabels(repo, prNumber, [REVIEW_LABEL], opts);
+        if (!mine) yield { write: "queue-red", rec: { at: retry.last.at, state: "handed", head: sha, ...(after ? { after } : {}) } };
+        yield* relabelSteps();
         delete report.watch;
         log(`#${issue}: the merge queue's run of PR #${prNumber} failed (${QUEUE_RED_CODE}); the review stage reads the failure`);
         return "queue-red";
@@ -4904,14 +5250,23 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
       // A drop whose merge_group jobs GitHub never started (a billing lock, a spending limit): infrastructure, not the checks.
       // The hung steps the Block names: this pass's, or those of the newest removal's record (a Block whose decision waited).
       const hungNow = hung ?? lastHung;
-      const stuck = hungNow ? [] : await queueNotStarted(repo, { prNumber, base: pr.base?.ref, since, names, tries: retry.drops, actionsToken }, opts);
+      const stuck = hungNow ? [] : yield { read: "not-started", base: pr.base?.ref, since, names, tries: retry.drops };
       // GitHub never started the queue's jobs, through Pendulum's re-enqueue: an outage handled by the rules.
       if (!hungNow && stuck.length) report.cause = "outage";
       // The queue's jobs ran and failed: the Block names the failed jobs and their first failure lines, with the cause and
       // advice the review stage's reading of the red drops recorded (queueDropBlock).
       const red = !hungNow && !stuck.length && retry.codes.includes(QUEUE_RED_CODE);
-      const kinds = red ? queueRedRecords(await listComments(repo, issue, opts).catch(() => []), issue).filter((r) => r.state === "requeued" && !(Date.parse(since) > Date.parse(r.at))).map((r) => r.kind) : [];
-      const said = red ? queueDropBlock({ drops: retry.drops, codes: retry.codes, kinds, lines: await queueFailureLines(repo, { prNumber, base: pr.base?.ref, since, actionsToken }, opts) }) : null;
+      let kinds = [];
+      if (red) {
+        let comments = [];
+        try {
+          comments = yield { read: "comments" };
+        } catch {
+          comments = [];
+        }
+        kinds = queueRedRecords(comments, issue).filter((r) => r.state === "requeued" && !(Date.parse(since) > Date.parse(r.at))).map((r) => r.kind);
+      }
+      const said = red ? queueDropBlock({ drops: retry.drops, codes: retry.codes, kinds, lines: yield { read: "failure-lines", base: pr.base?.ref, since } }) : null;
       if (said) report.cause = said.cause;
       report.reason = said
         ? said.reason
@@ -4925,43 +5280,66 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     if (retry.drops || retry.cleared || retry.outages) log(`#${issue}: the merge queue dropped PR #${prNumber} since its review, head or re-entry; enqueuing it again (try ${retry.drops + (retry.cleared || 0) + (retry.outages || 0) + 1}${retry.outages ? `, ${retry.outages} of them GitHub's side, counted as no try` : ""})`);
   }
   // A review conversation the merge would be refused for, read structurally before the merge rather than from GitHub's
-  // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationsGate).
+  // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationSteps).
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
-  const held = await conversationsGate(repo, conversations, report, opts);
+  const held = yield* conversationSteps(conversations, report);
   if (held) return held;
   // No merge queue and the PR fell behind the default branch (a sibling merged a moment ago): strict required checks
   // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
   if (!queue && pr.mergeable_state === "behind") return "behind";
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).
-  const parts = await partsRecord(repo, issue, opts).catch(() => null);
+  let parts = null;
+  try {
+    parts = yield { read: "parts" };
+  } catch {
+    parts = null;
+  }
+  const mergeCall = { write: "merge", sha, queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) };
   let how;
   try {
-    how = await mergeVerified(repo, prNumber, sha, { queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) }, opts);
+    how = yield mergeCall;
   } catch (e) {
     // GitHub had not worked out the conflict when the PR was read (a sibling merged a moment ago): its refusal carries
     // no status, so the PR's own mergeable state, read again, says whether this was a conflict.
     let unread = null;
     // What the PR's state says of the refusal, or null when nothing does.
-    const explained = async (now) => {
+    function* explained(now) {
       // Another merge pass (the dispatcher's tick beside the review job, #2669) merged or queued this head a moment ago:
       // GitHub refused only because it is done. Read again, never from the refusal's words.
       if (now?.merged) return "merged";
-      if (queue && now?.state === "open" && now.head?.sha === sha && (await inMergeQueue(repo, prNumber, opts).catch((r) => ((unread = r), false)))) {
-        report.watch = true;
-        return "queued";
+      if (queue && now?.state === "open" && now.head?.sha === sha) {
+        let inQueue = false;
+        try {
+          inQueue = yield { read: "in-queue" };
+        } catch (r) {
+          unread = r;
+        }
+        if (inQueue) {
+          report.watch = true;
+          return "queued";
+        }
       }
       if (now?.state === "open" && now.mergeable_state === "dirty") return "conflict";
       // Behind the default branch (GitHub had not worked it out when the PR was read, or a sibling merged since): refused
       // for that alone, never a Block (#744).
       if (!queue && now?.state === "open" && now.mergeable_state === "behind") return "behind";
       return null;
-    };
-    const now = await getPrSettled(repo, prNumber, opts).catch((r) => ((unread = r), null));
-    const said = await explained(now);
+    }
+    // The PR read again after a refusal (getPrSettled), null when that read failed (`unread` keeps its error).
+    function* settled() {
+      try {
+        return yield { read: "pr-settled" };
+      } catch (r) {
+        unread = r;
+        return null;
+      }
+    }
+    const now = yield* settled();
+    const said = yield* explained(now);
     if (said) return said;
     // A conversation opened since the read above: named as one, never a bare refusal.
     let late = null;
-    if (now?.state === "open") late = await conversationsGate(repo, conversations, report, opts);
+    if (now?.state === "open") late = yield* conversationSteps(conversations, report);
     if (late) return late;
     // That read failing for now leaves the refusal unexplained: its own transient error is thrown, so the review job
     // leaves the PR to the dispatcher's next tick instead of Blocking a PR another pass may have queued.
@@ -4969,18 +5347,18 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     if (now?.state !== "open") throw e;
     // Threads this pass resolved may not count yet at GitHub's merge check: once more after a moment, else the refusal.
     if (conversations.resolvedNow) {
-      await RETRY.sleep(RESOLVED_SETTLE_MS);
-      how = await mergeVerified(repo, prNumber, sha, { queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) }, opts);
+      yield { wait: RESOLVED_SETTLE_MS };
+      how = yield mergeCall;
     } else {
       // GitHub failing for now: its own error, which the caller retries.
       if (transientError(e)) throw e;
       // Another pass's merge of this PR still going through (#760: GitHub's 405 while it merges, the PR still reading
       // open): read again after a moment, up to MERGE_SETTLE_READS times, for what its state then says.
       for (let i = 0; i < MERGE_SETTLE_READS; i += 1) {
-        await RETRY.sleep(MERGE_SETTLE_MS);
+        yield { wait: MERGE_SETTLE_MS };
         unread = null;
-        const again = await getPrSettled(repo, prNumber, opts).catch((r) => ((unread = r), null));
-        const later = await explained(again);
+        const again = yield* settled();
+        const later = yield* explained(again);
         if (later) return later;
         if (transientError(unread)) throw unread;
         if (again && again.state !== "open") throw e;
@@ -4989,11 +5367,11 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
       // the base moved under it, a sibling merged a moment ago) takes it now. Refused again, its state is read once more
       // as above; still unexplained, "refused" (mergeBlockReason).
       try {
-        how = await mergeVerified(repo, prNumber, sha, { queue, title: `${pr.title} (#${prNumber})`, message: prFooter(issue, isSplitPart(parts, prNumber)) }, opts);
+        how = yield mergeCall;
       } catch (r) {
         unread = null;
-        const after = await getPrSettled(repo, prNumber, opts).catch((x) => ((unread = x), null));
-        const later = await explained(after);
+        const after = yield* settled();
+        const later = yield* explained(after);
         if (later) return later;
         if (transientError(unread)) throw unread;
         if (transientError(r) || after?.state !== "open") throw r;
@@ -5010,7 +5388,11 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
     // Its try counts every removal Pendulum put it back after, a cleared one included, so no notice takes another's place.
     if ((retry?.drops || retry?.cleared || retry?.outages) && retry.last) {
       const tryNo = retry.drops + (retry.cleared || 0) + (retry.outages || 0) + 1;
-      await upsertComment(repo, issue, marker(issue, "requeue", String(tryNo)), requeueBody(issue, prNumber, retry.last, tryNo, lastHung), opts).catch((e) => log(`#${issue}: re-enqueue notice: ${errCode(e)}`));
+      try {
+        yield { write: "requeue-notice", tryNo, body: requeueBody(issue, prNumber, retry.last, tryNo, lastHung) };
+      } catch (e) {
+        log(`#${issue}: re-enqueue notice: ${errCode(e)}`);
+      }
     }
   }
   return how;
@@ -5047,6 +5429,11 @@ export const OVERTAKEN_MS = 60_000;
  * timeline (its comments through relaunch.mjs commentsOf). Throws when the PR cannot be read.
  */
 export async function overtakenBlock(repo, { issue, events, appId = null }, opts) {
+  return drive(overtakenSteps({ issue, events, appId }), (s) => getPr(repo, s.number, opts));
+}
+
+/** overtakenBlock as steps (steps.mjs): `{read: "pr", number}`, the PR the newest Blocked notice is about, read only when it may be overtaken. */
+export function* overtakenSteps({ issue, events, appId = null }) {
   const head = `<!-- pendulum:${issue}:blocked:`;
   const ours = (c) => pendulumNotice(c, appId) || (!selfLogin() && trustedAuthor(c));
   const time = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
@@ -5054,7 +5441,7 @@ export async function overtakenBlock(repo, { issue, events, appId = null }, opts
   const labeled = (events || []).filter((e) => e?.event === "labeled" && e.label?.name === "pendulum:blocked").map((e) => Date.parse(e.created_at)).filter(Number.isFinite);
   const number = newest ? blockPrOf(newest.body) : null;
   if (!number || !labeled.length || time(newest) < Math.max(...labeled)) return null;
-  const pr = await getPr(repo, number, opts);
+  const pr = yield { read: "pr", number };
   const merged = Date.parse(pr?.merged_at);
   return Number.isFinite(merged) && merged <= time(newest) + OVERTAKEN_MS ? pr : null;
 }
@@ -5068,12 +5455,27 @@ export async function overtakenBlock(repo, { issue, events, appId = null }, opts
  * fails: the next pass tries again.
  */
 export async function finishOvertaken(repo, { issue, events, appId = null, project = null, maxParts = null, notify = "" }, opts) {
-  const pr = await overtakenBlock(repo, { issue, events, appId }, opts);
+  return drive(finishSteps({ issue, events, appId }), (s) => {
+    if (s.read === "pr") return getPr(repo, s.number, opts);
+    if (s.read === "parts") return partsRecord(repo, issue, opts);
+    if (s.write === "part-merged") return partMerged(repo, { issue, project, maxParts, notify }, opts);
+    if (s.write === "close") return rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+    return upsertComment(repo, issue, s.key, s.body, opts);
+  });
+}
+
+/**
+ * finishOvertaken as steps (steps.mjs): overtakenSteps', then `{read: "parts"}` (handoff.mjs partsRecord), `{write:
+ * "part-merged"}` (partMerged: "next", "cap" or null) for a split part or `{write: "close"}` (the issue closed as
+ * completed) for any other, and `{write: "note", key, body}` (the note naming the merge).
+ */
+export function* finishSteps({ issue, events, appId = null }) {
+  const pr = yield* overtakenSteps({ issue, events, appId });
   if (!pr) return null;
   let end = "closed";
-  if (isSplitPart(await partsRecord(repo, issue, opts), pr.number)) end = await partMerged(repo, { issue, project, maxParts, notify }, opts);
-  else await rest(`repos/${repo.full}/issues/${issue}`, { ...opts, method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+  if (isSplitPart(yield { read: "parts" }, pr.number)) end = yield { write: "part-merged" };
+  else yield { write: "close" };
   if (!end) return null;
-  await upsertComment(repo, issue, marker(issue, "overtaken", String(pr.number)), `Pendulum: PR #${pr.number} merged at ${pr.merged_at}, so the Block above, written about it by a pass that did not see that merge, is overtaken by it; the merge finishes the Objective as any merge does (${end === "next" ? "the next part is queued" : end === "cap" ? "its split reached max_parts with work left, Blocked for that" : "this issue is closed as completed"}).`, opts);
+  yield { write: "note", key: marker(issue, "overtaken", String(pr.number)), body: `Pendulum: PR #${pr.number} merged at ${pr.merged_at}, so the Block above, written about it by a pass that did not see that merge, is overtaken by it; the merge finishes the Objective as any merge does (${end === "next" ? "the next part is queued" : end === "cap" ? "its split reached max_parts with work left, Blocked for that" : "this issue is closed as completed"}).` };
   return { pr, end };
 }

@@ -10,7 +10,7 @@
 // finding's thread, with that evidence posted in it, which is what marks it answered (session.mjs
 // unaddressedReviewComments, github.mjs reviewThreads); a thread a person who can push started is never resolved here
 // (#752): the evidence goes up in it under the judged marker, which settles the finding for the stage, and the thread
-// stays open until a person resolves it, the merge waiting until then (session.mjs conversationsGate); a test failing on the head or a no leaves it open for the next
+// stays open until a person resolves it, the merge waiting until then (session.mjs conversationSteps); a test failing on the head or a no leaves it open for the next
 // answer round within the bound, named with what was found, and no verdict (the gateway failed) for a check again in the
 // next stage, with no worker pass (session.mjs openFindingsExit). A person's answer is never judged here. Under the
 // safety-only review policy a `follow-up` finding the check leaves open (a no, a failed test, no verdict) never Blocks:
