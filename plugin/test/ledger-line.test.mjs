@@ -6,16 +6,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RETRY, repoOf } from "../scripts/lib/github.mjs";
+import { repoOf } from "../scripts/lib/github.mjs";
 import { pendulumBuild } from "../scripts/lib/release.mjs";
-import { LEDGER_MAX, ledgerMarker, ledgerOfComment, setSelf, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
+import { LEDGER_MAX, ledgerMarker, ledgerOfComment, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
 import { PROGRESS_LEDGER_ROOM, progressReporter, writeUsage } from "../scripts/lib/session.mjs";
 import { BILLING, UNKNOWN_WHY } from "../scripts/lib/usage.mjs";
 
 /** The Pendulum build a stage of this checkout records (#565 W6): its release at its tag, else with its commit. */
 const PENDULUM_VERSION = pendulumBuild();
-
-RETRY.sleep = async () => {};
 
 /** One harness pass's record as runHarness leaves it (the fields passLedger reads, and some it never takes). */
 const pass = (label, usd, started, ended, extra = {}) => ({ harness: "claude", model: "claude-opus-5-5", label, effort: "high", usd, tokens: { input: 120_000, output: 5_000, cached: 90_000, written: 20_000 }, started, ended, resumed: false, ok: true, billing: "subscription", basis: "harness-reported: total_cost_usd", reason: "a reason no ledger carries", cache: { first: { unit: "request", input: 30_000, cached: 1_000, written: 28_000 } }, ...extra });
@@ -27,36 +25,18 @@ function usageOf(records, { billing = "subscription", model = "claude-opus-5-5",
 }
 
 /**
- * The stage's end as worker.mjs and review.mjs make it, through the real progress writer against a fake GitHub: the
- * `phases` lines first, then the spend line and its ledger line from the usage record (stageSpendLine) with the exit
- * line. Returns the last body GitHub took.
+ * The stage's end as worker.mjs and review.mjs make it, through the real progress writer (its `writer` taking each body
+ * it writes): the `phases` lines first, then the spend line and its ledger line from the usage record (stageSpendLine)
+ * with the exit line. Returns the last body written.
  */
 async function endStage(usage, { phases = [] } = {}) {
   const written = [];
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = async (url, init = {}) => {
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if ((init.method || "GET") === "GET") return json([]);
-    const body = JSON.parse(init.body).body;
-    // GitHub refuses a comment body over 65,536 characters.
-    if (body.length > 65_536) return json({ message: "Validation Failed", errors: [{ field: "body", code: "custom", message: "body is too long (maximum is 65536 characters)" }] }, 422);
-    written.push(body);
-    return json({ id: 1, user: { login: "pendulum[bot]", type: "Bot" }, body }, 201);
-  };
-  try {
-    const progress = progressReporter(repoOf("acme/app"), 7, { token: () => "t" }, { stage: "work", runId: "4501", harness: "claude", model: "claude-opus-5-5", soFar: null });
-    for (const p of phases) await progress(p);
-    const line = stageSpendLine(usage);
-    progress.spend(line.usd, line.parts, line.ledger);
-    await progress("exit: delivered");
-  } finally {
-    globalThis.fetch = realFetch;
-    setSelf(null);
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
+  const writer = { write: async (body) => (written.push(body), 1), writeNow: (id, body) => (written.push(body), { ok: true }) };
+  const progress = progressReporter(repoOf("acme/app"), 7, { token: () => "t" }, { stage: "work", runId: "4501", harness: "claude", model: "claude-opus-5-5", soFar: null, writer });
+  for (const p of phases) await progress(p);
+  const line = stageSpendLine(usage);
+  progress.spend(line.usd, line.parts, line.ledger);
+  await progress("exit: delivered");
   return written.at(-1);
 }
 
@@ -132,7 +112,7 @@ test("ledger line (#543): a ledger line that would take the comment past PROGRES
   const usage = usageOf(Array.from({ length: 40 }, (_, i) => pass(`validation-fix-${i + 1}`, 0.123456, "2026-11-17T08:00:00Z", "2026-11-17T08:01:00Z")));
   assert.ok(stageSpendLine(usage).ledger.length > 4_000 && stageSpendLine(usage).ledger.length <= LEDGER_MAX, "the line fits its own bound");
   const body = await endStage(usage, { phases });
-  assert.ok(body, "GitHub took the stage's last write");
+  assert.ok(body, "the stage's last write");
   assert.match(body, /- [^\n]*<!-- \d\d:\d\dZ --> exit: delivered$/m, "the exit line landed");
   assert.equal(spendParts(body).usd, usage.usd, "with the final spend line");
   assert.deepEqual(ledgerOfComment(body), { cut: 40 });
