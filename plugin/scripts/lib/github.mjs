@@ -144,15 +144,22 @@ export function callPurpose(url, method = "GET") {
 /** A token's tag in the quota figures: the first 6 hex of its SHA-256, never the token; `none` without one. */
 const tokenTag = (t) => (t ? createHash("sha256").update(String(t)).digest("hex").slice(0, 6) : "none");
 
-function countCall(url, method, r, token) {
-  const key = callPurpose(url, method);
-  const c = CALLS.by.get(key) ?? { n: 0, free: 0 };
-  if (r.status === 304) c.free += 1;
+/**
+ * One answer added to the counts `{by, left}` (CALLS): under its purpose `key`, a 304 as `free` and any other as `n`;
+ * GitHub's x-ratelimit-remaining from its `headers`, when given, as the quota left of its resource for `token` (tokenTag).
+ */
+export function noteCall({ by, left }, key, status, headers, token) {
+  const c = by.get(key) ?? { n: 0, free: 0 };
+  if (status === 304) c.free += 1;
   else c.n += 1;
-  CALLS.by.set(key, c);
-  const left = Number.parseInt(r.headers?.get?.("x-ratelimit-remaining") ?? "", 10);
+  by.set(key, c);
+  const remaining = Number.parseInt(headers?.get?.("x-ratelimit-remaining") ?? "", 10);
   // Per token: the App's quota is not the account's.
-  if (Number.isFinite(left)) CALLS.left.set(`${r.headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`, left);
+  if (Number.isFinite(remaining)) left.set(`${headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`, remaining);
+}
+
+function countCall(url, method, r, token) {
+  noteCall(CALLS, callPurpose(url, method), r.status, r.headers, token);
 }
 
 /** The calls counted since the last take (`{by, left, since}`), and the count started again; the quota left stays known. */
@@ -2126,19 +2133,22 @@ export async function activePendulumJobs(repo, opts, { strict = false } = {}) {
   });
   for (const status of ["in_progress", "queued", "waiting", "requested", "pending"]) {
     const runs = (await read(`repos/${repo.full}/actions/workflows/${workflowFile()}/runs?status=${status}&per_page=50`))?.workflow_runs || [];
-    for (const run of runs) {
-      const jobs = (await read(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs || [];
-      for (const j of jobs) {
-        if (j.status === "completed") continue;
-        const w = /^work \((\d+)\)$/.exec(j.name || "");
-        if (w) out.work.add(Number(w[1]));
-        if (w && (j.steps || []).some((st) => FINAL_TICK_STEP.test(String(st?.name ?? "")) && (st.status === "in_progress" || st.status === "completed"))) out.finishing.add(Number(w[1]));
-        const r = /^review \(pendulum\/(\d+)\)$/.exec(j.name || "");
-        if (r) out.review.add(Number(r[1]));
-        const wake = parseWake(j.name);
-        if (wake) out.wakes.push({ ...wake, startedAt: j.status === "in_progress" ? (j.started_at ?? null) : null });
-      }
-    }
+    for (const run of runs) liveJobsOf((await read(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs || [], out);
+  }
+  return out;
+}
+
+/** One run's `jobs` added to activePendulumJobs' `out` by kind (work, finishing, review, wakes); a completed job is none. */
+export function liveJobsOf(jobs, out = { work: new Set(), review: new Set(), wakes: [], finishing: new Set() }) {
+  for (const j of jobs) {
+    if (j.status === "completed") continue;
+    const w = /^work \((\d+)\)$/.exec(j.name || "");
+    if (w) out.work.add(Number(w[1]));
+    if (w && (j.steps || []).some((st) => FINAL_TICK_STEP.test(String(st?.name ?? "")) && (st.status === "in_progress" || st.status === "completed"))) out.finishing.add(Number(w[1]));
+    const r = /^review \(pendulum\/(\d+)\)$/.exec(j.name || "");
+    if (r) out.review.add(Number(r[1]));
+    const wake = parseWake(j.name);
+    if (wake) out.wakes.push({ ...wake, startedAt: j.status === "in_progress" ? (j.started_at ?? null) : null });
   }
   return out;
 }

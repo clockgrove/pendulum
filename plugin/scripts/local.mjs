@@ -191,6 +191,15 @@ export const PIN_HOLD_MS = 15 * 60_000;
 export const PIN_DRAIN_MS = 15 * 60_000;
 /** The stages in flight here that hold a switch (followPin's `held`), named for the log and the owner's notice. */
 const holdersText = (held) => held.map((h) => `#${h.issue}'s ${h.stage === "resume" ? "resumed" : h.stage} stage${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
+/**
+ * The owner's notice on Objective `h.issue` whose stage holds a switch to the `pinned` release (Local.switchNotice): it
+ * mentions the workflow's `notify` user, and names the stage, the others in flight (`held`) and how to switch sooner.
+ */
+export function switchNoticeBody(h, held, { notify, objectiveLabel, pinned, name, until }) {
+  const at = notify ? `@${notify} ` : "";
+  const others = held.filter((x) => x !== h);
+  return `${at}Pendulum's \`serve\` on this machine is to switch to ${pinned} and starts no new stage until none runs here, at most until ${whenText(until)}, when stages start on ${name} again. This Objective's ${h.stage === "resume" ? "resumed" : h.stage} stage${h.pr ? ` (PR #${h.pr})` : ""}, in flight here since ${whenText(h.since)}, holds the switch${others.length ? `, with ${holdersText(others)}` : ""}. It runs on to its end; to switch sooner, remove \`${objectiveLabel}\` to stop it.`;
+}
 /** The env name a serve that started again on a new release (restartOn) learns when it last switched from. */
 const SWITCHED_ENV = "PENDULUM_SERVE_SWITCHED_AT";
 /** The env name that tells a serve started again on a new release where it came from, for a failure at its start (main). */
@@ -4000,10 +4009,8 @@ export class Local {
     log(`the switch to ${pinned} is held by ${holdersText(held)}: no new stage starts here until they end, at most until ${whenText(until)}; a notice goes on ${fresh.map((h) => `#${h.issue}`).join(", ")}`);
     if (!this.repo) return;
     const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
-    const at = inputs.notify ? `@${inputs.notify} ` : "";
     for (const h of fresh) {
-      const others = held.filter((x) => x !== h);
-      const body = `${at}Pendulum's \`serve\` on this machine is to switch to ${pinned} and starts no new stage until none runs here, at most until ${whenText(until)}, when stages start on ${name} again. This Objective's ${h.stage === "resume" ? "resumed" : h.stage} stage${h.pr ? ` (PR #${h.pr})` : ""}, in flight here since ${whenText(h.since)}, holds the switch${others.length ? `, with ${holdersText(others)}` : ""}. It runs on to its end; to switch sooner, remove \`${inputs.objectiveLabel}\` to stop it.`;
+      const body = switchNoticeBody(h, held, { notify: inputs.notify, objectiveLabel: inputs.objectiveLabel, pinned, name, until });
       await noticePost({ notice: this.notice, token: this.token, what: "release-switch notice", post: (o) => upsertComment(this.repo, h.issue, marker(h.issue, "release-switch", r.ref), body, o) }).catch((e) => log(`#${h.issue}: the release-switch notice could not be written (${String(e?.message || e).slice(0, 120)})`));
     }
   }

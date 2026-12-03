@@ -151,15 +151,23 @@ export class ClaimUnread extends Error {
  * is unknown: as the live-job listing (github.mjs activeWorkIssues), no read is ever taken for "none".
  */
 export async function localClaim(repo, issue, opts, now = Date.now()) {
-  const mark = claimMarker(issue);
   const writersKnown = await primeWriters(repo, opts);
-  const verified = (x) => isSelf(x) || knownWriter(x?.user?.login) === true || pinnedMaintainer(x?.user);
   let comments;
   try {
     comments = await listComments(repo, issue, opts);
   } catch (e) {
     throw new ClaimUnread(`#${issue}'s comments could not be read (${e.status || String(e.message).slice(0, 80)})`, { cause: e });
   }
+  return claimOf(comments, issue, { writersKnown, now });
+}
+
+/**
+ * The local claim among issue `issue`'s `comments` (localClaim), or null; `writersKnown`: whether a writer list read for
+ * this repository is in memory (primeWriters). Throws ClaimUnread `marked` when a marked comment's author cannot be checked.
+ */
+export function claimOf(comments, issue, { writersKnown, now = Date.now() }) {
+  const mark = claimMarker(issue);
+  const verified = (x) => isSelf(x) || knownWriter(x?.user?.login) === true || pinnedMaintainer(x?.user);
   const marked = comments.filter((x) => (x.body || "").startsWith(mark) && x?.user?.type !== "Bot");
   const c = marked.find(verified);
   if (!c) {
