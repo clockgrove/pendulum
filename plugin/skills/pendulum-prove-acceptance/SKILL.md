@@ -10,11 +10,11 @@ Every acceptance entry in the issue gets a proof that a reviewer can run. A clai
 
 ## The real path
 
-Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry; if the real path cannot run in this sandbox, say so in pr.md (pendulum-deliver-pr lists these) and keep the fake-only test marked as such in its name or a comment. Delete scaffolding tests the guide calls disposable before handoff.
+Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. If the real path cannot run here (a host denied, a browser the sandbox cannot start), never deliver around it: list the entry in exit.json's `unproven` with its command and `why` (`denied-host` with its `hosts`, `sandbox` or `other`), and mark any fake-only test as such in its name or a comment. Pendulum holds the delivery. An entry whose command a required check on the card runs is not unproven: name that check in pr.md. Delete scaffolding tests the guide calls disposable before handoff.
 
 ## Never weaken a test
 
-Do not edit, skip, loosen, retry or delete an existing test to make it pass, unless the issue asks for that change by name. Do not raise a timeout, widen an assertion, add a `skip` or an `only`, or move a test out of CI. If a test contradicts the issue, the issue wins and the plan comment records the contradiction as an assumption; if it contradicts a recorded decision, the Question rule applies.
+Do not edit, skip, loosen, retry or delete an existing test to make it pass, unless the issue asks for that change by name. Do not raise a timeout, widen an assertion, add `skip` or `only`, or move a test out of CI. If a test contradicts the issue, the issue wins and the plan comment records the contradiction as an assumption; if it contradicts a recorded decision, the Question rule applies.
 
 ## Never dodge a policy check
 
@@ -26,16 +26,16 @@ Run the budget command from the task card exactly as given and make it pass. It 
 
 ## The base-failure rule
 
-A test that fails identically on the untouched base commit is not yours. Before chasing a failure, check out the base in a scratch worktree (or stash your change), run the same command, and compare. If it fails the same way there, name the test and the identical failure in pr.md under validation results and leave it alone. Do not fix it, do not skip it, do not mention it anywhere else. A failure that appears only with your change is yours.
+A test that fails identically on the untouched base commit is not yours. Before chasing a failure, run the same command on the base in a scratch worktree and compare. If it fails the same way there, name the test and the identical failure in pr.md under validation results and leave it alone. Do not fix, skip or mention it elsewhere. A failure that appears only with your change is yours.
 
 ## Iterate locally
 
-Run every validation command on the task card and the budget command; one past 10 minutes runs in the background, and you are woken when it ends. Read every failure, fix, and run again until green before you hand off. Pendulum pushes your commits and re-runs both, sending each red back while your fixes make progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your own iterations are cheap; Pendulum's are not. Run the formatter before the final run.
+Run every validation command on the task card and the budget command; one past 10 minutes runs in the background, and you are woken when it ends. Read every failure, fix, and rerun until green. Pendulum pushes and re-runs both, sending each red back while your fixes progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your iterations are cheap; Pendulum's are not. Run the formatter before the final run.
 
 ## Comments
 
-Write a code comment only where the code does not explain itself: a non-obvious invariant, a number with its source, a workaround with the issue it works around. No narration, no restated signatures, no headers that say what a function is named.
+Comment only what the code does not explain: a non-obvious invariant, a number's source, a workaround's issue. No narration or restated signatures.
 
 ## Before leaving this step
 
-Every acceptance entry maps to a test that ran and passed through its real path or is listed as fake-only with a reason; every validation command and the budget command are green or carry a base failure named in your notes; the formatter has run. Then load pendulum-deliver-pr.
+Every acceptance entry maps to a test that ran and passed through its real path or is in `unproven`; every validation command and the budget command are green or carry a base failure named in your notes; the formatter has run. Then load pendulum-deliver-pr.

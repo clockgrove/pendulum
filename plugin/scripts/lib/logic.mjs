@@ -1033,6 +1033,63 @@ export const DENIED_HOSTS_MAX = 10;
 /** An exit record's `deniedHosts`: its strings that are host names (isHostName, after trim and lower case), once each. */
 export const deniedHostsOf = (v) => [...new Set((Array.isArray(v) ? v : []).filter((h) => typeof h === "string").map((h) => h.trim().toLowerCase()).filter(isHostName))].slice(0, DENIED_HOSTS_MAX);
 
+/** Why an acceptance entry went unproven (exit record `unproven`): a host the sandbox denied, the sandbox itself, else. */
+export const UNPROVEN_WHY = ["denied-host", "sandbox", "other"];
+
+/** At most this many unproven entries are kept from an exit record. */
+export const UNPROVEN_MAX = 10;
+
+/**
+ * An exit record's `unproven` (#792): each acceptance entry the worker could not prove through its stated path, as
+ * {entry, command, why, hosts}. Absent, null or [] is none. A string item is an entry with no command; an object needs
+ * `entry` or `command` text; any other item is dropped. `why` outside UNPROVEN_WHY is "other"; `hosts` keeps host names
+ * only (deniedHostsOf). Fails closed: a value that is not a list, or a list of which no item could be read, is one
+ * entry saying so, so a delivered exit still holds.
+ */
+export function unprovenOf(v) {
+  if (v === undefined || v === null) return [];
+  const unreadable = [{ entry: "the exit record's `unproven` field, which could not be read", command: "", why: "other", hosts: [] }];
+  if (!Array.isArray(v)) return unreadable;
+  const out = [];
+  for (const item of v) {
+    const o = typeof item === "string" ? { entry: item } : item && typeof item === "object" && !Array.isArray(item) ? item : null;
+    const entry = typeof o?.entry === "string" ? o.entry.trim() : "";
+    const command = typeof o?.command === "string" ? o.command.replace(/`/g, "'").trim() : "";
+    if (!entry && !command) continue;
+    out.push({ entry: clip(entry || command), command: clip(command), why: UNPROVEN_WHY.includes(o.why) ? o.why : "other", hosts: deniedHostsOf(o.hosts) });
+  }
+  return v.length && !out.length ? unreadable : out.slice(0, UNPROVEN_MAX);
+}
+
+/** How many unproven entries, and open questions beside them, a Block names before "and N more"; each is clipped to UNPROVEN_CLIP. */
+const UNPROVEN_NAMED = 3;
+const UNPROVEN_CLIP = 100;
+
+/**
+ * The Block of an exit record that is not blocked but names unproven acceptance entries (unprovenOf): never to review or
+ * merge (#792), whether the worker delivered or asked a Question (whose questions it names too). The reason names the
+ * first UNPROVEN_NAMED entries, each with its command and why, clipped so the notice stays whole (applyExit's 2000
+ * characters); `deniedHosts` (every denied-host entry's hosts) lets the stage's backend add the fix that allows them
+ * (backend.mjs deniedFix, deniedHostsFix: the host label or the setting). Cause `work`. Null for any other record.
+ */
+export function unprovenBlocked(record) {
+  if (!record || record.exit === "blocked" || !record.unproven?.length) return null;
+  const list = record.unproven;
+  const tick = (h) => `\`${h}\``;
+  const why = {
+    "denied-host": (u) => `the sandbox denied ${u.hosts.length ? u.hosts.map(tick).join(", ") : "a host it needs"}`,
+    sandbox: () => "the harness's sandbox cannot run it; the check belongs in CI as a required check listed in `PENDULUM_CI_CHECKS` (docs/INSTALL.md), so no merge goes ahead without it",
+    other: () => "the worker could not run it",
+  };
+  const more = (all) => (all.length > UNPROVEN_NAMED ? `; and ${all.length - UNPROVEN_NAMED} more` : "");
+  const one = (u) => `"${clip(u.entry, UNPROVEN_CLIP)}"${u.command ? ` (\`${clip(u.command, UNPROVEN_CLIP)}\`)` : ""}: ${why[u.why](u)}`;
+  const deniedHosts = deniedHostsOf(list.filter((u) => u.why === "denied-host").flatMap((u) => u.hosts));
+  const n = list.length === 1 ? "1 acceptance entry" : `${list.length} acceptance entries`;
+  const qs = record.exit === "question" ? record.questions || [] : [];
+  const asked = qs.length ? `. It also asks: ${qs.slice(0, UNPROVEN_NAMED).map((q) => `"${clip(q, UNPROVEN_CLIP)}"`).join("; ")}${more(qs)}` : "";
+  return { exit: "blocked", reason: `${record.exit === "question" ? "a Question" : "delivered"} with ${n} not proven through its stated path: ${list.slice(0, UNPROVEN_NAMED).map(one).join("; ")}${more(list)}${asked}`, cause: "work", ...(deniedHosts.length ? { deniedHosts } : {}) };
+}
+
 /** Whether `host` is on a sandbox allow list: named exactly, or under a `*.` entry. */
 const allowedBy = (host, domains) => domains.some((d) => d === host || (typeof d === "string" && d.startsWith("*.") && host.endsWith(d.slice(1))));
 
@@ -1072,7 +1129,7 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *              (why the fix pass before the last red made no progress, or could not be judged, naming that red: session.mjs
  *              validationLoop), stalledCause?: its Block's cause (`work`; `pendulum` or `outage` when the judgement was not made)}
  *  protectedHits: string[]
- *  record:     the harness's exit record {exit, reason, questions, deniedHosts?, missingSecrets?} (parseExitRecord), or null
+ *  record:     the harness's exit record {exit, reason, questions, deniedHosts?, missingSecrets?, unproven?} (parseExitRecord), or null
  *  recordBasis: where the record came from (session.mjs exitRecord `basis`); "none" when Pendulum filled it in because
  *              the harness left none and the ask could not run or got none, so it is not the worker's own reason
  *  question:   boolean, when the caller has already decided whether a question is open
@@ -1096,7 +1153,7 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  * rest are GitHub fields, exit codes and counts.
  * Returns {exit: 'delivered'|'question'|'blocked'|'waiting', reason}, a blocked one with its `cause` (BLOCK_CAUSES), a
  * waiting one (a base failure, #727) with `baseWait` and the `cause` its Block has when the wait cannot be recorded, plus `deniedHosts` when the worker Blocked on hosts its
- * sandbox denied (its exit record's): the stage's backend turns them into the notice's fix (backend.mjs deniedFix);
+ * sandbox denied (its exit record's, or its `unproven` entries': unprovenBlocked): the stage's backend turns them into the notice's fix (backend.mjs deniedFix);
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
  */
@@ -1142,7 +1199,8 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // Every failing job fails the same way on the default branch (reds.mjs): the base's, not this change's. The stage ends
     // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
     // caller records the wait (base-wait.mjs) and Blocks as before only when it cannot.
-    if (validation.baseFailure) return validation.baseWait ? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+    // Unproven entries hold first (#792): a wait would hand the PR to review once the base is green, past this record.
+    if (validation.baseFailure) return validation.baseWait ? unprovenBlocked(record) ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };
     // A wait that ended with no required check failed (triage.mjs checksNotStarted): no red at all, so never "validation red".
@@ -1168,6 +1226,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   // `findingsOpen`: the review stage gives them another answer round within its bound before this Block stands.
   if (reviewUnaddressed > 0 && !open) return { exit: "blocked", reason: `${reviewUnaddressed} reviewer finding(s) still open after the answer pass`, cause: "work", findingsOpen: true };
   if (record?.exit === "blocked") return workerBlocked(record);
+  // An exit naming acceptance entries it could not prove (unprovenOf) holds before review and merge (#792), a Question's too.
+  const unproven = unprovenBlocked(record);
+  if (unproven) return unproven;
   if (open) return openQuestion(record);
   if (harness && !harness.ok) return { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
   return { exit: "delivered", reason: "" };
@@ -1424,7 +1485,7 @@ export function checksWaitLine(sha, state, runs, min) {
  * The harness's exit record: the first JSON object in `text` (a file the task card names, or
  * the harness's answer to EXIT_PROMPT) with `exit` in EXITS. `questions` and `reason` are
  * normalized to strings; a blocked record's `deniedHosts` keeps host names only (deniedHostsOf), its `missingSecrets`
- * environment variable names only (worker-secrets.mjs missingSecretsOf). Null when there is
+ * environment variable names only (worker-secrets.mjs missingSecretsOf); any record's `unproven` is unprovenOf's. Null when there is
  * no such object: the caller then asks the harness.
  */
 export function parseExitRecord(text) {
@@ -1463,7 +1524,9 @@ export function parseExitRecord(text) {
             const deniedHosts = v.exit === "blocked" ? deniedHostsOf(v.deniedHosts) : [];
             // A Block's variables the worker's shell lacked (missingSecretsOf: names only), which the notice names.
             const missingSecrets = v.exit === "blocked" ? missingSecretsOf(v.missingSecrets) : [];
-            return { exit: v.exit, reason: typeof v.reason === "string" ? v.reason : "", questions, ...(part ? { part } : {}), ...(unfounded.length ? { unfounded } : {}), ...(deniedHosts.length ? { deniedHosts } : {}), ...(missingSecrets.length ? { missingSecrets } : {}) };
+            // The acceptance entries the worker could not prove through their stated path (unprovenOf: fails closed).
+            const unproven = unprovenOf(v.unproven);
+            return { exit: v.exit, reason: typeof v.reason === "string" ? v.reason : "", questions, ...(part ? { part } : {}), ...(unfounded.length ? { unfounded } : {}), ...(deniedHosts.length ? { deniedHosts } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(unproven.length ? { unproven } : {}) };
           }
           break;
         }
@@ -1488,7 +1551,7 @@ export const questionFounded = (q) =>
 const QUESTION_SHAPE = '{"question": "the question a human must answer, verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the recorded decision it contradicts, or the access it grants"}';
 
 /** What Pendulum asks a harness that left no exit record (resumed in its own session where it can). */
-export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "part": {"remaining": ["each checklist item left for the next PR"]}}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, and "part" unless you split the Objective and items remain for a later PR.`;
+export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"]}], "part": {"remaining": ["each checklist item left for the next PR"]}}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run, and "part" unless you split the Objective and items remain for a later PR.`;
 
 /** The questions of a question exit that already name a test of the Question rule: they stand whatever the check says. */
 export const standingQuestions = (record) => (record?.questions || []).filter((q) => !(record.unfounded || []).includes(q));
@@ -1520,7 +1583,9 @@ export function mergeChecked(record, again) {
   const exit = standing.length || again.exit === "question" ? "question" : "delivered";
   const part = again.part || record.part;
   const unfounded = exit === "question" ? (again.unfounded || []).filter((q) => questions.includes(q)) : [];
-  return { exit, reason: again.reason || "", questions, ...(part ? { part } : {}), ...(unfounded.length ? { unfounded } : {}) };
+  // The first record's unproven entries stand unless the check names its own (#792): a checked delivery still holds on them.
+  const unproven = again.unproven || record.unproven;
+  return { exit, reason: again.reason || "", questions, ...(part ? { part } : {}), ...(unfounded.length ? { unfounded } : {}), ...(unproven?.length ? { unproven } : {}) };
 }
 
 /** Pendulum's own line comment when a review pass has nothing line-tied to say; the worker never answers it. */

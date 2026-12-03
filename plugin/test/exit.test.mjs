@@ -9,12 +9,37 @@ import { EXIT_PROMPT, acceptanceEntries, capReached, commandPaths, decideExit, d
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
+import { deliverExit } from "../scripts/local.mjs";
 
 const ok = { ok: true };
 const pr = (body = "## Acceptance\nok", draft = false) => ({ exists: true, draft, body });
 
 test("delivered: PR open, validation green, nothing unaddressed", () => {
   assert.deepEqual(decideExit({ harness: ok, pr: pr(), commits: 3, validation: { passes: 1, green: true } }), { exit: "delivered", reason: "" });
+});
+
+test("#792: a delivered exit with an unproven acceptance entry Blocks before review and merge, naming it; none delivers as before", () => {
+  const green = { passes: 1, green: true };
+  const decide = (exitJson) => decideExit({ harness: ok, pr: pr(), commits: 2, validation: green, record: parseExitRecord(exitJson) });
+  const sandbox = decide('{"exit":"delivered","reason":"","questions":[],"unproven":[{"entry":"CI=true pnpm test:browser passes","command":"CI=true pnpm test:browser","why":"sandbox","hosts":[]}]}');
+  assert.deepEqual(sandbox, { exit: "blocked", cause: "work", reason: 'delivered with 1 acceptance entry not proven through its stated path: "CI=true pnpm test:browser passes" (`CI=true pnpm test:browser`): the harness\'s sandbox cannot run it; the check belongs in CI as a required check listed in `PENDULUM_CI_CHECKS` (docs/INSTALL.md), so no merge goes ahead without it' });
+  const host = decide('{"exit":"delivered","unproven":[{"entry":"the browser test passes","command":"pnpm exec playwright install chromium","why":"denied-host","hosts":["Storage.googleapis.com"]}]}');
+  assert.equal(host.reason, 'delivered with 1 acceptance entry not proven through its stated path: "the browser test passes" (`pnpm exec playwright install chromium`): the sandbox denied `storage.googleapis.com`');
+  assert.match(deniedHostsFix(host.deniedHosts, [], "runner"), /applies `pendulum:host:storage\.googleapis\.com` to this issue.*add it to the Pendulum workflow's `allowed_domains` input/);
+  assert.equal(decide('{"exit":"delivered","unproven":"browser not run"}').exit, "blocked", "an unreadable field fails closed");
+  for (const none of ['{"exit":"delivered"}', '{"exit":"delivered","unproven":[]}']) assert.deepEqual(decide(none), { exit: "delivered", reason: "" });
+  const one = '{"entry":"CI=true pnpm test:browser passes","command":"CI=true pnpm test:browser","why":"sandbox"}';
+  const record = parseExitRecord(`{"exit":"delivered","unproven":[${one}]}`);
+  const baseWait = { passes: 1, green: false, baseFailure: "browser fails on main too", baseWait: { branch: "main", sha: "abc1234", jobs: ["browser"] } };
+  assert.equal(decideExit({ harness: ok, pr: pr(), commits: 2, validation: baseWait, record }).exit, "blocked", "a base wait never hands it to review");
+  assert.equal(decideExit({ harness: ok, pr: pr(), commits: 2, validation: baseWait, record: parseExitRecord('{"exit":"delivered"}') }).exit, "waiting");
+  assert.equal(deliverExit(record).exit, "blocked", "pendulum deliver never marks it ready");
+  assert.deepEqual(deliverExit(parseExitRecord('{"exit":"delivered","reason":""}')), { exit: "delivered", reason: "", cause: "work" });
+  const asked = decide(`{"exit":"question","questions":[{"question":"which port?","test":"contract","existing":"port 80"}],"unproven":[${one}]}`);
+  assert.equal(asked.exit, "blocked");
+  assert.match(asked.reason, /^a Question with 1 acceptance entry not proven .*\. It also asks: "which port\?"$/);
+  const many = decide(`{"exit":"delivered","unproven":[${Array.from({ length: 5 }, (_, i) => `{"entry":"entry ${i} ${"x".repeat(300)}","command":"${"y".repeat(300)}","why":"other"}`).join(",")}]}`);
+  assert.ok(many.reason.endsWith("; and 2 more") && many.reason.length < 1000, many.reason);
 });
 
 test("question: the harness's exit record says so; the PR body is never read", () => {
