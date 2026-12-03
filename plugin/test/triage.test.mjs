@@ -12,7 +12,7 @@ import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSig
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
 import { BASE_PROBE_MS, baseFailureReason, baseWaitOf, probeTarget, undecidedOnBase } from "../scripts/lib/reds.mjs";
-import { cappedFreshEnd, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { cappedFreshEnd, freshPassUsd, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/red-logs/${name}`, import.meta.url), "utf8");
@@ -578,6 +578,18 @@ test("freshPassDenied: only the work's red, once per head, with max_usd for the 
   assert.equal(freshPassDenied({ ...ok, needUsd: 2.5 }), "$2.00 of max_usd is left, under the fix pass's $2.50");
   assert.equal(freshPassDenied({ ...ok, maxUsd: 0, leftUsd: 0, needUsd: 9 }), "", "no max_usd: no dollar floor");
   assert.equal(freshPassDenied({ ...ok, needMs: 10 * 60_000 }), "5 min of the stage's wall clock is left, under a pass, its checks and the exit (10 min)");
+});
+
+test("freshPassUsd: max_usd less the spend before the loop, its passes and its decision calls is left; the fix pass's own cost is needed", () => {
+  const fixRec = { usd: 2.5 };
+  // $10 cap: $3 spent before, the fix pass's $2.50 and another $1.20, and $0.30 of decision calls leave $3.
+  const usd = freshPassUsd({ maxUsd: 10, spentUsd: 3, usage: [fixRec, { usd: 1.2 }], decisionsUsd: 0.3, fixRec });
+  assert.deepEqual([Number(usd.leftUsd.toFixed(2)), usd.needUsd], [3, 2.5]);
+  assert.equal(freshPassDenied({ cause: "work", head: "a", tried: new Map(), maxUsd: 10, leftMs: 5 * 60_000, ...freshPassUsd({ maxUsd: 10, spentUsd: 3, usage: [fixRec, { usd: 1.2 }], decisionsUsd: 1.5, fixRec }) }), "$1.80 of max_usd is left, under the fix pass's $2.50", "decision spend counts against the fresh pass");
+  assert.deepEqual(freshPassUsd({ maxUsd: 0, spentUsd: 3, usage: [fixRec], decisionsUsd: 1, fixRec }), { leftUsd: 0, needUsd: 2.5 }, "no max_usd: no dollar bound");
+  assert.equal(freshPassUsd({ maxUsd: 10, fixRec: null }).needUsd, 0, "a fix pass with no record costs nothing known");
+  // The loop hands freshPassDenied these, its decision calls since it began included.
+  assert.match(SESSION, /freshPassDenied\(\{ cause: block\.cause, head, tried: freshHeads, maxUsd, \.\.\.freshPassUsd\(\{ maxUsd, spentUsd, usage, decisionsUsd: passDecisions\(\) - decisionsAtStart, fixRec: lastFix\.rec \}\),/);
 });
 
 

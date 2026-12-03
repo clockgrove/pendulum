@@ -282,14 +282,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   // A red required check whose run has other failing jobs: its workflow file at the run's head says which of them it
   // needs and which may fail without failing the run (triage.mjs workflowJobs), so the Block's lead (leadJobs) quotes a
   // roll-up from the right job and calls no job a required check counts "not required".
-  for (const suite of new Set(jobs.filter((j) => j.required && j.suite != null && jobs.some((o) => !o.required && o.suite === j.suite)).map((j) => j.suite))) {
-    const inSuite = jobs.filter((j) => j.suite === suite);
-    const said = workflowJobs(await workflowAt(repo, suite, opts, actions).catch(() => ""), inSuite);
-    for (const j of inSuite) {
-      j.coe = said.coe.get(j.id) ?? null;
-      if (j.required) j.gathers = said.needs.get(j.id) ?? null;
-    }
-  }
+  for (const suite of rollupSuites(jobs)) placeJobs(jobs.filter((j) => j.suite === suite), await workflowAt(repo, suite, opts, actions).catch(() => ""));
   // Not for a commit that is no head of the PR (the merge queue's: `sinceGreen` false): no diff from the PR's green head.
   if (!sinceGreen) return { jobs, truncated, branch, green: null, diff: null, diffError: "" };
   const comments = await listComments(repo, prNumber, opts).catch(() => []);
@@ -318,6 +311,23 @@ async function workflowAt(repo, suite, opts, actions) {
   const path = String(run?.path || "").replace(/@.*$/, "");
   if (!path || !/^[0-9a-f]{40,64}$/.test(run?.head_sha || "")) return "";
   return String(await rest(`repos/${repo.full}/contents/${path}?ref=${run.head_sha}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }));
+}
+
+/** The check suites of a red's failing `jobs` (redDetail's) whose workflow file is read to place them: each with a required job and a job not required. */
+export const rollupSuites = (jobs) => [...new Set(jobs.filter((j) => j.required && j.suite != null && jobs.some((o) => !o.required && o.suite === j.suite)).map((j) => j.suite))];
+
+/**
+ * One check suite's failing jobs (`inSuite`, redDetail's) placed by its workflow file (`text`, triage.mjs workflowJobs):
+ * each job's `coe`, whether it may fail without failing the run (null: unknown), and each required job's `gathers`,
+ * the jobs it needs (null: unknown). Sets them on the jobs and returns them.
+ */
+export function placeJobs(inSuite, text) {
+  const said = workflowJobs(text, inSuite);
+  for (const j of inSuite) {
+    j.coe = said.coe.get(j.id) ?? null;
+    if (j.required) j.gathers = said.needs.get(j.id) ?? null;
+  }
+  return inSuite;
 }
 
 /**

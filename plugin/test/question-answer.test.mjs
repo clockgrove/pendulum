@@ -262,6 +262,13 @@ test("#605: on the launcher, a MEMBER's comment wakes a Question only when their
     assert.match(launch(TRIAGER).skip, /not a maintainer/);
     assert.ok(launch(UNLISTED).requeue, "the writer's answer requeues it");
     assert.match(launch(BOT).skip ?? "", /bot|maintainer/, "Pendulum's own comment never wakes it");
+    // Trust itself: a writer's comment only, never Pendulum's own, even where its login reads as a writer.
+    const ev = (user) => launchEvent("issue_comment", { action: "created", issue: { number: 7 }, comment: { ...comment(user, "go with the second one", 60), author_association: "MEMBER" } });
+    assert.equal(launchTrust(ev(UNLISTED)), true);
+    assert.equal(launchTrust({ ...ev(UNLISTED), kind: "label" }), false, "a writer's label event is no comment: not this trust");
+    setVerified(REPO.full, BOT.login, true);
+    assert.equal(launchTrust(ev(BOT)), false, "Pendulum's own comment, though its login can push");
+    setVerified(REPO.full, BOT.login, false);
     // That permission is read for a comment's author before the launcher decides: readContext's only read of it.
     assert.match(readFileSync(new URL("../scripts/launch.mjs", import.meta.url), "utf8"), /ev\.kind === "comment" \? primeWriters\(repo, opts, \{ maintainers: inputs\.maintainers \}\)\.then\(\(\) => verifyAuthors\(repo, \[ev\.author\], opts\)\)/);
   } finally {

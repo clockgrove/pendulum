@@ -1955,7 +1955,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
         }
         // Read after the rerun's red (its reads can wait on a rate limit): what is left now.
         const runMs = Math.max(0, Date.parse(lastFix.rec?.ended) - Date.parse(lastFix.rec?.started)) || 0;
-        const denied = freshPassDenied({ cause: block.cause, head, tried: freshHeads, maxUsd, leftUsd: maxUsd > 0 ? maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart) : 0, needUsd: sumSpend([lastFix.rec]).usd, leftMs: remainingMs(deadlineAt), needMs: Math.max(60_000, runMs + (lastFix.checksMs || 0) + 120_000) });
+        const denied = freshPassDenied({ cause: block.cause, head, tried: freshHeads, maxUsd, ...freshPassUsd({ maxUsd, spentUsd, usage, decisionsUsd: passDecisions() - decisionsAtStart, fixRec: lastFix.rec }), leftMs: remainingMs(deadlineAt), needMs: Math.max(60_000, runMs + (lastFix.checksMs || 0) + 120_000) });
         const said = denied ? `the fix pass changed nothing on ${head.slice(0, 7)}; no fresh worker pass (${denied})` : `the fix pass changed nothing on ${head.slice(0, 7)}; one fresh worker pass, a new session with the failing checks' output, before Blocking`;
         log(`${label}: ${said}`);
         if (onPhase) await onPhase(`${label}: ${said}`, { step: "fix", why: denied ? "no-fresh" : "fresh", denied: denied || null, pass: false });
@@ -2197,6 +2197,13 @@ export function* unchangedSteps(a, { sha, before, after }) {
   const infra = a.rerun ? (yield { check: "infra", runs: before }) && (yield { check: "infra", runs: after }) : !!a.already && (yield { check: "infra", runs: before });
   return { ...a, sha, red: !!a.rerun, infra: !!infra };
 }
+
+/**
+ * What max_usd leaves a fresh worker pass and what that pass needs (logic.mjs freshPassDenied `leftUsd`, `needUsd`):
+ * max_usd less what the stage spent before the loop (`spentUsd`), its passes' `usage` records and its decision calls
+ * since the loop began (`decisionsUsd`), 0 with no max_usd; and the fix pass's own cost (`fixRec`, its usage record).
+ */
+export const freshPassUsd = ({ maxUsd, spentUsd = 0, usage = [], decisionsUsd = 0, fixRec = null }) => ({ leftUsd: maxUsd > 0 ? maxUsd - spentUsd - sumSpend(usage).usd - decisionsUsd : 0, needUsd: sumSpend([fixRec]).usd });
 
 /**
  * Which judgement a red after a pass gets (validationLoop): "progress" (fix-progress.mjs) when a fix pass was handed a
