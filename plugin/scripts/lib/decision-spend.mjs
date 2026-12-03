@@ -12,6 +12,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { listComments, rest } from "./github.mjs";
 import { log } from "./inputs.mjs";
+import { drive } from "./steps.mjs";
 import { decisionSpendEntries, decisionSpendMarker, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
 import { roundCallUsd } from "./adapters/decider-ai-gateway.mjs";
 import { LOOKUP_MAX_MS } from "./gateway-relay.mjs";
@@ -119,7 +120,7 @@ export function decisionsBody(role, body, days) {
  * again (a long-lived loop writes them at its next flush) and the log says so. Never throws. `dryRun`: logged, not
  * written.
  */
-export async function flushDecisionSpend(repo, opts, { role, dryRun = false, timeoutMs = SETTLE_MS, api = { rest, listComments } } = {}) {
+export async function flushDecisionSpend(repo, opts, { role, dryRun = false, timeoutMs = SETTLE_MS } = {}) {
   if (!DECISION_ROLES.includes(role)) throw new TypeError(`unknown decisions role ${role}`);
   const issues = [...new Set(BOOKED.filter((e) => e.repo === repo?.full).map((e) => e.issue))];
   for (const issue of issues) {
@@ -129,37 +130,62 @@ export async function flushDecisionSpend(repo, opts, { role, dryRun = false, tim
     }
     const days = await takeDecisionSpend(repo.full, issue, { timeoutMs });
     if (!days.length) continue;
-    const mark = decisionsMarker(issue, role);
-    // Only Pendulum's own comment, the marker on its first line, is its to edit; before Pendulum knows its login, one by
-    // someone who can push is.
-    const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(`${mark}\n`);
-    let sent = null;
-    const once = async () => {
-      const had = ((await api.listComments(repo, issue, opts)) || []).find(ours);
-      const body = `${mark}\n${decisionsBody(role, had?.body ?? "", days)}`;
-      sent = body;
-      const post = () => api.rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
-      if (!had) return post();
-      return api.rest(`repos/${repo.full}/issues/comments/${had.id}`, { ...opts, method: "PATCH", body: { body } }).catch((e) => {
-        // The comment it had is gone (deleted): posted again, with the days it held as just read.
-        if (e?.status !== 404) throw e;
-        return post();
-      });
-    };
-    const landed = async () => sent !== null && ((await api.listComments(repo, issue, opts).catch(() => null)) || []).some((c) => ours(c) && c.body === sent);
-    // Written, or tried twice; a failure whose body a fresh read shows landed counts as written.
-    const write = async () => {
-      try {
-        await once();
-      } catch (e) {
-        if (!(await landed())) throw e;
-      }
-    };
     try {
-      await write().catch(write);
+      await drive(decisionsWriteSteps({ issue, role, days }), (s) =>
+        s.read ? listComments(repo, issue, opts) : s.write === "post" ? rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body: s.body } }) : rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } }),
+      );
     } catch (e) {
       days.put();
       log(`#${issue}: the decision calls' spend outside a stage was not written (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"}); booked again for the next write`);
     }
+  }
+}
+
+/**
+ * flushDecisionSpend's write of `days` into the decisions comment of `role` on `issue`, as steps (steps.mjs): `{read:
+ * "comments"}` (the issue's, fresh), then `{write: "edit", id, body}` of the comment it had, or `{write: "post", body}`
+ * the first time or when that one is gone by the edit (a 404). Only Pendulum's own comment, the marker on its first
+ * line, is its to edit; before Pendulum knows its login, one by someone who can push is. A write that fails is tried
+ * once more from a fresh read, unless that read shows the body it sent; a second failure is thrown.
+ */
+export function* decisionsWriteSteps({ issue, role, days }) {
+  const mark = decisionsMarker(issue, role);
+  const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(`${mark}\n`);
+  let sent = null;
+  function* once() {
+    const had = ((yield { read: "comments" }) || []).find(ours);
+    const body = `${mark}\n${decisionsBody(role, had?.body ?? "", days)}`;
+    sent = body;
+    if (!had) return yield { write: "post", body };
+    try {
+      return yield { write: "edit", id: had.id, body };
+    } catch (e) {
+      // The comment it had is gone (deleted): posted again, with the days it held as just read.
+      if (e?.status !== 404) throw e;
+      return yield { write: "post", body };
+    }
+  }
+  function* landed() {
+    if (sent === null) return false;
+    let now;
+    try {
+      now = yield { read: "comments" };
+    } catch {
+      now = null;
+    }
+    return (now || []).some((c) => ours(c) && c.body === sent);
+  }
+  // Written, or tried twice; a failure whose body a fresh read shows landed counts as written.
+  function* write() {
+    try {
+      yield* once();
+    } catch (e) {
+      if (!(yield* landed())) throw e;
+    }
+  }
+  try {
+    yield* write();
+  } catch {
+    yield* write();
   }
 }

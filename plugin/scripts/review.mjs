@@ -526,13 +526,25 @@ export function workOwnsBranch({ action = null, sender = null, issue = null }) {
  * (the dispatcher waits for a live Question review before it requeues work).
  */
 export async function readyOwner({ repo, action = null, sender = null, issue = null, label, opts }) {
+  return drive(readyOwnerSteps({ action, sender, issue, label, trusted: labelTrust(repo, opts) }), () => timelineOf(repo, issue.number, opts));
+}
+
+/**
+ * readyOwner's decision as steps (steps.mjs): `{read: "timeline"}` (the issue's; unread is none), with `trusted`
+ * (stop.mjs labelTrust) checking each go's actor.
+ */
+export function* readyOwnerSteps({ action = null, sender = null, issue = null, label, trusted }) {
   const owned = workOwnsBranch({ action, sender, issue });
   if (owned || !issue) return owned;
-  const events = await timelineOf(repo, issue.number, opts).catch(() => null);
-  const trusted = labelTrust(repo, opts);
-  const hold = await draftActivationHold(events, issue.number, label, trusted);
+  let events;
+  try {
+    events = yield { read: "timeline" };
+  } catch {
+    events = null;
+  }
+  const hold = yield { await: draftActivationHold(events, issue.number, label, trusted) };
   if (hold || action !== "ready_for_review" || sender?.type === "Bot" || stateOf(issue, null) !== "Question") return hold;
-  const go = await requeuedIn(events, label, goTrust(events, issue.number, trusted));
+  const go = yield { await: requeuedIn(events, label, goTrust(events, issue.number, trusted)) };
   return go.requeued ? `marked ready beside an activation since the Question: its work stage runs again on pendulum/${issue.number}` : null;
 }
 

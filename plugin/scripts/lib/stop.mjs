@@ -44,12 +44,23 @@ const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string"
 export function labelTrust(repo, opts) {
   const reads = new Map();
   return async (actor) => {
-    if (!actor?.login || actor.type !== "User") return false;
-    if (knownWriter(actor.login) === true || pinnedMaintainer(actor)) return true;
+    const known = labelVouches(actor);
+    if (known !== null) return known;
     const key = actor.login.toLowerCase();
-    if (!reads.has(key)) reads.set(key, collaboratorPermission(repo, actor.login, opts).then((p) => ["admin", "maintain", "write"].includes(p), () => "unread"));
+    if (!reads.has(key)) reads.set(key, collaboratorPermission(repo, actor.login, opts).then((p) => labelVouches(actor, p), () => "unread"));
     return reads.get(key);
   };
+}
+
+/**
+ * Whether a label's go by `actor` counts (labelTrust's decision): never an App's or a Bot's; a person on the writer list
+ * or a maintainer pinned by id, always; anyone else by GitHub's `permission` for them (write or more), or null while
+ * that permission is unread (undefined: only that read can tell).
+ */
+export function labelVouches(actor, permission = undefined) {
+  if (!actor?.login || actor.type !== "User") return false;
+  if (knownWriter(actor.login) === true || pinnedMaintainer(actor)) return true;
+  return permission === undefined ? null : ["admin", "maintain", "write"].includes(permission);
 }
 
 /** The marker of Pendulum's note that an activation on issue `n` was refused. */

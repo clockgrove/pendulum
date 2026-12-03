@@ -1461,7 +1461,15 @@ export async function supersededRun(repo, r, { actionsToken, cache = new Map() }
   const run = await once(`run:${job.run_id}`, () => rest(`repos/${repo.full}/actions/runs/${job.run_id}`, { token: actionsToken }).catch(() => null));
   if (!run?.workflow_id || !run.head_sha) return false;
   const list = await rest(`repos/${repo.full}/actions/workflows/${run.workflow_id}/runs?head_sha=${run.head_sha}&per_page=100`, { token: actionsToken }).catch(() => null);
-  const newest = (list?.workflow_runs || []).reduce((a, w) => (!a || String(w.created_at || "") > String(a.created_at || "") || (String(w.created_at || "") === String(a.created_at || "") && (w.id ?? 0) > (a.id ?? 0)) ? w : a), null);
+  return superseded(run, list?.workflow_runs || []);
+}
+
+/**
+ * Whether workflow run `run` is not the newest of `workflowRuns` (its workflow's runs at its head, as GitHub lists them):
+ * the newest by `created_at`, a tie by the higher id. False when there are none.
+ */
+export function superseded(run, workflowRuns) {
+  const newest = (workflowRuns || []).reduce((a, w) => (!a || String(w.created_at || "") > String(a.created_at || "") || (String(w.created_at || "") === String(a.created_at || "") && (w.id ?? 0) > (a.id ?? 0)) ? w : a), null);
   return !!newest && newest.id !== run.id;
 }
 

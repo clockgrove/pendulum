@@ -154,6 +154,85 @@ export const stillQueued = (fresh, objectiveLabel) => !!fresh && !stopCause(fres
 export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "release" : state === "Queued" ? "read" : null);
 
 /**
+ * Pendulum's note that a go `r` (requeuedIn's `refused`, a pick's start) was not taken: `line` for the log, `body` for
+ * the comment. `label`: the Objective label; `stays`: the state the Objective keeps (`Queued`: a start, else a re-apply).
+ */
+export function refusalNote(r, { label, stays }) {
+  const who = r.actor?.login || "someone";
+  const what = r.draft ? `\`${DRAFT_LABEL}\` taken off` : `\`${label}\` ${stays === "Queued" ? "applied" : "re-applied"}`;
+  return {
+    line: `${what} by ${who}, who cannot push and is no maintainer the workflow names: not taken`,
+    body: `Pendulum: ${what} by ${who} was not taken, so the Objective stays ${stays}${stays === "Queued" ? " and does not run" : ""}. Someone who can push to this repository, or a maintainer the workflow names, can ${RESUME_OBJECTIVE}.`,
+  };
+}
+
+/**
+ * Whether the Action's recovery of Question `n` (a person's go at `goAt`) waits for its review job (no sandbox): from
+ * the live jobs (`jobs`: `{review}` by Objective, or `{failed}`) at `now` (GitHub's clock). "unread": the jobs could not
+ * be read, waited out for STOP_GRACE_MS from the go; "unread-past": still unread past that, so the go is taken;
+ * "review": a review job of it runs, requeued once it ends; null: taken now.
+ */
+export function requeueWait({ jobs, n, goAt, now }) {
+  if (jobs.failed) return !goAt || now - Date.parse(goAt) >= STOP_GRACE_MS ? "unread-past" : "unread";
+  return jobs.review.has(n) ? "review" : null;
+}
+
+/**
+ * The dispatcher's answered pass on one Objective in `state` (see the pass in dispatch), as steps (steps.mjs): `held`, a
+ * stage of it this local loop runs, decides first, with no read. Steps: `{read: "asked"}` (its last pendulum:question
+ * label's time), `{read: "pr"}` (its open PR), `{read: "comments"}` (its issue's, read once, and only when needed),
+ * `{read: "decisions", prNumber}` (session.mjs objectiveDecisions). A failed PR read is no PR on the sandbox route and
+ * unread elsewhere; a failed decisions read is none. Returns null (no answer to screen), `{retry: what}`, `{due: at}`
+ * (an answer still in its launch's grace, sandbox route) or `{asked, comments, decisions}`: the answer to screen.
+ */
+export function* answerSteps({ issue, state, held = false, sandbox = false, now = Date.now() }) {
+  if (state !== "Question" || held) return null;
+  let asked;
+  try {
+    asked = yield { read: "asked" };
+  } catch {
+    asked = null;
+  }
+  if (!asked) return null;
+  // A Question its PR asks must not go back to work on a comment alone.
+  let pr;
+  try {
+    pr = yield { read: "pr" };
+  } catch {
+    pr = sandbox ? null : undefined;
+  }
+  if (pr === undefined) return { retry: "PR" };
+  function* commentsRead() {
+    try {
+      return yield { read: "comments" };
+    } catch {
+      return null;
+    }
+  }
+  let comments = null;
+  if (!sandbox && pr) {
+    comments = yield* commentsRead();
+    if (!comments) return { retry: "comments" };
+    if (questionFormOf(comments, { issue, since: asked }) !== "issue") return null;
+  }
+  let decisions;
+  try {
+    decisions = yield { read: "decisions", prNumber: pr?.number ?? null };
+  } catch {
+    decisions = [];
+  }
+  const graceMs = sandbox ? RELAUNCH_GRACE_MS : 0;
+  if (!missedAnswer(decisions, { questionSince: asked, now, graceMs })) {
+    // An answer younger than the grace: its own launch is due first; the sweep's turn comes after.
+    const answer = sandbox && decisions.find((d) => Date.parse(d.created_at ?? d.at) > Date.parse(asked));
+    return answer ? { due: Date.parse(answer.created_at ?? answer.at) + RELAUNCH_GRACE_MS + 1000 } : null;
+  }
+  comments ??= yield* commentsRead();
+  if (!comments) return { retry: "comments" };
+  return { asked, comments, decisions };
+}
+
+/**
  * Whether serve's sweep weighs a Running Objective as a start that never wrote its claim (#304): pendulum:local
  * (`local`), no claim held or read (`hold`, `claimed`), Running since `since` for UNCLAIMED_MS on GitHub's clock (`now`),
  * and not held by the loop (`held`, localHeld). Whether a stage of it runs on this machine is asked after (localLive).
@@ -539,10 +618,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // costs no call. `stays`: the state the Objective keeps.
   const refuseGo = async (n, events, r, stays) => {
     if (dryRun || goNoted(events, n, r)) return;
-    const who = r.actor?.login || "someone";
-    const what = r.draft ? `\`${DRAFT_LABEL}\` taken off` : `\`${inputs.objectiveLabel}\` ${stays === "Queued" ? "applied" : "re-applied"}`;
-    log(`  #${n}: ${what} by ${who}, who cannot push and is no maintainer the workflow names: not taken`);
-    await upsertComment(repo, n, refusedMarker(n, r), `Pendulum: ${what} by ${who} was not taken, so the Objective stays ${stays}${stays === "Queued" ? " and does not run" : ""}. Someone who can push to this repository, or a maintainer the workflow names, can ${RESUME_OBJECTIVE}.`, opts).catch((e) => log(`  #${n}: refusal note: ${String(e?.message || e).slice(0, 120)}`));
+    const note = refusalNote(r, { label: inputs.objectiveLabel, stays });
+    log(`  #${n}: ${note.line}`);
+    await upsertComment(repo, n, refusedMarker(n, r), note.body, opts).catch((e) => log(`  #${n}: refusal note: ${String(e?.message || e).slice(0, 120)}`));
   };
   // The Action's live jobs (work and review, by Objective), read at most once a tick for the restart and recovery passes;
   // a read that fails is `{failed}`.
@@ -757,15 +835,15 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       const jobs = await liveJobs();
       // A list that cannot be read is waited out for as long as a stopping stage takes (STOP_GRACE_MS from the go, on
       // GitHub's clock: githubNow), then the go is taken: a review job still alive by then has had its own start check.
-      const unreadPast = jobs.failed && (!goAt || githubNow() - Date.parse(goAt) >= STOP_GRACE_MS);
-      if (jobs.failed && !unreadPast) {
+      const wait = requeueWait({ jobs, n, goAt, now: jobs.failed ? githubNow() : 0 });
+      if (wait === "unread") {
         recoveryWaits.add(n);
         log(`  #${n}: activation requested, but live jobs could not be read to see whether a review job of it runs; next tick`);
         retry("live jobs");
         continue;
       }
-      if (unreadPast) log(`  #${n}: the live jobs are still unread ${Math.round(STOP_GRACE_MS / 60_000)} min after activation was requested; requeued`);
-      else if (jobs.review.has(n)) {
+      if (wait === "unread-past") log(`  #${n}: the live jobs are still unread ${Math.round(STOP_GRACE_MS / 60_000)} min after activation was requested; requeued`);
+      else if (wait === "review") {
         recoveryWaits.add(n);
         log(`  #${n}: activation requested while a review job of it is running; requeued once it ends`);
         retry(`#${n}'s review job`);
@@ -813,40 +891,20 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   let answerCheck = null;
   for (const issue of wanted) {
     if (reset.includes(issue.number) || recoveryWaits.has(issue.number)) continue;
-    if (stateOf(issue, statuses[issue.number] ?? null) !== "Question") continue;
     // A stage of it this local loop runs (a review of its PR marked ready): that stage's end decides.
-    if (localHeld?.[issue.number]) continue;
-    const asked = await objectiveLabeledAt(repo, issue.number, "pendulum:question", cached).catch(() => null);
-    if (!asked) continue;
-    // A PR read that failed is no PR on the sandbox route (as before), and unread on the others: a Question its PR
-    // asks must not go back to work on a comment alone.
-    const pr = await findPr(repo, `pendulum/${issue.number}`, cached).catch(() => (sandbox ? null : undefined));
-    if (pr === undefined) {
-      retry(`#${issue.number}'s PR`);
-      continue;
-    }
-    let comments = null;
-    if (!sandbox && pr) {
-      comments = await listComments(repo, issue.number, cached).catch(() => null);
-      if (!comments) {
-        retry(`#${issue.number}'s comments`);
-        continue;
-      }
-      if (questionFormOf(comments, { issue: issue.number, since: asked }) !== "issue") continue;
-    }
-    const decisions = await objectiveDecisions(repo, { issue: issue.number, prNumber: pr?.number ?? null }, cached, { quiet: !sandbox }).catch(() => []);
-    const graceMs = sandbox ? RELAUNCH_GRACE_MS : 0;
-    if (!missedAnswer(decisions, { questionSince: asked, graceMs })) {
-      // An answer younger than the grace: its own launch is due first; the sweep's turn comes after.
-      const answer = sandbox && decisions.find((d) => Date.parse(d.created_at ?? d.at) > Date.parse(asked));
-      if (answer) due(issue.number, "answer-grace", Date.parse(answer.created_at ?? answer.at) + RELAUNCH_GRACE_MS + 1000);
-      continue;
-    }
-    comments ??= await listComments(repo, issue.number, cached).catch(() => null);
-    if (!comments) {
-      retry(`#${issue.number}'s comments`);
-      continue;
-    }
+    const found = await drive(answerSteps({ issue: issue.number, state: stateOf(issue, statuses[issue.number] ?? null), held: !!localHeld?.[issue.number], sandbox }), (s) =>
+      s.read === "asked"
+        ? objectiveLabeledAt(repo, issue.number, "pendulum:question", cached)
+        : s.read === "pr"
+          ? findPr(repo, `pendulum/${issue.number}`, cached)
+          : s.read === "comments"
+            ? listComments(repo, issue.number, cached)
+            : objectiveDecisions(repo, { issue: issue.number, prNumber: s.prNumber }, cached, { quiet: !sandbox }),
+    );
+    if (found?.retry) retry(`#${issue.number}'s ${found.retry}`);
+    if (found?.due) due(issue.number, "answer-grace", found.due);
+    if (!found?.decisions) continue;
+    const { asked, comments, decisions } = found;
     answerCheck ??= openAnswerCheck({ inputs });
     const screen = await screenAnswer({ check: answerCheck, repo, issue: issue.number, since: asked, comments, decisions, role: decisionRole, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, opts, dryRun });
     if (!screen.requeue) {

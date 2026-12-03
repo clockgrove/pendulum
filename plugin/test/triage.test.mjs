@@ -7,9 +7,13 @@ import { test } from "node:test";
 import { scrubbedEnv } from "../scripts/lib/harness.mjs";
 import { SECRET_INPUTS, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { localBaseEnv } from "../scripts/lib/local.mjs";
-import { setSelf } from "../scripts/lib/logic.mjs";
 import { parseDecision } from "../scripts/lib/adapters/decider-ai-gateway.mjs";
-import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changedPathIn, changeMentions, openTriage, rerunWanted, sameFailure, triageInput, triageKey, triageMarker, triageOf } from "../scripts/lib/triage.mjs";
+import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changedPathIn, changeMentions, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
+import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
+import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
+import { BASE_PROBE_MS, baseFailureReason, baseWaitOf, probeTarget, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { cappedFreshEnd, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/red-logs/${name}`, import.meta.url), "utf8");
 
@@ -239,35 +243,8 @@ test("#420 logWindow: the failed step, cut at its ##[group] boundaries: no other
 const locked = JSON.parse(fixture("../never-started/billing-locked.json"));
 const ranAndFailed = { ...locked.job, steps: [{ name: "Run npm test", status: "completed", conclusion: "failure", number: 3 }], runner_id: 42, runner_name: "GitHub Actions 42" };
 
-/** A GitHub API on fetch for one head: its check runs, and per check-run id the Actions job and its annotations. */
-async function withGitHub({ runs, jobs, annotations = {} }, fn) {
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const reads = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    reads.push(`${init.method || "GET"} ${u.pathname}`);
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (/\/commits\/[0-9a-f]+\/check-runs$/.test(u.pathname)) return json({ total_count: runs.length, check_runs: runs });
-    let m = /\/actions\/jobs\/(\d+)$/.exec(u.pathname);
-    if (m && typeof jobs[m[1]] === "number") return json({ message: "Resource not accessible by integration" }, jobs[m[1]]);
-    if (m && jobs[m[1]]) return json(jobs[m[1]]);
-    m = /\/check-runs\/(\d+)\/annotations$/.exec(u.pathname);
-    if (m) return json(annotations[m[1]] ?? []);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    return await fn(reads);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
-}
-
 test("neverStarted: a failed job with no step and no runner is infrastructure, decided on structure; a job that ran and failed is not", async () => {
-  const { neverStarted, notStartedJobs, notStartedReason } = await import("../scripts/lib/triage.mjs");
+  const { neverStarted, notStartedReason } = await import("../scripts/lib/triage.mjs");
   assert.equal(neverStarted(locked.job), true, "GitHub's own shape: steps [], runner_id 0, runner_name ''");
   assert.equal(neverStarted({ ...locked.job, runner_id: null, runner_name: null }), true, "a null runner is no runner");
   assert.equal(neverStarted(ranAndFailed), false, "it ran a step on a runner: the change may have broken it");
@@ -276,34 +253,36 @@ test("neverStarted: a failed job with no step and no runner is infrastructure, d
   assert.equal(neverStarted({ ...locked.job, steps: undefined }), false, "no steps field read is no answer");
   assert.equal(neverStarted(null), false);
   // The words never decide: the same job with any annotation, or none, is the same verdict.
-  const repo = { full: "acme/app" };
   const at = (s) => `2026-11-10T01:36:${s}Z`;
   const run = (id, name, suite, started_at, completed_at) => ({ id, name, conclusion: "failure", suite, started_at, completed_at });
-  await withGitHub({ runs: [], jobs: { 1: locked.job, 2: ranAndFailed, 3: { ...locked.job, name: "build-m" } }, annotations: { 1: locked.annotations, 3: [{ annotation_level: "failure", message: "No runner matches the label ubuntu-latest-m." }] } }, async () => {
-    const one = await notStartedJobs({ repo, failedRuns: [run(1, "quality", 9, at(34), at(36))], required: ["quality"], token: "t" });
-    assert.deepEqual(one, [{ id: 1, name: "quality", check: "quality", annotation: "The job was not started because your account is locked due to a billing issue." }]);
-    assert.equal(notStartedReason(one), "GitHub did not start the required job quality: The job was not started because your account is locked due to a billing issue.");
-    assert.deepEqual(await notStartedJobs({ repo, failedRuns: [run(2, "quality", 9, at(34), at(36))], required: ["quality"], token: "t" }), [], "a job that ran goes to triage as before");
-    assert.deepEqual(await notStartedJobs({ repo, failedRuns: [run(3, "build-m", 9, at(34), at(36))], required: ["quality"], token: "t" }), [], "an optional job that never started holds no required check red");
-    // A larger-runner job no runner serves, gathered by a required aggregate that ran after it and failed.
-    const gathered = await notStartedJobs({ repo, failedRuns: [run(2, "gate", 9, at(40), at(45)), run(3, "build-m", 9, at(34), at(36))], required: ["gate"], token: "t" });
-    assert.equal(notStartedReason(gathered), "GitHub did not start the required job build-m (needed by the required check gate): No runner matches the label ubuntu-latest-m.");
-    assert.deepEqual(await notStartedJobs({ repo, failedRuns: [run(99, "quality", 9, at(34), at(36))], required: ["quality"], token: "t" }), [], "a check that is no readable Actions job is none");
-  });
+  const answers = github({ jobs: { 1: locked.job, 2: ranAndFailed, 3: { ...locked.job, name: "build-m" }, 99: refusal(404) }, annotations: { 1: locked.annotations, 3: [{ annotation_level: "failure", message: "No runner matches the label ubuntu-latest-m." }] } });
+  const notStarted = async (failedRuns, required) => (await on(notStartedSteps({ failedRuns, required }), answers)).value;
+  const one = await notStarted([run(1, "quality", 9, at(34), at(36))], ["quality"]);
+  assert.deepEqual(one, [{ id: 1, name: "quality", check: "quality", annotation: "The job was not started because your account is locked due to a billing issue." }]);
+  assert.equal(notStartedReason(one), "GitHub did not start the required job quality: The job was not started because your account is locked due to a billing issue.");
+  assert.deepEqual(await notStarted([run(2, "quality", 9, at(34), at(36))], ["quality"]), [], "a job that ran goes to triage as before");
+  assert.deepEqual(await notStarted([run(3, "build-m", 9, at(34), at(36))], ["quality"]), [], "an optional job that never started holds no required check red");
+  // A larger-runner job no runner serves, gathered by a required aggregate that ran after it and failed.
+  const gathered = await notStarted([run(2, "gate", 9, at(40), at(45)), run(3, "build-m", 9, at(34), at(36))], ["gate"]);
+  assert.equal(notStartedReason(gathered), "GitHub did not start the required job build-m (needed by the required check gate): No runner matches the label ubuntu-latest-m.");
+  assert.deepEqual(await notStarted([run(99, "quality", 9, at(34), at(36))], ["quality"]), [], "a check that is no readable Actions job is none");
+  // Only the candidates' jobs are read, then the annotation of each job found; a job read once per cache is not read again.
+  const cache = new Map();
+  const first = await on(notStartedSteps({ failedRuns: [run(1, "quality", 9, at(34), at(36)), run(3, "build-m", 9, at(34), at(36))], required: ["quality"], cache }), answers);
+  assert.deepEqual(first.asked, [{ read: "job", id: 1 }, { read: "annotations", id: 1 }]);
+  assert.deepEqual((await on(notStartedSteps({ failedRuns: [run(1, "quality", 9, at(34), at(36))], required: ["quality"], cache }), answers)).asked, [{ read: "annotations", id: 1 }]);
 });
 
 test("notStartedJobs: a required aggregate red from a gathered job that ran is the change's, never pinned on one that never started", async () => {
-  const { notStartedJobs } = await import("../scripts/lib/triage.mjs");
-  const repo = { full: "acme/app" };
   const at = (s) => `2026-11-10T01:36:${s}Z`;
   const run = (id, name, suite, started_at, completed_at) => ({ id, name, conclusion: "failure", suite, started_at, completed_at });
   // Suite 9: docs never started (a larger runner gone), test ran and failed on the branch's code, the required gate
   // gathers both and failed. The red in test is a fix pass's, never a Block pinned on docs.
-  await withGitHub({ runs: [], jobs: { 1: { ...locked.job, name: "docs" }, 2: { ...ranAndFailed, name: "test" }, 3: { ...ranAndFailed, name: "gate" } }, annotations: { 1: locked.annotations } }, async () => {
-    const failedRuns = [run(1, "docs", 9, at(34), at(36)), run(2, "test", 9, at(34), at(50)), run(3, "gate", 9, at(52), at(55))];
-    assert.deepEqual(await notStartedJobs({ repo, failedRuns, required: ["gate"], token: "t" }), [], "a gathered job ran and failed: triage and the fix pass");
-    assert.deepEqual((await notStartedJobs({ repo, failedRuns: [failedRuns[0], failedRuns[2]], required: ["gate"], token: "t" })).map((j) => `${j.name}<-${j.check}`), ["docs<-gate"], "every gathered job never started: Blocked");
-  });
+  const answers = github({ jobs: { 1: { ...locked.job, name: "docs" }, 2: { ...ranAndFailed, name: "test" }, 3: { ...ranAndFailed, name: "gate" } }, annotations: { 1: locked.annotations } });
+  const notStarted = async (failedRuns, required) => (await on(notStartedSteps({ failedRuns, required }), answers)).value;
+  const failedRuns = [run(1, "docs", 9, at(34), at(36)), run(2, "test", 9, at(34), at(50)), run(3, "gate", 9, at(52), at(55))];
+  assert.deepEqual(await notStarted(failedRuns, ["gate"]), [], "a gathered job ran and failed: triage and the fix pass");
+  assert.deepEqual((await notStarted([failedRuns[0], failedRuns[2]], ["gate"])).map((j) => `${j.name}<-${j.check}`), ["docs<-gate"], "every gathered job never started: Blocked");
 });
 
 // ------------------------------------------------------------------ a flaky red whose rerun GitHub refused (#74)
@@ -311,104 +290,7 @@ test("notStartedJobs: a required aggregate red from a gathered job that ran is t
 const supplyChain = "AssertionError [ERR_ASSERTION]: 2 supply-chain failures: registry.npmjs.org ECONNRESET";
 // The failing job: its failure line, then unrelated stderr long enough to push it out of a tail, then GitHub's error.
 const failingLog = ["##[group]Run npm test", "ok 1 - lockfile parses", "# Subtest: supply-chain policy", `  ${supplyChain}`, ...Array.from({ length: 40 }, (_, i) => `ok ${i + 3} - an unrelated check printed its own stderr here, line ${i}`), "##[error]Process completed with exit code 1.", "##[group]Post job cleanup.", ...Array.from({ length: 30 }, (_, i) => `/usr/bin/git config --local --unset-all http.https://github.com/.extraheader ${i}`)].join("\n");
-// The required aggregate: no failure of its own, then actions/checkout's post-job cleanup.
-const aggregateLog = ['##[group]Run test "$RESULT" = success', 'test "$RESULT" = success', "##[error]Process completed with exit code 1.", "##[group]Post job cleanup.", ...Array.from({ length: 40 }, (_, i) => `[command]/usr/bin/git config --local --name-only --get-regexp core\\.sshCommand ${i}`)].join("\n");
-
-/**
- * GitHub on fetch for a red head: check runs, jobs (with their workflow run), logs, and the rerun's answer; with
- * `workflow`, the workflow file each check suite's run came from (at `.github/workflows/ci.yml`).
- */
-async function withRed({ runs, jobs = {}, logs = {}, rerun = 403, workflow = null }, fn) {
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (/\/commits\/[0-9a-f]+\/check-runs$/.test(u.pathname)) return json({ total_count: runs.length, check_runs: runs });
-    let m = /\/actions\/jobs\/(\d+)\/logs$/.exec(u.pathname);
-    if (m) return new Response(logs[m[1]] ?? "", { status: 200 });
-    m = /\/actions\/jobs\/(\d+)$/.exec(u.pathname);
-    if (m && jobs[m[1]]) return json(jobs[m[1]]);
-    if (/\/actions\/runs\/\d+$/.test(u.pathname)) return json({ status: "completed" });
-    if (workflow !== null && /\/actions\/runs$/.test(u.pathname) && u.searchParams.get("check_suite_id")) return json({ total_count: 1, workflow_runs: [{ id: 700, path: ".github/workflows/ci.yml", head_sha: "c".repeat(40) }] });
-    if (workflow !== null && /\/contents\/\.github\/workflows\/ci\.yml$/.test(u.pathname) && u.searchParams.get("ref") === "c".repeat(40)) return new Response(workflow, { status: 200 });
-    if (method === "POST" && /\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(u.pathname)) return json({ message: "Resource not accessible by personal access token" }, rerun);
-    if (/\/issues\/\d+\/comments$/.test(u.pathname) || /\/pulls\/\d+\/files$/.test(u.pathname)) return json([]);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
-}
-
-// ------------------------------------------------------------------ the Block's lead is the required check's (#280)
-
-// A roll-up `ci` (the one required check) needs `check` and the `test` matrix; the macOS and Windows legs are finders
-// that may fail without failing the run, and `reuse` is required by nothing.
-const ROLLUP_YML = `on: pull_request
-jobs:
-  check:
-    runs-on: ubuntu-26.04
-    steps:
-      - run: pnpm check
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
-    runs-on: \${{ matrix.os }}
-    continue-on-error: \${{ matrix.os != 'ubuntu-26.04' }}
-    steps:
-      - run: pnpm test
-  ci:
-    needs: [check, test]
-    if: always()
-    runs-on: ubuntu-26.04
-    steps:
-      - run: test "\${{ needs.test.result }}" = success
-  reuse:
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: fsfe/reuse-action@v6
-`;
 const legLog = (line) => ["##[group]Run pnpm test", `  ${line}`, "##[error]Process completed with exit code 1."].join("\n");
-const WINDOWS = "AssertionError [ERR_ASSERTION]: C:\\tmp\\x is not a POSIX path";
-const LINUX = "AssertionError [ERR_ASSERTION]: the manifest lists 3 assets, expected 4";
-const MAC = "AssertionError [ERR_ASSERTION]: the cache key differs on APFS";
-const REUSE = "Error: 2 files have no licence";
-
-/** The red of #280's shape through the real validation loop, its last pass: what its Block quotes. */
-async function rollupRed(workflow, ciLog = aggregateLog) {
-  const { validationLoop } = await import("../scripts/lib/session.mjs");
-  const at = (min) => `2026-11-14T01:${String(min).padStart(2, "0")}:00Z`;
-  const run = (id, name, from, to) => ({ id, name, status: "completed", conclusion: "failure", check_suite: { id: 9 }, started_at: at(from), completed_at: at(to) });
-  // GitHub lists the Windows leg first, as on the post-mortem's red.
-  // `ci`'s id differs with its log: a finished job's log is read once per process (github.mjs jobLog's cache).
-  const ci = ciLog === aggregateLog ? 55 : 56;
-  const runs = [run(51, "test (windows-2025)", 0, 5), run(52, "test (macos-26)", 0, 6), run(53, "test (ubuntu-26.04)", 0, 7), run(54, "reuse", 0, 1), run(ci, "ci", 8, 9)];
-  const logs = { 51: legLog(WINDOWS), 52: legLog(MAC), 53: legLog(LINUX), 54: legLog(REUSE), [ci]: ciLog };
-  const result = await withRed({ runs, logs, workflow }, () =>
-    validationLoop({ checkout: "/nonexistent", commands: [], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env: process.env, deadlineAt: Date.now() + 30_000, checks: { repo: { owner: "acme", name: "app", full: "acme/app" }, issue: 4, prNumber: 5, names: ["ci"], token: "t" }, outbox: { push: async () => true, expected: () => "c".repeat(40) } }),
-  );
-  assert.equal(result.green, false);
-  return result.lastOutput.split("\n\n")[0].split("\n").filter((l) => l.startsWith("--- "));
-}
-
-test("a red Block leads with the required roll-up, quoted from the job it needs that cannot fail without failing the run (#280)", async () => {
-  const lead = await rollupRed(ROLLUP_YML);
-  assert.equal(lead[0], `--- ci (required check), from test (ubuntu-26.04): ${LINUX}`, lead.join("\n"));
-  assert.ok(lead.includes(`--- test (macos-26) (not required: continue-on-error): ${MAC}`), lead.join("\n"));
-  assert.ok(lead.includes(`--- test (windows-2025) (not required: continue-on-error): ${WINDOWS}`), lead.join("\n"));
-  assert.ok(lead.includes(`--- reuse (not required): ${REUSE}`), "a job the roll-up does not need is no required check's");
-  assert.equal(lead.filter((l) => l.includes(LINUX)).length, 1, "the job quoted under the required check is not quoted again");
-});
-
 test("workflowJobs: a matrix leg's continue-on-error from its own values, with include and exclude; any other context is unknown", async () => {
   const { continueOnError, matrixLegs, workflowJobs } = await import("../scripts/lib/triage.mjs");
   const legs = matrixLegs({ os: ["linux", "mac"], node: ["22", "24"], exclude: [{ os: "mac", node: "22" }], include: [{ os: "linux", experimental: "true" }, { os: "win", node: "24" }] });
@@ -444,52 +326,53 @@ const lfsMissingLog = ["##[group]Run actions/checkout@v4", "##[group]Fetching LF
 const checkoutThenCancelled = { ...checkoutFailed, steps: [checkoutFailed.steps[0], { ...checkoutFailed.steps[1] }, { name: "Run npm test", status: "completed", conclusion: "cancelled", number: 3 }] };
 
 /**
- * GitHub on fetch for one red head, before and after a rerun: `runs` the head's check runs (`rerunRuns` once a rerun was
- * accepted), `jobs` by id, `logs` by job id, the workflow file at the head, and the rerun's answer (`rerun`, a status).
+ * GitHub's answers to triage's steps (triage.mjs triageIO), as plain values: `jobs` (an Error: its refusal) and `logs`
+ * by check run id, `annotations` by check run id, the workflow file at each run's head (`workflow`, null: unreadable),
+ * the PR's changed files, the rerun's refusal status (`rerun`), the workflow run's status (`runStatus()`); each wait
+ * moves `clock.t` on. A job or log the test gave no job for fails it (fixtures/steps.mjs noAnswer).
  */
-async function withHead({ runs, rerunRuns = runs, jobs = {}, logs = {}, workflow = CI_YML, rerun = 201, prFiles = [], heads = {}, probed = {}, base = null, runStatus = () => "completed" }, fn) {
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const seen = { reruns: 0, contents: 0, logs: 0, jobs: 0, probes: 0 };
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname;
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (/\/commits\/[0-9a-f]+\/check-runs$/.test(p)) {
-      // `heads`: a later head's own runs (a commit a fix pass made), by its id; `probed`, once one job was rerun alone.
-      const own = (seen.probes ? probed[p.split("/").at(-2)] : null) ?? heads[p.split("/").at(-2)];
-      const now = own ?? (seen.reruns ? rerunRuns : runs);
-      return json({ total_count: now.length, check_runs: now });
-    }
-    let m = /\/actions\/jobs\/(\d+)\/logs$/.exec(p);
-    if (m) return (seen.logs += 1), new Response(logs[m[1]] ?? "", { status: 200 });
-    m = /\/actions\/jobs\/(\d+)$/.exec(p);
-    if (m && jobs[m[1]]) return (seen.jobs += 1), json(jobs[m[1]]);
-    if (method === "POST" && /\/actions\/runs\/\d+\/rerun-failed-jobs$/.test(p)) {
-      if (rerun >= 400) return json({ message: "Resource not accessible by integration" }, rerun);
-      seen.reruns += 1;
-      return json({}, rerun);
-    }
-    if (method === "POST" && /\/actions\/jobs\/\d+\/rerun$/.test(p)) return (seen.probes += 1), json({}, 201);
-    if (/\/actions\/runs\/\d+$/.test(p)) return json({ status: runStatus(), path: ".github/workflows/ci.yml", run_attempt: 1 + seen.probes });
-    if (/\/contents\/\.github\/workflows\/ci\.yml$/.test(p)) return (seen.contents += 1), workflow === null ? json({ message: "Not Found" }, 404) : new Response(workflow, { status: 200 });
-    if (/\/pulls\/\d+\/files$/.test(p)) return json(prFiles.map((filename) => ({ filename })));
-    // `base`: the default branch and its newest commits, newest first (their runs are in `heads`).
-    if (base && p === "/repos/acme/app") return json({ default_branch: base.branch });
-    if (base && p === "/repos/acme/app/commits") return json(base.commits.map((sha) => ({ sha })));
-    if (/\/issues\/\d+\/comments$/.test(p)) return json([]);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    return await fn(seen);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
+const github = ({ jobs = {}, logs = {}, annotations = {}, workflow = CI_YML, prFiles = [], rerun = null, runStatus = () => "completed", clock = null } = {}) => (s) => {
+  if (s.read === "job" || s.read === "log") {
+    if (!(s.id in jobs)) throw noAnswer(s);
+    if (jobs[s.id] instanceof Error) throw jobs[s.id];
+    return s.read === "job" ? jobs[s.id] : (logs[s.id] ?? "");
   }
+  if (s.read === "annotations") return annotations[s.id] ?? [];
+  if (s.read === "run") return { status: runStatus(), path: ".github/workflows/ci.yml", run_attempt: 1 };
+  if (s.read === "file") {
+    if (workflow === null) throw refusal(404);
+    return workflow;
+  }
+  if (s.read === "files") return prFiles.map((filename) => ({ filename }));
+  if (s.read === "comments") return [];
+  if (s.write === "rerun") {
+    if (rerun) throw refusal(rerun);
+    return {};
+  }
+  if ("wait" in s && clock) return void (clock.t += s.wait);
+  throw noAnswer(s);
+};
+/** Drive `steps` with `answers` (fixtures/steps.mjs stepsOf): {value, asked}; what the steps threw fails the test. */
+async function on(steps, answers) {
+  const r = await stepsOf(steps, answers);
+  if (r.error) throw r.error;
+  return r;
 }
+/** A driver of triage's steps on `answers`, keeping every step it answered across calls (`asked`). */
+const onHead = (answers) => {
+  const asked = [];
+  return Object.assign(async (steps) => {
+    const r = await on(steps, answers);
+    asked.push(...r.asked);
+    return r.value;
+  }, { asked });
+};
+/** A step's name: what it reads or writes, or "wait". */
+const stepName = (s) => s.read ?? s.write ?? "wait";
+/** The reruns among `asked`. */
+const reruns = (asked) => asked.filter((s) => s.write === "rerun").length;
+/** Triage's steps (triage.mjs triageSteps) on acme/app's PR #2 (Objective 1), with `o` over that. */
+const triage = (o = {}) => triageSteps({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, ...o });
 
 /** A decider that records each question and answers `answer`; the real decision model is never called. */
 const asking = (answer) => {
@@ -530,389 +413,158 @@ test("#420 triage: the asking stops at the first answer that sends a wide red to
   const logs = Object.fromEntries(legs.map((r, i) => [r.id, legLog(`AssertionError [ERR_ASSERTION]: leg ${i} differs`)]));
   const decider = asking({ verdict: "change_caused", confidence: 0.9 });
   const lines = [];
-  await withHead({ runs: [], jobs, logs }, async (seen) => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider, progress: async (l) => lines.push(l) });
-    const r = await t.red({ sha: "f".repeat(40), failedRuns: legs, required: ["test (7)"] });
-    assert.equal(r.rerun, false);
-    assert.equal(decider.asked.length, 1, "one question: the first answer already sends the red to the fix pass");
-    assert.match(decider.asked[0], /^Failing CI job: test \(7\)$/m, "the required job first");
-    assert.equal(seen.logs, 1, "one log read");
-    assert.equal(seen.jobs, 1, "one job read");
-    assert.match(lines.at(-1), /test \(7\): change_caused 0\.90/);
-    assert.match(lines.at(-1), /test \(0\): not read nor asked, test \(7\)'s answer already sends the red to the fix pass/);
-    assert.match(lines.at(-1), /→ fix pass$/);
-    // The unchanged head after a fix pass that committed nothing: the change's verdict stands, nothing read again.
-    assert.match((await t.again({ sha: "f".repeat(40), failedRuns: legs })).skipped, /caused by the change: test \(7\) 0\.90/);
-    assert.equal(seen.logs, 1);
-  });
+  const t = triage({ decider, progress: async (l) => lines.push(l) });
+  const red = await on(t.red({ sha: "f".repeat(40), failedRuns: legs, required: ["test (7)"] }), github({ jobs, logs }));
+  assert.equal(red.value.rerun, false);
+  assert.equal(decider.asked.length, 1, "one question: the first answer already sends the red to the fix pass");
+  assert.match(decider.asked[0], /^Failing CI job: test \(7\)$/m, "the required job first");
+  assert.deepEqual(red.asked, [{ read: "comments" }, { read: "files" }, { read: "job", id: 527 }, { read: "log", id: 527 }], "one job and one log read");
+  assert.match(lines.at(-1), /test \(7\): change_caused 0\.90/);
+  assert.match(lines.at(-1), /test \(0\): not read nor asked, test \(7\)'s answer already sends the red to the fix pass/);
+  assert.match(lines.at(-1), /→ fix pass$/);
+  // The unchanged head after a fix pass that committed nothing: the change's verdict stands, nothing read again.
+  const again = await on(t.again({ sha: "f".repeat(40), failedRuns: legs }), github({ jobs, logs }));
+  assert.match(again.value.skipped, /caused by the change: test \(7\) 0\.90/);
+  assert.deepEqual(again.asked, []);
   // No verdict (an error) decides it too: the second leg is not asked.
   const failing = { asked: [], decide: async (input) => (failing.asked.push(input), { verdict: null, confidence: null, error: "HTTP 429" }) };
-  await withHead({ runs: [], jobs, logs }, async () => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider: failing });
-    assert.equal((await t.classify({ sha: "a".repeat(40), failedRuns: legs, required: [] })).flaky, false);
-    assert.equal(failing.asked.length, 1);
-  });
+  assert.equal((await on(triage({ decider: failing }).classify({ sha: "a".repeat(40), failedRuns: legs, required: [] }), github({ jobs, logs }))).value.flaky, false);
+  assert.equal(failing.asked.length, 1);
 });
 
 test("again: the failed jobs of a head a fix pass left unchanged are rerun once, no model asked, with or without a key; a refusal is named", async () => {
   const decider = asking({ verdict: "flaky_or_infra", confidence: 0.55 });
-  await withHead({ runs: [], jobs: { 41: testFailed } }, async (seen) => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider });
+  {
+    const go = onHead(github({ jobs: { 41: testFailed } }));
+    const t = triage({ decider });
     // The model answered on this head (flaky, below the bar): the unchanged head is rerun.
-    assert.equal((await t.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"] })).rerun, false);
-    const r = await t.again({ sha: "e".repeat(40), failedRuns: red41 });
+    assert.equal((await go(t.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"] }))).rerun, false);
+    const r = await go(t.again({ sha: "e".repeat(40), failedRuns: red41 }));
     assert.equal(r.rerun, true);
     assert.deepEqual([...r.ignoreIds], [41]);
     assert.equal(decider.asked.length, 1, "again() asks nothing");
-    assert.deepEqual(await t.again({ sha: "e".repeat(40), failedRuns: red41 }), { rerun: false, already: true }, "once per head");
-    assert.equal((await t.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"] })).rerun, false, "the head's one rerun is shared with red()");
-    assert.equal(seen.reruns, 1);
-  });
+    assert.deepEqual(await go(t.again({ sha: "e".repeat(40), failedRuns: red41 })), { rerun: false, already: true }, "once per head");
+    assert.equal((await go(t.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"] }))).rerun, false, "the head's one rerun is shared with red()");
+    assert.deepEqual(go.asked.filter((s) => s.write), [{ write: "rerun", run: testFailed.run_id }]);
+  }
   // A head whose red the model read as the change's is never rerun; one rerun records its signatures too.
   const sureAsked = [];
   const sure = { decide: async (input) => (sureAsked.push(input), sureAsked.length === 1 ? { verdict: "change_caused", confidence: 0.97 } : { verdict: "flaky_or_infra", confidence: 0.55 }) };
-  await withHead({ runs: [], jobs: { 46: { ...testFailed, id: 46 } }, logs: { 46: failingLog } }, async (seen) => {
+  {
+    const go = onHead(github({ jobs: { 46: { ...testFailed, id: 46 } }, logs: { 46: failingLog } }));
     const recs = [];
     const progress = Object.assign(async () => {}, { triage: (rec) => recs.push(rec) });
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider: sure, progress });
+    const t = triage({ decider: sure, progress });
     const failedRuns = [{ ...red41[0], id: 46 }];
-    await t.red({ sha: "a".repeat(40), failedRuns, required: ["quality"] });
-    assert.deepEqual(await t.again({ sha: "a".repeat(40), failedRuns }), { rerun: false, skipped: "triage read it as caused by the change: quality 0.97" });
-    assert.equal(seen.reruns, 0);
-    await t.red({ sha: "b".repeat(40), failedRuns, required: ["quality"] });
-    assert.equal((await t.again({ sha: "b".repeat(40), failedRuns })).rerun, true, "another head, flaky below the bar");
+    await go(t.red({ sha: "a".repeat(40), failedRuns, required: ["quality"] }));
+    assert.deepEqual(await go(t.again({ sha: "a".repeat(40), failedRuns })), { rerun: false, skipped: "triage read it as caused by the change: quality 0.97" });
+    assert.equal(reruns(go.asked), 0);
+    await go(t.red({ sha: "b".repeat(40), failedRuns, required: ["quality"] }));
+    assert.equal((await go(t.again({ sha: "b".repeat(40), failedRuns }))).rerun, true, "another head, flaky below the bar");
     assert.deepEqual([...recs.at(-1).sigs], [failureSignature("quality", failingLog).id]);
-    assert.deepEqual((await t.again({ sha: "c".repeat(40), failedRuns })).skipped, "the failure of quality was already rerun once on this Objective");
-  });
+    assert.deepEqual((await go(t.again({ sha: "c".repeat(40), failedRuns }))).skipped, "the failure of quality was already rerun once on this Objective");
+  }
   // No key: red() is off, but the unchanged head's rerun needs no model.
   const home = mkdtempSync(join(tmpdir(), "nokey-"));
   // No verdict at all on a run: step failure: never rerun.
-  await withHead({ runs: [], jobs: { 47: { ...testFailed, id: 47 } }, logs: { 47: failingLog } }, async (seen) => {
-    const t = openTriage({ inputs: {}, env: {}, home, repo: repo165, issue: 1, prNumber: 2, token: "t" });
-    assert.deepEqual(await t.again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 47 }] }), { rerun: false, skipped: "quality has no triage verdict and did not fail on GitHub's side" });
-    assert.equal(seen.reruns, 0);
-  });
+  {
+    const go = onHead(github({ jobs: { 47: { ...testFailed, id: 47 } }, logs: { 47: failingLog } }));
+    assert.deepEqual(await go(triage({ home }).again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 47 }] })), { rerun: false, skipped: "quality has no triage verdict and did not fail on GitHub's side" });
+    assert.equal(reruns(go.asked), 0);
+  }
   // No verdict, a checkout 502: GitHub's side, so rerun (refused here).
-  await withHead({ runs: [], jobs: { 48: { ...checkoutFailed, id: 48 } }, logs: { 48: lfsLog }, rerun: 403 }, async () => {
-    const t = openTriage({ inputs: {}, env: {}, home, repo: repo165, issue: 1, prNumber: 2, token: "t" });
+  {
+    const go = onHead(github({ jobs: { 48: { ...checkoutFailed, id: 48 } }, logs: { 48: lfsLog }, rerun: 403 }));
+    const t = triage({ home });
     assert.equal(t.off, "no-key");
-    const r = await t.again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] });
+    const r = await go(t.again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] }));
     assert.equal(r.rerun, false);
     assert.deepEqual(r.refused, { status: 403, permission: true, rateLimited: false, where: "local", unchanged: true });
-    const { refusedRerunText } = await import("../scripts/lib/triage.mjs");
     assert.equal(refusedRerunText(r.refused), "GitHub refused the rerun of the failed jobs (403: the token cannot rerun jobs); rerun the failed jobs on GitHub, or give the token Actions read and write, then resume through Draft");
-    assert.equal((await t.again({ sha: "f".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] })).refused.earlier, true, "refused once on the Objective: not asked again");
-  });
+    assert.equal((await go(t.again({ sha: "f".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] }))).refused.earlier, true, "refused once on the Objective: not asked again");
+    // A throttled rerun is no refusal: nothing remembered, and the next red may ask again.
+    const limited = triage({ home });
+    const throttled = (s) => (s.write === "rerun" ? Promise.reject(refusal(403, { rateLimited: true })) : github({ jobs: { 48: { ...checkoutFailed, id: 48 } }, logs: { 48: lfsLog } })(s));
+    assert.deepEqual((await on(limited.again({ sha: "e".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] }), throttled)).value.refused, { status: 403, permission: false, rateLimited: true, where: "local", unchanged: true });
+    assert.equal((await on(limited.again({ sha: "f".repeat(40), failedRuns: [{ ...red41[0], id: 48 }] }), throttled)).value.refused.earlier, undefined);
+  }
   rmSync(home, { recursive: true, force: true });
 });
 
-test("#402: a flaky red's workflow run still in progress is waited for while it runs, up to the bound its caller gives, not a fixed ten minutes", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-11-15T10:00:00Z") });
+test("#402: a flaky red's workflow run still in progress is waited for while it runs, up to the bound its caller gives, not a fixed ten minutes", async () => {
   const MIN = 60_000;
-  const start = Date.now();
+  const start = Date.parse("2026-11-15T10:00:00Z");
+  const clock = { t: start };
   // The workflow run completes 15 minutes in; until then GitHub refuses to rerun its failed jobs.
-  const runStatus = () => (Date.now() - start >= 15 * MIN ? "completed" : "in_progress");
-  const drive = async (p) => {
-    let done = false;
-    p.finally(() => (done = true)).catch(() => {});
-    while (!done) {
-      await new Promise((r) => setImmediate(r));
-      t.mock.timers.tick(20_000);
-    }
-    return p;
-  };
-  await withHead({ runs: [], jobs: { 41: testFailed }, logs: { 41: failingLog }, runStatus }, async (seen) => {
-    const tr = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider: asking(flaky(0.99)) });
-    const r = await drive(tr.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"], until: start + 60 * MIN }));
+  const runStatus = () => (clock.t - start >= 15 * MIN ? "completed" : "in_progress");
+  {
+    const go = onHead(github({ jobs: { 41: testFailed }, logs: { 41: failingLog }, runStatus, clock }));
+    const tr = triage({ decider: asking(flaky(0.99)), now: () => clock.t });
+    const r = await go(tr.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"], until: start + 60 * MIN }));
     assert.equal(r.rerun, true, "the run that took 15 minutes was waited for within the hour the caller allowed");
-    assert.equal(seen.reruns, 1);
-    assert.ok(Date.now() - start >= 15 * MIN && Date.now() - start < 17 * MIN, "and no longer than it ran");
-  });
-  await withHead({ runs: [], jobs: { 41: testFailed }, logs: { 41: failingLog }, runStatus: () => "in_progress" }, async (seen) => {
+    assert.equal(reruns(go.asked), 1);
+    assert.ok(clock.t - start >= 15 * MIN && clock.t - start < 17 * MIN, "and no longer than it ran");
+    assert.ok(go.asked.filter((s) => "wait" in s).every((s) => s.wait === 20_000), "read every 20 s");
+    assert.equal((await go(tr.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"], until: clock.t + MIN }))).rerun, false, "a head is rerun once");
+    assert.equal(reruns(go.asked), 1);
+  }
+  {
     // Flaky below the bar on this head: no rerun then, and the head the fix pass leaves unchanged is rerun (again).
-    const tr = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider: asking(flaky(0.55)) });
-    assert.equal((await drive(tr.red({ sha: "f".repeat(40), failedRuns: red41, required: ["quality"], until: Date.now() + 60 * MIN }))).rerun, false);
-    const from = Date.now();
-    const r = await drive(tr.again({ sha: "f".repeat(40), failedRuns: red41, until: from + 3 * MIN }));
-    assert.deepEqual(r, { rerun: false, skipped: `workflow run ${testFailed.run_id} did not complete` });
-    assert.equal(seen.reruns, 0);
-    assert.ok(Date.now() - from < 4 * MIN, "a run still going at the bound is left alone then");
-  });
-});
-
-/**
- * A fix pass that commits nothing: a fake `codex` on PATH that ends its turn and changes no file. Returns the env for
- * the loop and a put-back.
- */
-function idleCodex() {
-  const work = mkdtempSync(join(tmpdir(), "idle-codex-"));
-  mkdirSync(join(work, "bin"));
-  writeFileSync(join(work, "bin", "codex"), `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(`${JSON.stringify({ type: "thread.started", thread_id: "t-165" })}\n${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } })}\n`)});\n`, { mode: 0o755 });
-  const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
-  process.env.PATH = `${join(work, "bin")}:${saved.PATH}`;
-  process.env.CODEX_HOME = join(work, "codex");
-  const env = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
-  return {
-    work,
-    env,
-    putBack: () => {
-      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-      rmSync(work, { recursive: true, force: true });
-    },
-  };
-}
-
-test("validation loop: a fix pass that commits nothing never counts the same red twice; the head's failed jobs are rerun once, a red the work's gets one fresh worker pass, and a red or refused rerun Blocks saying so", async () => {
-  const { validationLoop } = await import("../scripts/lib/session.mjs");
-  const { decideExit } = await import("../scripts/lib/logic.mjs");
-  const { refusedRerunText } = await import("../scripts/lib/triage.mjs");
-  const sha = "9".repeat(40);
-  // Job ids of their own per case: a job log once read is not read again in this process (github.mjs jobLog).
-  let nextId = 500;
-  const run = async ({ rerunRed = true, rerun = 201, before = testFailed, after = before, logBefore = failingLog, logAfter = logBefore, prFiles = [], answer = { verdict: "flaky_or_infra", confidence: 0.55 }, key = true } = {}) => {
-    const id = (nextId += 2);
-    const red = [{ id, name: "quality", status: "completed", conclusion: "failure", check_suite: { id: 9 }, started_at: "2026-11-11T21:55:00Z", completed_at: "2026-11-11T21:57:00Z" }];
-    const rerunRuns = [{ ...red[0], id: id + 1, conclusion: rerunRed ? "failure" : "success" }];
-    const codex = idleCodex();
-    const home = mkdtempSync(join(tmpdir(), "nokey-"));
-    const decider = asking(answer);
-    const phases = [];
-    try {
-      const result = await withHead({ runs: red, rerunRuns, rerun, prFiles, jobs: { [id]: { ...before, id }, [id + 1]: { ...after, id: id + 1 } }, logs: { [id]: logBefore, [id + 1]: logAfter } }, (seen) =>
-        validationLoop({
-          checkout: codex.work,
-          commands: [],
-          harness: "codex",
-          maxUsd: 0,
-          session: {},
-          taskCard: "",
-          env: codex.env,
-          deadlineAt: Date.now() + 10 * 60_000,
-          checks: { repo: repo165, issue: 4, prNumber: 5, names: ["quality"], token: "t", appearMs: 0, pollMs: 1, timeoutMs: 2000 },
-          // The fix pass commits nothing: the head Pendulum pushes stays the red one.
-          outbox: { push: async () => true, expected: () => sha },
-          triage: openTriage({ inputs: {}, env: {}, home, repo: repo165, issue: 4, prNumber: 5, token: "t", ...(key ? { decider } : {}) }),
-          onPhase: async (l) => phases.push(l),
-        }).then((r) => ({ ...r, reruns: seen.reruns })),
-      );
-      return { result, phases, asked: decider.asked.length };
-    } finally {
-      codex.putBack();
-      rmSync(home, { recursive: true, force: true });
-    }
-  };
-  const lead = `the fix pass changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain})`;
-  // The work's red: one fresh worker pass after the fix pass, which changed nothing either; the Block names both.
-  const both = `the fix pass and the fresh worker pass after it changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain})`;
-  const remedy = "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft";
-
-  // The real run: flaky at 0.55, below the bar, so a fix pass runs and commits nothing; the rerun is red again.
-  const again = await run();
-  assert.equal(again.result.green, false);
-  assert.deepEqual(again.result.usage.map((r) => r.label), ["validation-fix-1", "validation-fresh-1"], "one fix pass, then one fresh worker pass, never a second");
-  assert.equal(again.result.passes, 1, "the unchanged head is not a second pass");
-  assert.equal(again.asked, 1, "the same red is not asked of the model again");
-  assert.equal(again.result.reruns, 1, "its failed jobs were rerun once, never again after the fresh pass");
-  assert.deepEqual(again.result.unchanged, { reason: `${both}; its failed jobs were rerun once and failed again; ${remedy}`, cause: "work" }, "a run: step failed: the work's");
-  assert.ok(again.phases.includes("validation: the fix pass changed nothing on 9999999; one fresh worker pass, a new session with the failing checks' output, before Blocking"), again.phases.join("\n"));
-  assert.ok(again.result.lastOutput.startsWith(`--- quality (required check): ${supplyChain}`), "the Block quotes the failure's lead");
-  assert.deepEqual(decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: again.result.passes, green: false, command: again.result.command, unchanged: again.result.unchanged } }), { exit: "blocked", ...again.result.unchanged });
-  // What a person reads in the log is true: no second pass, the rerun named.
-  assert.ok(!again.phases.some((l) => /validation pass 2/.test(l)), again.phases.join("\n"));
-  assert.ok(again.phases.includes("validation: the fix pass changed nothing; rerunning the failed jobs on 9999999"), again.phases.join("\n"));
-
-  // Green on that rerun: the stage goes on, and the note says it may be an intermittent defect.
-  const green = await run({ rerunRed: false });
-  assert.equal(green.result.green, true);
-  assert.equal(green.result.passes, 1);
-  assert.equal(green.result.usage.length, 1, "green on the rerun: no fresh worker pass");
-  assert.ok(green.phases.some((l) => /^rerun on 9999999 turned green: quality passed on rerun with no change; if this failure comes back, it may be an intermittent defect, not a flake$/.test(l)), green.phases.join("\n"));
-
-  // A red the model read as the change's, then a fix pass that commits nothing: no rerun can turn it green; Blocked, the work's.
-  const caused = await run({ answer: { verdict: "change_caused", confidence: 0.97 } });
-  assert.equal(caused.result.reruns, 0, "never rerun");
-  assert.equal(caused.result.green, false);
-  assert.equal(caused.result.usage.length, 2, "the fix pass and one fresh worker pass");
-  assert.deepEqual(caused.result.unchanged, { reason: `${both}; its failed jobs were not rerun (triage read it as caused by the change: quality 0.97); ${remedy}`, cause: "work" });
-
-  // No verdict on a run: step failure (triage off, or the model errored): never rerun, the work's.
-  for (const opts of [{ key: false }, { answer: { verdict: null, confidence: null, error: "timeout" } }]) {
-    const none = await run(opts);
-    assert.equal(none.result.reruns, 0, JSON.stringify(opts));
-    assert.deepEqual(none.result.unchanged, { reason: `${both}; its failed jobs were not rerun (quality has no triage verdict and did not fail on GitHub's side); ${remedy}`, cause: "work" });
+    const go = onHead(github({ jobs: { 41: testFailed }, logs: { 41: failingLog }, runStatus: () => "in_progress", clock }));
+    const tr = triage({ decider: asking(flaky(0.55)), now: () => clock.t });
+    assert.equal((await go(tr.red({ sha: "f".repeat(40), failedRuns: red41, required: ["quality"], until: clock.t + 60 * MIN }))).rerun, false);
+    const from = clock.t;
+    assert.deepEqual(await go(tr.again({ sha: "f".repeat(40), failedRuns: red41, until: from + 3 * MIN })), { rerun: false, skipped: `workflow run ${testFailed.run_id} did not complete` });
+    assert.equal(reruns(go.asked), 0);
+    assert.equal(clock.t - from, 3 * MIN, "a run still going at the bound is left alone then");
   }
-
-  // The token may not rerun: setup, which no code fixes, so no fresh worker pass.
-  const refused = await run({ rerun: 403 });
-  assert.equal(refused.result.reruns, 0);
-  assert.equal(refused.result.usage.length, 1, "no fresh worker pass on a setup gap");
-  assert.deepEqual(refused.result.unchanged, { reason: `${lead}; ${refusedRerunText({ status: 403, permission: true, where: "local", unchanged: true })}`, cause: "setup" });
-  assert.match(refused.result.unchanged.reason, /GitHub refused the rerun of the failed jobs \(403: the token cannot rerun jobs\)/);
+  // A wait its caller stopped asks nothing more.
+  const stopped = new AbortController();
+  stopped.abort();
+  assert.deepEqual((await on(runWaitSteps(700, { until: start + MIN, signal: stopped.signal }), github())).asked, []);
 });
 
-/**
- * A harness that records each call: a fake `codex` on PATH that appends its arguments and its prompt (stdin) to
- * calls.jsonl, starts thread t-<call>, says `nothing to change (call <n>)` and commits nothing. `outputTokens[n - 1]`:
- * the output tokens call n reports (priced from the table for a listed model). Returns the env, the calls so far, and a
- * put-back.
- */
-function recordingCodex({ outputTokens = [] } = {}) {
-  const work = mkdtempSync(join(tmpdir(), "rec-codex-"));
-  mkdirSync(join(work, "bin"));
-  const log = join(work, "calls.jsonl");
-  const body = [
-    `const fs = require("node:fs");`,
-    `const stdin = fs.readFileSync(0, "utf8");`,
-    `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), stdin }) + "\\n");`,
-    `const n = fs.readFileSync(${JSON.stringify(log)}, "utf8").trim().split("\\n").length;`,
-    `const out = ${JSON.stringify(outputTokens)}[n - 1] ?? 1;`,
-    `const ev = [{ type: "thread.started", thread_id: "t-" + n }, { type: "item.completed", item: { id: "m", type: "agent_message", text: "nothing to change (call " + n + ")" } }, { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: out } }];`,
-    `process.stdout.write(ev.map((e) => JSON.stringify(e)).join("\\n") + "\\n");`,
-  ].join("\n");
-  writeFileSync(join(work, "bin", "codex"), `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
-  const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
-  process.env.PATH = `${join(work, "bin")}:${saved.PATH}`;
-  process.env.CODEX_HOME = join(work, "codex");
-  const env = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
-  const calls = () => {
-    try {
-      return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    } catch {
-      return [];
-    }
-  };
-  return {
-    work,
-    env,
-    calls,
-    putBack: () => {
-      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-      rmSync(work, { recursive: true, force: true });
-    },
-  };
-}
-
-/**
- * The real validationLoop on one red head (9999999) with a recording codex (recordingCodex). The first red is `before`
- * (job and log), the head's rerun `after`; the fix pass is call 1 and commits nothing; the fresh pass is call 2 and,
- * with `commits`, commits bbbbbbb, whose checks are green or (`nextRed`) red like the rerun. `outputTokens`: each
- * call's output tokens, priced for gpt-6.1-terra ($5 per million, so 200k is $1). `onMain`: the default branch's newest
- * three commits fail quality the way the rerun does. Without `key` triage has no model; with it every job reads flaky
- * at 0.55 (below the bar, so a fix pass runs).
- */
-let freshId = 900;
-async function freshRun({ before = testFailed, after = before, logBefore = failingLog, logAfter = logBefore, logMain = logAfter, key = true, decider = asking({ verdict: "flaky_or_infra", confidence: 0.55 }), triageWith = (t) => t, commits = false, nextRed = false, outputTokens = [], maxUsd = 0, windowMs = 10 * 60_000, onMain = false, mainOlder = false } = {}) {
-  const { validationLoop } = await import("../scripts/lib/session.mjs");
-  const sha = "9".repeat(40);
-  const next = "b".repeat(40);
-  const mainHeads = ["c".repeat(40), "d".repeat(40), "e".repeat(40)];
-  const id = (freshId += 10);
-  const red = [{ id, name: "quality", status: "completed", conclusion: "failure", check_suite: { id: 9 }, started_at: "2026-11-11T21:55:00Z", completed_at: "2026-11-11T21:57:00Z" }];
-  const rerunRuns = [{ ...red[0], id: id + 1 }];
-  const heads = {
-    [next]: [{ ...red[0], id: id + 2, conclusion: nextRed ? "failure" : "success" }],
-    ...Object.fromEntries(mainHeads.map((h, i) => [h, onMain ? [{ ...red[0], id: id + 3 + i, completed_at: `2026-11-11T2${i}:00:00Z` }] : mainOlder ? [{ ...red[0], id: id + 3 + i, conclusion: "success", started_at: `2026-11-11T1${9 - i}:00:00Z`, completed_at: `2026-11-11T1${9 - i}:05:00Z` }] : []])),
-  };
-  // `mainOlder`: the default branch's runs of quality all passed before this red started; its head's job rerun alone (the
-  // probe, #727) fails as the default branch's newer run does (`logMain`).
-  const probed = mainOlder ? { [mainHeads[0]]: [...heads[mainHeads[0]], { ...red[0], id: id + 9, started_at: "2026-11-11T22:10:00Z", completed_at: "2026-11-11T22:15:00Z" }] } : {};
-  const logs = { [id]: logBefore, [id + 1]: logAfter, [id + 2]: failingLog, [id + 9]: logMain, ...Object.fromEntries(mainHeads.map((_, i) => [id + 3 + i, logMain])) };
-  const session = { canResume: true, id: "t-0" };
-  const codex = recordingCodex({ outputTokens });
-  const home = mkdtempSync(join(tmpdir(), "nokey-"));
-  const phases = [];
-  const fences = [];
-  try {
-    const result = await withHead({ runs: red, rerunRuns, heads, probed, base: { branch: "main", commits: mainHeads }, jobs: { [id]: { ...before, id }, [id + 1]: { ...after, id: id + 1 }, [id + 2]: { ...testFailed, id: id + 2 }, ...Object.fromEntries(mainHeads.map((_, i) => [id + 3 + i, { ...testFailed, id: id + 3 + i }])) }, logs }, (seen) =>
-      validationLoop({
-        checkout: codex.work,
-        commands: [],
-        harness: "codex",
-        model: "gpt-6.1-terra",
-        maxUsd,
-        session,
-        taskCard: "TASK CARD for the Objective",
-        env: codex.env,
-        deadlineAt: Date.now() + windowMs,
-        checks: { repo: repo165, issue: 4, prNumber: 5, names: ["quality"], token: "t", appearMs: 0, pollMs: 1, timeoutMs: 2000 },
-        // The checkout's HEAD as the agent's git reads it: the fresh pass's commit once it ran, with `commits`.
-        outbox: { push: async () => true, expected: () => (commits && codex.calls().length >= 2 ? next : sha), fence: async (f) => fences.push(f), agentGit: async () => ({ code: 0, stdout: `${commits && codex.calls().length >= 2 ? next : sha}\n` }) },
-        triage: triageWith(openTriage({ inputs: {}, env: {}, home, repo: repo165, issue: 4, prNumber: 5, token: "t", ...(key ? { decider } : {}) })),
-        onPhase: async (l) => phases.push(l),
-      }).then((r) => ({ ...r, reruns: seen.reruns, probes: seen.probes })),
-    );
-    return { result, phases, calls: codex.calls(), session, fences };
-  } finally {
-    codex.putBack();
-    rmSync(home, { recursive: true, force: true });
-  }
-}
-// What the unchanged red's Block says on 9999999 before any fresh-pass clause.
-const unchangedLead = `the fix pass changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain}); its failed jobs were rerun once and failed again; read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft`;
-
-test("validation loop: a red on Pendulum's own catch-up merge gets its fix pass unjudged; the red after that pass is judged (#399)", async () => {
-  const { validationLoop } = await import("../scripts/lib/session.mjs");
-  const [first, merge, next] = ["9", "b", "e"].map((c) => c.repeat(40));
-  const run = (id) => [{ id, name: "quality", status: "completed", conclusion: "failure", check_suite: { id: 9 }, started_at: "2026-11-11T21:55:00Z", completed_at: "2026-11-11T21:57:00Z" }];
-  const go = async (caughtUp) => {
-    const id = (freshId += 10);
-    const codex = recordingCodex();
-    const phases = [];
-    try {
-      // Each red fails quality the same way; the head Pendulum pushes moves on after each fix pass (merge, then next).
-      const result = await withHead({ runs: run(id), heads: { [merge]: run(id + 1), [next]: run(id + 2) }, jobs: { [id]: { ...testFailed, id }, [id + 1]: { ...testFailed, id: id + 1 }, [id + 2]: { ...testFailed, id: id + 2 } }, logs: { [id]: failingLog, [id + 1]: failingLog, [id + 2]: failingLog } }, () =>
-        validationLoop({
-          checkout: codex.work,
-          commands: [],
-          harness: "codex",
-          maxUsd: 0,
-          session: {},
-          taskCard: "",
-          env: codex.env,
-          deadlineAt: Date.now() + 10 * 60_000,
-          checks: { repo: repo165, issue: 4, prNumber: 5, names: ["quality"], token: "t", appearMs: 0, pollMs: 1, timeoutMs: 2000 },
-          outbox: { push: async () => true, expected: () => [first, merge, next][Math.min(codex.calls().length, 2)], caughtUp: (sha) => caughtUp && sha === merge },
-          onPhase: async (l) => phases.push(l),
-        }),
-      );
-      return { result, phases, calls: codex.calls().length };
-    } finally {
-      codex.putBack();
-    }
-  };
-  const caught = await go(true);
-  assert.equal(caught.calls, 2, "the red on the merge got its fix pass");
-  assert.ok(caught.phases.includes("validation pass 2 red: required checks quality on bbbbbbb; fix run"), caught.phases.join("\n"));
-  assert.match(caught.result.stalled, /^the fix pass before it made no progress: the same jobs fail with the same failure lines; failing: quality /);
-  assert.equal(caught.result.passes, 3);
-  // Not Pendulum's merge: the same red after the first fix pass is no progress.
-  const own = await go(false);
-  assert.equal(own.calls, 1);
-  assert.equal(own.result.passes, 2);
-  assert.match(own.result.stalled, /^the fix pass before it made no progress: the same jobs fail with the same failure lines; failing: quality \(quality \(required check\): /);
+test("#165 triage: a checkout that failed on GitHub's side is rerun once like a flake, no model asked", async () => {
+  const decider = asking(change(0.99));
+  const lines = [];
+  const go = onHead(github({ jobs: { 41: checkoutFailed }, logs: { 41: lfsLog } }));
+  assert.equal((await go(triage({ decider, progress: async (l) => lines.push(l) }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }))).rerun, true);
+  assert.equal(decider.asked.length, 0, "a model that calls everything the change's is never asked");
+  assert.equal(reruns(go.asked), 1);
+  assert.match(lines.at(-1), /→ failed jobs rerun$/);
+  // A missing LFS object is no outage: the model is asked.
+  await on(triage({ decider }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }), github({ jobs: { 41: checkoutFailed }, logs: { 41: lfsMissingLog } }));
+  assert.equal(decider.asked.length, 1);
+  // A head is rerun once, even when its failure has no signature to know it by.
+  const bare = onHead(github({ jobs: { 41: testFailed }, logs: { 41: "##[group]Run npm test\n##[error]Process completed with exit code 1." } }));
+  const t = triage({ decider: asking(flaky(0.99)), progress: async (l) => lines.push(l) });
+  for (let i = 0; i < 2; i += 1) await bare(t.red({ sha: "e".repeat(40), failedRuns: red41, required: ["quality"] }));
+  assert.equal(reruns(bare.asked), 1);
+  assert.match(lines.at(-1), /were already rerun once; fix pass$/);
 });
 
-test("validation loop, priced: what is left of max_usd under the fix pass's cost buys no fresh pass; the work's Block says why", async () => {
-  const sliver = await freshRun({ outputTokens: [200_000, 400_000], maxUsd: 1.5 });
-  assert.equal(sliver.result.usage[0].usd, 1, "the fix pass is priced");
-  assert.equal(sliver.calls.length, 1, "no fresh pass");
-  assert.equal(sliver.result.harness, undefined, "not a dollar-cap Block");
-  assert.deepEqual(sliver.result.unchanged, { reason: `${unchangedLead}; no fresh worker pass: $0.50 of max_usd is left, under the fix pass's $1.00`, cause: "work" });
-  assert.ok(sliver.phases.includes("validation: the fix pass changed nothing on 9999999; no fresh worker pass ($0.50 of max_usd is left, under the fix pass's $1.00)"), sliver.phases.join("\n"));
-});
-
-test("validation loop, priced: a fresh pass that reaches the dollar cap Blocks as the unchanged red, the work's, naming the cap", async () => {
-  const over = await freshRun({ outputTokens: [200_000, 400_000], maxUsd: 2.5 });
-  assert.equal(over.calls.length, 2, "the fresh pass ran");
-  assert.equal(over.result.harness, undefined, "not a bare dollar-cap Block");
-  assert.deepEqual(over.result.unchanged, { reason: `${unchangedLead}; the fresh worker pass after it reached the dollar cap`, cause: "work" });
-  assert.equal(over.session.id, "t-1", "it committed nothing: the worker's thread again, not the capped fresh one");
+test("modelBase and probeBase: the model judges a red the base's only when triage gave each job on that head a verdict, none the change's at the floor, naming nothing the PR changes; a job with no verdict may still have the base probed", async () => {
+  const sha = "d".repeat(40);
+  const w = github({ jobs: { 41: testFailed }, logs: { 41: failingLog } });
+  const t = triage({ decider: asking(flaky(0.55)) });
+  assert.deepEqual((await on(t.modelBase({ sha, failedRuns: red41 }), w)).value, { ok: false, why: "triage gave no failing job on ddddddd a verdict" });
+  await on(t.red({ sha, failedRuns: red41, required: ["quality"] }), w);
+  assert.deepEqual((await on(t.modelBase({ sha, failedRuns: red41 }), w)).value, { ok: true, why: "" });
+  assert.deepEqual((await on(t.probeBase({ sha, run: red41[0] }), w)).value, { ok: true, why: "" });
+  // The change's at the floor: neither.
+  const caused = triage({ decider: asking(change(0.9)) });
+  await on(caused.red({ sha, failedRuns: red41, required: ["quality"] }), w);
+  assert.deepEqual((await on(caused.modelBase({ sha, failedRuns: red41 }), w)).value, { ok: false, why: "triage read quality 0.90 as caused by the change (default floor 0.7)" });
+  assert.deepEqual((await on(caused.probeBase({ sha, run: red41[0] }), w)).value, { ok: false, why: "triage read quality 0.90 as caused by the change (default floor 0.7)" });
+  // A failure pointing at a file the PR changes: no verdict, so no model judgement, and no probe either.
+  const own = github({ jobs: { 41: testFailed }, logs: { 41: ["##[group]Run npm test", "  Error: cache miss", "      at load (src/cache.js:12:7)", "##[error]Process completed with exit code 1."].join("\n") }, prFiles: ["src/cache.js"] });
+  const named = triage({ decider: asking(flaky(0.99)) });
+  await on(named.red({ sha, failedRuns: red41, required: ["quality"] }), own);
+  assert.deepEqual((await on(named.modelBase({ sha, failedRuns: red41 }), own)).value, { ok: false, why: "triage gave not every failing job on ddddddd a verdict" });
+  assert.deepEqual((await on(named.probeBase({ sha, run: red41[0] }), own)).value, { ok: false, why: "the failure of quality names a file or test the PR changes" });
 });
 
 test("freshPassDenied: only the work's red, once per head, with max_usd for the fix pass's cost and time for a pass, its checks and the exit", async () => {
-  const { freshPassDenied } = await import("../scripts/lib/logic.mjs");
   const ok = { cause: "work", head: "a", tried: new Map(), maxUsd: 10, leftUsd: 2, leftMs: 5 * 60_000 };
   assert.equal(freshPassDenied(ok), "");
   assert.equal(freshPassDenied({ ...ok, maxUsd: 0, leftUsd: 0 }), "", "no max_usd: no dollar bound");
@@ -938,9 +590,6 @@ const byQuestion = (answers) => {
 };
 // The same job failing in the same step, another way: another host, so another signature.
 const movedLog = failingLog.replace("registry.npmjs.org ECONNRESET", "registry.yarnpkg.com ETIMEDOUT");
-// Job ids of these tests' own: job logs are cached by id for the process (github.mjs jobLog).
-let id413 = 41300;
-const fresh413 = (n) => Array.from({ length: n }, () => (id413 += 1));
 const quality = (id) => ({ ...red41[0], id });
 
 test("#413: sameExact: equal signatures are the same failure; another job or another failed step is not; the rest is the model's", async () => {
@@ -966,21 +615,20 @@ test("#413: a flaky verdict acts only at the floor set beside the model (triage_
   const floor = { PENDULUM_TRIAGE_MIN_CONFIDENCE: "0.9" };
   // The stage's harness answering is another model: the setting is not its floor.
   for (const [env, who, rerun, floorText] of [[{}, "ai-gateway", true, "default floor 0\\.7"], [floor, "ai-gateway", false, "floor 0\\.9"], [floor, "harness", true, "default floor 0\\.7"]]) {
-    const [id] = fresh413(1);
     const decider = { ...asking(flaky(0.8)), name: who };
     const lines = [];
-    await withHead({ runs: [], jobs: { [id]: { ...testFailed, id } }, logs: { [id]: failingLog } }, async (seen) => {
-      const t = openTriage({ inputs: resolveInputs({ env }), env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider, progress: async (l) => lines.push(l) });
-      const r = await t.red({ sha: "d".repeat(40), failedRuns: [quality(id)], required: ["quality"] });
-      assert.equal(r.rerun, rerun, `${JSON.stringify(env)} ${who}`);
-      assert.equal(seen.reruns, rerun ? 1 : 0);
-      assert.match(lines[0], new RegExp(`^triage of the red on ddddddd \\(${TRIAGE_MODEL}, ${floorText}\\): quality: flaky_or_infra 0\\.80 \\[`));
-      assert.match(lines[0], rerun ? /→ failed jobs rerun$/ : /→ fix pass$/);
-    });
+    const go = onHead(github({ jobs: { 41: testFailed }, logs: { 41: failingLog } }));
+    const r = await go(triage({ inputs: resolveInputs({ env }), decider, progress: async (l) => lines.push(l) }).red({ sha: "d".repeat(40), failedRuns: red41, required: ["quality"] }));
+    assert.equal(r.rerun, rerun, `${JSON.stringify(env)} ${who}`);
+    assert.equal(reruns(go.asked), rerun ? 1 : 0);
+    assert.match(lines[0], new RegExp(`^triage of the red on ddddddd \\(${TRIAGE_MODEL}, ${floorText}\\): quality: flaky_or_infra 0\\.80 \\[`));
+    assert.match(lines[0], rerun ? /→ failed jobs rerun$/ : /→ fix pass$/);
   }
 });
 
 test("#413: a failure rerun once is not rerun again when the decision model judges it the same failure, though its signature moved; only a sure `different` reruns it", async () => {
+  const [first, second] = [41301, 41302];
+  const jobs = { [first]: { ...testFailed, id: first }, [second]: { ...testFailed, id: second } };
   const cases = [
     [{ verdict: "same_failure", confidence: 0.9 }, false],
     [{ verdict: "different_failure", confidence: 0.9 }, true],
@@ -988,37 +636,34 @@ test("#413: a failure rerun once is not rerun again when the decision model judg
     [{ verdict: null, confidence: null, error: "unavailable" }, false],
   ];
   for (const [answer, rerun] of cases) {
-    const [first, second] = fresh413(2);
     const decider = byQuestion({ red_cause: flaky(0.95), same_failure: answer });
     const lines = [];
-    await withHead({ runs: [], jobs: { [first]: { ...testFailed, id: first }, [second]: { ...testFailed, id: second } }, logs: { [first]: failingLog, [second]: movedLog } }, async (seen) => {
-      const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider, progress: async (l) => lines.push(l) });
-      assert.equal((await t.red({ sha: "d".repeat(40), failedRuns: [quality(first)], required: ["quality"] })).rerun, true, "the first red: rerun once");
-      const r = await t.red({ sha: "e".repeat(40), failedRuns: [quality(second)], required: ["quality"] });
-      assert.equal(r.rerun, rerun, JSON.stringify(answer));
-      assert.equal(seen.reruns, rerun ? 2 : 1);
-      const same = decider.asked.filter((a) => a.q === "same_failure");
-      assert.equal(same.length, 1, "asked once, about the job rerun before");
-      assert.match(same[0].input, new RegExp(`Run: job ${second}, on the PR's head eeeeeee\\nFailed step: Run npm test\\n`));
-      assert.match(same[0].input, new RegExp(`Run: job ${first}, rerun earlier on this Objective\\nFailed step: Run npm test\\n`));
-      assert.match(same[0].input, /^ {2}AssertionError \[ERR_ASSERTION\]: 2 supply-chain failures: registry\.npmjs\.org ECONNRESET$/m, "the earlier run's failure window");
-      assert.match(same[0].input, /^ {2}AssertionError \[ERR_ASSERTION\]: 2 supply-chain failures: registry\.yarnpkg\.com ETIMEDOUT$/m, "this run's failure window");
-      if (!rerun) {
-        assert.equal(decider.asked.filter((a) => a.q === "red_cause").length, 1, "a failure already rerun is not asked about again");
-        assert.match(lines.at(-1), new RegExp(`quality: no verdict \\(already rerun once\\) \\[[0-9a-f]{12}, rerun before as job ${first}: .+ \\(perplexity/pplx-decider-v1\\.2, default floor 0\\.7\\) \``));
-      }
-    });
+    const go = onHead(github({ jobs, logs: { [first]: failingLog, [second]: movedLog } }));
+    const t = triage({ decider, progress: async (l) => lines.push(l) });
+    assert.equal((await go(t.red({ sha: "d".repeat(40), failedRuns: [quality(first)], required: ["quality"] }))).rerun, true, "the first red: rerun once");
+    const r = await go(t.red({ sha: "e".repeat(40), failedRuns: [quality(second)], required: ["quality"] }));
+    assert.equal(r.rerun, rerun, JSON.stringify(answer));
+    assert.equal(reruns(go.asked), rerun ? 2 : 1);
+    assert.ok(go.asked.some((s) => s.read === "log" && s.id === first && s.fresh), "the earlier run's log is read again, not from the cache");
+    const same = decider.asked.filter((a) => a.q === "same_failure");
+    assert.equal(same.length, 1, "asked once, about the job rerun before");
+    assert.match(same[0].input, new RegExp(`Run: job ${second}, on the PR's head eeeeeee\\nFailed step: Run npm test\\n`));
+    assert.match(same[0].input, new RegExp(`Run: job ${first}, rerun earlier on this Objective\\nFailed step: Run npm test\\n`));
+    assert.match(same[0].input, /^ {2}AssertionError \[ERR_ASSERTION\]: 2 supply-chain failures: registry\.npmjs\.org ECONNRESET$/m, "the earlier run's failure window");
+    assert.match(same[0].input, /^ {2}AssertionError \[ERR_ASSERTION\]: 2 supply-chain failures: registry\.yarnpkg\.com ETIMEDOUT$/m, "this run's failure window");
+    if (!rerun) {
+      assert.equal(decider.asked.filter((a) => a.q === "red_cause").length, 1, "a failure already rerun is not asked about again");
+      assert.match(lines.at(-1), new RegExp(`quality: no verdict \\(already rerun once\\) \\[[0-9a-f]{12}, rerun before as job ${first}: .+ \\(perplexity/pplx-decider-v1\\.2, default floor 0\\.7\\) \``));
+    }
   }
-  // The same signature is the exact fast path: no question.
-  const [first, second] = fresh413(2);
+  // The same signature on this Objective is no question: rerun once already.
   const decider = byQuestion({ red_cause: flaky(0.95) });
-  await withHead({ runs: [], jobs: { [first]: { ...testFailed, id: first }, [second]: { ...testFailed, id: second } }, logs: { [first]: failingLog, [second]: failingLog } }, async (seen) => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider });
-    await t.red({ sha: "d".repeat(40), failedRuns: [quality(first)], required: ["quality"] });
-    assert.equal((await t.red({ sha: "e".repeat(40), failedRuns: [quality(second)], required: ["quality"] })).rerun, false);
-    assert.equal(seen.reruns, 1);
-    assert.equal(decider.asked.filter((a) => a.q === "same_failure").length, 0);
-  });
+  const go = onHead(github({ jobs, logs: { [first]: failingLog, [second]: failingLog } }));
+  const t = triage({ decider });
+  await go(t.red({ sha: "d".repeat(40), failedRuns: [quality(first)], required: ["quality"] }));
+  assert.equal((await go(t.red({ sha: "e".repeat(40), failedRuns: [quality(second)], required: ["quality"] }))).rerun, false);
+  assert.equal(reruns(go.asked), 1);
+  assert.equal(decider.asked.length, 1, "neither the same-failure question nor the red's");
 });
 
 test("#413: the triage record keeps each job rerun (id, name, failed step, signature); no name ends the comment it sits in", () => {
@@ -1027,36 +672,6 @@ test("#413: the triage record keeps each job rerun (id, name, failed step, signa
   assert.ok(!marker.slice(4, -3).includes(">") && !marker.slice(4, -3).includes("<"), marker);
   const back = mergeTriage(JSON.parse(/^<!-- pendulum:triage (\{.*\}) -->$/.exec(marker)[1]));
   assert.deepEqual([...back.ran.values()], [{ id: 41, name: "e2e -->", step: "Run npm test", sig: "0123456789ab" }, { id: 8, name: "lint", step: "", sig: null }]);
-});
-
-test("#413: validation loop: a red that may be the default branch's, whose same-failure judgement got no answer, gets no fix pass and Blocks as the outage's, not the work's", async () => {
-  const { decideExit } = await import("../scripts/lib/logic.mjs");
-  const run = await freshRun({ onMain: true, logMain: movedLog, decider: byQuestion({ red_cause: flaky(0.55), same_failure: { verdict: null, confidence: null, error: "unavailable" } }) });
-  assert.equal(run.calls.length, 0, "no fix pass");
-  assert.equal(run.result.green, false);
-  assert.equal(run.result.stalledCause, "outage");
-  assert.match(run.result.stalled, /^whether main fails quality the same way could not be judged: the same-failure check got no verdict \(unavailable\)/);
-  const exit = decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: run.result.passes, green: false, command: run.result.command, stalled: run.result.stalled, stalledCause: run.result.stalledCause } });
-  assert.equal(exit.exit, "blocked");
-  assert.equal(exit.cause, "outage");
-  // Judged the same failure: handed back as the base's, as an exact match is.
-  const same = await freshRun({ onMain: true, logMain: movedLog, decider: byQuestion({ red_cause: flaky(0.55), same_failure: { verdict: "same_failure", confidence: 0.9 } }) });
-  assert.equal(same.calls.length, 0);
-  assert.match(same.result.baseFailure, /^base failure: quality fails the same way on main@ccccccc \(quality: same_failure 0\.90 /);
-});
-
-test("#727: a red whose base runs all predate it probes the base once; red the same way there, the stage ends waiting for the base with no fix pass and no Block", async () => {
-  const { decideExit } = await import("../scripts/lib/logic.mjs");
-  const run = await freshRun({ mainOlder: true, windowMs: 20 * 60_000 });
-  assert.equal(run.result.probes, 1, "the base head's job rerun once");
-  assert.equal(run.calls.length, 0, "no fix pass");
-  assert.equal(run.result.reruns, 0, "nothing rerun on the PR");
-  assert.match(run.result.baseFailure, /^base failure: quality fails the same way on main@ccccccc \([0-9a-f]{12}, on its rerun there now\); not this change$/);
-  assert.deepEqual(run.result.baseWait, { branch: "main", sha: "c".repeat(40), jobs: ["quality"] });
-  assert.ok(run.phases.some((l) => /red: base failure: .+; no fix run: the stage waits, holding no slot, for quality to pass on main's head \(failing on main@ccccccc\), then goes on by itself$/.test(l)), run.phases.join("\n"));
-  const exit = decideExit({ harness: { ok: true }, pr: { exists: true, draft: false, body: "" }, commits: 1, validation: { passes: run.result.passes, green: false, baseFailure: run.result.baseFailure, baseWait: run.result.baseWait } });
-  assert.equal(exit.exit, "waiting");
-  assert.deepEqual(exit.baseWait, run.result.baseWait);
 });
 
 // ------------------------------------------------------------------ a job cancelled at its time limit (#519)
@@ -1121,22 +736,23 @@ test("#519 jobCancel: a cancelled job is at its time limit only when it ran as l
 test("#519 triage: a job cancelled at its time limit is said so on the progress line, never asked, never a flake and never rerun", async () => {
   const decider = asking({ verdict: "flaky_or_infra", confidence: 0.99 });
   const lines = [];
-  await withHead({ runs: [], jobs: { 801: cancelledJob(801) }, logs: { 801: cancelledLog }, workflow: LIMIT_YML }, async (seen) => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider, progress: async (l) => lines.push(l) });
-    const r = await t.red({ sha: "d".repeat(40), failedRuns: [cancelRun(801)], required: [WIN] });
-    assert.equal(r.rerun, false);
-    assert.equal(decider.asked.length, 0, "no model asked: a decider that calls everything a flake never sees it");
-    assert.equal(seen.reruns, 0);
-    assert.match(lines.at(-1), /: test \(windows-2025, 1\/1\): cancelled at its 20-minute limit, never a flake: no model asked, no rerun → fix pass$/);
-    // The merge queue's red, the same job: no flake, so never enqueued again as one.
-    const c = await t.classify({ sha: "e".repeat(40), failedRuns: [cancelRun(801)], required: [WIN] });
-    assert.equal(c.flaky, false);
-    assert.match(lines.at(-1), /cancelled at its 20-minute limit, never a flake.* → a cancelled job is no flake: fix pass$/);
-    // The unchanged head after a fix pass that committed nothing: not rerun either, and the reason says why.
-    assert.deepEqual(await t.again({ sha: "d".repeat(40), failedRuns: [cancelRun(801)] }), { rerun: false, skipped: "the test (windows-2025, 1/1) job was cancelled at its 20-minute limit, which is no flake" });
-    assert.equal(await t.infra({ sha: "d".repeat(40), failedRuns: [cancelRun(801)] }), false, "no failure of GitHub's side");
-    assert.equal(seen.reruns, 0);
-  });
+  const go = onHead(github({ jobs: { 801: cancelledJob(801) }, logs: { 801: cancelledLog }, workflow: LIMIT_YML }));
+  const t = triage({ decider, progress: async (l) => lines.push(l) });
+  const r = await go(t.red({ sha: "d".repeat(40), failedRuns: [cancelRun(801)], required: [WIN] }));
+  assert.equal(r.rerun, false);
+  assert.equal(decider.asked.length, 0, "no model asked: a decider that calls everything a flake never sees it");
+  assert.equal(go.asked.filter((s) => s.read === "log").length, 0, "its log is not read");
+  assert.match(lines.at(-1), /: test \(windows-2025, 1\/1\): cancelled at its 20-minute limit, never a flake: no model asked, no rerun → fix pass$/);
+  // The merge queue's red, the same job: no flake, so never enqueued again as one.
+  const c = await go(t.classify({ sha: "e".repeat(40), failedRuns: [cancelRun(801)], required: [WIN] }));
+  assert.equal(c.flaky, false);
+  assert.match(lines.at(-1), /cancelled at its 20-minute limit, never a flake.* → a cancelled job is no flake: fix pass$/);
+  // The unchanged head after a fix pass that committed nothing: not rerun either, and the reason says why.
+  assert.deepEqual(await go(t.again({ sha: "d".repeat(40), failedRuns: [cancelRun(801)] })), { rerun: false, skipped: "the test (windows-2025, 1/1) job was cancelled at its 20-minute limit, which is no flake" });
+  assert.equal(await go(t.infra({ sha: "d".repeat(40), failedRuns: [cancelRun(801)] })), false, "no failure of GitHub's side");
+  assert.equal(reruns(go.asked), 0);
+  // Its job and workflow file were read once for all of them (`cache`).
+  assert.deepEqual(go.asked.filter((s) => s.read === "job" || s.read === "run" || s.read === "file").map(stepName), ["job", "run", "file"]);
 });
 
 const FAIL_FAST_YML = "on: pull_request\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [ubuntu-26.04, windows-2025]\n    name: test (${{ matrix.os }}, 1/1)\n    runs-on: ${{ matrix.os }}\n    timeout-minutes: 20\n    steps:\n      - run: pnpm test\n";
@@ -1152,62 +768,17 @@ const failFastRed = (u, w) => ({
 });
 
 test("#519 triage: a leg fail-fast cancelled after a sibling leg's flake is left to that leg: the flake is rerun, both legs with it", async () => {
-  const { redCancels } = await import("../scripts/lib/triage.mjs");
   const { jobs, runs } = failFastRed(811, 812);
   const decider = asking({ verdict: "flaky_or_infra", confidence: 0.95 });
-  await withHead({ runs: [], jobs, logs: { 811: flakeLog, 812: cancelledLog }, workflow: FAIL_FAST_YML }, async (seen) => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider, progress: async () => {} });
-    // Not a cancel a fix pass cannot answer: the validation loop goes on to triage.
-    assert.deepEqual((await redCancels(repo165, runs, { token: "t", sha: "d".repeat(40), cache: t.cache })).unplaced, []);
-    const r = await t.red({ sha: "d".repeat(40), failedRuns: runs, required: [UBUNTU, WIN] });
-    assert.equal(r.rerun, true);
-    assert.equal(seen.reruns, 1, "the run's rerun-failed-jobs reruns the cancelled leg too");
-    assert.equal(decider.asked.length, 1, "only the leg that failed is asked");
-  });
-});
-
-test("#519 awaitChecks: a required check cancelled because a newer run of its workflow replaced it on the same head is pending, not red; failed runs are the latest of each name", async () => {
-  const { awaitChecks } = await import("../scripts/lib/github.mjs");
-  const sha = "b".repeat(40);
-  const at = (s) => `2026-11-16T21:00:${s}Z`;
-  // Run 1 of the CI workflow was cancelled by cancel-in-progress when run 2 started on the same head; run 2's job reports later.
-  const cancelled = { id: 821, name: "quality", status: "completed", conclusion: "cancelled", check_suite: { id: 1 }, started_at: at("00"), completed_at: at("05") };
-  const newer = { id: 822, name: "quality", status: "completed", conclusion: "success", check_suite: { id: 2 }, started_at: at("10"), completed_at: at("40") };
-  const reads = [];
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  let polls = 0;
-  globalThis.fetch = async (url) => {
-    const u = new URL(url);
-    reads.push(u.pathname);
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (/\/check-runs$/.test(u.pathname)) {
-      polls += 1;
-      const now = polls === 1 ? [cancelled] : [cancelled, newer];
-      return json({ total_count: now.length, check_runs: now });
-    }
-    if (u.pathname === "/repos/acme/app/actions/jobs/821") return json({ id: 821, run_id: 501, conclusion: "cancelled" });
-    if (u.pathname === "/repos/acme/app/actions/runs/501") return json({ id: 501, workflow_id: 77, head_sha: sha });
-    if (u.pathname === "/repos/acme/app/actions/workflows/77/runs" && u.searchParams.get("head_sha") === sha) return json({ total_count: 2, workflow_runs: [{ id: 502, created_at: at("08") }, { id: 501, created_at: at("00") }] });
-    if (/\/status$/.test(u.pathname)) return json({ statuses: [] });
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    const r = await awaitChecks(repo165, sha, ["quality"], { token: "t", pollMs: 1, timeoutMs: 5_000 });
-    assert.equal(r.green, true, "the replaced run's cancel was waited past, not read as red");
-    assert.equal(polls, 2);
-    assert.deepEqual(r.failedRuns, []);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
-  // The latest of each name only: an older failure of a name a newer run passed or failed otherwise is not red twice.
-  const { latestRuns } = await import("../scripts/lib/logic.mjs");
-  const older = { id: 1, name: "quality", started_at: at("00"), conclusion: "cancelled" };
-  const later = { id: 2, name: "quality", started_at: at("10"), conclusion: "failure" };
-  assert.deepEqual(latestRuns([older, later, { id: 3, name: "lint", started_at: at("00") }]).map((x) => x.id), [2, 3]);
+  const go = onHead(github({ jobs, logs: { 811: flakeLog, 812: cancelledLog }, workflow: FAIL_FAST_YML }));
+  const t = triage({ decider, progress: async () => {} });
+  // Not a cancel a fix pass cannot answer: the validation loop goes on to triage.
+  assert.deepEqual((await go(redCancelSteps(runs, { sha: "d".repeat(40), cache: t.cache }))).unplaced, []);
+  const r = await go(t.red({ sha: "d".repeat(40), failedRuns: runs, required: [UBUNTU, WIN] }));
+  assert.equal(r.rerun, true);
+  assert.deepEqual(go.asked.filter((s) => s.write), [{ write: "rerun", run: 7000 }], "the run's rerun-failed-jobs reruns the cancelled leg too");
+  assert.equal(decider.asked.length, 1, "only the leg that failed is asked");
+  assert.ok(!go.asked.some((s) => s.read === "log" && s.id === 812), "the cancelled leg's log is not read");
 });
 
 test("triage: a failed step that printed no failure line gives the question its name, its run script and its exit line, as fenced data (#637)", async () => {
@@ -1215,10 +786,7 @@ test("triage: a failed step that printed no failure line gives the question its 
   const log = ["##[group]Run actions/setup-node@v6", "##[endgroup]", `##[group]Run ${script[0]}`, ...script, "shell: bash --noprofile --norc -e -o pipefail {0}", "env:", "  GODOT: C:\\godot", "##[endgroup]", "##[error]Process completed with exit code 1."].join("\n");
   const job = { id: 6371, run_id: 700, name: "pack", conclusion: "failure", steps: [{ name: "Put Godot on PATH", conclusion: "failure", number: 9 }] };
   const decider = asking({ verdict: "base_failure", confidence: 0.64 });
-  await withRed({ runs: [], jobs: { 6371: job }, logs: { 6371: log } }, async () => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider });
-    await t.classify({ sha: "a".repeat(40), failedRuns: [{ id: 6371, name: "pack", conclusion: "failure", suite: 9 }], required: ["pack"] });
-  });
+  await on(triage({ decider }).classify({ sha: "a".repeat(40), failedRuns: [{ id: 6371, name: "pack", conclusion: "failure", suite: 9 }], required: ["pack"] }), github({ jobs: { 6371: job }, logs: { 6371: log } }));
   const tag = /<<<BEGIN ([0-9a-f]{16})>>>/.exec(decider.asked[0])?.[1];
   assert.ok(tag, "the step's data sits between random-tag markers");
   const asked = decider.asked[0];
@@ -1251,17 +819,196 @@ test("#682 triage: an LFS batch timeout in the checkout, with an always() upload
     { id: 901, name: "share", conclusion: "failure", suite: 9, started_at: "2026-11-25T22:58:17Z", completed_at: "2026-11-25T22:59:30Z" },
     { id: 902, name: "quality", conclusion: "failure", suite: 9, started_at: "2026-11-25T23:09:24Z", completed_at: "2026-11-25T23:09:54Z" },
   ];
-  await withHead({ runs: [], jobs: { 901: job, 902: { ...testFailed, id: 902, name: "quality" } }, logs: { 901: log, 902: "##[group]Run exit 1\n##[error]Process completed with exit code 1." }, workflow: yml }, async () => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider: asking({ verdict: "flaky_or_infra", confidence: 0.99 }), progress: async () => {} });
-    assert.equal(await t.infra({ sha: "d".repeat(40), failedRuns: runs, required: ["quality"] }), true);
-  });
+  const infra = async (jobs, logs, failedRuns) => (await on(triage({ decider: asking({ verdict: "flaky_or_infra", confidence: 0.99 }) }).infra({ sha: "d".repeat(40), failedRuns, required: ["quality"] }), github({ jobs, logs, workflow: yml }))).value;
+  assert.equal(await infra({ 901: job, 902: { ...testFailed, id: 902, name: "quality" } }, { 901: log, 902: "##[group]Run exit 1\n##[error]Process completed with exit code 1." }, runs), true);
   // A late required job with a failure line of its own is no aggregate of the others: the change's, not GitHub's.
-  await withHead({ runs: [], jobs: { 901: job, 903: { ...testFailed, id: 903, name: "quality" } }, logs: { 901: log, 903: "##[group]Run npm test\nAssertionError [ERR_ASSERTION]: 1 !== 2\n##[error]Process completed with exit code 1." }, workflow: yml }, async () => {
-    const t = openTriage({ inputs: {}, env: {}, repo: repo165, issue: 1, prNumber: 2, token: "t", decider: asking({ verdict: "flaky_or_infra", confidence: 0.99 }), progress: async () => {} });
-    assert.equal(await t.infra({ sha: "d".repeat(40), failedRuns: [runs[0], { ...runs[1], id: 903 }], required: ["quality"] }), false);
-  });
+  assert.equal(await infra({ 901: job, 903: { ...testFailed, id: 903, name: "quality" } }, { 901: log, 903: "##[group]Run npm test\nAssertionError [ERR_ASSERTION]: 1 !== 2\n##[error]Process completed with exit code 1." }, [runs[0], { ...runs[1], id: 903 }]), false);
   // Such a drop is an outage, not a try: two of them still enqueue the PR again.
   const { queueRetry } = await import("../scripts/lib/logic.mjs");
   const drop = (at) => ({ at, reason: "failed_checks", actor: "github-merge-queue", outage: true });
   assert.equal(queueRetry([drop("2026-11-25T23:10:00Z"), drop("2026-11-25T23:40:00Z")], { since: "2026-11-25T22:00:00Z" }).enqueue, true);
+});
+
+// ------------------------------------------------------------------ the validation loop's reds
+
+// validationLoop's decisions on a red a fix pass left unchanged, on a catch-up merge, on a capped fresh pass and on a red
+// that may be the default branch's, and the required-check wait's cancel of a replaced run (#519): each a pure function
+// or a step generator (steps.mjs) driven with GitHub's answers as plain values. The loop's wiring of a rule that only it
+// guards is checked on its source.
+
+const SESSION = readFileSync(new URL("../scripts/lib/session.mjs", import.meta.url), "utf8");
+const SHA = "9".repeat(40);
+const lead = `--- quality (required check): ${supplyChain}\n    ok 1 - lockfile parses`;
+const remedy = "read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft";
+const fixLead = `the fix pass changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain})`;
+const bothLead = `the fix pass and the fresh worker pass after it changed nothing, so the red on 9999999 is unchanged (quality (required check): ${supplyChain})`;
+/** decideExit for a stage whose validation ended as `v`. */
+const exitOf = (v, draft = true) => decideExit({ harness: { ok: true }, pr: { exists: true, draft, body: "" }, commits: 1, validation: { passes: 1, green: false, ...v } });
+
+// ------------------------------------------------------------------ a fix pass that commits nothing
+
+test("unchangedBlock: a red a fix pass left unchanged Blocks naming its rerun, the work's unless the rerun was refused (setup or outage) or failed on GitHub's side both times", () => {
+  // Rerun once, red again: the work's; after the fresh worker pass too, the Block names both.
+  const again = { sha: SHA, red: true, infra: false };
+  assert.deepEqual(unchangedBlock(again, lead), { reason: `${fixLead}; its failed jobs were rerun once and failed again; ${remedy}`, cause: "work" });
+  assert.deepEqual(unchangedBlock({ ...again, fresh: true }, lead), { reason: `${bothLead}; its failed jobs were rerun once and failed again; ${remedy}`, cause: "work" });
+  // Not rerun: the change's by the model, or no verdict (triage off, the model errored): the work's, saying why.
+  for (const skipped of ["triage read it as caused by the change: quality 0.97", "quality has no triage verdict and did not fail on GitHub's side"]) assert.deepEqual(unchangedBlock({ sha: SHA, skipped, fresh: true }, lead), { reason: `${bothLead}; its failed jobs were not rerun (${skipped}); ${remedy}`, cause: "work" });
+  // The token may not rerun: setup, which no code fixes; any other refused call is the outage's.
+  const denied = { status: 403, permission: true, where: "local", unchanged: true };
+  const refused = unchangedBlock({ sha: SHA, refused: denied }, lead);
+  assert.deepEqual(refused, { reason: `${fixLead}; ${refusedRerunText(denied)}`, cause: "setup" });
+  assert.match(refused.reason, /GitHub refused the rerun of the failed jobs \(403: the token cannot rerun jobs\)/);
+  assert.equal(unchangedBlock({ sha: SHA, refused: { status: 404, unchanged: true } }).cause, "setup");
+  assert.equal(unchangedBlock({ sha: SHA, refused: { earlier: true, unchanged: true } }).cause, "setup");
+  assert.equal(unchangedBlock({ sha: SHA, refused: { status: 502, unchanged: true } }).cause, "outage");
+  // Red again on GitHub's side, or already rerun once: the outage's when every failed job failed in its set-up.
+  assert.deepEqual(unchangedBlock({ sha: SHA, red: true, infra: true }, lead), { reason: `${fixLead}; its failed jobs were rerun once and failed again, again in their set-up or checkout (GitHub's side); ${remedy}`, cause: "outage" });
+  assert.deepEqual(unchangedBlock({ sha: SHA, already: true, infra: true }, lead), { reason: `${fixLead}; its failed jobs were already rerun once on this head, again in their set-up or checkout (GitHub's side); ${remedy}`, cause: "outage" });
+  assert.equal(unchangedBlock({ sha: SHA, already: true }, lead).cause, "work");
+  assert.equal(unchangedBlock({ sha: SHA, skipped: "x", infra: true }, lead).cause, "work", "not rerun: never the outage's");
+});
+
+test("unchangedSteps: GitHub's side is asked of the red before the rerun, then of the rerun's only when yes; with no rerun, only of a head already rerun once", async () => {
+  const before = [{ id: 1, name: "quality" }];
+  const after = [{ id: 2, name: "quality" }];
+  const drive = (a, infra) => stepsOf(unchangedSteps(a, { sha: SHA, before, after }), inOrder({ infra }, (s) => s.check));
+  const both = await drive({ rerun: true, jobs: ["quality"] }, [true, true]);
+  assert.deepEqual(both.value, { rerun: true, jobs: ["quality"], sha: SHA, red: true, infra: true });
+  assert.deepEqual(both.asked, [{ check: "infra", runs: before }, { check: "infra", runs: after }]);
+  const firstNo = await drive({ rerun: true }, [false]);
+  assert.deepEqual([firstNo.value.infra, firstNo.asked.length], [false, 1], "the rerun's red is not asked when the first was the change's side");
+  const secondNo = await drive({ rerun: true }, [true, false]);
+  assert.equal(secondNo.value.infra, false, "GitHub's side both times, or not at all");
+  const already = await drive({ rerun: false, already: true }, [true]);
+  assert.deepEqual([already.value, already.asked], [{ rerun: false, already: true, sha: SHA, red: false, infra: true }, [{ check: "infra", runs: before }]]);
+  const none = await drive({ rerun: false, skipped: "no rerun path" }, []);
+  assert.deepEqual([none.value.infra, none.value.red, none.asked], [false, false, []]);
+});
+
+test("validation loop: the unchanged head's failed jobs are rerun once, never again after the fresh pass; only the work's red gets one fresh worker pass", () => {
+  // The fresh pass changed nothing either: the Block that came before it, naming both passes, with no second rerun.
+  assert.match(SESSION, /if \(sha === redHead && !r\.green && !r\.timedOut && r\.failedRuns\?\.length\) \{\s*\/\/[^\n]*\n\s*if \(freshHeads\.has\(sha\)\) return \{ green: false, again: true, unchanged: \{ \.\.\.freshHeads\.get\(sha\)\.unchanged, fresh: true \}, command \};[\s\S]{0,400}?triage\.again\(/);
+  assert.match(SESSION, /if \(block\.cause === "work" && !v\.unchanged\.fresh && lastFix && !freshHeads\.has\(head\)\) \{/);
+  assert.match(SESSION, /const denied = freshPassDenied\(\{ cause: block\.cause, head, tried: freshHeads,/);
+  assert.match(SESSION, /freshHeads\.set\(head, \{ unchanged: v\.unchanged, session: session\.id \}\);/);
+  // What freshPassDenied says of the same red: setup is never the work's, and one pass per head.
+  assert.equal(freshPassDenied({ cause: "setup", head: SHA, tried: new Map(), maxUsd: 0, leftUsd: 0, leftMs: 3_600_000 }), "the red is not the work's (setup)");
+  assert.equal(freshPassDenied({ cause: "work", head: SHA, tried: new Map([[SHA, {}]]), maxUsd: 0, leftUsd: 0, leftMs: 3_600_000 }), "a fresh worker pass already ran on this head");
+  // A Block the loop ends on is the stage's.
+  const block = unchangedBlock({ sha: SHA, red: true, fresh: true }, lead);
+  assert.deepEqual(exitOf({ unchanged: block }), { exit: "blocked", ...block });
+});
+
+// ------------------------------------------------------------------ a red on Pendulum's own catch-up merge (#399)
+
+test("redJudged: a red on Pendulum's own catch-up merge gets its fix pass unjudged; a red after a fix pass is judged for progress, a first one for recurrence (#399)", () => {
+  assert.equal(redJudged({ handed: true, caught: true, recurOnFirst: true }), null, "the merge's red: no judgement, a fix pass");
+  assert.equal(redJudged({ handed: false, caught: true, recurOnFirst: true }), null);
+  assert.equal(redJudged({ handed: true, caught: false, recurOnFirst: false }), "progress", "the red after that pass is judged");
+  assert.equal(redJudged({ handed: true, caught: false, recurOnFirst: true }), "progress");
+  assert.equal(redJudged({ handed: false, caught: false, recurOnFirst: true }), "recur");
+  assert.equal(redJudged({ handed: false, caught: false, recurOnFirst: false }), null);
+  // Caught is the outbox's record of the head validated, read on that head.
+  assert.match(SESSION, /const caught = !!validated && !!outbox\?\.caughtUp\?\.\(validated\);\s*const how = redJudged\(\{ handed: !!handed, caught, recurOnFirst \}\);/);
+});
+
+// ------------------------------------------------------------------ a fresh pass at the dollar cap
+
+test("cappedFreshEnd: a fresh pass that reaches the dollar cap Blocks as the unchanged red, the work's, naming the cap; with no commit the worker's thread is handed back", () => {
+  const block = unchangedBlock({ sha: SHA, red: true }, lead);
+  const still = cappedFreshEnd({ block, head: SHA, lastLead: lead, before: SHA, after: SHA, capped: "dollar" });
+  assert.deepEqual(still, { unchanged: { reason: `${fixLead}; its failed jobs were rerun once and failed again; ${remedy}; the fresh worker pass after it reached the dollar cap`, cause: "work" }, sessionBack: true });
+  const committed = cappedFreshEnd({ block, head: SHA, lastLead: lead, before: SHA, after: "b".repeat(40), capped: "time" });
+  assert.deepEqual(committed, { unchanged: { reason: `the fix pass changed nothing on 9999999 (quality (required check): ${supplyChain}); the fresh worker pass committed bbbbbbb and reached the time cap; not validated`, cause: "work" }, sessionBack: false });
+  const unread = cappedFreshEnd({ block, head: SHA, lastLead: lead, before: null, after: null, capped: "dollar" });
+  assert.deepEqual(unread, { unchanged: { reason: `${block.reason}; the fresh worker pass after it reached the dollar cap (whether it committed could not be read)`, cause: "work" }, sessionBack: false });
+  // A fresh pass's cap (dollar or time, no refusal) is that end, never the bare harness cap Block.
+  assert.match(SESSION, /if \(fresh && !rec\.refusal && \(rec\.timedOut \|\| rec\.budgetExceeded\)\) return \{ capped: rec\.timedOut \? "time" : "dollar" \};/);
+  assert.match(SESSION, /if \(ended\?\.capped\) \{[\s\S]{0,400}?cappedFreshEnd\(/);
+  assert.deepEqual(exitOf({ unchanged: still.unchanged }), { exit: "blocked", ...still.unchanged });
+});
+
+// ------------------------------------------------------------------ a red that may be the default branch's
+
+const sig = { id: "0123456789ab", line: supplyChain, lines: [supplyChain] };
+
+test("#413: a red that may be the default branch's, whose same-failure judgement got no answer, gets no fix pass and Blocks as the outage's, not the work's", () => {
+  const detail = { branch: "main", truncated: false, jobs: [{ name: "quality", sig, base: null, aggregate: false, baseUndecided: { cause: "outage", said: "no verdict (unavailable)" } }] };
+  const u = undecidedOnBase(detail);
+  assert.deepEqual(u, { cause: "outage", why: "whether main fails quality the same way could not be judged: the same-failure check got no verdict (unavailable)" });
+  const exit = exitOf({ stalled: u.why, stalledCause: u.cause });
+  assert.deepEqual([exit.exit, exit.cause, exit.reason.endsWith(u.why)], ["blocked", "outage", true]);
+  // Any judgement Pendulum's own (or a job judged the change's, or one left out): never all the outage's, or no such end.
+  assert.equal(undecidedOnBase({ ...detail, jobs: [...detail.jobs, { name: "lint", sig, base: null, aggregate: false, baseUndecided: { cause: "pendulum", said: "no verdict (refused)" } }] }).cause, "pendulum");
+  assert.equal(undecidedOnBase({ ...detail, jobs: [...detail.jobs, { name: "lint", sig, base: null, aggregate: false, baseUndecided: null }] }), null);
+  assert.equal(undecidedOnBase({ ...detail, truncated: true }), null);
+  const limited = undecidedOnBase({ ...detail, jobs: [{ ...detail.jobs[0], baseUndecided: { cause: "outage", said: "x", limited: { kind: "usage" } } }] });
+  assert.deepEqual([limited.cause, limited.limited], ["pendulum", { kind: "usage" }]);
+  // validationLoop: the base's red and the unjudged one end the pass before its fix pass, on the red and on the rerun's.
+  assert.match(SESSION, /if \(allOnBase\(detail\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(detail\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};[\s\S]*?const ended = await fixPass\(lastFix\);/);
+  assert.match(SESSION, /if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(now\.detail\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};/);
+});
+
+test("#727 probeTarget: a red whose base runs all predate it probes the base's head once; a newer base run is read instead, and no time or no run is the steady rule", () => {
+  const now = Date.parse("2026-11-11T22:00:00Z");
+  const red = { id: 41, name: "quality", started_at: "2026-11-11T21:55:00Z" };
+  const C = "c".repeat(40);
+  const run = (id, started_at, completed_at, more = {}) => ({ id, name: "quality", status: "completed", conclusion: "failure", started_at, completed_at, ...more });
+  const older = [{ run: run(5, "2026-11-11T19:00:00Z", "2026-11-11T19:05:00Z", { conclusion: "success" }), sha: C }];
+  const base = { red, runs: older, branch: "main", head: C, headRuns: [older[0].run, run(4, "2026-11-11T18:00:00Z", "2026-11-11T18:04:00Z"), { id: 9, name: "lint", status: "completed" }], until: now + 20 * 60_000, now };
+  // Every base run predates the red: its newest run on the head is rerun, by the stage's bound.
+  assert.deepEqual(probeTarget(base), { going: undefined, last: older[0].run, until: now + 20 * 60_000 });
+  assert.equal(probeTarget({ ...base, until: now + 2 * BASE_PROBE_MS }).until, now + BASE_PROBE_MS, "at most BASE_PROBE_MS");
+  const going = { id: 6, name: "quality", status: "in_progress" };
+  assert.equal(probeTarget({ ...base, headRuns: [...base.headRuns, going] }).going, going, "a run already going is waited for");
+  // A base run that started at or after the red: read, not made again; skipped is no evidence.
+  const newer = { run: run(7, "2026-11-11T21:56:00Z", "2026-11-11T21:59:00Z"), sha: C };
+  assert.deepEqual(probeTarget({ ...base, runs: [newer, ...older] }), { newer });
+  assert.deepEqual(probeTarget({ ...base, runs: [{ ...newer, run: { ...newer.run, conclusion: "skipped" } }] }), { no: "main's newest run of it was skipped" });
+  // The steady rule: no start, no run to rerun, a skipped one, or less time left than the run takes.
+  assert.deepEqual(probeTarget({ ...base, red: { ...red, started_at: null } }), { no: "the red run's start is not known" });
+  assert.deepEqual(probeTarget({ ...base, headRuns: [] }), { no: "main@ccccccc has no run of it to rerun" });
+  assert.deepEqual(probeTarget({ ...base, head: undefined }), { no: "main@ has no run of it to rerun" });
+  assert.deepEqual(probeTarget({ ...base, headRuns: [{ ...older[0].run, conclusion: "skipped" }] }), { no: "main@ccccccc's newest run of it was skipped, so a rerun says nothing" });
+  assert.deepEqual(probeTarget({ ...base, until: now + 4 * 60_000 }), { no: "4 min of the stage is left, under the 5 min its run takes" });
+  assert.deepEqual(probeTarget({ ...base, headRuns: [{ ...older[0].run, completed_at: null }], until: now + 4 * 60_000 }), { no: "4 min of the stage is left, under the 5 min its run takes" }, "no duration: PROBE_FLOOR_MS");
+});
+
+test("#727: red the same way on the base's probe, the stage ends waiting for the base with no fix pass and no Block", () => {
+  const detail = { branch: "main", truncated: false, jobs: [{ name: "quality", sig, aggregate: false, base: { sha: "c".repeat(40), said: "", exact: true, fresh: "probe" } }] };
+  const reason = baseFailureReason(detail);
+  assert.equal(reason, "base failure: quality fails the same way on main@ccccccc (0123456789ab, on its rerun there now); not this change");
+  const wait = baseWaitOf(detail);
+  assert.deepEqual(wait, { branch: "main", sha: "c".repeat(40), jobs: ["quality"] });
+  assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait, cause: "work" });
+  // validationLoop: the base's red ends the pass with its wait, before any fix pass.
+  assert.match(SESSION, /if \(allOnBase\(detail\)\) \{\s*const reason = baseFailureReason\(detail\);\s*const wait = baseWaitOf\(detail\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
+});
+
+// ------------------------------------------------------------------ a cancel a newer run replaced (#519)
+
+test("#519 checkWaitSteps: a required check cancelled because a newer run of its workflow replaced it on the same head is pending, not red; failed runs are the latest of each name", async () => {
+  const at = (s) => `2026-11-16T21:00:${s}Z`;
+  // Run 1 of the CI workflow was cancelled by cancel-in-progress when run 2 started on the same head; run 2's job reports later.
+  const cancelled = { id: 821, name: "quality", status: "completed", conclusion: "cancelled", check_suite: { id: 1 }, started_at: at("00"), completed_at: at("05") };
+  const newer = { id: 822, name: "quality", status: "completed", conclusion: "success", check_suite: { id: 2 }, started_at: at("10"), completed_at: at("40") };
+  const key = (s) => s.read ?? (s.sleep !== undefined ? "sleep" : JSON.stringify(s));
+  const { value, asked } = await stepsOf(checkWaitSteps(["quality"], { pollMs: 1, timeoutMs: 5_000 }), inOrder({ checkRuns: [[cancelled], [cancelled, newer]], statuses: [], superseded: true, sleep: undefined }, key));
+  assert.equal(value.green, true, "the replaced run's cancel was waited past, not read as red");
+  assert.deepEqual(value.failedRuns, []);
+  assert.deepEqual(asked.map(key), ["checkRuns", "superseded", "sleep", "checkRuns"], "the replaced cancel asked once");
+  assert.equal(asked[1].run.id, 821);
+  // Not replaced: the cancel is red.
+  const red = await stepsOf(checkWaitSteps(["quality"], { pollMs: 1, timeoutMs: 5_000 }), inOrder({ checkRuns: [[cancelled]], superseded: false, logTail: "##[error]The operation was canceled." }, key));
+  assert.deepEqual([red.value.green, red.value.failedRuns.map((r) => r.id)], [false, [821]]);
+  // supersededRun's rule: replaced when its workflow's newest run at the head is another (created_at, then the higher id).
+  assert.equal(superseded({ id: 501 }, [{ id: 502, created_at: at("08") }, { id: 501, created_at: at("00") }]), true);
+  assert.equal(superseded({ id: 502 }, [{ id: 502, created_at: at("08") }, { id: 501, created_at: at("00") }]), false);
+  assert.equal(superseded({ id: 501 }, [{ id: 501, created_at: at("00") }, { id: 503, created_at: at("00") }]), true, "a tie: the higher id");
+  assert.equal(superseded({ id: 501 }, []), false);
+  // The latest of each name only: an older failure of a name a newer run passed or failed otherwise is not red twice.
+  const older = { id: 1, name: "quality", started_at: at("00"), conclusion: "cancelled" };
+  const later = { id: 2, name: "quality", started_at: at("10"), conclusion: "failure" };
+  assert.deepEqual(latestRuns([older, later, { id: 3, name: "lint", started_at: at("00") }]).map((x) => x.id), [2, 3]);
 });

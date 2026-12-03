@@ -1078,6 +1078,41 @@ export const readyIssue = (pr) => (!pr || pr.draft || pr.state === "closed" || l
 export const readyAfter = (prEvents, askedAt) => !!askedAt && (prEvents || []).some((e) => e?.event === "ready_for_review" && Date.parse(e.created_at) > Date.parse(askedAt));
 /** An issue labelled pendulum:blocked. */
 export const isBlocked = (issue) => (issue?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === "pendulum:blocked");
+
+/**
+ * serve's pendingReviews on one open PR, as steps (steps.mjs): the review it is due, `{issue, pr, labels, updatedAt}`,
+ * or null. `asked`: the Question issue `pr` may answer (readyIssue's, from the Questions listed), else null; `label` the
+ * Objective label, `env` the loop's (its route), `trusted` the go checks (stop.mjs labelTrust) for the Draft fence
+ * (`hold`) and for an activation since the Question (`go`). Steps: `{read: "issue", issue}` (only without `asked`),
+ * `{read: "timeline", number}` (the issue's, then the PR's for its ready mark), `{read: "claim", issue}` (lib/local.mjs
+ * localClaim); a failed read is none.
+ */
+export function* pendingReview(pr, asked, { label, env, trusted }) {
+  const issue = reviewIssue(pr) || asked?.number || 0;
+  if (!issue) return null;
+  const read = function* (step, failed) {
+    try {
+      return yield step;
+    } catch {
+      return failed;
+    }
+  };
+  const data = asked ?? (yield* read({ read: "issue", issue }, null));
+  // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review.
+  if (!data || isBlocked(data) || stopCause(data, label) || !BACKENDS.local.trigger.routes(data, env)) return null;
+  const events = yield* read({ read: "timeline", number: issue }, null);
+  if (yield { await: draftActivationHold(events, issue, label, trusted.hold) }) return null;
+  if (asked) {
+    // An activation since the Question by a person who can push runs its work stage again. Wait while Draft removal
+    // or the activation actor cannot be verified, as the dispatcher does.
+    const go = yield { await: requeuedIn(events, label, goTrust(events, issue, trusted.go)) };
+    if (go.requeued || go.unread) return null;
+    const askedAt = labeledAtIn(events, "pendulum:question");
+    if (!readyAfter(askedAt ? yield* read({ read: "timeline", number: pr.number }, []) : [], askedAt)) return null;
+  }
+  if ((yield* read({ read: "claim", issue }, null))?.fresh) return null;
+  return { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null };
+}
 const labelled = (item, name) => (item?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === name);
 
 /**
@@ -3962,23 +3997,10 @@ export class Local {
     const out = [];
     for (const pr of prs) {
       const asked = questions.get(readyIssue(pr)) ?? null;
-      const issue = reviewIssue(pr) || asked?.number || 0;
-      if (!issue) continue;
-      const data = asked ?? (await getIssue(this.repo, issue, cached).catch(() => null));
-      // A stopped Objective (its label removed, its issue closed: stop.mjs) gets no review.
-      if (!data || isBlocked(data) || stopCause(data, this.objectiveLabel()) || !BACKENDS.local.trigger.routes(data, this.baseEnv())) continue;
-      const events = await timelineOf(this.repo, issue, cached).catch(() => null);
-      if (await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), cached, events)) continue;
-      if (asked) {
-        // An activation since the Question by a person who can push runs its work stage again. Wait while Draft removal
-        // or the activation actor cannot be verified, as the dispatcher does.
-        const go = await requeuedIn(events, this.objectiveLabel(), goTrust(events, issue, labelTrust(this.repo, this.opts)));
-        if (go.requeued || go.unread) continue;
-        const askedAt = labeledAtIn(events, "pendulum:question");
-        if (!readyAfter(askedAt ? await timelineOf(this.repo, pr.number, cached).catch(() => []) : [], askedAt)) continue;
-      }
-      if ((await localClaim(this.repo, issue, cached).catch(() => null))?.fresh) continue;
-      out.push({ issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null });
+      const due = await drive(pendingReview(pr, asked, { label: this.objectiveLabel(), env: this.baseEnv(), trusted: { hold: labelTrust(this.repo, cached), go: labelTrust(this.repo, this.opts) } }), (s) =>
+        s.read === "issue" ? getIssue(this.repo, s.issue, cached) : s.read === "timeline" ? timelineOf(this.repo, s.number, cached) : localClaim(this.repo, s.issue, cached),
+      );
+      if (due) out.push(due);
     }
     return out;
   }

@@ -627,6 +627,11 @@ const annotationText = (annotations) => {
  * the check runs' annotations.
  */
 export async function notStartedJobs({ repo, failedRuns = [], required = [], token, actionsToken = token, cache = new Map() }) {
+  return drive(notStartedSteps({ failedRuns, required, cache }), triageIO(repo, { token, actionsToken }));
+}
+
+/** notStartedJobs' steps (triageIO): `{read: "job", id}` for each candidate (through `cache`), then `{read: "annotations", id}` for each job found. */
+export function* notStartedSteps({ failedRuns = [], required = [], cache = new Map() }) {
   const at = (t) => Date.parse(t);
   const gathers = (a) => failedRuns.filter((o) => o !== a && a.suite != null && o.suite === a.suite && Number.isFinite(at(o.completed_at)) && at(a.started_at) >= at(o.completed_at));
   const isRequired = (r) => required.includes(r.name);
@@ -638,22 +643,27 @@ export async function notStartedJobs({ repo, failedRuns = [], required = [], tok
   const jobs = new Map();
   for (const r of reads) {
     // Read once per `cache` (the caller's: triage's own reads, openTriage `cache`).
-    jobs.set(r, await once(cache, `job:${r.id}`, () => rest(`repos/${repo.full}/actions/jobs/${r.id}`, { token: actionsToken }).catch((e) => {
-      log(`job ${r.id} (${r.name}) unreadable (${e?.status || "error"}): never-started check skipped`);
-      return null;
-    })));
+    const read = function* () {
+      try {
+        return yield { read: "job", id: r.id };
+      } catch (e) {
+        log(`job ${r.id} (${r.name}) unreadable (${e?.status || "error"}): never-started check skipped`);
+        return null;
+      }
+    };
+    jobs.set(r, yield* onceSteps(cache, `job:${r.id}`, read()));
   }
   const stuck = (r) => neverStarted(jobs.get(r));
   const out = [];
-  const add = async (r, check) => {
-    const annotations = await rest(`repos/${repo.full}/check-runs/${r.id}/annotations?per_page=50`, { token }).catch(() => []);
+  const add = function* (r, check) {
+    const annotations = yield* tried({ read: "annotations", id: r.id }, []);
     out.push({ id: r.id, name: r.name, check, annotation: annotationText(annotations) });
   };
-  for (const r of own) if (stuck(r)) await add(r, r.name);
+  for (const r of own) if (stuck(r)) yield* add(r, r.name);
   for (const r of gathered) {
     if (!stuck(r)) continue;
     const agg = aggregates.find((a) => gathers(a).includes(r) && gathers(a).every(stuck));
-    if (agg) await add(r, agg.name);
+    if (agg) yield* add(r, agg.name);
   }
   return out;
 }
@@ -1019,11 +1029,25 @@ const COMMIT_ID = /^[0-9a-f]{40,64}$/;
  * GitHub names none or it cannot be read. `token` reads the file, `actionsToken` the run.
  */
 export async function runWorkflow(repo, runId, { token, actionsToken = token, sha = "" }) {
-  const run = await rest(`repos/${repo.full}/actions/runs/${runId}`, { token: actionsToken }).catch(() => null);
+  return drive(runWorkflowSteps(runId, sha), triageIO(repo, { token, actionsToken }));
+}
+
+/** runWorkflow's steps (triageIO): `{read: "run", id}`, then `{read: "file", path, ref}` when the run names a file. */
+function* runWorkflowSteps(runId, sha) {
+  const run = yield* tried({ read: "run", id: runId }, null);
   const path = String(run?.path || "").replace(/@.*$/, "");
   const ref = COMMIT_ID.test(run?.head_sha || "") ? run.head_sha : sha;
   if (!path || !ref) return "";
-  return rest(`repos/${repo.full}/contents/${path}?ref=${ref}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, () => "");
+  return String(yield* tried({ read: "file", path, ref }, ""));
+}
+
+/** A step (steps.mjs) whose failure reads as `failed`. */
+function* tried(step, failed) {
+  try {
+    return yield step;
+  } catch {
+    return failed;
+  }
 }
 
 /** `make()` once per `key` in `cache` (a Map a caller keeps for one red, or for its triage: openTriage `cache`). */
@@ -1031,10 +1055,29 @@ const once = (cache, key, make) => {
   if (!cache.has(key)) cache.set(key, make());
   return cache.get(key);
 };
+/**
+ * `steps` (which never throw) once per `key` in `cache`, as `once`: a value read earlier is awaited (`{await}`, no
+ * read); else the cache holds its promise before the first read, so a reader that asks meanwhile (cachedJob) waits for
+ * this one.
+ */
+function* onceSteps(cache, key, steps) {
+  if (cache.has(key)) return yield { await: cache.get(key) };
+  let settle;
+  cache.set(key, new Promise((r) => (settle = r)));
+  let v = null;
+  try {
+    v = yield* steps;
+  } finally {
+    settle(v);
+  }
+  return v;
+}
 /** An Actions job by its check run's id, read once per `cache`; null when it cannot be read. */
 export const cachedJob = (repo, id, { actionsToken, cache }) => once(cache, `job:${id}`, () => rest(`repos/${repo.full}/actions/jobs/${id}`, { token: actionsToken }).catch(() => null));
-/** A workflow run's file at its head (runWorkflow), read once per run per `cache`. */
-const cachedWorkflow = (repo, runId, { token, actionsToken, sha, cache }) => once(cache, `workflow:${runId}`, () => runWorkflow(repo, runId, { token, actionsToken, sha }));
+/** cachedJob's step: `{read: "job", id}`, once per `cache`. */
+const jobSteps = (id, cache) => onceSteps(cache, `job:${id}`, tried({ read: "job", id }, null));
+/** A workflow run's file at its head (runWorkflowSteps), read once per run per `cache`. */
+const workflowFileSteps = (runId, sha, cache) => onceSteps(cache, `workflow:${runId}`, runWorkflowSteps(runId, sha));
 
 /**
  * Whether a failing check run (`r`: {id, name, conclusion, suite}) is an Actions job that was cancelled, read only when
@@ -1049,14 +1092,18 @@ const cachedWorkflow = (repo, runId, { token, actionsToken, sha, cache }) => onc
  * was cancelled could not be read; anything else is jobCancel's.
  */
 export async function checkCancel(repo, r, { token, actionsToken = token, sha = "", runs = [], cache = new Map() }) {
+  return drive(cancelSteps(r, { sha, runs, cache }), triageIO(repo, { token, actionsToken }));
+}
+
+/** checkCancel's steps (triageIO): `{read: "job", id}` and runWorkflow's, each through `cache`. */
+export function* cancelSteps(r, { sha = "", runs = [], cache = new Map() }) {
   if (!CANCELLED.includes(r?.conclusion)) return null;
-  const reads = { token, actionsToken, sha, cache };
-  const job = await cachedJob(repo, r.id, reads);
+  const job = yield* jobSteps(r.id, cache);
   if (!job || !CANCELLED.includes(job.conclusion)) return null;
-  const workflow = job.run_id ? await cachedWorkflow(repo, job.run_id, reads) : "";
+  const workflow = job.run_id ? yield* workflowFileSteps(job.run_id, sha, cache) : "";
   const suite = (x) => x?.suite ?? x?.check_suite?.id ?? null;
   const others = [];
-  for (const o of runs) if (o.id !== r.id && suite(o) !== null && suite(o) === suite(r) && ["failure", ...CANCELLED].includes(o.conclusion)) others.push({ name: o.name, job: await cachedJob(repo, o.id, reads) });
+  for (const o of runs) if (o.id !== r.id && suite(o) !== null && suite(o) === suite(r) && ["failure", ...CANCELLED].includes(o.conclusion)) others.push({ name: o.name, job: yield* jobSteps(o.id, cache) });
   const leg = failFastSibling(workflow, { name: r.name, job }, others);
   if (leg) return { name: r.name, after: leg, failFast: true, limit: null, ranMs: null, atLimit: false, said: `cancelled by fail-fast after ${leg} failed`, text: `the ${r.name} job was cancelled by fail-fast after ${leg} failed` };
   const own = jobCancel(job, workflow, r.name);
@@ -1076,10 +1123,20 @@ export async function checkCancel(repo, r, { token, actionsToken = token, sha = 
  * since any other failure is triage's and the fix pass's to answer.
  */
 export async function redCancels(repo, failedRuns, { token, actionsToken = token, sha = "", required = [], cache = new Map() }) {
+  return drive(redCancelSteps(failedRuns, { sha, required, cache }), triageIO(repo, { token, actionsToken }));
+}
+
+/** redCancels' steps (cancelSteps for each failing check run, in order). */
+export function* redCancelSteps(failedRuns, { sha = "", required = [], cache = new Map() }) {
   const all = [];
   const ids = new Set();
   for (const r of failedRuns || []) {
-    const c = await checkCancel(repo, r, { token, actionsToken, sha, runs: failedRuns, cache }).catch(() => null);
+    let c = null;
+    try {
+      c = yield* cancelSteps(r, { sha, runs: failedRuns, cache });
+    } catch {
+      c = null;
+    }
     if (c) (all.push(c), ids.add(r.id));
   }
   const onlyCancels = all.length > 0 && (failedRuns || []).filter((r) => !isAggregate(r, failedRuns, required)).every((r) => ids.has(r.id));
@@ -1406,6 +1463,55 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * Block to read through (reds.mjs redDetail, session.mjs validationLoop and queueRedOf).
  */
 export function openTriage({ inputs, env = process.env, home = homedir(), repo, issue, prNumber, token, actionsToken = token, progress = null, stage = null, decider = null }) {
+  const t = triageSteps({ inputs, env, home, repo, issue, prNumber, progress, stage, decider });
+  const io = triageIO(repo, { token, actionsToken, issue, prNumber });
+  const run = (steps) => (args) => drive(steps(args), io);
+  const out = { model: t.model, floor: t.floor, red: run(t.red), again: run(t.again), infra: run(t.infra), classify: run(t.classify), same: (a, b) => drive(t.same(a, b), io), modelBase: run(t.modelBase), probeBase: run(t.probeBase), cache: t.cache };
+  return t.off ? { ...out, off: t.off } : out;
+}
+
+/**
+ * GitHub's side of triage's steps (triageSteps, cancelSteps, notStartedSteps, runWaitSteps): `{read: "job", id}` an
+ * Actions job by its check run's id and `{read: "run", id}` a workflow run (`actionsToken`); `{read: "file", path, ref}`
+ * a workflow file at a commit; `{read: "annotations", id}` a check run's annotations; `{read: "log", id, fresh}` a job's
+ * log (github.mjs jobLog, `fresh`: not from its cache); `{read: "files"}` the PR's changed files; `{read: "comments"}`
+ * the issue's comments; `{write: "rerun", run}` a workflow run's failed jobs rerun; `{wait: ms, signal}` a pause cut
+ * short when `signal` aborts.
+ */
+export const triageIO = (repo, { token, actionsToken = token, issue = null, prNumber = null }) => (s) => {
+  const actions = { token: actionsToken };
+  if (s.read === "job") return rest(`repos/${repo.full}/actions/jobs/${s.id}`, actions);
+  if (s.read === "run") return rest(`repos/${repo.full}/actions/runs/${s.id}`, actions);
+  if (s.read === "file") return rest(`repos/${repo.full}/contents/${s.path}?ref=${s.ref}`, { token, raw: "Accept: application/vnd.github.raw+json" });
+  if (s.read === "annotations") return rest(`repos/${repo.full}/check-runs/${s.id}/annotations?per_page=50`, { token });
+  if (s.read === "log") return s.fresh ? jobLog(repo, s.id, actions, { cache: false }) : jobLog(repo, s.id, actions);
+  if (s.read === "files") return rest(`repos/${repo.full}/pulls/${prNumber}/files?per_page=100`, { token, paginate: true });
+  if (s.read === "comments") return listComments(repo, issue, { token });
+  if (s.write === "rerun") return rest(`repos/${repo.full}/actions/runs/${s.run}/rerun-failed-jobs`, { ...actions, method: "POST", body: {} });
+  if ("wait" in s) return pauseFor(s.wait, s.signal);
+  throw new Error(`no triage step ${JSON.stringify(s)}`);
+};
+
+/** `ms` of sleep, cut short when `signal` aborts. */
+const pauseFor = (ms, signal = null) =>
+  new Promise((r) => {
+    let t = null;
+    const done = () => {
+      clearTimeout(t);
+      signal?.removeEventListener("abort", done);
+      r();
+    };
+    t = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+
+/**
+ * openTriage's control flow as steps (steps.mjs; its GitHub reads and writes are triageIO's, its decision model is
+ * `decider`'s, its progress lines `progress`'s): the same object, each of red, again, infra, classify, same, modelBase
+ * and probeBase a generator of steps for drive. One object keeps what one triage learnt (its answers by head, its
+ * records, `cache`) across its calls. `now` reads the clock a wait for a workflow run is bounded by.
+ */
+export function triageSteps({ inputs, env = process.env, home = homedir(), repo, issue = null, prNumber, progress = null, stage = null, decider = null, now = Date.now }) {
   const ask = openDecider({ inputs, env, home, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
   const { model, off: code } = ask;
   // The floor a verdict is read at now (who answers can change within a stage: confidenceFloor).
@@ -1413,30 +1519,27 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // What this job recorded, on top of what earlier jobs left on the issue (read once, at the first red).
   let mine = mergeTriage();
   let earlier = null;
-  const opts = { token };
-  const actions = { token: actionsToken };
   // `outcome`: the verdict's code for the progress comment's flake-check row (progress-card.mjs).
-  const record = async (line, rec, outcome = "fix") => {
+  const record = function* (line, rec, outcome = "fix") {
     mine = mergeTriage(mine, rec);
     progress?.triage?.(mine);
     log(line);
-    if (progress) await progress(line, { step: "triage", outcome });
+    if (progress) yield { await: progress(line, { step: "triage", outcome }) };
   };
-  const known = async () => {
+  const known = function* () {
     if (!earlier) {
       // Pendulum's own login first: only its own progress comments' records count (triageOf).
-      await progress?.self?.().catch(() => null);
-      earlier = triageOf(await listComments(repo, issue, opts).catch(() => []), { issue });
+      if (progress?.self) yield { await: Promise.resolve().then(() => progress.self()).catch(() => null) };
+      earlier = triageOf(yield* tried({ read: "comments" }, []), { issue });
     }
     return mergeTriage(earlier, mine);
   };
   // The jobs and workflow files this triage read, by check run and by workflow run (checkCancel): kept for the red's fix
   // pass and Block (`cache`, reds.mjs redDetail), so none is read twice.
   const cache = new Map();
-  const reads = { token, actionsToken, cache };
   // A failing check run's Actions job, or null when it is none (only an Actions job can be rerun).
-  const actionsJobOf = async (r) => {
-    const job = await cachedJob(repo, r.id, reads);
+  const actionsJobOf = function* (r) {
+    const job = yield* jobSteps(r.id, cache);
     return job?.run_id ? job : null;
   };
   // The failed jobs of each workflow run rerun once. Returns null when rerun, else the refusal (recorded) or the run not
@@ -1444,18 +1547,18 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // checks wait and its stage's wall clock allow. `signal` (the caller's wait's): once aborted, nothing more is asked or
   // recorded, and `{aborted: true, made}` is returned (the head may have been replaced), `made` the runs already rerun
   // (for the caller to record: a rerun made is never asked again).
-  const rerunRuns = async (runIds, outcome, until, signal = null) => {
+  const rerunRuns = function* (runIds, outcome, until, signal = null) {
     const made = [];
     // Rerun-failed-jobs needs each workflow run completed: one still going is waited for while it runs, up to `until`.
     for (const id of runIds) {
-      const done = await waitRunCompleted(repo, id, { ...actions, until, signal });
+      const done = yield* runWaitSteps(id, { until, signal, now });
       if (signal?.aborted) return { aborted: true };
       if (!done) return { incomplete: id, line: outcome(`workflow run ${id} did not complete`) };
     }
     for (const id of runIds) {
       if (signal?.aborted) return { aborted: true, made };
       try {
-        await rest(`repos/${repo.full}/actions/runs/${id}/rerun-failed-jobs`, { ...actions, method: "POST", body: {} });
+        yield { write: "rerun", run: id };
         made.push(id);
       } catch (e) {
         // A refusal is remembered for the Objective, so a later red goes straight to the fix pass instead of waiting and
@@ -1464,7 +1567,7 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
         // A throttled call (rate limit) is no refusal: this red goes to the fix pass, and a later one may ask again.
         const refused = (e.status === 403 || e.status === 404) && !e.rateLimited;
         const why = refused && e.status === 403 ? ", no permission to rerun jobs (Actions: write)" : "";
-        await record(outcome(`the rerun was refused: ${e.status || "error"}${why}`), refused ? { refused: true } : {}, "refused");
+        yield* record(outcome(`the rerun was refused: ${e.status || "error"}${why}`), refused ? { refused: true } : {}, "refused");
         return { refusal: { status: e.status || null, permission: refused && e.status === 403, rateLimited: !!e.rateLimited, where: env.GITHUB_ACTIONS ? "actions" : "local" } };
       }
     }
@@ -1472,65 +1575,70 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   };
   // A job's workflow file at its run's head, read once per workflow run: what tells its checkout steps apart
   // (setupFailure) and gives its time limit (jobCancel).
-  const workflowOf = (sha, job) => cachedWorkflow(repo, job.run_id, { ...reads, sha });
+  const workflowOf = (sha, job) => workflowFileSteps(job.run_id, sha, cache);
   // Whether a failing job was cancelled (checkCancel: at its time limit, by fail-fast after a sibling leg failed, or
   // otherwise), read only for a job concluded so; `runs` are the red's failing check runs.
-  const cancelOf = (sha, r, job, runs) => (CANCELLED.includes(job?.conclusion) ? checkCancel(repo, { ...r, conclusion: job.conclusion }, { ...reads, sha, runs }) : null);
+  const cancelOf = function* (sha, r, job, runs) {
+    return CANCELLED.includes(job?.conclusion) ? yield* cancelSteps({ ...r, conclusion: job.conclusion }, { sha, runs, cache }) : null;
+  };
 
   // This process's triage answers by head (red()), so again() never reruns a red the model read as the change's.
   const asked = new Map();
   // What the PR changes (changedNames), read once per call.
-  const prNames = async () => {
-    const files = (await rest(`repos/${repo.full}/pulls/${prNumber}/files?per_page=100`, { ...opts, paginate: true }).catch(() => [])) || [];
+  const prNames = function* () {
+    const files = (yield* tried({ read: "files" }, [])) || [];
     return { files, names: changedNames(files) };
   };
   // One failing job's log and signature, read when it is needed (job logs are read once per job: github.mjs jobLog).
-  const readJob = async (r) => {
-    const text = await jobLog(repo, r.id, actions).catch(() => "");
+  const readJob = function* (r) {
+    const text = String((yield* tried({ read: "log", id: r.id }, "")) ?? "");
     return { text, sig: failureSignature(r.name, text) };
   };
   // A job that failed on GitHub's side: only in its set-up or checkout (setupFailure), its failed step saying a server
   // or network failure (serverSide), and its failure pointing at no file the PR changes (changedPathIn). Returns the
   // kind, or null.
-  const githubSide = async (sha, job, text, sig, names) => {
+  const githubSide = function* (sha, job, text, sig, names) {
     // A cancelled job is no failure of GitHub's side, whatever its steps say (jobCancel).
     if (CANCELLED.includes(job?.conclusion)) return null;
     const step = failedStep(job);
     if (!step || !serverSide(text) || changedPathIn(sig, names)) return null;
-    return setupFailure(job, step.number === 1 ? null : await workflowOf(sha, job));
+    return setupFailure(job, step.number === 1 ? null : yield* workflowOf(sha, job));
   };
 
   // Whether two failures of a job are the same failure (`same` above), each pair judged once.
   const judged = new Map();
-  const value = async (x) => String((typeof x === "function" ? await x() : x) ?? "");
-  const same = (a, b) => {
-    const key = a?.id && b?.id ? `${a.id}:${b.id}` : null;
-    if (key && judged.has(key)) return judged.get(key);
-    const p = sameOf(a, b);
-    if (key) judged.set(key, p);
-    return p;
+  // Values given as a value or a function giving one (the caller's own reads), read together; "" for one that fails.
+  const both = function* (x, y) {
+    const one = (v) => Promise.resolve().then(() => (typeof v === "function" ? v() : v)).then((s) => String(s ?? ""), () => "");
+    return yield { await: Promise.all([one(x), one(y)]) };
   };
-  // What a side shows the model: its failure window and failure lines, from `window` and `sig`, or read from `text`.
-  const shownOf = async (x) => {
-    if (x.window !== undefined) return { window: await value(x.window).catch(() => ""), lines: x.sig?.lines ?? [] };
-    const text = await value(x.text).catch(() => "");
+  const same = function* (a, b) {
+    const key = a?.id && b?.id ? `${a.id}:${b.id}` : null;
+    return key ? yield* onceSteps(judged, key, sameOf(a, b)) : yield* sameOf(a, b);
+  };
+  // What a side shows the model: its failure window and failure lines, from `window` and `sig`, or read from `text`
+  // (`log`: the id of a job whose log is read for it).
+  const shownOf = function* (x) {
+    if (x.window !== undefined) return { window: (yield* both(x.window, ""))[0], lines: x.sig?.lines ?? [] };
+    const text = x.log != null ? String((yield* tried({ read: "log", id: x.log, fresh: true }, "")) ?? "") : (yield* both(x.text, ""))[0];
     return { window: text.trim() ? failureWindow(text) : "", lines: failureSignature(x.name, text).lines };
   };
-  const sameOf = async (a, b) => {
+  const sameOf = function* (a, b) {
     const exact = (yes, why) => ({ same: yes, different: !yes, exact: true, said: why });
     if (a?.name !== b?.name) return exact(false, "another job");
     if (sameFailure(a.sig, b.sig)) return exact(true, `the same signature, ${a.sig.id}`);
-    const [stepA, stepB] = await Promise.all([value(a.step).catch(() => ""), value(b.step).catch(() => "")]);
+    const [stepA, stepB] = yield* both(a.step, b.step);
     const known = sameExact({ ...a, step: stepA }, { ...b, step: stepB });
     if (known === "different") return exact(false, stepA && stepB && stepA !== stepB ? `another failed step (${stepA}, ${stepB})` : "another signature");
     if (code) return exact(false, `not the same signature, and no decision model (${code})`);
     // Neither the same nor surely another: a run whose log cannot be read, or a question too large to ask.
     const unknown = (why) => ({ same: false, different: false, exact: true, said: why });
-    const [sideA, sideB] = await Promise.all([shownOf(a), shownOf(b)]);
+    const sideA = yield* shownOf(a);
+    const sideB = yield* shownOf(b);
     if (!sideA.window.trim() || !sideB.window.trim()) return unknown("a log could not be read");
     const input = sameInput({ first: { name: a.name, label: a.label, step: stepA, ...sideA }, second: { name: b.name, label: b.label, step: stepB, ...sideB } });
     if (input.length > SAME_INPUT_CAP) return unknown(`the question is over ${SAME_INPUT_CAP} characters`);
-    const v = await Promise.resolve(ask.decide(input, SAME_QUESTION)).catch(() => ({ verdict: null, confidence: null, error: "vendor" }));
+    const v = yield { await: Promise.resolve().then(() => ask.decide(input, SAME_QUESTION)).catch(() => ({ verdict: null, confidence: null, error: "vendor" })) };
     const verdict = SAME_QUESTION.choices.some((c) => c.value === v?.verdict) ? v.verdict : null;
     const confidence = verdict && typeof v?.confidence === "number" ? v.confidence : null;
     const who = ask.asked?.().model ?? model;
@@ -1548,48 +1656,48 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // rerun of the same job is not surely another failure (`same`: only `different`, exact or at the floor, lets it be
   // rerun; the same failure, a low confidence or no answer do not). `side` is this failure ({id, name, sig, step,
   // window, label}). Returns what the triage line says, or "" when it was not rerun before.
-  const rerunBefore = async (side, seen) => {
+  const rerunBefore = function* (side, seen) {
     if (side.sig?.id && seen.sigs.has(side.sig.id)) return "seen before";
     for (const x of seen.ran.values()) {
       if (x.name !== side.name || x.id === side.id) continue;
-      const j = await same(side, { id: x.id, name: x.name, sig: x.sig ? { id: x.sig } : null, step: x.step, text: () => jobLog(repo, x.id, actions, { cache: false }), label: `job ${x.id}, rerun earlier on this Objective` });
+      const j = yield* same(side, { id: x.id, name: x.name, sig: x.sig ? { id: x.sig } : null, step: x.step, log: x.id, label: `job ${x.id}, rerun earlier on this Objective` });
       if (!j.different) return `rerun before as job ${x.id}: ${j.said}`;
     }
     return "";
   };
 
   // Triage off: said once per stage, and at every red with a cancelled job, which is named (no flake either way).
-  const offRed = async ({ sha = "", failedRuns = [] } = {}) => {
+  const offRed = function* ({ sha = "", failedRuns = [] } = {}) {
     if (!failedRuns.length) return { rerun: false };
-    const cancels = (await redCancels(repo, failedRuns, { ...reads, sha })).all;
+    const cancels = (yield* redCancelSteps(failedRuns, { sha, cache })).all;
     if (offSaid && !cancels.length) return { rerun: false };
     offSaid = true;
     const line = `triage: off (${code}); ${cancels.map((c) => `${c.text}, no flake; `).join("")}fix pass`;
     log(line);
-    if (progress) await progress(line, { step: "triage", outcome: "off" });
+    if (progress) yield { await: progress(line, { step: "triage", outcome: "off" }) };
     return { rerun: false };
   };
 
   // `signal` (the caller's wait's): a wait that ended asks nothing more and records nothing but reruns already made
   // (`aborted`).
-  const red = async ({ sha, failedRuns = [], required = [], until = 0, signal = null }) => {
+  const red = function* ({ sha, failedRuns = [], required = [], until = 0, signal = null }) {
     const no = { rerun: false };
     const ended = { rerun: false, aborted: true };
     if (!failedRuns.length) return no;
     if (signal?.aborted) return ended;
-    const seen = await known();
+    const seen = yield* known();
     if (seen.refused) {
-      await record(`triage: a rerun was refused earlier on this Objective (the token cannot rerun jobs: it needs Actions read and write); fix pass`, {}, "refused");
+      yield* record(`triage: a rerun was refused earlier on this Objective (the token cannot rerun jobs: it needs Actions read and write); fix pass`, {}, "refused");
       return no;
     }
     if (seen.reruns.has(sha)) {
-      await record(`triage: the failed jobs on ${sha.slice(0, 7)} were already rerun once; fix pass`, {}, "rerun-once");
+      yield* record(`triage: the failed jobs on ${sha.slice(0, 7)} were already rerun once; fix pass`, {}, "rerun-once");
       return no;
     }
-    const { notActions, jobs, runIds } = await askJobs({ sha, failedRuns, required, seen });
+    const { notActions, jobs, runIds } = yield* askJobs({ sha, failedRuns, required, seen });
     if (signal?.aborted) return ended;
     if (notActions) {
-      await record(`triage: ${notActions} is not an Actions job, so it cannot be rerun; fix pass`, {}, "not-rerunnable");
+      yield* record(`triage: ${notActions} is not an Actions job, so it cannot be rerun; fix pass`, {}, "not-rerunnable");
       return no;
     }
     asked.set(sha, jobs);
@@ -1598,21 +1706,21 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
     // is that job's consequence: its verdict decides, and its rerun reruns both.
     const counted = jobs.filter((j) => !j.after);
     if (!rerunWanted(counted, floor.min)) {
-      await record(triageLine({ sha, model, jobs, outcome: "fix pass", floor }), {}, "fix");
+      yield* record(triageLine({ sha, model, jobs, outcome: "fix pass", floor }), {}, "fix");
       return no;
     }
-    const failed = await rerunRuns(runIds, (why) => triageLine({ sha, model, jobs, outcome: `fix pass (${why})`, floor }), until, signal);
+    const failed = yield* rerunRuns(runIds, (why) => triageLine({ sha, model, jobs, outcome: `fix pass (${why})`, floor }), until, signal);
     // The wait ended between the reruns: those already made are recorded, so this head is never rerun again.
     if (failed?.aborted) {
-      if (failed.made?.length) await record(triageLine({ sha, model, jobs, outcome: `failed jobs rerun in ${failed.made.length} of ${runIds.size} workflow run(s), then the wait ended`, floor }), { reruns: [sha], sigs: counted.map((j) => j.sig.id).filter(Boolean), ran: counted.map((j) => ({ id: j.id, name: j.name, step: j.step, sig: j.sig.id })) }, "flake-rerun");
+      if (failed.made?.length) yield* record(triageLine({ sha, model, jobs, outcome: `failed jobs rerun in ${failed.made.length} of ${runIds.size} workflow run(s), then the wait ended`, floor }), { reruns: [sha], sigs: counted.map((j) => j.sig.id).filter(Boolean), ran: counted.map((j) => ({ id: j.id, name: j.name, step: j.step, sig: j.sig.id })) }, "flake-rerun");
       return ended;
     }
-    if (failed?.line) await record(failed.line, {}, "fix");
+    if (failed?.line) yield* record(failed.line, {}, "fix");
     // What the Block says when this red is the last (session.mjs validationLoop, refusedRerunText): every job's
     // verdict and failure line, and the refusal.
     if (failed?.refusal) return { rerun: false, refused: { ...failed.refusal, jobs: counted.map((j) => ({ name: j.name, verdict: j.verdict, confidence: j.confidence, line: j.sig.line, lines: j.sig.lines })) } };
     if (failed) return no;
-    await record(triageLine({ sha, model, jobs, outcome: "failed jobs rerun", floor }), { reruns: [sha], sigs: counted.map((j) => j.sig.id).filter(Boolean), ran: counted.map((j) => ({ id: j.id, name: j.name, step: j.step, sig: j.sig.id })) }, "flake-rerun");
+    yield* record(triageLine({ sha, model, jobs, outcome: "failed jobs rerun", floor }), { reruns: [sha], sigs: counted.map((j) => j.sig.id).filter(Boolean), ran: counted.map((j) => ({ id: j.id, name: j.name, step: j.step, sig: j.sig.id })) }, "flake-rerun");
     return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: jobs.map((j) => j.name) };
   };
 
@@ -1627,8 +1735,8 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // asked of the first of them; a job with no failure line is a question of its own. A structural aggregate whose own log
   // has no failure line is left out (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or
   // {notActions}.
-  const askJobs = async ({ sha, failedRuns, required, seen }) => {
-    const { files, names } = await prNames();
+  const askJobs = function* ({ sha, failedRuns, required, seen }) {
+    const { files, names } = yield* prNames();
     const runs = failedRuns || [];
     const agg = (r) => isAggregate(r, runs, required);
     const order = [...runs.filter((r) => !agg(r) && required.includes(r.name)), ...runs.filter((r) => !agg(r) && !required.includes(r.name)), ...runs.filter(agg)];
@@ -1642,33 +1750,33 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
         jobs.push({ id: r.id, name: r.name, sig: { id: null, line: "", lines: [], context: [] }, repeat: "", step: "", verdict: null, confidence: null, notAsked: decided });
         continue;
       }
-      const job = await actionsJobOf(r);
+      const job = yield* actionsJobOf(r);
       if (!job) return { notActions: r.name };
       runIds.add(job.run_id);
       // A cancelled job (checkCancel) is never a flake and no question; its log is not read. One fail-fast stopped after a
       // sibling leg failed is left to that leg's verdict, like an aggregate (jobsToTriage). Any other (at its time limit,
       // by a person or the API) has no verdict, so the red goes to the fix pass and is never rerun.
-      const cancel = await cancelOf(sha, r, job, runs);
+      const cancel = yield* cancelOf(sha, r, job, runs);
       if (cancel) {
         jobs.push({ id: r.id, name: r.name, sig: { id: null, line: "", lines: [], context: [] }, repeat: "", step: "", verdict: null, confidence: null, cancel, ...(cancel.after ? { after: cancel.after } : { error: cancel.said }) });
         if (!cancel.after) decided = `${r.name}'s cancellation`;
         continue;
       }
-      const { text, sig } = await readJob(r);
+      const { text, sig } = yield* readJob(r);
       sigs.set(r.id, sig);
       if (!jobsToTriage(runs, required, sigs).includes(r)) continue;
-      const one = await askJob({ sha, r, job, text, sig, names, files, seen, questions });
+      const one = yield* askJob({ sha, r, job, text, sig, names, files, seen, questions });
       jobs.push(one);
       if (decides(one, floorNow().min)) decided = `${r.name}'s answer`;
     }
     return { jobs, runIds };
   };
   // One job's question (askJobs).
-  const askJob = async ({ sha, r, job, text, sig, names, files, seen, questions }) => {
+  const askJob = function* ({ sha, r, job, text, sig, names, files, seen, questions }) {
     const step = failedStep(job)?.name || "";
     // GitHub's side (githubSide): no code of the change ran and the far side failed, so no model is asked and nothing
     // a rerun could hide; rerun once on this head like a flake. Any other checkout failure is asked like any red.
-    const infra = await githubSide(sha, job, text, sig, names);
+    const infra = yield* githubSide(sha, job, text, sig, names);
     if (infra) return { id: r.id, name: r.name, sig, repeat: "", step, infra, verdict: "flaky_or_infra", confidence: 1 };
     // A failure already rerun once (on any head of this Objective) is not asked again: rerunning it hides a defect.
     const again = (repeat) => ({ id: r.id, name: r.name, sig, repeat, step, verdict: null, confidence: null, error: "already rerun once" });
@@ -1676,12 +1784,12 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
     // A failure in a file the PR changed could be the change's own intermittent defect: never rerun to green.
     const own = changedPathIn(sig, names);
     if (own) return { id: r.id, name: r.name, sig, repeat: "", step, verdict: null, confidence: null, error: `its failure points at ${own}, which the PR changes` };
-    const repeat = await rerunBefore({ id: r.id, name: r.name, sig, step, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${String(sha).slice(0, 7)}` }, seen);
+    const repeat = yield* rerunBefore({ id: r.id, name: r.name, sig, step, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${String(sha).slice(0, 7)}` }, seen);
     if (repeat) return again(repeat);
     const key = sig.id ? failureSignature("", text).id : `job ${r.id}`;
     const q = questions.get(key);
     if (q) return { id: r.id, name: r.name, sig, repeat, step, ...q.verdict, as: q.first };
-    const verdict = await ask.decide(triageInput({ repo: repo.full, prNumber, sha, job: r.name, step, excerpt: failureWindow(text, job), files, mentions: changeMentions(sig, names), silent: sig.id ? null : silentStep(text, job) }), TRIAGE_QUESTION);
+    const verdict = yield { await: Promise.resolve().then(() => ask.decide(triageInput({ repo: repo.full, prNumber, sha, job: r.name, step, excerpt: failureWindow(text, job), files, mentions: changeMentions(sig, names), silent: sig.id ? null : silentStep(text, job) }), TRIAGE_QUESTION)) };
     questions.set(key, { first: r.name, verdict });
     return { id: r.id, name: r.name, sig, repeat, step, ...verdict };
   };
@@ -1689,26 +1797,26 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // A red on a commit no rerun brings back (the merge queue's, after the queue dropped the PR: session.mjs queueRedOf):
   // each failing job asked as red() asks it, nothing rerun and no rerun recorded. `flaky` when red() would have rerun
   // it (rerunWanted). The verdicts go to the log and the progress comment.
-  const classify = async ({ sha, failedRuns = [], required = [] }) => {
+  const classify = function* ({ sha, failedRuns = [], required = [] }) {
     if (!failedRuns.length) return { flaky: false };
-    const { notActions, jobs } = await askJobs({ sha, failedRuns, required, seen: await known() });
+    const { notActions, jobs } = yield* askJobs({ sha, failedRuns, required, seen: yield* known() });
     if (notActions) {
-      await record(`triage: ${notActions} is not an Actions job; the change's`, {}, "not-rerunnable");
+      yield* record(`triage: ${notActions} is not an Actions job; the change's`, {}, "not-rerunnable");
       return { flaky: false };
     }
     asked.set(sha, jobs);
     const floor = floorNow();
     const flaky = rerunWanted(jobs.filter((j) => !j.after), floor.min);
     const unsure = flaky ? null : unsureRed(jobs, floor);
-    await record(triageLine({ sha, model, jobs, outcome: flaky ? "a flake: no fix pass" : jobs.some((j) => j.cancel && !j.after) ? "a cancelled job is no flake: fix pass" : unsure ? "no verdict at the floor, so treated as the change's: fix pass" : "the change's: fix pass", floor }), {}, flaky ? "flake-nofix" : jobs.some((j) => j.cancel && !j.after) ? "cancelled" : "fix");
+    yield* record(triageLine({ sha, model, jobs, outcome: flaky ? "a flake: no fix pass" : jobs.some((j) => j.cancel && !j.after) ? "a cancelled job is no flake: fix pass" : unsure ? "no verdict at the floor, so treated as the change's: fix pass" : "the change's: fix pass", floor }), {}, flaky ? "flake-nofix" : jobs.some((j) => j.cancel && !j.after) ? "cancelled" : "fix");
     return { flaky, jobs, off: false, ...(unsure ? { unsure } : {}) };
   };
   // Whether a failing job's failure names what the PR changes: a changed path (changedPathIn), or a changed file or added
   // test by name (changeMentions). Read only where no model weighs the names (triage off), job by job up to the first.
-  const namesChange = async (failedRuns) => {
-    const { names } = await prNames();
+  const namesChange = function* (failedRuns) {
+    const { names } = yield* prNames();
     for (const r of failedRuns) {
-      const { sig } = await readJob(r);
+      const { sig } = yield* readJob(r);
       const m = changeMentions(sig, names);
       if (changedPathIn(sig, names) || m.files.length > 0 || m.tests.length > 0) return true;
     }
@@ -1719,24 +1827,24 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // than by the signature alone: only when triage gave every failing job it read on this head a verdict (red(),
   // classify(); a red it skipped, an earlier refused rerun or a check that is no Actions job, says nothing), none of them
   // the change's at the floor, and no failure names a file or test the PR changes (namesChange). {ok, why}.
-  const modelBase = async ({ sha, failedRuns = [] }) => {
+  const modelBase = function* ({ sha, failedRuns = [] }) {
     const floor = floorNow();
     const read = (asked.get(sha) || []).filter((j) => !j.after);
     if (!read.length || read.some((j) => !j.verdict)) return { ok: false, why: `triage gave ${read.length ? "not every failing job" : "no failing job"} on ${String(sha).slice(0, 7)} a verdict` };
     const caused = read.filter((j) => j.verdict === "change_caused" && typeof j.confidence === "number" && j.confidence >= floor.min);
     if (caused.length) return { ok: false, why: `triage read ${caused.map((j) => `${j.name} ${j.confidence.toFixed(2)}`).join(", ")} as caused by the change (${floor.text})` };
-    if (failedRuns.length && (await namesChange(failedRuns))) return { ok: false, why: "a failure names a file or test the PR changes" };
+    if (failedRuns.length && (yield* namesChange(failedRuns))) return { ok: false, why: "a failure names a file or test the PR changes" };
     return { ok: true, why: "" };
   };
 
   // Whether a failing job of a red on `sha` may have the default branch probed for it (reds.mjs redDetail `probe`, #727):
   // triage gave it no change-caused verdict at the floor on this head, and its failure names no file or test the PR
   // changes (namesChange). Unlike modelBase, a job with no verdict (triage off, an error, not asked) qualifies. {ok, why}.
-  const probeBase = async ({ sha, run }) => {
+  const probeBase = function* ({ sha, run }) {
     const floor = floorNow();
     const caused = (asked.get(sha) || []).find((j) => j.name === run.name && j.verdict === "change_caused" && typeof j.confidence === "number" && j.confidence >= floor.min);
     if (caused) return { ok: false, why: `triage read ${run.name} ${caused.confidence.toFixed(2)} as caused by the change (${floor.text})` };
-    if (await namesChange([run])) return { ok: false, why: `the failure of ${run.name} names a file or test the PR changes` };
+    if (yield* namesChange([run])) return { ok: false, why: `the failure of ${run.name} names a file or test the PR changes` };
     return { ok: true, why: "" };
   };
 
@@ -1746,71 +1854,74 @@ export function openTriage({ inputs, env = process.env, home = homedir(), repo, 
   // failure already rerun once on the Objective (rerunBefore), and each job either answered by the model on this head or
   // failed on GitHub's side. Otherwise nothing is rerun ({skipped}); the jobs are read one at a time, up to the first that
   // says so.
-  const again = async ({ sha, failedRuns = [], until = 0 }) => {
+  const again = function* ({ sha, failedRuns = [], until = 0 }) {
     const short = String(sha).slice(0, 7);
     if (!failedRuns.length) return { rerun: false, skipped: "no failed job" };
-    const seen = await known();
+    const seen = yield* known();
     if (seen.refused) return { rerun: false, refused: { earlier: true, unchanged: true, where: env.GITHUB_ACTIONS ? "actions" : "local" } };
     if (seen.reruns.has(sha)) return { rerun: false, already: true };
     const caused = (asked.get(sha) || []).filter((j) => j.verdict === "change_caused");
     if (caused.length) return { rerun: false, skipped: `triage read it as caused by the change: ${caused.map((j) => `${j.name} ${typeof j.confidence === "number" ? j.confidence.toFixed(2) : ""}`.trim()).join(", ")}` };
-    const { names } = await prNames();
+    const { names } = yield* prNames();
     // The model's answers on this head, by job: a job it gave no verdict (triage off, an error, a timeout, not asked) is
     // rerun only when it failed on GitHub's side (githubSide).
     const answered = new Set((asked.get(sha) || []).filter((j) => j.verdict).map((j) => j.name));
     const runIds = new Set();
     const ran = [];
     for (const r of failedRuns) {
-      const job = await actionsJobOf(r);
+      const job = yield* actionsJobOf(r);
       if (!job) return { rerun: false, skipped: `${r.name} is not an Actions job, so it cannot be rerun` };
       // A cancelled job is never rerun as a flake (checkCancel); one fail-fast stopped goes with the leg that failed.
-      const cancel = await cancelOf(sha, r, job, failedRuns);
+      const cancel = yield* cancelOf(sha, r, job, failedRuns);
       if (cancel?.after) continue;
       if (cancel) return { rerun: false, skipped: `${cancel.text}, which is no flake` };
       runIds.add(job.run_id);
-      const { text, sig } = await readJob(r);
+      const { text, sig } = yield* readJob(r);
       if (sig.id && seen.sigs.has(sig.id)) return { rerun: false, skipped: `the failure of ${r.name} was already rerun once on this Objective` };
       const own = changedPathIn(sig, names);
       if (own) return { rerun: false, skipped: `the failure of ${r.name} points at ${own}, which the PR changes` };
       const step = failedStep(job)?.name || "";
-      const repeat = await rerunBefore({ id: r.id, name: r.name, sig, step, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
+      const repeat = yield* rerunBefore({ id: r.id, name: r.name, sig, step, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
       if (repeat) return { rerun: false, skipped: `the failure of ${r.name} was already rerun once on this Objective (${repeat})` };
-      if (!answered.has(r.name) && !(await githubSide(sha, job, text, sig, names))) return { rerun: false, skipped: `${r.name} has no triage verdict and did not fail on GitHub's side` };
+      if (!answered.has(r.name) && !(yield* githubSide(sha, job, text, sig, names))) return { rerun: false, skipped: `${r.name} has no triage verdict and did not fail on GitHub's side` };
       ran.push({ id: r.id, name: r.name, step, sig: sig.id });
     }
     const line = (outcome) => `triage: the fix pass committed nothing, so the red on ${short} is unchanged → ${outcome}`;
-    const failed = await rerunRuns(runIds, line, until);
+    const failed = yield* rerunRuns(runIds, line, until);
     if (failed?.refusal) return { rerun: false, refused: { ...failed.refusal, unchanged: true } };
     if (failed) {
-      await record(failed.line, {}, "fix");
+      yield* record(failed.line, {}, "fix");
       return { rerun: false, skipped: `workflow run ${failed.incomplete} did not complete` };
     }
-    await record(line("failed jobs rerun once, no model asked"), { reruns: [sha], sigs: ran.map((x) => x.sig).filter(Boolean), ran }, "rerun-unchanged");
+    yield* record(line("failed jobs rerun once, no model asked"), { reruns: [sha], sigs: ran.map((x) => x.sig).filter(Boolean), ran }, "rerun-unchanged");
     return { rerun: true, ignoreIds: new Set(failedRuns.map((r) => r.id)), jobs: failedRuns.map((r) => r.name) };
   };
   // Whether every failed job failed on GitHub's side (githubSide): its set-up or checkout only, a server or network
   // failure, pointing at no file the PR changes. Read one job at a time, up to the first that did not. A required
   // aggregate of the others (isAggregate, on `required`) whose own log has no failure line is red only because they
   // are, and goes with them (as in jobsToTriage).
-  const infra = async ({ sha, failedRuns = [], required = [] }) => {
+  const infra = function* ({ sha, failedRuns = [], required = [] }) {
     if (!failedRuns.length) return false;
-    const { names } = await prNames();
+    const { names } = yield* prNames();
     let read = 0;
     for (const r of failedRuns) {
-      const job = await actionsJobOf(r);
+      const job = yield* actionsJobOf(r);
       if (!job) return false;
       // A leg fail-fast stopped goes with the leg that failed (checkCancel).
-      if ((await cancelOf(sha, r, job, failedRuns))?.after) continue;
-      const { text, sig } = await readJob(r);
+      if ((yield* cancelOf(sha, r, job, failedRuns))?.after) continue;
+      const { text, sig } = yield* readJob(r);
       if (isAggregate(r, failedRuns, required) && !sig.lines.length) continue;
-      if (!(await githubSide(sha, job, text, sig, names))) return false;
+      if (!(yield* githubSide(sha, job, text, sig, names))) return false;
       read += 1;
     }
     return read > 0;
   };
   // Triage off: no model to ask, so no red is called a flake; `named` says whether a failure names what the PR changes
   // (namesChange: a changed path, or a changed file or added test by name), the only sign left that it is the PR's own.
-  const offClassify = async (r) => ((await offRed(r)), { flaky: false, off: true, named: r.failedRuns?.length ? await namesChange(r.failedRuns) : false });
+  const offClassify = function* (r) {
+    yield* offRed(r);
+    return { flaky: false, off: true, named: r.failedRuns?.length ? yield* namesChange(r.failedRuns) : false };
+  };
   if (code) return { model, off: code, floor: floorNow, red: offRed, again, infra, classify: offClassify, same, modelBase, probeBase, cache };
   return { model, floor: floorNow, red, again, infra, classify, same, modelBase, probeBase, cache };
 }
@@ -1824,21 +1935,21 @@ const RUN_POLL_MS = 20_000;
  * `attempt`: the least run attempt that counts (a rerun's: until GitHub shows it, the run's last attempt is no answer).
  */
 export async function waitRunCompleted(repo, id, { token, until = 0, pollMs = RUN_POLL_MS, signal = null, attempt = 0 }) {
+  return drive(runWaitSteps(id, { until, pollMs, signal, attempt }), triageIO(repo, { token }));
+}
+
+/**
+ * waitRunCompleted's steps (triageIO): `{read: "run", id}` until the run is completed (at `attempt` or later), each
+ * after a `{wait: ms, signal}` of `pollMs` or what is left before `until` (`now()`, ms); false at the bound or once
+ * `signal` aborts.
+ */
+export function* runWaitSteps(id, { until = 0, pollMs = RUN_POLL_MS, signal = null, attempt = 0, now = Date.now }) {
   for (;;) {
     if (signal?.aborted) return false;
-    const run = await rest(`repos/${repo.full}/actions/runs/${id}`, { token }).catch(() => null);
+    const run = yield* tried({ read: "run", id }, null);
     if (run?.status === "completed" && !((run.run_attempt ?? 1) < attempt)) return true;
-    if (!(Date.now() < until) || signal?.aborted) return false;
-    await new Promise((r) => {
-      let t = null;
-      const done = () => {
-        clearTimeout(t);
-        signal?.removeEventListener("abort", done);
-        r();
-      };
-      t = setTimeout(done, Math.min(pollMs, until - Date.now()));
-      signal?.addEventListener("abort", done, { once: true });
-    });
+    if (!(now() < until) || signal?.aborted) return false;
+    yield { wait: Math.min(pollMs, until - now()), signal };
   }
 }
 

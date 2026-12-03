@@ -778,6 +778,13 @@ export function stageLock(n, ev, record) {
 }
 
 /**
+ * Whether a comment event `ev` may wake a stage (launchDecision `trusted`): never Pendulum's own; its author a person
+ * who can push as far as GitHub says (logic.mjs pushAuthor: the writer list, the permission read readContext makes of
+ * a comment's author, or a pinned maintainer). An organization member's association alone is not enough.
+ */
+export const launchTrust = (ev) => ev.kind === "comment" && !isSelf(ev.author) && pushAuthor(ev.author);
+
+/**
  * One GitHub event in, at most one stage start (or a running stage's hand-over or end) out: the launcher's whole
  * decision and its sandbox calls, for the Action (`mode: launch`, main below). `inputs` are resolveInputs' (the App's
  * key, the vendor's credentials, the repository); `runId` is the Actions run, `eventAt` the time the event was received
@@ -834,7 +841,7 @@ async function launchInner({ inputs, eventName, payload = {}, gate = false, runI
   watch.mark("read");
   if (!gate && ev.kind === "swept") Object.assign(seen, { swept: true, repo, n, opts, runId, marker: !!withoutOwnMarker(ctx.record, { run: runId }) });
   if (ctx.skip) return out({ exit: "skipped", reason: ctx.skip });
-  const trusted = ev.kind === "comment" && !isSelf(ev.author) && pushAuthor(ev.author);
+  const trusted = launchTrust(ev);
   const fromSelf = ev.kind === "stage" && isSelf({ user: ev.sender });
   const decide = (c, e = ev) => launchDecision({ ev: e, state: c.state, record: c.record, trusted, closed: c.closed, fromSelf, runningSince: c.runningSince, review: c.review, headSha: c.headSha, checksDone: c.checksDone, staleMs: inputs.timeoutMinutes * 60_000 });
   const decision = decide(ctx);
