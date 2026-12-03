@@ -1,6 +1,6 @@
-// The progress comment's card (#589): the stage's real reporter on a fake GitHub writes the card over its log, the log
-// and every hidden line byte-identical to the comment a stage wrote before the card, and every reader reads the new
-// comment as the old one: the scorecard's phases, cost-join, the report's stage reads and the finish card.
+// The progress comment's card (#589): the stage's real reporter, each body to its writer, writes the card over its log,
+// the log and every hidden line byte-identical to the comment a stage wrote before the card, and every reader reads the
+// new comment as the old one: the scorecard's phases, cost-join, the report's stage reads and the finish card.
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GITHUB_COMMENT_MAX, endStep, progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
-import { decisionsReadOf, findingsOf, ledgerOfComment, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { decisionsReadOf, findingsOf, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
@@ -37,26 +37,28 @@ async function withEnv(vars, fn) {
 }
 
 /**
- * The stage's real reporter on a fake GitHub with a fake clock: `drive(p, clock)` writes its lines. Returns every body
- * written, in the order they landed. `delayMs`: how long the fake GitHub takes to answer a write (a number, or a function
- * asked for each write); `posted`: given the list of bodies as it fills; `stats`: filled with the writes in flight now
- * (`now`) and at most at once (`max`); `opts`: the reporter's own options (its spend so far, its passes).
+ * The stage's real reporter with a fake clock, each body it writes to its `writer`: `drive(p, clock)` writes its lines.
+ * Returns every body written, under the comment's key line as upsertComment writes it, in the order they landed.
+ * `delayMs`: how long a write takes (a number, or a function asked for each write); `posted`: given the list of bodies as
+ * it fills; `stats`: filled with the writes in flight now (`now`) and at most at once (`max`); `opts`: the reporter's own
+ * options (its spend so far, its passes).
  */
 async function reporter(stage, drive, { start = "2026-11-18T04:41:10Z", runId = "1794976879130", env = {}, delayMs = 0, posted: seen = null, stats = {}, opts = {} } = {}) {
-  const real = globalThis.fetch;
   const realNow = Date.now;
   const posted = [];
   seen?.(posted);
-  globalThis.fetch = async (url, init = {}) => {
-    const json = (v) => new Response(JSON.stringify(v), { status: 200, headers: { "content-type": "application/json" } });
-    if ((init.method || "GET") === "GET") return json([]);
-    stats.now = (stats.now ?? 0) + 1;
-    stats.max = Math.max(stats.max ?? 0, stats.now);
-    const ms = typeof delayMs === "function" ? delayMs() : delayMs;
-    if (ms) await new Promise((r) => setTimeout(r, ms));
-    posted.push(JSON.parse(init.body).body);
-    stats.now -= 1;
-    return json({ id: 9, user: { login: "me", type: "User" }, body: posted.at(-1) });
+  const key = marker(433, "progress", `${stage}:${runId}`);
+  const writer = {
+    write: async (body) => {
+      stats.now = (stats.now ?? 0) + 1;
+      stats.max = Math.max(stats.max ?? 0, stats.now);
+      const ms = typeof delayMs === "function" ? delayMs() : delayMs;
+      if (ms) await new Promise((r) => setTimeout(r, ms));
+      posted.push(`${key}\n${body}`);
+      stats.now -= 1;
+      return 9;
+    },
+    writeNow: (id, body) => (posted.push(`${key}\n${body}`), { ok: true }),
   };
   let t = at(start);
   Date.now = () => t;
@@ -66,11 +68,10 @@ async function reporter(stage, drive, { start = "2026-11-18T04:41:10Z", runId = 
   try {
     await withEnv(ZONE, async () => {
       // The stage's own environment, given: an Actions stage of no workflow run, whatever runner runs this test.
-      const p = progressReporter(repoOf("acme/app"), 433, { token: () => "t" }, { stage, runId, harness: "claude", model: stage === "review" ? "claude-fable-5-2" : "claude-opus-5-5", soFar: null, env: { ...ZONE, ...env }, ...opts });
+      const p = progressReporter(repoOf("acme/app"), 433, { token: () => "t" }, { stage, runId, harness: "claude", model: stage === "review" ? "claude-fable-5-2" : "claude-opus-5-5", soFar: null, env: { ...ZONE, ...env }, writer, ...opts });
       await drive(p, clock);
     });
   } finally {
-    globalThis.fetch = real;
     Date.now = realNow;
   }
   return posted;

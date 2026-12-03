@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { RETRY } from "../scripts/lib/github.mjs";
-import { setSelf, setWriters } from "../scripts/lib/logic.mjs";
+import { setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { PREVIOUS_NAME } from "../scripts/lib/local.mjs";
-import { centsOf, finishCardBody, finishData, finishMarker, labelTime, objectiveRecords, readSummary as readClockSummary, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { FINISH_RETRY_MS, centsOf, finishCardBody, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { drive } from "../scripts/lib/steps.mjs";
+import { closedPrNeedsStop, doneSteps } from "../scripts/dispatch.mjs";
+import { cardSteps, refusal as refused, stepNames, written } from "./fixtures/finish-steps.mjs";
 import { refusedMarker } from "../scripts/lib/stop.mjs";
 
-RETRY.sleep = async () => {};
 
 // The run the approved mock-up was made from (clockgrove/pendulum-scratch #3 and PR #4), as GitHub answered for it.
 const real = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "finish-scratch-3.json"), "utf8"));
@@ -286,181 +287,107 @@ test("finish card: the rows' and the chart's cents add up to the total's", () =>
 });
 
 test("finish card: an Actions stage's dollars come from its usage artifact, its own run's on this repository's code only; a token that may not read artifacts, or a failed download, reads no record", async () => {
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const asked = [];
-  let status = 200;
-  globalThis.fetch = async (url) => {
-    const u = new URL(url);
-    asked.push(u.searchParams.get("name"));
-    const name = u.searchParams.get("name");
-    const run = (id, head = 1) => ({ id, repository_id: 1, head_repository_id: head });
-    // The stage's own run's, an expired one, another run's, a fork's run under the same name, and one naming no repository.
-    const artifacts = [{ id: name.length, name, expired: false, workflow_run: run(44) }, { id: 9, name, expired: true, workflow_run: run(44) }, { id: 10, name, expired: false, workflow_run: run(46) }, { id: 11, name, expired: false, workflow_run: run(44, 2) }, { id: 12, name, expired: false, workflow_run: { id: 44 } }];
-    return new Response(JSON.stringify(status === 200 ? { total_count: artifacts.length, artifacts } : { message: "Resource not accessible by integration" }), { status, headers: { "content-type": "application/json" } });
+  const run = (id, head = 1) => ({ id, repository_id: 1, head_repository_id: head });
+  // The stage's own run's, an expired one, another run's, a fork's run under the same name, and one naming no repository.
+  const listing = (name) => ({ total_count: 5, artifacts: [{ id: name.length, name, expired: false, workflow_run: run(44) }, { id: 9, name, expired: true, workflow_run: run(44) }, { id: 10, name, expired: false, workflow_run: run(46) }, { id: 11, name, expired: false, workflow_run: run(44, 2) }, { id: 12, name, expired: false, workflow_run: { id: 44 } }] });
+  /** objectiveRecords' steps for #3: each listing answered by `list(name)`, each download by `download(artifact)` (a refusal is thrown in). */
+  const read = async (want, { list = listing, download = () => ({ usd: 1 }) } = {}) => {
+    const steps = [];
+    const records = await drive(recordSteps(3, want), (s) => {
+      steps.push(s.read === "artifacts" ? s.name : s.artifact.id);
+      const a = s.read === "artifacts" ? list(s.name) : download(s.artifact);
+      if (a instanceof Error) throw a;
+      return a;
+    });
+    return { records, steps };
   };
-  const repo = { owner: "acme", name: "app", full: "acme/app" };
-  try {
-    const want = [{ stage: "work", key: "44" }, { stage: "review", key: "44-2" }];
-    const read = [];
-    const recs = await objectiveRecords(repo, 3, { token: "t", want, download: async (a) => (read.push(a.id), { usd: 1 }) });
-    assert.deepEqual(asked, ["pendulum-usage-3", "pendulum-usage-3-review"]);
-    assert.deepEqual(recs.map((r) => r.artifact), ["pendulum-usage-3", "pendulum-usage-3-review"], "each record names its artifact");
-    assert.deepEqual(read, [16, 23], "only the stage's own run's: never an expired one, another run's, a fork's or one naming no repository");
-    asked.length = 0;
-    assert.deepEqual(await objectiveRecords(repo, 3, { token: "t", want: [], download: async () => assert.fail("nothing to download") }), []);
-    assert.deepEqual(asked, [], "no stage without a spend line: nothing is listed");
-    const some = await objectiveRecords(repo, 3, { token: "t", want, download: async (a) => (a.name.endsWith("-review") ? Promise.reject(new Error("gh failed")) : {}) });
-    assert.deepEqual(some.map((r) => r.artifact), ["pendulum-usage-3"], "a failed download is no record; the card goes on");
-    status = 403;
-    assert.deepEqual(await objectiveRecords(repo, 3, { token: "t", want, download: async () => assert.fail("nothing to download") }), []);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
-  }
+  const want = [{ stage: "work", key: "44" }, { stage: "review", key: "44-2" }];
+  const all = await read(want);
+  assert.deepEqual(all.steps, ["pendulum-usage-3", 16, "pendulum-usage-3-review", 23], "each stage's listing, then only the stage's own run's: never an expired one, another run's, a fork's or one naming no repository");
+  assert.deepEqual(all.records.map((r) => r.artifact), ["pendulum-usage-3", "pendulum-usage-3-review"], "each record names its artifact");
+  assert.deepEqual(await read([]), { records: [], steps: [] }, "no stage without a spend line: nothing is listed");
+  assert.deepEqual(await read([want[1]]).then((r) => r.steps), ["pendulum-usage-3-review", 23], "only the stage asked for");
+  const some = await read(want, { download: (a) => (a.name.endsWith("-review") ? refused(502) : {}) });
+  assert.deepEqual(some.records.map((r) => r.artifact), ["pendulum-usage-3"], "a failed download is no record; the card goes on");
+  // A token that may not read artifacts (403, 404) reads none; any other failure throws, for a later tick to read again.
+  for (const status of [403, 404]) assert.deepEqual(await read(want, { list: () => refused(status) }), { records: [], steps: ["pendulum-usage-3", "pendulum-usage-3-review"] });
+  await assert.rejects(read(want, { list: () => refused(502) }), (e) => e.status === 502);
 });
 
-/**
- * A fake GitHub holding closed Objectives: #3 merged (scratch #3's run, its stages' spend lines in their progress
- * comments; `labels3` its labels), #7 Blocked with a PR a person merged, #8 closed with its PR still open. Comments posted
- * are there on the next read. `failCard`: the status the card's POST answers with; `failBody`: the PR body PATCH's.
- * `extra3`: more comments on #3; `permissions`: each login's permission on the repository (none: a 404); `onTimeline3`,
- * called as #3's timeline is read.
- */
-function fakeRepo({ failCard = 0, failOn = 3, failBody = 0, labels3 = ["pendulum:objective", "pendulum:in-review"], labels8 = ["pendulum:objective", "pendulum:in-review"], dropLabels = false, pr80 = {}, extra3 = [], permissions = {}, onTimeline3 = () => {} } = {}) {
-  const issue = (number, labels) => ({ number, state: "closed", state_reason: "completed", closed_at: real.issue.closed_at, labels: labels.map((name) => ({ name })), body: "", user: { login: "kirkmarple-clockgrove", type: "User" } });
-  const closed = [issue(3, labels3), issue(7, ["pendulum:objective", "pendulum:blocked"]), issue(8, labels8)];
-  const comments = { 3: [...withSpend({ work: { usd: 0.35637 }, review: { usd: 0.163442 } }), ...extra3], 7: [], 8: [] };
-  const prs = { 3: [{ ...real.pr, user: bot }], 7: [{ number: 70, merged_at: "2026-11-17T02:27:36Z", created_at: "2026-11-17T02:20:00Z" }], 8: [{ number: 80, node_id: "PR_80", state: "open", draft: false, merged_at: null, created_at: "2026-11-17T02:20:00Z", ...pr80 }] };
-  const writes = [];
-  const reads = [];
-  let nextId = 100;
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace("/repos/acme/app", "");
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (method === "GET") reads.push(`${p}${u.search}`);
-    if (method !== "GET" && p !== "/graphql") writes.push(`${method} ${p}${init.body ? ` ${JSON.parse(init.body).body ?? ""}` : ""}`);
-    if (method === "GET" && u.pathname === "/repos/acme/app") return json({ full_name: "acme/app", default_branch: "main", visibility: "public" });
-    if (method === "GET" && p === "/rulesets") return json([]);
-    if (method === "GET" && p === "/branches/main/protection") return json({ required_status_checks: { checks: [{ context: "test", app_id: 15368 }] } });
-    if (method === "GET" && p === "/issues") return json(u.searchParams.get("state") === "closed" ? closed : []);
-    if (method === "GET" && p === "/pulls" && u.searchParams.get("state") === "all") return json(prs[/pendulum\/(\d+)$/.exec(u.searchParams.get("head"))[1]] || []);
-    if (method === "GET" && p === "/pulls" && u.searchParams.get("state") === "open") return json((prs[/pendulum\/(\d+)$/.exec(u.searchParams.get("head"))[1]] || []).filter((x) => x.state === "open"));
-    if (method === "GET" && p === "/pulls/4") return json({ ...real.pr, user: bot });
-    const one = /^\/pulls\/(70|80)$/.exec(p);
-    if (method === "GET" && one) return json({ ...Object.values(prs).flat().find((x) => String(x.number) === one[1]), user: bot, head: { sha: "c".repeat(40), ref: "x" }, commits: 1, additions: 2, deletions: 0, changed_files: 1 });
-    if (method === "GET" && /^\/pulls\/(70|80)\/(reviews|comments)$/.test(p)) return json([]);
-    if (method === "GET" && p === "/issues/4/timeline") return json(real.prTimeline);
-    if (method === "GET" && p === "/pulls/4/reviews") return json(real.reviews);
-    if (method === "GET" && p === "/pulls/4/comments") return json(real.reviewComments);
-    if (method === "GET" && p === `/commits/${real.pr.merge_commit_sha}/check-runs`) return json({ total_count: real.checks.length, check_runs: real.checks });
-    if (method === "GET" && p === "/actions/artifacts") return json({ total_count: 0, artifacts: [] });
-    if (method === "GET" && /^\/commits\/c+\/check-runs$/.test(p)) return json({ total_count: 0, check_runs: [] });
-    if (method === "GET" && p === "/issues/3/timeline") return onTimeline3(), json(real.timeline);
-    if (method === "GET" && /^\/issues\/\d+\/timeline$/.test(p)) return json([]);
-    if (method === "GET" && p.endsWith("/collaborators")) return json([{ login: "kirkmarple-clockgrove" }]);
-    const perm = /^\/collaborators\/([^/]+)\/permission$/.exec(p);
-    if (method === "GET" && perm) return permissions[decodeURIComponent(perm[1])] ? json({ permission: permissions[decodeURIComponent(perm[1])] }) : json({ message: "Not Found" }, 404);
-    if (method === "PATCH" && p === "/pulls/4" && failBody) return json({ message: "failed" }, failBody);
-    const c = /^\/issues\/(\d+)\/comments$/.exec(p);
-    if (c && method === "GET") return json(comments[c[1]] ?? []);
-    // `dropLabels`: a label's removal holds, so the next tick reads the issue without it.
-    const dl = /^\/issues\/(\d+)\/labels\/(.+)$/.exec(p);
-    if (dl && method === "DELETE" && dropLabels) {
-      const i = closed.find((x) => x.number === Number(dl[1]));
-      if (i) i.labels = i.labels.filter((l) => l.name !== decodeURIComponent(dl[2]));
-      return json({}, 200);
-    }
-    if (c && method === "POST" && failCard && JSON.parse(init.body).body?.startsWith(finishMarker(failOn))) return json({ message: "failed" }, failCard);
-    if (c && method === "POST") {
-      const posted = { id: (nextId += 1), user: bot, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: JSON.parse(init.body).body };
-      (comments[c[1]] ??= []).push(posted);
-      return json(posted, 201);
-    }
-    if (method === "PATCH" || method === "DELETE" || method === "POST") return json({}, 200);
-    return json({ message: "Not Found" }, 404);
-  };
-  return { fetch, writes, reads };
-}
-
-/** One dispatcher tick over `fake`, with `env` (PENDULUM_LOCAL and the like) and the tick's clock `now`. */
-async function tickOver(fake, { env = {}, now = new Date(Date.parse(real.issue.closed_at) + 3600_000) } = {}) {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const realFetch = globalThis.fetch;
-  const saved = Object.fromEntries(["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL", "GITHUB_API_URL"].map((k) => [k, process.env[k]]));
-  for (const k of ["PENDULUM_LOCAL", "PENDULUM_LOCAL_ALL"]) delete process.env[k];
-  Object.assign(process.env, { GITHUB_API_URL: "https://github.test", ...env });
-  globalThis.fetch = fake.fetch;
+// Closed Objectives as the Done pass reads them: #3 merged (scratch #3's run, its stages' spend lines in their progress
+// comments), #7 Blocked with a PR a person merged, #8 closed with its PR still open.
+const NOW = new Date(Date.parse(real.issue.closed_at) + 3600_000);
+const closedIssue = (number, labels = ["pendulum:objective", "pendulum:in-review"]) => ({ number, state: "closed", state_reason: "completed", closed_at: real.issue.closed_at, labels: labels.map((name) => ({ name })), body: "", user: { login: "kirkmarple-clockgrove", type: "User" } });
+const whole = (pr) => ({ pr: { ...pr, user: bot, head: { sha: "c".repeat(40), ref: "x" }, commits: 1, additions: 2, deletions: 0, changed_files: 1 }, timeline: [], reviews: [], reviewComments: [] });
+const pr70 = { number: 70, merged_at: "2026-11-17T02:27:36Z", created_at: "2026-11-17T02:20:00Z" };
+const pr80 = { number: 80, state: "open", draft: false, merged_at: null, created_at: "2026-11-17T02:20:00Z" };
+/** #3's world (cardSteps): its PR #4, its comments with the stages' spend lines and `extra`. */
+const world3 = (extra = [], more = {}) => ({ branch: [{ ...real.pr, user: bot }], comments: [...withSpend({ work: { usd: 0.35637 }, review: { usd: 0.163442 } }), ...extra], timeline: real.timeline, pulls: { 4: { pr: { ...real.pr, user: bot }, timeline: real.prTimeline, reviews: real.reviews, reviewComments: real.reviewComments } }, checks: real.checks, ...more });
+const asSelf = async (fn) => {
   setSelf(SELF);
   try {
-    return await dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 2, dailyUsd: 0, ciChecks: [], timeoutMinutes: 60 }, { token: "t", now });
+    return await fn();
   } finally {
     setSelf(null);
-    globalThis.fetch = realFetch;
-    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
   }
-}
+};
+const card3 = (w, o) => asSelf(() => cardSteps(closedIssue(3), w, o));
 
-test("finish card: the dispatcher's Done pass posts it once when an Objective closes, merged or not (#589), before its label goes; a later tick posts none", async () => {
-  const fake = fakeRepo();
-  const first = await tickOver(fake);
-  assert.deepEqual(first.finished, [3, 7, 8], "a card for every closed Objective Pendulum ran: merged, merged by a person while Blocked, closed with its PR open");
-  assert.deepEqual(first.done, [3, 7, 8], "every closed Objective is still tidied");
-  const three = fake.writes.filter((w) => w.includes("/issues/3/") || w.startsWith("PATCH /pulls/4"));
-  const card = three.filter((w) => w.startsWith(`POST /issues/3/comments ${finishMarker(3)}\n`));
-  assert.equal(card.length, 1, "one card");
-  assert.match(card[0], /\n### ✅ Merged in 3 min 54 s · \$0\.52\n/, "its dollars from the stages' spend lines");
-  assert.match(card[0], /got \*\*1 CI check\*\* green/, "the branch protection's required check");
-  assert.ok(!fake.reads.some((r) => r.includes("name=pendulum-usage-3")), "every stage has a spend line: no artifact is read");
-  const body = three.findIndex((w) => w.startsWith("PATCH /pulls/4 <!-- pendulum:3:finish-pr -->\n### ✅ Merged"));
-  assert.ok(body >= 0 && body < three.indexOf(card[0]), "the PR body first, then the card");
-  assert.ok(three.indexOf(card[0]) < three.findIndex((w) => w.startsWith("DELETE /issues/3/labels/")), "the card before the label goes");
+test("finish card: the Done pass's card for each closed Objective Pendulum ran, merged or not (#589): the PR body first, then the card; a later write posts none", async () => {
+  const three = await card3(world3());
+  assert.equal(three.result, "posted");
+  assert.deepEqual(stepNames(three.steps), ["branch", "comments", "timeline", "pull", "checks", "required", "comments", "pr", "pr-body", "post"], "every stage has a spend line: no usage record is read; the PR body first, then the card");
+  assert.match(written(three.steps), /\n### ✅ Merged in 3 min 54 s · \$0\.52\n/, "its dollars from the stages' spend lines");
+  assert.ok(three.steps.find((s) => s.write === "pr-body").body.startsWith("<!-- pendulum:3:finish-pr -->\n### ✅ Merged"));
+  // Under a person's login (prBody false), no finish block on the PR.
+  assert.ok(!stepNames((await card3(world3(), { prBody: false })).steps).includes("pr-body"));
+  // A PR body write refused: the card is still written; a passing failure throws, for a later tick.
+  assert.equal((await card3(world3([], { fail: { "pr-body": refused(422) } }))).result, "posted");
+  await assert.rejects(card3(world3([], { fail: { "pr-body": refused(502) } })), (e) => e.status === 502);
+  // The required checks unreadable: every check counts; a passing failure throws.
+  assert.equal((await card3(world3([], { fail: { required: refused(403) } }))).result, "posted");
+  await assert.rejects(card3(world3([], { fail: { required: refused(503) } })), (e) => e.status === 503);
   // #7's PR merged (a person merged it while it was Blocked): a merged card. #8 closed with its PR open: closed, not merged.
-  assert.ok(fake.writes.some((w) => w.startsWith(`POST /issues/7/comments ${finishMarker(7)}\n`) && w.includes("\n### ✅ Merged ")));
-  const closedCard = fake.writes.find((w) => w.startsWith(`POST /issues/8/comments ${finishMarker(8)}\n`));
-  assert.match(closedCard, /\n<!-- pendulum:8:finish-end \{"end":"closed","at":"[^"]+"\} -->\n### ⏹️ Closed without merging after 7 min 39 s · unknown\nIssue #8 · PR #80 still open · closed at 2:27 AM UTC · plus 1 AI run of unknown cost\n/);
-  assert.match(closedCard, /Pendulum opened PR #80 \(\*\*1 commit, \+2 −0 across 1 file\*\*\); the issue was closed before it merged\./);
-  // Its summary says how it ended and names no merge, so no reader takes it for a merged Objective's.
-  const { readSummary } = await import("../scripts/lib/finish-card.mjs");
-  assert.match(closedCard, /<!-- pendulum:8:summary \{[^\n]*"merged":null[^\n]*"end":"closed"/);
-  assert.equal(readSummary(closedCard.replace(/^POST \/issues\/8\/comments /, ""), 8), null);
-  assert.doesNotMatch(closedCard, /What to do/, "a close needs no one to act");
-  assert.ok(!fake.writes.some((w) => w.startsWith("PATCH /pulls/80 <!--")), "no finish block on a PR that did not merge");
-
-  // A second tick (the label's removal lost, so #3 is tidied again): its card is there, so none is posted.
-  const before = fake.writes.length;
-  const second = await tickOver(fake);
-  assert.deepEqual(second.finished, []);
-  assert.ok(!fake.writes.slice(before).some((w) => w.includes(finishMarker(3)) || w.includes(finishMarker(8)) || w.startsWith("PATCH /pulls/4")), "posted once: a merge and a close are final");
+  const seven = await asSelf(() => cardSteps(closedIssue(7, ["pendulum:objective", "pendulum:blocked"]), { branch: [pr70], pulls: { 70: whole(pr70) } }));
+  assert.match(written(seven.steps), /\n### ✅ Merged /);
+  const eight = await asSelf(() => cardSteps(closedIssue(8), { branch: [pr80], pulls: { 80: whole(pr80) } }));
+  assert.deepEqual(stepNames(eight.steps), ["branch", "comments", "timeline", "pull", "comments", "post"], "no finish block on a PR that did not merge");
+  assert.match(written(eight.steps), /\n<!-- pendulum:8:finish-end \{"end":"closed","at":"[^"]+"\} -->\n### ⏹️ Closed without merging after 7 min 39 s · unknown\nIssue #8 · PR #80 still open · closed at 2:27 AM UTC · plus 1 AI run of unknown cost\n/);
+  assert.match(written(eight.steps), /Pendulum opened PR #80 \(\*\*1 commit, \+2 −0 across 1 file\*\*\); the issue was closed before it merged\./);
+  // A later write (the label's removal lost, so #3 is tidied again): its card is there, so none is written.
+  const posted = { id: 101, user: bot, created_at: NOW.toISOString(), updated_at: NOW.toISOString(), body: written(three.steps) };
+  const again = await card3(world3([posted]));
+  assert.deepEqual([again.result, stepNames(again.steps)], ["had", ["branch", "comments", "timeline"]], "posted once: a merge is final");
+  const closedPosted = { ...posted, body: written(eight.steps) };
+  assert.equal((await asSelf(() => cardSteps(closedIssue(8), { branch: [pr80], pulls: { 80: whole(pr80) }, comments: [closedPosted] }))).result, "had", "and a close for the same close");
 });
 
 test("finish card (#607): a read-only member's forged stage comment changes nothing on the card; a writer's stage is still a run of unknown cost", async () => {
-  const cardOf = (fake) => fake.writes.find((w) => w.startsWith(`POST /issues/3/comments ${finishMarker(3)}\n`));
   const at = "2026-11-17T02:26:00Z";
   let nextId = 950;
   const stage = (login, association, key) => ({ id: (nextId += 1), user: { login, type: "User" }, author_association: association, created_at: at, updated_at: at, body: [`<!-- pendulum:3:progress:work:${key} -->`, "Pendulum work: started.", spendLine({ usd: 999, usdByBilling: { api: 999 }, billing: "api" })].join("\n") });
-  const plain = fakeRepo();
-  await tickOver(plain);
-  // A member and a collaborator with read access alone: the permission read says so; neither counts.
-  const forged = fakeRepo({ extra3: [stage("reader-607", "MEMBER", "local-f1"), stage("triage-607", "COLLABORATOR", "local-f22")], permissions: { "reader-607": "read", "triage-607": "triage" } });
-  await tickOver(forged);
-  assert.equal(cardOf(forged), cardOf(plain), "the same card, figure for figure");
-  assert.ok(forged.reads.includes("/collaborators/reader-607/permission"), "the member's permission is read");
-  // A writer's stage comment: a stage of unknown cost, never its $999.
-  const writer = fakeRepo({ extra3: [stage("writer-607", "MEMBER", "local-w1")], permissions: { "writer-607": "write" } });
-  await tickOver(writer);
-  assert.match(cardOf(writer), /\n### ✅ Merged in 3 min 54 s · \$0\.52 \+ unknown\n/);
-  assert.doesNotMatch(cardOf(writer), /\$999/);
-  // The permission's window ending during the card's reads (another repository's writer list starts the list over): the
-  // writer verified as the comments were read still counts.
-  const rolled = fakeRepo({ extra3: [stage("writer2-607", "MEMBER", "local-w2")], permissions: { "writer2-607": "write" }, onTimeline3: () => setWriters("acme/other", []) });
-  await tickOver(rolled);
-  assert.match(cardOf(rolled), /\n### ✅ Merged in 3 min 54 s · \$0\.52 \+ unknown\n/);
+  // Each author's permission as listComments' reads found it (github.mjs verifyAuthors).
+  const verified = (perms) => {
+    for (const [login, canPush] of Object.entries(perms)) setVerified("acme/app", login, canPush);
+  };
+  try {
+    const plain = written((await card3(world3())).steps);
+    // A member and a collaborator with read access alone: neither counts.
+    verified({ "reader-607": false, "triage-607": false });
+    assert.equal(written((await card3(world3([stage("reader-607", "MEMBER", "local-f1"), stage("triage-607", "COLLABORATOR", "local-f22")]))).steps), plain, "the same card, figure for figure");
+    // A writer's stage comment: a stage of unknown cost, never its $999.
+    verified({ "writer-607": true });
+    const writer = written((await card3(world3([stage("writer-607", "MEMBER", "local-w1")]))).steps);
+    assert.match(writer, /\n### ✅ Merged in 3 min 54 s · \$0\.52 \+ unknown\n/);
+    assert.doesNotMatch(writer, /\$999/);
+    // The permission's window ending during the card's reads (another repository's writer list starts the list over): the
+    // writer verified as the comments were read still counts.
+    verified({ "writer2-607": true });
+    const rolled = written((await card3(world3([stage("writer2-607", "MEMBER", "local-w2")], { onTimeline: () => setWriters("acme/other", []) }))).steps);
+    assert.match(rolled, /\n### ✅ Merged in 3 min 54 s · \$0\.52 \+ unknown\n/);
+  } finally {
+    setWriters("acme/other", []);
+  }
 });
 
 test("finish card (#544): the summary marker carries the card's own figures, from the same finishData, and reads back as written", async () => {
@@ -612,42 +539,69 @@ test("finish card (#567): an issue labelled before the rename to Pendulum has no
   assert.ok(finishSummary(plain).wallMs > 0 && finishSummary(plain).labelledWallMs > 0);
 });
 
+/**
+ * The Done pass's tidy of one closed Objective (dispatch.mjs doneSteps) at NOW, each step answered from `answers` by name
+ * (a refusal is thrown in). Returns {result, steps}: its {done, finished}, and its steps' names in order.
+ */
+async function tidy(o, answers = {}) {
+  const steps = [];
+  const result = await drive(doneSteps({ now: NOW, note: () => {}, ...o }), (s) => {
+    const name = s.read ?? s.write;
+    steps.push(name);
+    if (answers[name] instanceof Error) throw answers[name];
+    return answers[name];
+  });
+  return { result, steps };
+}
+const STATE = ["pendulum:in-review"];
+const LOCAL = ["pendulum:objective", "pendulum:local", ...STATE];
+
+test("finish card (#589): the Done pass writes the card before the state label comes off, by the Objective's own route; a passing failure keeps the label for a later tick", async () => {
+  const actions = { number: 3, labels: STATE, closed: closedIssue(3), local: false, asPerson: false };
+  assert.deepEqual(await tidy(actions, { card: "posted" }), { result: { done: true, finished: true }, steps: ["card", "label", "card-move", "stop"] });
+  assert.deepEqual((await tidy(actions, { card: "updated" })).result, { done: true, finished: true });
+  for (const card of ["had", "nothing ran", "no self", refused(403)]) assert.deepEqual(await tidy(actions, { card }), { result: { done: true, finished: false }, steps: ["card", "label", "card-move", "stop"] }, String(card));
+  // Under a person's login (a local loop): the card, then the Done record, then the label. A Done record that fails keeps
+  // the label for the next tick.
+  const loop = { number: 3, labels: STATE, closed: closedIssue(3, LOCAL), local: true, asPerson: true };
+  assert.deepEqual((await tidy(loop, { card: "posted" })).steps, ["card", "done-record", "label", "card-move", "stop"]);
+  assert.deepEqual(await tidy(loop, { card: "posted", "done-record": refused(502) }), { result: { done: false, finished: true }, steps: ["card", "done-record"] });
+  // A card met by a passing failure within FINISH_RETRY_MS of the close: the label waits, the open PR is stopped now.
+  for (const card of [refused(502), refused(403, { rateLimited: true })]) assert.deepEqual(await tidy(actions, { card, "open-pr": pr80 }), { result: { done: false, finished: false }, steps: ["card", "open-pr", "stop-pr"] });
+  // Past the window, the tidy goes on without it.
+  assert.deepEqual((await tidy({ ...actions, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) }, { card: refused(502) })).steps, ["card", "label", "card-move", "stop"]);
+  // A card left behind on the board (no state label): no card, nothing to record. A failed move stops nothing.
+  assert.deepEqual(await tidy({ ...loop, labels: [] }, { "card-move": refused(502) }), { result: { done: true, finished: false }, steps: ["label", "card-move", "stop"] });
+  // Not listed as closed: tidied, no card.
+  assert.deepEqual((await tidy({ ...actions, closed: null })).steps, ["label", "card-move", "stop"]);
+});
+
 test("finish card (#565 W3): the Action's tick on a pendulum:local Objective's close, before the loop's, leaves its label, so the loop's Done pass still posts its card", async () => {
-  const local = ["pendulum:objective", "pendulum:local", "pendulum:in-review"];
   // assetgrove #402 and #408: the Action's run on the close came first and took the label, so the loop had none to act on.
-  const fake = fakeRepo({ labels3: local, dropLabels: true });
-  const action = await tickOver(fake);
-  assert.deepEqual(action.finished, [7, 8]);
-  assert.ok(!fake.writes.some((w) => w.startsWith("DELETE /issues/3/labels/")), "the label stays for the loop");
-  assert.ok(action.done.includes(7) && action.done.includes(8), "an Objective with no card to wait for is tidied as before");
-  const loop = await tickOver(fake, { env: { PENDULUM_LOCAL: "1" } });
-  assert.deepEqual(loop.finished, [3], "the loop's later tick posts the card");
-  assert.ok(fake.writes.some((w) => w.startsWith(`POST /issues/3/comments ${finishMarker(3)}`)));
-  assert.ok(fake.writes.some((w) => w.startsWith("POST /issues/3/comments <!-- pendulum:3:done -->")), "and its Done record");
-  // A person closed a pendulum:local Objective by hand with its PR still open (#80): the Action leaves its label for the
-  // loop, but stops its PR at once; the loop's tick posts the card.
-  const open = fakeRepo({ labels8: local, dropLabels: true });
-  const openTick = await tickOver(open);
-  assert.ok(!openTick.done.includes(8));
-  assert.ok(!open.writes.some((w) => w.startsWith("DELETE /issues/8/labels/")), "its state label stays for the loop");
-  assert.ok(open.writes.some((w) => w.startsWith("DELETE /issues/80/labels/")), "its PR stopped: the review label off");
-  const openLoop = await tickOver(open, { env: { PENDULUM_LOCAL: "1" } });
-  assert.ok(openLoop.finished.includes(8) && openLoop.done.includes(8), "the loop posts its closed card, then tidies it");
+  const action = { number: 3, labels: STATE, closed: closedIssue(3, LOCAL), local: false, asPerson: false };
+  assert.deepEqual(await tidy(action, { "open-pr": null }), { result: { done: false, finished: false }, steps: ["open-pr"] }, "the label stays for the loop");
+  // A person closed it by hand with its PR still open: the Action leaves its label for the loop, but stops its PR at once.
+  assert.deepEqual((await tidy(action, { "open-pr": pr80 })).steps, ["open-pr", "stop-pr"]);
+  // The loop's later tick posts the card, then tidies.
+  assert.deepEqual(await tidy({ ...action, local: true, asPerson: true }, { card: "posted" }), { result: { done: true, finished: true }, steps: ["card", "done-record", "label", "card-move", "stop"] });
+  // Past the window (its route not running), or with no card due (no state label), the Action tidies it as before.
+  assert.deepEqual((await tidy({ ...action, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["label", "card-move", "stop"]);
+  assert.deepEqual((await tidy({ ...action, labels: [] })).steps, ["label", "card-move", "stop"]);
+  // An Objective of the Action's own on a local loop: the loop tidies it and posts no card.
+  assert.deepEqual((await tidy({ ...action, closed: closedIssue(3), local: true, asPerson: true, now: new Date(Date.parse(real.issue.closed_at) + FINISH_RETRY_MS) })).steps, ["done-record", "label", "card-move", "stop"]);
 });
 
 test("finish card (#589 S4): a closed Objective's open PR is stopped while its label waits for the card, on either route, and a stopped one is left alone", async () => {
-  const local = ["pendulum:objective", "pendulum:local", "pendulum:in-review"];
-  // The Action holds a pendulum:local Objective's label for the loop: its PR already a draft with no review label, no write.
-  const quiet = fakeRepo({ labels8: local, pr80: { draft: true, labels: [] } });
-  const tick = await tickOver(quiet);
-  assert.ok(!tick.done.includes(8));
-  assert.ok(!quiet.writes.some((w) => /\/(pulls|issues)\/80\b/.test(w) || w.startsWith("DELETE /issues/8/labels/")), JSON.stringify(quiet.writes));
+  // Already a draft with no review label: nothing to stop. Out of draft, or still labelled for review: stopped.
+  assert.equal(closedPrNeedsStop({ ...pr80, draft: true, labels: [] }), false);
+  assert.equal(closedPrNeedsStop({ ...pr80, draft: true, labels: [{ name: "pendulum:review" }] }), true);
+  assert.equal(closedPrNeedsStop(pr80), true);
+  assert.equal(closedPrNeedsStop(null), false, "no open PR");
+  const action = { number: 8, labels: STATE, closed: closedIssue(8, LOCAL), local: false, asPerson: false };
+  assert.deepEqual((await tidy(action, { "open-pr": { ...pr80, draft: true, labels: [] } })).steps, ["open-pr"], "no write");
+  assert.deepEqual((await tidy(action, { "open-pr": refused(502) })).steps, ["open-pr"], "a failed read stops nothing this tick");
   // Its own route: the card meets a passing failure, the label waits for a later tick, and the open PR is stopped now.
-  const retry = fakeRepo({ failCard: 502, failOn: 8 });
-  const t = await tickOver(retry);
-  assert.ok(!t.done.includes(8) && !t.finished.includes(8));
-  assert.ok(!retry.writes.some((w) => w.startsWith("DELETE /issues/8/labels/")), "its label waits");
-  assert.ok(retry.writes.some((w) => w.startsWith("DELETE /issues/80/labels/")), "its PR stopped: the review label off");
+  assert.deepEqual((await tidy({ ...action, closed: closedIssue(8) }, { card: refused(502), "open-pr": pr80 })).steps, ["card", "open-pr", "stop-pr"]);
 });
 
 test("#617: a card whose rows' cents are shared out to the total says so once, in the money note; one whose rows are their own figures says nothing", async () => {

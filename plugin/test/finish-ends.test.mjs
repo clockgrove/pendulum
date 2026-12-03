@@ -7,13 +7,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { RETRY, repoOf } from "../scripts/lib/github.mjs";
+import { repoOf } from "../scripts/lib/github.mjs";
 import { setSelf, spendMarker, spendParts, stageSpendLine } from "../scripts/lib/logic.mjs";
-import { COMMENT_MAX, endCard, finishCardBody, finishData, finishEndOf, finishMarker, finishSummary, blockersToRead, finishTotals, postFinishCard, readSummary, renderFinishCard, summaryMarker } from "../scripts/lib/finish-card.mjs";
+import { COMMENT_MAX, cardEnd, endCard, finishCardBody, finishData, finishEndOf, finishMarker, finishSummary, blockersToRead, finishTotals, readSummary, renderFinishCard, summaryMarker } from "../scripts/lib/finish-card.mjs";
 import { pushedBy, summaryFor } from "../scripts/lib/report.mjs";
 import * as F from "./fixtures/finish-ends.mjs";
+import { cardSteps, refusal, stepNames, written } from "./fixtures/finish-steps.mjs";
 
-RETRY.sleep = async () => {};
 const SNAP = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "finish-ends.snap.json"), "utf8"));
 const ZONE = { GITHUB_ACTIONS: "true", PENDULUM_TIME_ZONE: "America/Los_Angeles" };
 
@@ -96,66 +96,8 @@ test("finish card (#589): over GitHub's limit the card leaves out its run log fi
   assert.deepEqual(finishEndOf(body, 402).end, "merged");
 });
 
-/**
- * A fake GitHub for Objective #152: its comments as `comments` (a POST adds one, a PATCH edits one), its branch's PRs as
- * `prs`, and the reads a card makes. Returns {fetch, comments, writes}.
- */
-function fakeObjective(o, prs, { onRead = null } = {}) {
-  const comments = o.comments.map((c) => ({ ...c }));
-  const writes = [];
-  let reads = 0;
-  let next = 5000;
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  const fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace("/repos/acme/app", "");
-    const method = init.method || "GET";
-    if (method !== "GET") writes.push(`${method} ${p}`);
-    if (method === "GET" && p === "/pulls" && u.searchParams.get("state") === "all") return json(prs());
-    const pr = /^\/pulls\/(\d+)$/.exec(p);
-    if (method === "GET" && pr) return json(prs().find((x) => String(x.number) === pr[1]));
-    if (method === "GET" && /^\/pulls\/\d+\/(reviews|comments)$/.test(p)) return json([]);
-    if (method === "GET" && /^\/issues\/\d+\/timeline$/.test(p)) return json(p === `/issues/${o.issue.number}/timeline` ? o.timeline : []);
-    if (method === "GET" && p === `/issues/${o.issue.number}/comments`) {
-      reads += 1;
-      onRead?.(reads, comments);
-      return json(comments);
-    }
-    if (method === "GET" && p === `/issues/${o.issue.number}`) return json({ ...o.issue, labels: [{ name: "pendulum:objective" }] });
-    // A blocking issue, as GitHub answers for it (`o.blockers`, by repository and number; `status` and `headers` for a
-    // refusal); one it does not hold is a 404.
-    const blocker = (o.blockers ?? []).find((b) => method === "GET" && u.pathname === `/repos/${b.repo}/issues/${b.number}`);
-    if (blocker?.status) return new Response(JSON.stringify({ message: "refused" }), { status: blocker.status, headers: { "content-type": "application/json", ...(blocker.headers ?? {}) } });
-    if (blocker) return json({ number: blocker.number, state: blocker.state, closed_at: blocker.closed_at });
-    if (method === "GET" && /\/check-runs$/.test(p)) return json({ total_count: 0, check_runs: [] });
-    if (method === "GET" && p === "/rulesets") return json([]);
-    if (method === "POST" && p === `/issues/${o.issue.number}/comments`) {
-      const c = { id: (next += 1), user: { login: F.SELF, type: "Bot" }, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), body: JSON.parse(init.body).body };
-      comments.push(c);
-      return json(c, 201);
-    }
-    const edit = /^\/issues\/comments\/(\d+)$/.exec(p);
-    if (method === "PATCH" && edit) {
-      const c = comments.find((x) => String(x.id) === edit[1]);
-      Object.assign(c, { body: JSON.parse(init.body).body, updated_at: new Date().toISOString() });
-      return json(c);
-    }
-    if (method === "DELETE" && edit) {
-      const i = comments.findIndex((x) => String(x.id) === edit[1]);
-      if (i >= 0) comments.splice(i, 1);
-      return new Response(null, { status: 204 });
-    }
-    if (method === "PATCH") return json({});
-    return json({ message: "Not Found" }, 404);
-  };
-  return { fetch, comments, writes };
-}
-
-async function over(fake, fn) {
-  const real = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = fake.fetch;
+/** Runs `fn` (async) in the test's zone, as Pendulum. */
+async function over(fn) {
   const before = Object.fromEntries(Object.keys(ZONE).map((k) => [k, process.env[k]]));
   Object.assign(process.env, ZONE);
   setSelf(F.SELF);
@@ -165,46 +107,50 @@ async function over(fake, fn) {
     setSelf(null);
     for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k];
     else process.env[k] = v;
-    globalThis.fetch = real;
-    if (saved === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved;
   }
 }
+/** The card's steps for `issue` (cardSteps) in the test's zone: its `prs` on the branch, each read whole, and the world `w`. */
+const steps = (issue, prs, w = {}, o = {}) => over(() => cardSteps(issue, { branch: prs, pulls: Object.fromEntries(prs.map((p) => [p.number, { pr: p, timeline: [], reviews: [], reviewComments: [] }])), ...w }, o));
+/** A Block's or a Question's card as endCard writes it (no PR body), at `now`. */
+const endSteps = (issue, prs, w, exit, more) => steps({ ...issue, labels: [{ name: "pendulum:objective" }] }, prs, w, { prBody: false, end: cardEnd({ exit, ...more }) });
+/** Objective `o`'s comments with Pendulum's card `body` on it (comment `id`), as the next write reads them. */
+const withCard = (o, body, id = 5001) => [...o.comments, { id, user: { login: F.SELF, type: "Bot" }, created_at: "2026-11-17T20:52:01Z", updated_at: "2026-11-17T20:52:01Z", body }];
 
 test("finish card (#589): one card per Objective, written in place: the stage's Blocked card, Blocked again, then the merge; a merged card is final", async () => {
   const o = F.blockedEnd();
   let state = { merged_at: null, draft: true, state: "open" };
   const prs = () => [{ number: 157, user: { login: F.SELF, type: "Bot" }, created_at: "2026-11-17T20:19:00Z", html_url: "https://github.com/acme/app/pull/157", head: { sha: "d".repeat(40) }, commits: 2, additions: 40, deletions: 3, changed_files: 2, ...state }];
-  const fake = fakeObjective(o, prs);
-  const repo = repoOf("acme/app");
+  const w = (comments) => ({ comments, timeline: o.timeline });
   const issue = { ...o.issue, labels: [{ name: "pendulum:objective" }, { name: "pendulum:blocked" }] };
   // The review stage Blocks: its own card, after its exit line.
-  assert.equal(await over(fake, () => endCard(repo, issue, { token: "t" }, { exit: "blocked", reason: o.end.reason, now: Date.parse("2026-11-17T20:52:00Z") })), "posted");
-  const cards = () => fake.comments.filter((c) => c.body.startsWith(finishMarker(152)));
-  assert.equal(cards().length, 1);
-  assert.match(cards()[0].body, /\n### ⛔ Blocked after /);
+  const first = await endSteps(issue, prs(), w(o.comments), "blocked", { reason: o.end.reason, now: Date.parse("2026-11-17T20:52:00Z") });
+  assert.equal(first.result, "posted");
+  assert.match(written(first.steps), /\n### ⛔ Blocked after /);
   // Blocked again later: the same comment, written again.
-  assert.equal(await over(fake, () => endCard(repo, issue, { token: "t" }, { exit: "blocked", reason: "still open", now: Date.parse("2026-11-17T21:30:00Z") })), "updated");
-  assert.equal(cards().length, 1);
-  assert.match(cards()[0].body, /> \*\*Why:\*\* still open/);
-  // Merged: the Done pass writes the merged card over it, in place; every reader sees the merge.
+  const again = await endSteps(issue, prs(), w(withCard(o, written(first.steps))), "blocked", { reason: "still open", now: Date.parse("2026-11-17T21:30:00Z") });
+  assert.equal(again.result, "updated");
+  assert.deepEqual(again.steps.filter((s) => s.write).map((s) => [s.write, s.id]), [["edit", 5001]]);
+  assert.match(written(again.steps), /> \*\*Why:\*\* still open/);
+  // Merged: the Done pass writes the merged card over it, in place; every reader sees the merge. Under prBody false, no
+  // finish block on the PR.
   state = { merged_at: "2026-11-17T22:00:00Z", draft: false, state: "closed" };
   const closedIssue = { ...issue, state: "closed", closed_at: "2026-11-17T22:00:02Z" };
-  assert.equal(await over(fake, () => postFinishCard(repo, closedIssue, { token: "t" }, { prBody: false })), "updated");
-  assert.equal(cards().length, 1);
-  assert.equal(finishEndOf(cards()[0].body, 152).end, "merged");
-  assert.ok(readSummary(cards()[0].body, 152), "its summary is a merge's now");
+  const merged = await steps(closedIssue, prs(), w(withCard(o, written(again.steps))), { prBody: false });
+  assert.equal(merged.result, "updated");
+  assert.equal(finishEndOf(written(merged.steps), 152).end, "merged");
+  assert.ok(readSummary(written(merged.steps), 152), "its summary is a merge's now");
+  assert.ok(!stepNames(merged.steps).includes("pr-body"));
   // A merged card is final: a later Block of a reopened run, or the Done pass again, leaves it as it is.
-  assert.equal(await over(fake, () => postFinishCard(repo, closedIssue, { token: "t" }, { prBody: false })), "had");
+  const final = w(withCard(o, written(merged.steps)));
+  assert.equal((await steps(closedIssue, prs(), final, { prBody: false })).result, "had");
   state = { merged_at: null, draft: true, state: "open" };
-  assert.equal(await over(fake, () => endCard(repo, issue, { token: "t" }, { exit: "blocked", reason: "again" })), "had");
-  assert.equal(cards().length, 1);
-  assert.ok(!fake.writes.some((w) => w.startsWith("PATCH /pulls/157")), "no finish block on the PR under prBody false");
+  assert.equal((await endSteps(issue, prs(), final, "blocked", { reason: "again" })).result, "had");
   // A card no one else can write: a stranger's comment with the marker is never edited.
-  const theirs = fakeObjective({ ...o, comments: [...o.comments, { id: 1, user: { login: "stranger", type: "User" }, created_at: "2026-11-17T20:53:00Z", body: `${finishMarker(152)}\n<!-- pendulum:152:finish-end {"end":"merged","at":"2026-11-17T20:53:00Z"} -->` }] }, prs);
-  assert.equal(await over(theirs, () => endCard(repo, issue, { token: "t" }, { exit: "question", reason: "which?", form: "issue", now: Date.parse("2026-11-17T20:52:00Z") })), "posted");
+  const theirs = [...o.comments, { id: 1, user: { login: "stranger", type: "User" }, created_at: "2026-11-17T20:53:00Z", body: `${finishMarker(152)}\n<!-- pendulum:152:finish-end {"end":"merged","at":"2026-11-17T20:53:00Z"} -->` }];
+  assert.equal((await endSteps(issue, prs(), w(theirs), "question", { reason: "which?", form: "issue", now: Date.parse("2026-11-17T20:52:00Z") })).result, "posted");
   // An end that needs no card: nothing is read.
-  assert.equal(await endCard(repo, issue, { token: "t" }, { exit: "delivered" }), "no end");
+  assert.equal(cardEnd({ exit: "delivered" }), null);
+  assert.equal(await endCard(repoOf("acme/app"), issue, { token: "t" }, { exit: "delivered" }), "no end");
 });
 
 const bot = { login: F.SELF, type: "Bot" };
@@ -223,22 +169,21 @@ test("finish card (#589 B1): a Block of a split Objective's second part reads as
   const o = F.partTwoBlocked();
   let p2 = { merged_at: null, draft: true, state: "open" };
   const prs = () => [prOf(104, p2), prOf(101, { merged_at: "2026-11-16T15:50:00Z", state: "closed", created_at: "2026-11-15T17:50:00Z" })];
-  const fake = fakeObjective(o, prs);
-  const repo = repoOf("acme/app");
-  assert.equal(await over(fake, () => endCard(repo, 98, { token: "t" }, { exit: "blocked", reason: o.end.reason, next: "work", now: Date.parse(o.end.at) })), "posted");
-  const cardOf = () => fake.comments.find((c) => c.body.startsWith(finishMarker(98)));
-  assert.equal(finishEndOf(cardOf().body, 98).end, "blocked", "never Merged: part 1 merged before this run's Block");
-  assert.equal(readSummary(cardOf().body, 98), null);
+  const blocked = await endSteps(o.issue, prs(), { comments: o.comments, timeline: o.timeline }, "blocked", { reason: o.end.reason, next: "work", now: Date.parse(o.end.at) });
+  assert.equal(blocked.result, "posted");
+  assert.equal(finishEndOf(written(blocked.steps), 98).end, "blocked", "never Merged: part 1 merged before this run's Block");
+  assert.equal(readSummary(written(blocked.steps), 98), null);
   p2 = { merged_at: "2026-11-17T20:40:00Z", draft: false, state: "closed" };
-  assert.equal(await over(fake, () => postFinishCard(repo, { ...o.issue, state: "closed", closed_at: "2026-11-17T20:40:02Z" }, { token: "t" }, { prBody: false })), "updated");
-  assert.equal(finishEndOf(cardOf().body, 98).end, "merged");
+  const merged = await steps({ ...o.issue, state: "closed", closed_at: "2026-11-17T20:40:02Z" }, prs(), { comments: withCard(o, written(blocked.steps)), timeline: o.timeline }, { prBody: false });
+  assert.equal(merged.result, "updated");
+  assert.equal(finishEndOf(written(merged.steps), 98).end, "merged");
   // A reopened Objective: a PR merged before its clock is no part of a later run's Block.
   const reopened = { ...F.questionEnd(), timeline: [{ event: "labeled", label: { name: "pendulum:objective" }, actor: { login: "kirk" }, created_at: "2026-11-17T22:10:00Z" }] };
-  const old = fakeObjective(reopened, () => [prOf(500, { merged_at: "2026-11-10T00:00:00Z", state: "closed", created_at: "2026-11-09T00:00:00Z" })]);
-  assert.equal(await over(old, () => endCard(repo, reopened.issue, { token: "t" }, { exit: "question", reason: "which?", form: "issue", now: Date.parse("2026-11-17T22:19:00Z") })), "posted");
-  const q = old.comments.find((c) => c.body.startsWith(finishMarker(512))).body;
-  assert.match(q, /\n### ❓ Question after /);
-  assert.doesNotMatch(q, /PR #500/);
+  const old = await endSteps(reopened.issue, [prOf(500, { merged_at: "2026-11-10T00:00:00Z", state: "closed", created_at: "2026-11-09T00:00:00Z" })], { comments: reopened.comments, timeline: reopened.timeline }, "question", { reason: "which?", form: "issue", now: Date.parse("2026-11-17T22:19:00Z") });
+  assert.equal(old.result, "posted");
+  assert.ok(!stepNames(old.steps).includes("pull"), "the old PR is not read");
+  assert.match(written(old.steps), /\n### ❓ Question after /);
+  assert.doesNotMatch(written(old.steps), /PR #500/);
 });
 
 test("finish card (#589 B2): a reason or question the harness wrote is sanitised and on one line: no live mention, no command, no line of its own", () => {
@@ -253,25 +198,28 @@ test("finish card (#589 B2): a reason or question the harness wrote is sanitised
 
 test("finish card (#589 S3): a write reads the card again first: two cards are one again, and a Block's write never lands over a merge written meanwhile", async () => {
   const o = F.blockedEnd();
-  const prs = () => [prOf(157, { merged_at: null, draft: true, state: "open", created_at: "2026-11-17T20:19:00Z" })];
-  const repo = repoOf("acme/app");
+  const prs = [prOf(157, { merged_at: null, draft: true, state: "open", created_at: "2026-11-17T20:19:00Z" })];
   // Two writers each posted one: the next write keeps the first and deletes the second.
-  const twice = fakeObjective(o, prs);
-  for (const id of [1, 2]) twice.comments.push({ id, user: bot, created_at: `2026-11-17T20:5${id}:00Z`, updated_at: `2026-11-17T20:5${id}:00Z`, body: `${finishMarker(152)}\n<!-- pendulum:152:finish-end {"end":"blocked","at":"2026-11-17T20:50:00Z"} -->\nold` });
-  assert.equal(await over(twice, () => endCard(repo, o.issue, { token: "t" }, { exit: "blocked", reason: "again", now: Date.parse("2026-11-17T21:00:00Z") })), "updated");
-  assert.deepEqual(twice.comments.filter((c) => c.body.startsWith(finishMarker(152))).map((c) => c.id), [1]);
-  assert.ok(twice.writes.includes("PATCH /issues/comments/1") && twice.writes.includes("DELETE /issues/comments/2"));
+  const old = (id) => ({ id, user: bot, created_at: `2026-11-17T20:5${id}:00Z`, updated_at: `2026-11-17T20:5${id}:00Z`, body: `${finishMarker(152)}\n<!-- pendulum:152:finish-end {"end":"blocked","at":"2026-11-17T20:50:00Z"} -->\nold` });
+  const twice = await endSteps(o.issue, prs, { comments: [...o.comments, old(2), old(1)], timeline: o.timeline }, "blocked", { reason: "again", now: Date.parse("2026-11-17T21:00:00Z") });
+  assert.equal(twice.result, "updated");
+  assert.deepEqual(twice.steps.filter((s) => s.write).map((s) => [s.write, s.id]), [["edit", 1], ["delete", 2]]);
+  // A second card that cannot be deleted is left: the write still stands.
+  assert.equal((await endSteps(o.issue, prs, { comments: [...o.comments, old(1), old(2)], timeline: o.timeline, fail: { delete: refusal(502) } }, "blocked", { reason: "again", now: Date.parse("2026-11-17T21:00:00Z") })).result, "updated");
   // The Done pass merged it between this write's first read and its write: the Block's card does not land.
-  const merged = `${finishMarker(152)}\n<!-- pendulum:152:finish-end {"end":"merged","at":"2026-11-17T21:00:00Z"} -->\nmerged`;
-  const race = fakeObjective(o, prs, { onRead: (n, comments) => n === 2 && comments.push({ id: 3, user: bot, created_at: "2026-11-17T21:00:01Z", updated_at: "2026-11-17T21:00:01Z", body: merged }) });
-  assert.equal(await over(race, () => endCard(repo, o.issue, { token: "t" }, { exit: "blocked", reason: "late", now: Date.parse("2026-11-17T20:52:00Z") })), "had");
-  assert.ok(!race.writes.some((w) => /comments/.test(w)), "nothing written");
+  const merged = { id: 3, user: bot, created_at: "2026-11-17T21:00:01Z", updated_at: "2026-11-17T21:00:01Z", body: `${finishMarker(152)}\n<!-- pendulum:152:finish-end {"end":"merged","at":"2026-11-17T21:00:00Z"} -->\nmerged` };
+  const race = await endSteps(o.issue, prs, { comments: (read) => (read === 2 ? [...o.comments, merged] : o.comments), timeline: o.timeline }, "blocked", { reason: "late", now: Date.parse("2026-11-17T20:52:00Z") });
+  assert.equal(race.result, "had");
+  assert.deepEqual(race.steps.filter((s) => s.write), [], "nothing written");
   // A close after a close: the same close stands; a later one (reopened, closed again) writes the card again.
-  const closed = fakeObjective(F.closedUnmerged(), () => [prOf(236, { merged_at: null, state: "closed", created_at: "2026-11-17T22:39:00Z" })]);
-  const issue = { ...F.closedUnmerged().issue, state: "closed", closed_at: "2026-11-17T23:02:00Z" };
-  assert.equal(await over(closed, () => postFinishCard(repo, issue, { token: "t" })), "posted");
-  assert.equal(await over(closed, () => postFinishCard(repo, issue, { token: "t" })), "had");
-  assert.equal(await over(closed, () => postFinishCard(repo, { ...issue, closed_at: "2026-11-18T02:00:00Z" }, { token: "t" })), "updated");
+  const c = F.closedUnmerged();
+  const closedPrs = [prOf(236, { merged_at: null, state: "closed", created_at: "2026-11-17T22:39:00Z" })];
+  const issue = { ...c.issue, state: "closed", closed_at: "2026-11-17T23:02:00Z" };
+  const first = await steps(issue, closedPrs, { comments: c.comments, timeline: c.timeline });
+  assert.equal(first.result, "posted");
+  const had = { comments: withCard(c, written(first.steps)), timeline: c.timeline };
+  assert.equal((await steps(issue, closedPrs, had)).result, "had");
+  assert.equal((await steps({ ...issue, closed_at: "2026-11-18T02:00:00Z" }, closedPrs, had)).result, "updated");
 });
 
 test("finish card (#589): time on hold names what it waited on from the notice's cause line alone; a known $0 stage costs —", () => {
@@ -331,26 +279,6 @@ test("finish card (#614): blocked by an issue, then paused on a usage limit (a r
   const body = withEnv(ZONE, () => finishCardBody(d));
   assert.deepEqual(readSummary(body, 421), sum);
 
-  // Through the reads and the write (postFinishCard): the blocker is read once for its close, and the card says the same.
-  const o = F.blockedThenPaused();
-  const prs = () => [prOf(443, { merged_at: "2026-11-18T18:20:10Z", state: "closed", created_at: "2026-11-18T09:57:14Z", commits: 5, additions: 1749, deletions: 287, changed_files: 31 })];
-  const fake = fakeObjective(o, prs);
-  const gets = [];
-  const inner = fake.fetch;
-  fake.fetch = async (url, init = {}) => {
-    if (!init.method || init.method === "GET") gets.push(new URL(url).pathname);
-    return inner(url, init);
-  };
-  const closed = { ...o.issue, state: "closed", closed_at: "2026-11-18T18:20:13Z" };
-  assert.equal(await over(fake, () => postFinishCard(repoOf("acme/app"), closed, { token: "t" }, { prBody: false })), "posted");
-  const posted = fake.comments.find((c) => c.body.startsWith(finishMarker(421))).body;
-  assert.match(posted, /\n### ✅ Merged · 2 h 14 min working, 19 h 31 min waiting · \$15\.33\n/);
-  assert.deepEqual(readSummary(posted, 421).waits, sum.waits);
-  assert.equal(gets.filter((p) => p === "/repos/acme/app/issues/420").length, 1);
-  // A blocker GitHub will not show (a 404): the card is still written, without that wait.
-  const hidden = fakeObjective({ ...o, blockers: [] }, prs);
-  assert.equal(await over(hidden, () => postFinishCard(repoOf("acme/app"), closed, { token: "t" }, { prBody: false })), "posted");
-  assert.deepEqual(readSummary(hidden.comments.find((c) => c.body.startsWith(finishMarker(421))).body, 421).waits.map((w) => w.kind), ["paused"]);
 });
 
 test("finish card (#614): a wait counts only with a recorded start and end; nothing is inferred from a gap", () => {
@@ -483,33 +411,31 @@ test("finish card (#614): a blocking issue is read in the repository its event n
   assert.deepEqual(readSummary(withEnv(ZONE, () => finishCardBody(d)), 421).waits[0].blockers, ["mona-cat_octo/app#420"]);
 });
 
-test("finish card (#614): the blocker's read through postFinishCard and endCard: another repository's, a refusal leaves the wait out, a rate limit or a 5xx fails the write for a later one", async () => {
+test("finish card (#614): the blocker's read through the card's steps: another repository's, a refusal leaves the wait out, a rate limit or a 5xx fails the write for a later one", async () => {
   const o = F.blockedThenPaused();
-  const repo = repoOf("acme/app");
-  const prs = () => [prOf(443, { merged_at: "2026-11-18T18:20:10Z", state: "closed", created_at: "2026-11-18T09:57:14Z" })];
+  const prs = [prOf(443, { merged_at: "2026-11-18T18:20:10Z", state: "closed", created_at: "2026-11-18T09:57:14Z" })];
   const closed = { ...o.issue, state: "closed", closed_at: "2026-11-18T18:20:13Z" };
-  const cardOf = (fake) => fake.comments.find((c) => c.body.startsWith(finishMarker(421)))?.body;
-  const post = (fake) => over(fake, () => postFinishCard(repo, closed, { token: "t" }, { prBody: false }));
+  const read = (blockers, more = {}) => ({ comments: o.comments, timeline: o.timeline, blockers, ...more });
+  const post = (w) => steps(closed, prs, w, { prBody: false });
+  const closedAt = { state: "closed", closed_at: "2026-11-18T09:10:43Z" };
   // Another repository's blocker: read there.
-  const other = { ...o, timeline: o.timeline.map((e) => (e.event === "blocked_by_added" ? { ...e, blocked_by: { number: 7, repository: { full_name: "acme/other" } } } : e)), blockers: [{ repo: "acme/other", number: 7, state: "closed", closed_at: "2026-11-18T09:10:43Z" }] };
-  const cross = fakeObjective(other, prs);
-  assert.equal(await post(cross), "posted");
-  assert.match(cardOf(cross), /^Waited 12 h 36 min blocked by acme\/other#7 and 6 h 55 min on a usage limit; /m);
-  // A plain 403 (a repository this token may not read): the card without that wait.
-  const refused = fakeObjective({ ...o, blockers: [{ repo: "acme/app", number: 420, status: 403 }] }, prs);
-  assert.equal(await post(refused), "posted");
-  assert.deepEqual(readSummary(cardOf(refused), 421).waits.map((w) => w.kind), ["paused"]);
+  const other = { ...o, timeline: o.timeline.map((e) => (e.event === "blocked_by_added" ? { ...e, blocked_by: { number: 7, repository: { full_name: "acme/other" } } } : e)) };
+  const cross = await post({ ...read({ "acme/other#7": closedAt }), timeline: other.timeline });
+  assert.equal(cross.result, "posted");
+  assert.match(written(cross.steps), /^Waited 12 h 36 min blocked by acme\/other#7 and 6 h 55 min on a usage limit; /m);
+  assert.match(written((await post(read({ "acme/app#420": closedAt }))).steps), /^Waited 12 h 36 min blocked by #420 and /m);
+  // A plain 403, 404 or 410 (a repository this token may not read, an issue gone): the card without that wait.
+  for (const status of [403, 404, 410]) {
+    const refused = await post(read({ "acme/app#420": refusal(status) }));
+    assert.equal(refused.result, "posted");
+    assert.deepEqual(readSummary(written(refused.steps), 421).waits.map((w) => w.kind), ["paused"], String(status));
+  }
   // A rate-limited 403, and a 5xx: no card is written with a wait missing; the write fails, for a later one.
-  const limited = fakeObjective({ ...o, blockers: [{ repo: "acme/app", number: 420, status: 403, headers: { "retry-after": "1" } }] }, prs);
-  await assert.rejects(over(limited, () => postFinishCard(repo, closed, { token: "t", noRateWait: true }, { prBody: false })), (e) => e.rateLimited === true && e.status === 403);
-  assert.equal(cardOf(limited), undefined);
-  const down = fakeObjective({ ...o, blockers: [{ repo: "acme/app", number: 420, status: 502 }] }, prs);
-  await assert.rejects(post(down), (e) => e.status === 502);
-  assert.equal(cardOf(down), undefined);
-  // A Block's card (endCard) reads the blocker too: the wait before the first stage is on it.
-  const open = () => [prOf(443, { merged_at: null, draft: true, state: "open", created_at: "2026-11-18T09:57:14Z" })];
-  const blocked = fakeObjective({ ...o, comments: o.comments.filter((c) => !/:progress:review:1795023645301 -->/.test(c.body)) }, open);
-  assert.equal(await over(blocked, () => endCard(repo, o.issue, { token: "t" }, { exit: "blocked", reason: "findings stay open.", now: Date.parse("2026-11-18T17:40:00Z") })), "posted");
-  assert.match(cardOf(blocked), /\n### ⛔ Blocked · 1 h 34 min working, 19 h 31 min waiting · /);
-  assert.match(cardOf(blocked), /^Waited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 5 min from the label to the Block\.$/m);
+  for (const e of [refusal(403, { rateLimited: true }), refusal(502)]) await assert.rejects(post(read({ "acme/app#420": e })), (x) => x === e);
+  // A Block's card reads the blocker too: the wait before the first stage is on it.
+  const open = [prOf(443, { merged_at: null, draft: true, state: "open", created_at: "2026-11-18T09:57:14Z" })];
+  const blocked = await endSteps(o.issue, open, read({ "acme/app#420": closedAt }, { comments: o.comments.filter((c) => !/:progress:review:1795023645301 -->/.test(c.body)) }), "blocked", { reason: "findings stay open.", now: Date.parse("2026-11-18T17:40:00Z") });
+  assert.equal(blocked.result, "posted");
+  assert.match(written(blocked.steps), /\n### ⛔ Blocked · 1 h 34 min working, 19 h 31 min waiting · /);
+  assert.match(written(blocked.steps), /^Waited 12 h 36 min blocked by #420 and 6 h 55 min on a usage limit; 21 h 5 min from the label to the Block\.$/m);
 });
