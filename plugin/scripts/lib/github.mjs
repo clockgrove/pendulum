@@ -720,10 +720,18 @@ export async function repositoryVariables(repo, { token, cache = null } = {}) {
     const list = await rest(`repos/${repo.full}/actions/variables?per_page=30`, { token, paginate: true, cache });
     return { vars: Object.fromEntries((list || []).filter((v) => v && typeof v.name === "string").map((v) => [v.name, String(v.value ?? "")])) };
   } catch (e) {
-    if ((e.status === 403 || e.status === 404) && !e.rateLimited) return { refused: e.status };
+    const refused = variablesRefusal(e);
+    if (refused) return { refused };
     throw e;
   }
 }
+
+/**
+ * The status of a failed read of the repository's variables that says the token may not read them (403, 404, not a
+ * rate limit): the workflow's values stand (repositoryVariables `{refused}`). null for any other failure, which fails
+ * closed (local.mjs startVariablesStep): a 401 above all, a token that was refused, never falls back.
+ */
+export const variablesRefusal = (e) => ((e?.status === 403 || e?.status === 404) && !e.rateLimited ? e.status : null);
 
 /**
  * The PENDULUM_* names among the organization variables shared with the repository (one list call, the local token's

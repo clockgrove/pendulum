@@ -43,20 +43,15 @@ export const SECRET_SET_MS = 60_000;
 /** At most one "refused a redirect" line this often; the rest are counted into the next. */
 export const REFUSED_LINE_MS = 10_000;
 
-/** The variable the tests set to their fake GitHub's web origin, whose API is `<it>/api/v3`; nothing else sets it. */
-export const TEST_WEB_ENV = "PENDULUM_TEST_GITHUB_WEB";
-
 /**
  * GitHub's web origin, where the manifest form, the install page and the App's settings live: github.com, for
  * api.github.com only. The step is refused on any other API address (GitHub Enterprise Server included, which it has
  * not been tried on, and whose gh login and token it does not pick): no App is made on one host while its secrets go
- * to another. The tests' fake GitHub is the one exception, named by TEST_WEB_ENV.
+ * to another.
  */
-export function webOrigin(api = process.env.GITHUB_API_URL || "https://api.github.com", env = process.env) {
+export function webOrigin(api = process.env.GITHUB_API_URL || "https://api.github.com") {
   const a = String(api).replace(/\/+$/, "");
   if (a === "https://api.github.com") return "https://github.com";
-  const fake = String(env[TEST_WEB_ENV] || "").replace(/\/+$/, "");
-  if (fake && a === `${fake}/api/v3`) return fake;
   throw new Error(`GITHUB_API_URL is ${a}: the app step works with github.com only (GitHub Enterprise Server is not supported by it); create the App by hand`);
 }
 
@@ -167,17 +162,25 @@ export function scrub(text, secrets) {
 }
 
 /**
+ * The `gh secret set` that saves the secret `name` (saveSecrets): its arguments, which never hold the value, and the
+ * value as its stdin. The repository's, or with `org` the organization's, shared with this repository alone.
+ */
+export function secretSetCommand(repo, name, value, { org = false } = {}) {
+  return { args: ["secret", "set", name, ...(org ? ["--org", repo.owner, "--repos", repo.name] : ["--repo", repo.full])], input: String(value) };
+}
+
+/**
  * Save `values` ({NAME: value}) as Actions secrets with the user's gh login: the repository's, or with `org` the
  * organization's, shared with this repository alone. Each value goes on gh's stdin. Throws naming the secret that
  * failed and gh's own words, with every value scrubbed from them.
  */
 export async function saveSecrets(repo, values, { org = false, env = process.env } = {}) {
-  const target = org ? ["--org", repo.owner, "--repos", repo.name] : ["--repo", repo.full];
   const saved = [];
   for (const [name, value] of Object.entries(values)) {
+    const { args, input } = secretSetCommand(repo, name, value, { org });
     let r;
     try {
-      r = await exec("gh", ["secret", "set", name, ...target], { input: String(value), timeoutMs: SECRET_SET_MS, env });
+      r = await exec("gh", args, { input, timeoutMs: SECRET_SET_MS, env });
     } catch (e) {
       throw new Error(`gh secret set ${name} could not start (${e.code === "ENOENT" ? "gh is not on PATH" : e.message})`);
     }
@@ -200,56 +203,77 @@ export async function saveAppIdVariable(repo, appId, { env = process.env } = {})
 /** A secret's record, or null when GitHub has none by that name (404). */
 const secretAt = (path) => rest(path).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
 
+/** A read's outcome as a value: `{value}`, or `{error}` when it failed. */
+const settled = (p) => p.then((value) => ({ value }), (error) => ({ error }));
+
 /**
  * Why the App's secrets could not be saved, or would overwrite others, as reasons; empty when the step may go on.
- * Read before the browser opens, with the user's gh login:
- * - gh is logged in (`gh auth status`), and the login is an admin of the repository (repoData.permissions);
- * - repository scope: neither secret exists, unless `replace`;
- * - organization scope (`org`): the login can list the organization's secrets; neither secret is shared with any other
- *   repository (saving it for this one would take it from them, `replace` or not); one that serves this repository
- *   alone needs `replace`; and the repository holds no secret of either name, which would win over the organization's.
+ * Read before the browser opens, with the user's gh login (appPreflight), each read given as `{value}` or `{error}`:
+ * - gh is logged in (`auth`, `gh auth status`'s result), and the login is an admin of the repository
+ *   (repoData.permissions);
+ * - repository scope: neither secret exists (`inRepo`, the names it holds), unless `replace`;
+ * - organization scope (`org`): the login can list the organization's secrets (`orgList`); neither secret is shared with
+ *   any other repository (`orgSecrets`, each name's `secret` record, null when there is none, and the `repos` list of
+ *   one shared with selected repositories): saving it for this one would take it from them, `replace` or not; one that
+ *   serves this repository alone needs `replace`; and the repository holds no secret of either name, which would win
+ *   over the organization's.
  */
-export async function appPreflight(repo, repoData, { org = false, replace = false, env = process.env } = {}) {
-  const out = [];
-  const auth = await exec("gh", ["auth", "status", "--hostname", GH_HOST], { timeoutMs: 30_000, env }).catch((e) => ({ code: -1, stderr: e.code === "ENOENT" ? "gh is not on PATH" : e.message }));
+export function preflightProblems({ repo, repoData, org = false, replace = false, auth, inRepo, orgList, orgSecrets = {} }) {
   if (auth.code !== 0) return [`gh is not logged in (gh auth status: ${String(auth.stderr || auth.stdout || "").trim().split("\n")[0] || `exit ${auth.code}`}); run gh auth login`];
+  const out = [];
   if (repoData.permissions?.admin !== true) out.push(`your gh login is no admin of ${repoData.full_name}, and only an admin can save its secrets`);
-  const names = Object.values(APP_SECRETS);
-  const read = async (what, fn) => {
-    try {
-      return await fn();
-    } catch (e) {
-      out.push(`could not read ${what} (${e.status ? `HTTP ${e.status}` : e.message})`);
-      return undefined;
-    }
+  const got = (what, r) => {
+    if (!r?.error) return r?.value;
+    out.push(`could not read ${what} (${r.error.status ? `HTTP ${r.error.status}` : r.error.message})`);
+    return undefined;
   };
-  const inRepo = await read(`${repoData.full_name}'s secrets`, async () => (await Promise.all(names.map((n) => secretAt(`repos/${repo.full}/actions/secrets/${n}`)))).map((x, i) => x && names[i]).filter(Boolean));
+  const here = got(`${repoData.full_name}'s secrets`, inRepo);
   if (!org) {
-    if (inRepo?.length && !replace) out.push(`${repoData.full_name} already has ${inRepo.join(" and ")}: pass --replace to overwrite them (the App they name keeps its installation; delete it in its settings once the new one works)`);
+    if (here?.length && !replace) out.push(`${repoData.full_name} already has ${here.join(" and ")}: pass --replace to overwrite them (the App they name keeps its installation; delete it in its settings once the new one works)`);
     return out;
   }
   const o = repoData.owner.login;
-  try {
-    await rest(`orgs/${o}/actions/secrets?per_page=1`);
-  } catch (e) {
+  if (orgList?.error) {
+    const e = orgList.error;
     out.push(`your gh login cannot manage ${o}'s organization secrets (${e.status ? `HTTP ${e.status}` : e.message}): an organization owner runs this (a login without the admin:org scope gets it with \`gh auth refresh -s admin:org\`), or use --secret-scope repo`);
     return out;
   }
-  if (inRepo?.length) out.push(`${repoData.full_name} has its own ${inRepo.join(" and ")}, which would win over the organization's: delete them there, or use --secret-scope repo`);
-  for (const n of names) {
-    const sec = await read(`${o}'s ${n}`, () => secretAt(`orgs/${o}/actions/secrets/${n}`));
+  if (here?.length) out.push(`${repoData.full_name} has its own ${here.join(" and ")}, which would win over the organization's: delete them there, or use --secret-scope repo`);
+  for (const n of Object.values(APP_SECRETS)) {
+    const sec = got(`${o}'s ${n}`, orgSecrets[n]?.secret);
     if (!sec) continue;
     if (sec.visibility !== "selected") {
       out.push(`${o}'s ${n} is shared with ${sec.visibility === "all" ? "every repository" : `every ${sec.visibility} repository`} of the organization: saving it for ${repo.name} alone would take it from them; use --secret-scope repo`);
       continue;
     }
-    const list = await read(`the repositories ${o}'s ${n} serves`, () => rest(`orgs/${o}/actions/secrets/${n}/repositories?per_page=100`));
+    const list = got(`the repositories ${o}'s ${n} serves`, orgSecrets[n]?.repos);
     const repos = (list?.repositories || []).map((r) => String(r.full_name || "").toLowerCase());
     const others = repos.filter((r) => r !== repo.full.toLowerCase());
     if (others.length || (list?.total_count ?? 0) > repos.length) out.push(`${o}'s ${n} also serves ${others.join(", ") || "other repositories"}: saving it for ${repo.name} alone would take it from them; use --secret-scope repo`);
     else if (list && !replace) out.push(`${o}'s ${n} already serves ${repoData.full_name}: pass --replace to overwrite it`);
   }
   return out;
+}
+
+/** The pre-flight's reads (preflightProblems), each only when its answer could matter, and its reasons. */
+export async function appPreflight(repo, repoData, { org = false, replace = false, env = process.env } = {}) {
+  const auth = await exec("gh", ["auth", "status", "--hostname", GH_HOST], { timeoutMs: 30_000, env }).catch((e) => ({ code: -1, stderr: e.code === "ENOENT" ? "gh is not on PATH" : e.message }));
+  const given = { repo, repoData, org, replace, auth };
+  if (auth.code !== 0) return preflightProblems(given);
+  const names = Object.values(APP_SECRETS);
+  const inRepo = await settled(Promise.all(names.map((n) => secretAt(`repos/${repo.full}/actions/secrets/${n}`))).then((found) => found.map((x, i) => x && names[i]).filter(Boolean)));
+  if (!org) return preflightProblems({ ...given, inRepo });
+  const o = repoData.owner.login;
+  const orgList = await settled(rest(`orgs/${o}/actions/secrets?per_page=1`));
+  const orgSecrets = {};
+  if (!orgList.error) {
+    for (const n of names) {
+      const secret = await settled(secretAt(`orgs/${o}/actions/secrets/${n}`));
+      orgSecrets[n] = { secret };
+      if (secret.value && secret.value.visibility === "selected") orgSecrets[n].repos = await settled(rest(`orgs/${o}/actions/secrets/${n}/repositories?per_page=100`));
+    }
+  }
+  return preflightProblems({ ...given, inRepo, orgList, orgSecrets });
 }
 
 /** Whether this is WSL, where the browser is Windows' own. */
@@ -303,15 +327,19 @@ export function openBrowser(url, env = process.env) {
   next(0);
 }
 
+/** GitHub's exchange of a manifest flow's code for the App it made (its id, key and record), within `exchangeMs`. */
+const exchangeCode = (code, { exchangeMs }) => rest(`app-manifests/${code}/conversions`, { method: "POST", deadlineAt: Date.now() + exchangeMs, signal: AbortSignal.timeout(exchangeMs) });
+
 /**
  * Run the flow for `repoData` and resolve with {appId, slug, installUrl, saved} once the secrets are saved; reject when
  * GitHub's App is refused, a secret fails, or no redirect came within `waitMs`. Once a redirect is taken its wait ends:
  * the exchange has its own bound (`exchangeMs`) and each secret its own (SECRET_SET_MS). An exchange that yields no
  * App gives the redirect back, and the wait goes on. `web` is GitHub's web origin (webOrigin); `say` prints a line;
  * `input` (a readable, default stdin) takes a pasted address; `save` stores the secrets (saveSecrets, with `env`);
- * `signal` (an AbortSignal) stops the flow and its listener.
+ * `exchange` turns the redirect's code into GitHub's App record (exchangeCode, within `exchangeMs`); `signal` (an
+ * AbortSignal) stops the flow and its listener.
  */
-export async function createAppFromManifest(repo, repoData, { org = false, web = webOrigin(), env = process.env, say = (l) => process.stdout.write(`${l}\n`), open = openBrowser, input = process.stdin, save = saveSecrets, waitMs = REDIRECT_WAIT_MS, exchangeMs = EXCHANGE_MS, signal = null } = {}) {
+export async function createAppFromManifest(repo, repoData, { org = false, web = webOrigin(), env = process.env, say = (l) => process.stdout.write(`${l}\n`), open = openBrowser, input = process.stdin, save = saveSecrets, exchange = exchangeCode, waitMs = REDIRECT_WAIT_MS, exchangeMs = EXCHANGE_MS, signal = null } = {}) {
   const state = randomBytes(24).toString("hex");
   const startPath = `/${randomBytes(24).toString("hex")}`;
   const server = createServer();
@@ -369,7 +397,7 @@ export async function createAppFromManifest(repo, repoData, { org = false, web =
     holdSecrets([code]);
     let app;
     try {
-      app = await rest(`app-manifests/${code}/conversions`, { method: "POST", deadlineAt: Date.now() + exchangeMs, signal: AbortSignal.timeout(exchangeMs) });
+      app = await exchange(code, { exchangeMs });
     } catch (e) {
       // No App came back: the redirect is given back and the wait goes on, toward the same deadline.
       taken = false;

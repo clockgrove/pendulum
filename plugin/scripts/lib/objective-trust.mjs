@@ -50,24 +50,34 @@ const renamer = (rename, title) => (rename?.actor?.login && settled(rename.to) =
 /** Whether two actors are the same account (their login and kind). */
 const sameActor = (a, b) => !!a?.login && !!b?.login && a.login === b.login && a.__typename === b.__typename;
 
-/** Whether this actor vouches for the text: a person who can push here, or a pinned maintainer of this repository's workflow. */
-async function vouches(repo, actor, opts, gh) {
+/**
+ * Whether this actor vouches for the text: a person who can push here, or a pinned maintainer of this repository's
+ * workflow; `permission(login)` is the collaborator permission as read, undefined when not read yet (then `undefined`).
+ */
+function vouchesGiven(repo, actor, permission) {
   // An App, a mannequin or any other non-person never vouches: its GraphQL login may be a person's login without `[bot]`.
   if (actor.__typename !== "User") return false;
   if (writersRepo() === repo.full && pinnedMaintainer({ id: actor.databaseId })) return true;
-  return WRITE.has(await gh.permission(repo, actor.login, opts));
+  const p = permission(actor.login);
+  return p === undefined ? undefined : WRITE.has(p);
+}
+
+/** vouchesGiven, its permission read (`gh.permission`) when it needs one. */
+async function vouches(repo, actor, opts, gh) {
+  const v = vouchesGiven(repo, actor, () => undefined);
+  return v !== undefined ? v : WRITE.has(await gh.permission(repo, actor.login, opts));
 }
 
 /**
- * Whether Pendulum may act on the issue's text: its author, its last editor when the body was edited, and when the title
- * was renamed the actor of its latest rename (that rename naming the title now; renamer), can push to `repo` or are
- * pinned maintainers. A title never renamed is the author's. Returns {ok, reason, body, people}: `body` and `title` from
- * the same read as the people (the caller acts on exactly the text they vouch for), `people` the [role, login] pairs who
- * vouch for it, `reason` a fixed line ending in `so <what>`. `gh` (graphql, permission) is a test's own.
+ * Whether Pendulum may act on the issue's text, from GitHub's issue node as read (`node`: body, lastEditedAt, author,
+ * editor, title, labels, the latest rename) and `permission(login)`, each person's collaborator permission: its author,
+ * its last editor when the body was edited, and when the title was renamed the actor of its latest rename (that rename
+ * naming the title now; renamer), can push to `repo` or are pinned maintainers. A title never renamed is the author's.
+ * Returns {ok, reason, body, people}: `body` and `title` from the node (the caller acts on exactly the text they vouch
+ * for), `people` the [role, login] pairs who vouch for it, `reason` a fixed line ending in `so <what>`; or `{ask}`, the
+ * actor whose permission it needs next (`permission` gave undefined for it).
  */
-export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum acts on none of its text", gh = { graphql, permission: collaboratorPermission } } = {}) {
-  const d = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts);
-  const node = d?.repository?.issue;
+export function trustVerdict(repo, node, permission, what = "Pendulum acts on none of its text") {
   const body = typeof node?.body === "string" ? node.body : "";
   const author = node?.author ?? null;
   const editor = node?.editor ?? null;
@@ -76,7 +86,9 @@ export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum act
   const roles = [["author", author], ...(edited && !(editor?.login && author?.login && editor.login === author.login && editor.__typename === author.__typename) ? [["last editor", editor]] : [])];
   for (const [role, actor] of roles) {
     if (!actor?.login) return { ok: false, role, reason: `the issue's ${role} could not be read, so ${what}`, body };
-    if (!(await vouches(repo, actor, opts, gh))) return { ok: false, role, reason: `the issue's ${role} \`${shown(actor)}\` cannot push to ${repo.full} and is not a pinned maintainer, so ${what}`, body };
+    const v = vouchesGiven(repo, actor, permission);
+    if (v === undefined) return { ask: actor };
+    if (!v) return { ok: false, role, reason: `the issue's ${role} \`${shown(actor)}\` cannot push to ${repo.full} and is not a pinned maintainer, so ${what}`, body };
   }
   // The title the stage acts on is this read's, never another: none here, no title can be vouched for.
   if (typeof node?.title !== "string") return { ok: false, role: "title renamer", reason: `the issue's title could not be read, so ${what}`, body };
@@ -90,12 +102,29 @@ export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum act
     const by = renamer({ actor: r?.actor ?? null, to: r?.currentTitle }, title);
     if (!by) return { ok: false, role: "title renamer", reason: `who set the issue's title as it is now could not be read, so ${what}`, body };
     if (!roles.some(([, a]) => sameActor(a, by))) {
-      if (!(await vouches(repo, by, opts, gh))) return { ok: false, role: "title renamer", reason: `the issue's title was last renamed by \`${shown(by)}\`, who cannot push to ${repo.full} and is not a pinned maintainer, so ${what}`, body };
+      const v = vouchesGiven(repo, by, permission);
+      if (v === undefined) return { ask: by };
+      if (!v) return { ok: false, role: "title renamer", reason: `the issue's title was last renamed by \`${shown(by)}\`, who cannot push to ${repo.full} and is not a pinned maintainer, so ${what}`, body };
       people.push(["title renamer", by.login]);
     }
   }
   const labels = labelNames(node);
   return { ok: true, reason: "", body, title, labels, sha: objectiveSha(title, body, labels), editedAt: node?.lastEditedAt ?? null, people };
+}
+
+/**
+ * trustVerdict on the issue as read now: the node in one GraphQL read, then each permission it asks for, one at a time
+ * in its order, so no one is asked about past the first who cannot vouch. `gh` (graphql, permission) is a test's own.
+ */
+export async function objectiveTrusted(repo, issue, opts, { what = "Pendulum acts on none of its text", gh = { graphql, permission: collaboratorPermission } } = {}) {
+  const d = await gh.graphql(QUERY, { owner: repo.owner, name: repo.name, number: Number(issue) }, opts);
+  const node = d?.repository?.issue;
+  const known = new Map();
+  for (;;) {
+    const v = trustVerdict(repo, node, (login) => known.get(login), what);
+    if (!v.ask) return v;
+    known.set(v.ask.login, (await gh.permission(repo, v.ask.login, opts)) ?? null);
+  }
 }
 
 /**
@@ -109,27 +138,36 @@ export const AUTHOR_FIX = {
 };
 
 /**
- * The issue as a stage acts on it: `issueData` (the REST read) with the title and body read with the people who vouch
- * for them (objectiveTrusted: author, last editor, latest title renamer), `labels` (the label names from that same read), `sha` (that text's objectiveSha) and `editedAt` (the body's last edit, GitHub's), or {ok: false, reason, fix} for the stage to Block on before any harness sees the text: `fix` (AUTHOR_FIX)
- * the Blocked notice's remedy for who failed.
+ * The issue as a stage acts on it, from objectiveTrusted's verdict `t`: `issueData` (the REST read) with the title and
+ * body read with the people who vouch for them (author, last editor, latest title renamer), `labels` (the label names
+ * from that same read), `sha` (that text's objectiveSha) and `editedAt` (the body's last edit, GitHub's), or {ok: false,
+ * reason, fix} for the stage to Block on before any harness sees the text: `fix` (AUTHOR_FIX) the Blocked notice's
+ * remedy for who failed.
  */
-export async function trustedIssue(repo, issue, issueData, opts, gh) {
-  const t = await objectiveTrusted(repo, issue, opts, { what: "Pendulum acts on none of its text", ...(gh ? { gh } : {}) });
+export function issueTrust(t, issueData) {
   // An untrusted author is checked again on a resume and on a restart alike: the notice says neither gets past it.
   if (!t.ok) return { ok: false, reason: t.reason, fix: AUTHOR_FIX[t.role], ...(t.role === "author" ? { next: "none" } : {}) };
   return { ok: true, issueData: { ...issueData, title: t.title, body: t.body }, labels: t.labels, sha: t.sha, editedAt: t.editedAt, people: t.people };
 }
 
+/** issueTrust on the issue as read now (objectiveTrusted). */
+export async function trustedIssue(repo, issue, issueData, opts) {
+  return issueTrust(await objectiveTrusted(repo, issue, opts), issueData);
+}
+
+/** The Block of stage `author` for trustedIssue's refusal `t` (authorGate's exit record); null when `t` is trusted. */
+export const authorExit = (t, { issue, pr = null, notify }) => (t.ok ? null : { issue, pr, exit: "blocked", reason: t.reason, fix: t.fix, cause: "setup", ...(t.next ? { next: t.next } : {}), notify, stage: "author" });
+
 /**
- * Every stage's check (worker, review job, local mode's `deliver`): trustedIssue, and on a refusal the Block itself,
- * stage `author`, through `apply` (session.mjs applyExit) after `before` (the review job drops its label). Returns
+ * Every stage's check (worker, review job, local mode's `deliver`): trustedIssue, and on a refusal the Block itself
+ * (authorExit) through `apply` (session.mjs applyExit) after `before` (the review job drops its label). Returns
  * trustedIssue's answer: the stage acts on its `issueData`, or stops when `ok` is false, with no text for a harness.
  */
-export async function authorGate({ repo, issue, issueData, pr = null, notify, opts, apply, before = null, gh }) {
-  const t = await trustedIssue(repo, issue, issueData, opts, gh);
+export async function authorGate({ repo, issue, issueData, pr = null, notify, opts, apply, before = null }) {
+  const t = await trustedIssue(repo, issue, issueData, opts);
   if (t.ok) return t;
   if (before) await before();
-  await apply(repo, { issue, pr, exit: "blocked", reason: t.reason, fix: t.fix, cause: "setup", ...(t.next ? { next: t.next } : {}), notify, stage: "author" }, opts);
+  await apply(repo, authorExit(t, { issue, pr, notify }), opts);
   return t;
 }
 

@@ -939,43 +939,60 @@ export async function crossOsRows({ inputs, repo, branch, token, local = backend
  * workflow is the exception: it runs branch code only as the agent uid, which cannot read the job's env.
  */
 export async function workflowTokenChecks({ repo, token }) {
-  const out = [];
   const perms = await rest(`repos/${repo.full}/actions/permissions/workflow`, { token }).catch((e) => ({ error: e.status || e.message }));
+  const out = [defaultTokenRow(perms)];
   const defaultRead = perms?.error ? null : perms?.default_workflow_permissions === "read";
-  if (perms?.error) out.push(WARN("default workflow token", `could not read the repository's default (${perms.error}; it needs admin), so every pull_request and merge_group workflow must set read-only permissions itself`, "run doctor with a gh login that administers the repository, or check Settings > Actions > Workflow permissions: read"));
-  else if (!defaultRead) out.push(FAIL("default workflow token", `the default GITHUB_TOKEN can write (${perms?.default_workflow_permissions})`, "node scripts/setup.mjs --apply default-token (its dry run names the workflows the change reaches), or Settings > Actions > General > Workflow permissions: Read repository contents and packages permissions"));
-  else out.push(PASS("default workflow token", "read-only by default"));
   let list;
   try {
     list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { token, paginate: true })) || [];
   } catch (e) {
     return [...out, FAIL("ci token", `could not list workflows (${e.status || e.message})`, "give the job token actions: read")];
   }
-  const bad = [];
+  const files = new Map();
   for (const w of list) {
     // Pendulum's own workflow; GitHub's dynamic ones (code scanning's default setup), which are no file in the repository.
     if (/(^|\/)pendulum\.ya?ml$/.test(w.path) || /^dynamic\//.test(w.path)) continue;
-    let doc;
     try {
-      doc = parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { token, raw: "Accept: application/vnd.github.raw+json" })));
+      files.set(w.path, { doc: parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) });
     } catch (e) {
+      files.set(w.path, { error: e });
+    }
+  }
+  out.push(ciTokenRow(files, defaultRead));
+  return out;
+}
+
+/** doctor's "default workflow token" row from the repository's setting as read (`{error}` when it could not be). */
+export function defaultTokenRow(perms) {
+  if (perms?.error) return WARN("default workflow token", `could not read the repository's default (${perms.error}; it needs admin), so every pull_request and merge_group workflow must set read-only permissions itself`, "run doctor with a gh login that administers the repository, or check Settings > Actions > Workflow permissions: read");
+  if (perms?.default_workflow_permissions !== "read") return FAIL("default workflow token", `the default GITHUB_TOKEN can write (${perms?.default_workflow_permissions})`, "node scripts/setup.mjs --apply default-token (its dry run names the workflows the change reaches), or Settings > Actions > General > Workflow permissions: Read repository contents and packages permissions");
+  return PASS("default workflow token", "read-only by default");
+}
+
+/**
+ * doctor's "ci token" row from the repository's workflows as read: `files`, each path to `{doc}` (parsed) or `{error}`
+ * (its read failed); `defaultRead`, whether the default token is read-only (null when unknown). Each pull_request or
+ * merge_group workflow that grants any scope write, or write-all, at the top or on a job, is named with each grant.
+ */
+export function ciTokenRow(files, defaultRead) {
+  const bad = [];
+  for (const [path, { doc, error }] of files) {
+    if (error) {
       // Listed but not on the default branch (it ran from a branch once): nothing runs from it on the default branch, and
       // a branch Pendulum pushes cannot add one (.github/ is a protected path).
-      if (e.status === 404) continue;
-      bad.push(`${w.path} (${e.status ? `HTTP ${e.status}` : String(e.message).slice(0, 80)})`);
+      if (error.status !== 404) bad.push(`${path} (${error.status ? `HTTP ${error.status}` : String(error.message).slice(0, 80)})`);
       continue;
     }
     if (!workflowEvents(doc).some((e) => ["pull_request", "pull_request_target", "merge_group"].includes(e))) continue;
     const top = writeGrants(doc?.permissions);
-    if (top === null && defaultRead !== true) bad.push(`${w.path} (no read-only permissions of its own${defaultRead === false ? "; the default can write" : ""})`);
-    else if (top?.length) bad.push(`${w.path} (top-level permissions grant ${top.join(", ")})`);
+    if (top === null && defaultRead !== true) bad.push(`${path} (no read-only permissions of its own${defaultRead === false ? "; the default can write" : ""})`);
+    else if (top?.length) bad.push(`${path} (top-level permissions grant ${top.join(", ")})`);
     for (const [name, job] of Object.entries(doc?.jobs || {})) {
       const g = writeGrants(job?.permissions);
-      if (g?.length) bad.push(`${w.path} job ${name} (permissions grant ${g.join(", ")})`);
+      if (g?.length) bad.push(`${path} job ${name} (permissions grant ${g.join(", ")})`);
     }
   }
-  out.push(bad.length ? FAIL("ci token", `branch code would run with a token that can write: ${bad.join("; ")}`, "give every workflow that runs on pull_request or merge_group read-only permissions at the top and on every job: each scope `read` or `none` (contents: read), or `read-all` or `{}`; no scope at `write` and no `write-all`") : PASS("ci token", "no pull_request or merge_group workflow can write"));
-  return out;
+  return bad.length ? FAIL("ci token", `branch code would run with a token that can write: ${bad.join("; ")}`, "give every workflow that runs on pull_request or merge_group read-only permissions at the top and on every job: each scope `read` or `none` (contents: read), or `read-all` or `{}`; no scope at `write` and no `write-all`") : PASS("ci token", "no pull_request or merge_group workflow can write");
 }
 
 /** A `runs-on` value as one comparable label: the literal runner, or a label list as JSON; null for an expression. */

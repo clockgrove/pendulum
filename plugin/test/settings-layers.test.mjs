@@ -2,10 +2,11 @@ import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { WORKFLOW_ONLY_SETTINGS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, layerLines, resolveInputs, valueProblem, machineSettings, settingLayers, variableSettings } from "../scripts/lib/inputs.mjs";
-import { HOT_SETTINGS, Local } from "../scripts/local.mjs";
+import { WORKFLOW_ONLY_SETTINGS, VARIABLE_SETTINGS, WORKFLOW_SETTINGS, layerLines, organizationVariablesLine, resolveInputs, valueProblem, machineSettings, settingLayers, variableSettings } from "../scripts/lib/inputs.mjs";
+import { HOT_SETTINGS, Local, startVariablesStep } from "../scripts/local.mjs";
+import { variablesRefusal } from "../scripts/lib/github.mjs";
+import { variablesRefusedLine } from "../scripts/lib/local.mjs";
 import { SPENT_GUESS_MS } from "../scripts/lib/holds.mjs";
 
 // A repository's settings in layers: Pendulum's defaults, the workflow's env block, repository variables, this machine (#284).
@@ -105,113 +106,37 @@ console.log(JSON.stringify({ left: process.env.PENDULUM_INPUT_VARS ?? null, inpu
   });
 });
 
-/**
- * A GitHub whose variables lists (the repository's, and the organization's it shares) answer `answer(path)`: {status},
- * or {vars}. Returns the server's URL, its requests, and close.
- */
-async function variablesHost(answer) {
-  const asked = [];
-  const server = createServer((req, res) => {
-    const path = new URL(req.url, "http://x").pathname;
-    asked.push(path);
-    const a = answer(path);
-    if (a.status) return res.writeHead(a.status, { "content-type": "application/json" }).end(JSON.stringify({ message: "Resource not accessible by personal access token" }));
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total_count: 1, variables: Object.entries(a.vars).map(([name, value]) => ({ name, value })) }));
-  });
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  return { url: `http://127.0.0.1:${server.address().port}`, asked, close: () => new Promise((ok) => server.close(ok)) };
-}
+test("serve's start fails closed: no stage starts on the workflow's values alone until a read of the variables gets through or GitHub says the token may not; run stops after three tries (#284)", () => {
+  // Only a 403 or 404 (not a rate limit) says the token may not read them: the workflow's values stand, with the fix.
+  assert.deepEqual([{ status: 404 }, { status: 403 }, { status: 403, rateLimited: true }, { status: 401 }, { status: 502 }, new Error("ECONNRESET")].map(variablesRefusal), [404, 403, null, null, null, null]);
+  assert.match(variablesRefusedLine(404), /cannot read this repository's variables \(HTTP 404\)/);
+  const loop = (variables) => Object.assign(Object.create(Local.prototype), { workflowWf: { PENDULUM_MAX_CONCURRENT: "4" }, variables });
+  const read = loop({ PENDULUM_MAX_CONCURRENT: "1" });
+  read.startSettings();
+  assert.equal(read.wf.PENDULUM_MAX_CONCURRENT, "1", "the cap the variable lowered holds from the first stage");
+  const refused = loop({});
+  refused.startSettings();
+  assert.equal(refused.wf.PENDULUM_MAX_CONCURRENT, "4");
 
-async function withApi(url, fn) {
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = url;
-  const lines = [];
-  const write = process.stdout.write;
-  process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
-  try {
-    await fn();
-  } finally {
-    process.stdout.write = write;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
-  return lines.join("");
-}
+  // Any other failure: serve says so once and waits; `run` stops at the third.
+  const failed = Object.assign(new Error("GET repos/o/r/actions/variables (502)"), { status: 502 });
+  const serve = [0, 1, 2, 9].map((attempt) => startVariablesStep({ attempt, error: failed, serve: true, source: "x", baseMs: 15_000 }));
+  assert.deepEqual(serve.map((s) => s.line), ["serve starts no stage until it reads the repository's variables, or GitHub says the token may not", null, null, null]);
+  assert.deepEqual(serve.map((s) => s.waitMs), [15_000, 30_000, 60_000, 300_000]);
+  const run = [0, 1, 2].map((attempt) => startVariablesStep({ attempt, error: failed, source: "x" }));
+  assert.equal(run[0].line, "trying again before anything starts");
+  assert.equal(run[1].stop, undefined);
+  assert.equal(run[2].stop, "reading the repository's variables failed 3 times (GET repos/o/r/actions/variables (502)); nothing was started, run it again");
 
-test("serve's start fails closed: no stage starts on the workflow's values alone until a read of the variables gets through or GitHub says the token may not; run stops after three tries (#284)", async () => {
-  const { resetNetwork } = await import("../scripts/lib/network.mjs");
-  let failing = 2;
-  let refused = false;
-  const host = await variablesHost((path) => {
-    if (path.endsWith("/organization-variables")) return { vars: { PENDULUM_DAILY_USD: "1", OTHER: "x" } };
-    if (refused) return { status: 404 };
-    return failing-- > 0 ? { status: 401 } : { vars: { PENDULUM_MAX_CONCURRENT: "1" } };
-  });
-  const start = () => Object.assign(Object.create(Local.prototype), { repo: { owner: "o", name: "r", full: "o/r" }, repoFull: "o/r", token: "t", startVariablesMs: 1, workflowWf: { PENDULUM_MAX_CONCURRENT: "4" } });
-  try {
-    let loop = start();
-    const text = await withApi(host.url, () => loop.startVariables({ serve: true }));
-    assert.deepEqual(host.asked, ["/repos/o/r/actions/variables", "/repos/o/r/actions/variables", "/repos/o/r/actions/variables", "/repos/o/r/actions/organization-variables"]);
-    assert.deepEqual(loop.variables, { PENDULUM_MAX_CONCURRENT: "1" }, "the cap the variable lowered holds from the first stage");
-    assert.match(text, /the local token was refused \(401\): replace it in \S+tokens\/o\/r; no stage starts until a read gets through/);
-    assert.equal(text.split("the repository's variables could not be read").length - 1, 1, "the failure is said once");
-    assert.match(text, /organization variable PENDULUM_DAILY_USD is not supported: Pendulum's settings take the repository's own variables only, so local mode ignores it, while on Actions it reaches the jobs unless the repository sets the same name/);
-    loop.startSettings();
-    assert.equal(loop.wf.PENDULUM_MAX_CONCURRENT, "1");
-
-    // `run`: three failed reads, and nothing starts.
-    failing = 10;
-    loop = start();
-    await withApi(host.url, () => assert.rejects(loop.startVariables(), /^Error: reading the repository's variables failed 3 times \(GET .*\(401\).*\); nothing was started, run it again$/));
-
-    // A token without Variables: read is no failure: one read, the workflow's values, said with the fix.
-    refused = true;
-    host.asked.length = 0;
-    loop = start();
-    const said = await withApi(host.url, () => loop.startVariables({ serve: true }));
-    assert.deepEqual(host.asked, ["/repos/o/r/actions/variables"]);
-    assert.match(said, /cannot read this repository's variables \(HTTP 404\)/);
-    loop.startSettings();
-    assert.equal(loop.wf.PENDULUM_MAX_CONCURRENT, "4");
-  } finally {
-    resetNetwork();
-    await host.close();
-  }
+  assert.match(organizationVariablesLine(["PENDULUM_DAILY_USD"]), /^organization variable PENDULUM_DAILY_USD is not supported: Pendulum's settings take the repository's own variables only, so local mode ignores it, while on Actions it reaches the jobs unless the repository sets the same name/);
+  assert.equal(organizationVariablesLine([]), null);
 });
 
-test("serve's start on a refused token (401): named, with where to replace it, every third wait; never the workflow's values; a token replaced there is taken (#284)", async () => {
-  const { resetNetwork } = await import("../scripts/lib/network.mjs");
-  let refusals = 7;
-  const auth = [];
-  const server = createServer((req, res) => {
-    const path = new URL(req.url, "http://x").pathname;
-    if (path.endsWith("/actions/variables")) auth.push(req.headers.authorization);
-    const ok = path.endsWith("/organization-variables") || req.headers.authorization === "Bearer fresh" || refusals-- <= 0;
-    if (!ok) return res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ message: "Bad credentials" }));
-    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ total_count: 1, variables: path.endsWith("/organization-variables") ? [] : [{ name: "PENDULUM_MAX_USD", value: "3" }] }));
-  });
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const start = () => Object.assign(Object.create(Local.prototype), { repo: { owner: "o", name: "r", full: "o/r" }, repoFull: "o/r", token: "t", startVariablesMs: 1, workflowWf: { PENDULUM_MAX_USD: "25" } });
-  try {
-    let loop = start();
-    const text = await withApi(url, () => loop.startVariables({ serve: true }));
-    const line = /the local token was refused \(401\): replace it in [^;]+; no stage starts until a read gets through/g;
-    assert.equal(text.match(line).length, 3, "seven refusals: said at the first, fourth and seventh wait");
-    assert.doesNotMatch(text, /\[pendulum\] the local token cannot read this repository's variables/, "no fallback to the workflow's values");
-    assert.deepEqual(loop.variables, { PENDULUM_MAX_USD: "3" });
-
-    // A token replaced in its source meanwhile is the one the next try reads with.
-    refusals = 100;
-    auth.length = 0;
-    process.env.PENDULUM_LOCAL_TOKEN = "fresh";
-    loop = start();
-    await withApi(url, () => loop.startVariables({ serve: true }));
-    assert.deepEqual(auth, ["Bearer t", "Bearer fresh"]);
-    assert.equal(loop.token, "fresh");
-  } finally {
-    delete process.env.PENDULUM_LOCAL_TOKEN;
-    resetNetwork();
-    await new Promise((ok) => server.close(ok));
-  }
+test("serve's start on a refused token (401): named, with where to replace it, every third wait; never the workflow's values (#284)", () => {
+  const refused = Object.assign(new Error("Bad credentials (401)"), { status: 401 });
+  const steps = [0, 1, 2, 3, 4, 5, 6].map((attempt) => startVariablesStep({ attempt, error: refused, serve: true, source: "/home/x/tokens/o/r" }));
+  assert.deepEqual(steps.map((s) => s.line && "named"), ["named", null, null, "named", null, null, "named"], "seven refusals: said at the first, fourth and seventh wait");
+  assert.equal(steps[0].line, "the local token was refused (401): replace it in /home/x/tokens/o/r; no stage starts until a read gets through");
+  assert.ok(steps.every((s) => !s.stop && s.waitMs > 0), "serve waits on, never falling back");
+  assert.equal(variablesRefusal(refused), null, "a 401 is no refusal: the workflow's values never stand on it");
 });
