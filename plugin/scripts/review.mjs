@@ -48,7 +48,7 @@ import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
-import { answerFedHandled, checkAnswers, followUpRecord, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
+import { answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
   TASK_CARD_TEMPLATE,
   applyExit as applyExitNow,
@@ -143,7 +143,7 @@ export const sinceBrief = (since, { judge = true } = {}) =>
  * class line (handoff.mjs reviewPost, logic.mjs findingClass and findingAsks).
  */
 export const CLASS_BRIEF =
-  'This repository\'s review policy is safety-only: give every comment a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge; a follow-up one still open after the answer pass goes to a follow-up issue. A comment with no class is taken as blocking. A follow-up comment whose only ask is a test (the code does what it should, and a test that would guard it is missing) also carries `"asks": "test"`; a blocking comment never does, nor one that asks for any change besides a test (to the code, docs or the PR body, alone or beside a test).';
+  'This repository\'s review policy is safety-only: give every comment a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge; a follow-up one still open after the answer pass is left open, listed on the Objective, and does not hold the merge. A comment with no class is taken as blocking. A follow-up comment whose only ask is a test (the code does what it should, and a test that would guard it is missing) also carries `"asks": "test"`; a blocking comment never does, nor one that asks for any change besides a test (to the code, docs or the PR body, alone or beside a test).';
 
 /**
  * What the finding check reads each answer against (finding-check.mjs checkAnswers), in Pendulum's mirror (`git`, the
@@ -2496,19 +2496,19 @@ async function main() {
   // Findings still open after the answer pass (no answer, or one the finding check did not read as resolving them), with
   // the rest of the exit delivered: another answer round within the bound, else the Block names them (session.mjs).
   // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
-  // Under the safety-only review policy there is no other round: a `blocking` finding Blocks, and the rest go to one
-  // follow-up issue while the PR goes on to merge.
+  // Under the safety-only review policy there is no other round: a `blocking` finding Blocks, and the rest are left open,
+  // their threads resolved and listed in one comment on the Objective, while the PR goes on to merge.
   let heldFindings = "";
   if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
     await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, decider: findingCheck.asked?.() ?? null, limit: findingCheck.limited?.() ?? null, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
     if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
   }
   // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
-  // those the PR's follow-up issue lists, with its link (this stage's filing, else the PR's record of an earlier one).
+  // the follow-up ones this stage left open, with the link of the Objective's comment that lists them.
   if (inputs.reviewPolicy === SAFETY_ONLY) {
     const blocking = listedOpen.filter((c) => findingClass(c, { thirdParty: thirdPartyNames }) === "blocking").length;
-    const sent = decision.followUp ?? (await followUpRecord(repo, { issue, prNumber: pr.number }, token).catch((e) => (log(`follow-up record: ${String(e?.message || e).slice(0, 120)}`), null)));
-    await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${sent ? `${sent.count} went to follow-up issue #${sent.number}${sent.url ? ` (${sent.url})` : ""}` : "none went to a follow-up issue"}`, { step: "note" });
+    const left = decision.followUp;
+    await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${left ? `${left.count} follow-up finding(s) left open, listed on the Objective${left.url ? ` (${left.url})` : ""}` : "no follow-up finding left open"}`, { step: "note" });
   }
   // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
   // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.

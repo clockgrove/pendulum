@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BODY_FINDING_QUESTION, FINDING_QUESTION, FOLLOW_UP_LABEL, answerFedSteps, checkAnswers, checkSteps, decisionsPart, followUpRecordOf, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { BODY_FINDING_QUESTION, FINDING_QUESTION, answerFedSteps, checkAnswers, checkSteps, decisionsPart, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, resolves, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -22,6 +22,7 @@ import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { CODE_SCANNING, answeredReviewers } from "../scripts/lib/third-party-review.mjs";
 import { answerPrompt, findingReads } from "../scripts/review.mjs";
 import { findingsOf as openOf, refusal, runSteps, threadNodes } from "./fixtures/review-steps.mjs";
+import { inOrder, stepsOf } from "./fixtures/steps.mjs";
 
 const SELF = "pendulum-app[bot]";
 const REPO = { owner: "acme", name: "app", full: "acme/app" };
@@ -274,7 +275,7 @@ const exitFor = (n) => decideExit({ harness: { ok: true }, pr: { exists: true },
 const roundsOf = (record, since = null) => answerRoundsOf(record ? [{ id: 1, user: app, author_association: "NONE", body: `${marker(7, "answer-rounds")}\n${record}` }] : [], { issue: 7, prNumber: 12, since });
 /**
  * The review stage's exit with findings open (session.mjs findingsExitSteps; openFindingsExit's options `o`) on PR 12,
- * the answer rounds record's body `record`; `filed`, the follow-up issue GitHub gives. Returns {result, steps, names,
+ * the answer rounds record's body `record`; `filed`, what listing the follow-up findings gives. Returns {result, steps, names,
  * record}: `record`, the record's body as the exit wrote it (or as it was).
  */
 async function exitOn(record, o, { since = null, filed = null } = {}) {
@@ -1160,7 +1161,7 @@ test("#752 #780: a finding in a thread a writer started gets the verdict there u
     { writers: ["kirk"] },
   ));
 
-test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them in one follow-up issue; an open blocking finding Blocks naming it", async () => {
+test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them listed on the Objective; an open blocking finding Blocks naming it", async () => {
   // Pendulum's reviewer posts as the owner's own login (local mode): its findings are told by its review's marker, and
   // each one's class by the class line its review put first (reviewPost); one with none is blocking.
   const by = (c) => ({ ...c, user: OWNER, author_association: "OWNER" });
@@ -1176,7 +1177,7 @@ test("review_policy safety-only: after the one answer round a PR whose open find
   // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking.
   assert.deepEqual([posted[3].path, findingPath(posted[3])], ["src/b.ts", "src/z.ts"]);
   assert.ok(posted[4].body.startsWith("**Class: blocking.** An acceptance entry is not met."));
-  const [follow, blocking, later] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
+  const [follow, blocking] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
   const answer = (id, text) => by({ id: id + 1000, in_reply_to_id: id, body: `${marker(7, "reply", id)}\n${text}` });
   const thirdParty = answeredReviewers([]);
   const ctx = { policy: "safety-only", thirdParty };
@@ -1184,39 +1185,14 @@ test("review_policy safety-only: after the one answer round a PR whose open find
     async () => {
       const lineComments = [follow, answer(200, "Left as is: the caller never passes an empty list.")];
       const w = pr({ reviews: [review], lineComments });
-      // The finding check judged the answer not fixed: no further answer round, the finding goes to the follow-up issue.
+      // The finding check judged the answer not fixed: no further answer round, the finding is listed on the Objective.
       const open = await list(w);
-      const filed = { number: 900, url: "https://github.test/acme/app/issues/900", count: 1 };
+      const filed = { url: "https://github.test/acme/app/issues/7#issuecomment-900", count: 1 };
       const d = await exitOn(null, { ...ctx, open, found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] }, { filed });
       assert.deepEqual([d.result.exit, d.result.rerun, d.result.followUp], ["delivered", undefined, filed]);
+      assert.equal(d.result.reason, `1 follow-up finding(s) still open after the answer round were left open and listed on the Objective (${filed.url}); no blocking finding is open, so the PR goes on`);
       assert.deepEqual(d.names, ["follow-ups"], "no answer round read or taken, no review label");
       assert.deepEqual(d.steps[0].findings.map((f) => f.id), [200]);
-      // Filing them (finding-check.mjs followUpSteps): one labelled issue, the PR's link to it, each thread resolved with
-      // a reply that links it.
-      const threads = (resolved = []) => threadsOf(pr({ reviews: [review], lineComments, resolved }).threads, { issue: 7, thirdParty, unlisted: true });
-      const made = { number: 900, html_url: "https://github.test/acme/app/issues/900" };
-      const first = await runSteps(followUpSteps({ issue: 7, prNumber: 12, findings: open }), { issues: [], issue: made, threads: () => threads() });
-      assert.deepEqual(first.result, filed);
-      assert.deepEqual(first.names, ["label", "issues", "issue", "record", "threads", "reply", "resolve"]);
-      const body = first.steps[2].body;
-      for (const text of ["PR #12", "Objective #7", "`src/b.ts:9`", "**Class: follow-up.** A missing case, no safety risk.", "FOLLOW: the empty list is not handled.", "Left as is: the caller never passes an empty list."]) assert.ok(body.includes(text), text);
-      assert.ok(first.steps[3].body.includes("follow-up issue #900"), "the PR links it");
-      assert.ok(first.steps[5].body.startsWith(marker(7, "resolved", 200)) && first.steps[5].body.includes("#900"), "with a reply linking the issue");
-      assert.deepEqual(first.steps[6].thread, "T200", "its thread resolved");
-      assert.deepEqual(await list(pr({ reviews: [review], lineComments, resolved: [200] })), [], "nothing left open");
-      const record = { id: 3, user: OWNER, author_association: "OWNER", body: `${marker(7, "follow-up")}\n${first.steps[3].body}` };
-      assert.deepEqual(followUpRecordOf([record], 7), filed);
-      assert.equal(followUpRecordOf([{ ...record, user: { login: "mallory", type: "User" }, author_association: "NONE" }], 7), null, "only Pendulum's own record");
-      // A stage started again on the same findings finds the issue by its marker (Pendulum's own, never a pasted copy): no second issue, no entry twice.
-      const issue = { ...made, state: "open", user: OWNER, body, labels: [{ name: FOLLOW_UP_LABEL }] };
-      const again = await runSteps(followUpSteps({ issue: 7, prNumber: 12, findings: open }), { issues: [issue, { ...issue, number: 899, user: { login: "mallory", type: "User" } }], threads: () => threads() });
-      assert.deepEqual([again.result, again.names.includes("issue"), again.names.includes("edit-issue")], [filed, false, false]);
-      // A later follow-up finding, with the issue closed meanwhile: it goes into the same issue, reopened.
-      const more = await runSteps(followUpSteps({ issue: 7, prNumber: 12, findings: [later] }), { issues: [{ ...issue, state: "closed" }], threads: () => threads() });
-      const edit = more.steps.find((s) => s.write === "edit-issue");
-      assert.deepEqual([edit.number, edit.reopen, more.result.count], [900, true, 2]);
-      assert.equal(edit.body.split(marker(7, "follow-up-finding", 200)).length, 2, "the first entry once");
-      assert.ok(edit.body.includes(marker(7, "follow-up-finding", 202)));
       // A blocking finding still open after the answer round Blocks at once, naming it.
       const left = await list(pr({ reviews: [review], lineComments: [follow, blocking, answer(201, "Fixed.")], resolved: [200] }));
       assert.deepEqual(left.map((c) => c.id), [201]);
@@ -1224,10 +1200,54 @@ test("review_policy safety-only: after the one answer round a PR whose open find
       const b = await exitOn(null, { ...ctx, open: left });
       assert.deepEqual([b.result.exit, b.result.cause, b.names], ["blocked", "work", ["rounds"]]);
       assert.match(b.result.reason, /^1 blocking reviewer finding\(s\) still open on PR #12 after its answer round \(review policy safety-only\): src\/b\.ts:4\. /);
-      // A follow-up issue that cannot be filed Blocks the stage.
+      // Follow-up findings that cannot be listed Block the stage.
       const unfiled = await runSteps(findingsExitSteps(exitFor(1), { issue: 7, prNumber: 12, open, ...ctx }), { "follow-ups": refusal(403) });
       assert.deepEqual([unfiled.result.exit, unfiled.result.cause], ["blocked", "pendulum"]);
     },
     { self: "owner-kim", writers: ["owner-kim"] },
   );
 });
+
+test("#796: follow-up findings left open get a reply and a resolved thread, and are listed in one Objective comment upserted by its marker; no issue, no label", () =>
+  asPendulum(async () => {
+    const url = "https://github.com/acme/app/issues/7#issuecomment-900";
+    const key = (s) => s.read ?? s.write;
+    const listOn = (comments, threads, findings) => stepsOf(followUpSteps({ issue: 7, prNumber: 12, repoFull: REPO.full, findings }), inOrder({ "objective-comments": [comments], "objective-comment": { id: 900, html_url: url }, threads: [threads], reply: null, resolve: null, comment: null }, key));
+    const line = { id: 200, path: "src/b.ts", line: 9, body: "**Class: follow-up.** A missing case, no safety risk.\n\nFOLLOW: the empty list is not handled.", earlier: "Left as is: the caller never passes an empty list. It is checked upstream." };
+    const inBody = { id: "r1-2", path: "src/c.ts", line: 4, body: "**Class: follow-up.** Wording.\n\nThe message is unclear.", earlier: "Part 2 rewords it." };
+    const progress = { id: 5, user: app, author_association: "NONE", body: `${marker(7, "progress", "review")}\nPendulum: review stage.` };
+    // First pass: no comment yet. One posted on the Objective, then each finding's reply and its thread resolved.
+    const first = await listOn([progress], [{ rootId: 200, id: "T200", resolved: false }], [line, inBody]);
+    assert.deepEqual(first.asked.map(key), ["objective-comments", "objective-comment", "threads", "reply", "resolve", "comment"]);
+    const posted = first.asked[1];
+    assert.equal(posted.id, null, "posted, none being there");
+    assert.ok(posted.body.startsWith(`${marker(7, "follow-ups")}\n`));
+    assert.deepEqual(posted.body.split("\n").slice(3), [
+      `- PR #12 [\`src/b.ts:9\`](https://github.com/acme/app/pull/12#discussion_r200), raised by Pendulum's reviewer ${marker(7, "follow-up-finding", 200)}`,
+      "  - Finding: A missing case, no safety risk.",
+      "  - Answer: Left as is: the caller never passes an empty list.",
+      `- PR #12 [\`src/c.ts:4\`](https://github.com/acme/app/pull/12#pullrequestreview-1), raised by Pendulum's reviewer (review body) ${marker(7, "follow-up-finding", "r1-2")}`,
+      "  - Finding: Wording.",
+      "  - Answer: Part 2 rewords it.",
+    ]);
+    assert.deepEqual(first.asked.slice(3, 5), [
+      { write: "reply", id: 200, body: `${marker(7, "resolved", 200)}\nPendulum: left open under the repository's safety-only review policy, so this finding does not hold the merge. It is listed on Objective #7 (${url}).` },
+      { write: "resolve", thread: "T200" },
+    ]);
+    assert.ok(first.asked[5].body.startsWith(marker(7, "resolved", "r1-2")) && first.asked[5].body.includes(`listed on Objective #7 (${url})`), "a review-body finding's note, as a PR comment");
+    assert.deepEqual(first.value, { url, count: 2 });
+    // Second pass, a later finding while the PR waits to merge: Pendulum's own comment (never a pasted copy) is updated.
+    const ours = { id: 900, html_url: url, user: app, author_association: "NONE", body: posted.body };
+    const pasted = { ...ours, id: 901, user: { login: "mallory", type: "User" } };
+    const later = { id: 202, path: "src/d.ts", line: 3, from: "coderabbitai[bot]", body: "Consider a guard here.", earlier: "Covered by part 2." };
+    const second = await listOn([pasted, ours], [{ rootId: 200, id: "T200", resolved: true }, { rootId: 202, id: "T202", resolved: false }], [line, later]);
+    assert.deepEqual(second.asked.map(key), ["objective-comments", "objective-comment", "threads", "reply", "resolve"]);
+    const updated = second.asked[1];
+    assert.equal(updated.id, 900, "the same comment, edited");
+    assert.ok(updated.body.startsWith(posted.body));
+    assert.equal(updated.body.split(marker(7, "follow-up-finding", 200)).length, 2, "the first entry once");
+    assert.ok(updated.body.endsWith(`- PR #12 [\`src/d.ts:3\`](https://github.com/acme/app/pull/12#discussion_r202), raised by \`coderabbitai[bot]\` ${marker(7, "follow-up-finding", 202)}\n  - Finding: Consider a guard here.\n  - Answer: Covered by part 2.`));
+    // A pass with nothing new writes no comment at all.
+    const again = await listOn([ours], [{ rootId: 200, id: "T200", resolved: true }], [line]);
+    assert.deepEqual([again.asked.map(key), again.value], [["objective-comments", "threads"], { url, count: 1 }]);
+  }));

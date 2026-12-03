@@ -844,8 +844,8 @@ export function triageFloorSetting({ args = {}, env = process.env } = {}) {
 /**
  * `review_policy` as one of its values: `all` (every finding holds the merge until it is settled, within the answer
  * rounds), or `safety-only` (one answer round; only a `blocking` finding holds the merge, and every other one still open
- * after it goes to one follow-up issue: session.mjs openFindingsExit). Anything else is refused with a line and reads as
- * `all`.
+ * after it is left open, its thread resolved and listed on the Objective: session.mjs openFindingsExit). Anything else
+ * is refused with a line and reads as `all`.
  */
 export const REVIEW_POLICY_VALUES = ["all", "safety-only"];
 export function reviewPolicySetting(value) {

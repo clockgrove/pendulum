@@ -10,7 +10,7 @@ On a foundation Objective whose reviews lack `<!-- pendulum:<issue>:foundation -
 
 # Review policy
 
-When `.github/workflows/pendulum.yml` on the default branch sets `PENDULUM_REVIEW_POLICY: safety-only`, give every comment (the foundation pass's too) a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge; a follow-up one still open after the answer pass goes to a follow-up issue. A comment with no class is taken as blocking. `post-review` writes the class as the comment's first line, as the review job does.
+When `.github/workflows/pendulum.yml` on the default branch sets `PENDULUM_REVIEW_POLICY: safety-only`, give every comment (the foundation pass's too) a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge; a follow-up one still open after the answer pass is left open, listed on the Objective, and does not hold the merge. A comment with no class is taken as blocking. `post-review` writes the class as the comment's first line, as the review job does.
 
 # Posting
 
