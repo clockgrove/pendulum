@@ -357,13 +357,13 @@ test("#515: a long doc table both sides edited, over 32 KiB of the branch's diff
   const at600 = asked.find((a) => a.hunks.includes(60));
   assert.match(at600.input, /\+\| model-600 \|[^\n]*branch note 600, checked against the vendor page \|\n[\s\S]*around where hunk 60 applies:\n[\s\S]*\| model-600 \|[^\n]*branch note 600, checked against the vendor page; main note 600 \|/);
   // The worker's join drops one of the branch's rows: Blocked, naming that hunk; only the group holding it is asked
-  // hunk by hunk, up to that hunk.
+  // hunk by hunk, up to that hunk, then its other hunks alone for the corrective pass (#763).
   const dropped = await tableConflict(table((i) => (i === 900 ? null : bothNotes(i)), intro));
   const d = hunkReader();
   assert.match(await dropped.box.rebaseLeft({ from: dropped.from, onto: dropped.onto, judge: d.judge }), /: docs\/models\.md \([0-9a-f]{7}\): hunk 90 of 120 \(@@ -89[0-9],7 \+89[0-9],7 @@\): the decision model \(fake\/model\) judged it lost at 0\.95$/);
   const group = d.asked.find((a) => a.hunks.length > 1 && a.hunks.includes(90)).hunks;
   const alone = d.asked.filter((a) => a.hunks.length === 1).map((a) => a.hunks[0]);
-  assert.deepEqual(alone, group.filter((h) => h <= 90));
+  assert.deepEqual(alone, group);
 });
 
 test("#619: a declared generated file both sides changed takes the base's side unjudged, and the regeneration check passes only on the command's own output with nothing written outside the declared paths", async () => {
@@ -478,13 +478,18 @@ test("#740: an added file, a hunk too large to ask about and a hunk main made mo
   assert.match(dropped.left, /drops the Objective's change to 2 path\(s\): data\/big\.txt \([0-9a-f]{7}\): hunk 1 of 1 \(@@ [^)]*\): not judged: the hunk with the lines around it is over 64 KiB[\s\S]*; docs\/review\.md \([0-9a-f]{7}\): hunk 1 of 1 \(@@ -0,0 \+1,400 @@\): not judged: the hunk with the lines around it is over 64 KiB/);
 });
 
-test("#763: a conflict pass that keeps an entry the branch removed from a JSON array gets one corrective pass naming the hunk; restored it pushes, lost again it Blocks", async () => {
+test("#763: a conflict pass that keeps an entry the branch removed from a JSON array gets one corrective pass naming every hunk; restored it pushes, lost again it Blocks", async () => {
   // Sibling Objectives each remove their own entry from a shared exception list: the branch removes b, main removes a.
-  const list = (...names) => `${JSON.stringify({ exceptions: names.map((n) => `test/${n}.test.mjs`) }, null, 2)}\n`;
+  // With `slow`, a second list far below: the branch removes y, main x, so the branch's change is two hunks.
+  const list = (names, slow = null) => {
+    const more = slow ? { notes: Array.from({ length: 8 }, (_, i) => `note ${i + 1}`), slow: slow.map((n) => `test/${n}.test.mjs`) } : {};
+    return `${JSON.stringify({ exceptions: names.map((n) => `test/${n}.test.mjs`), ...more }, null, 2)}\n`;
+  };
   const file = "scripts/test-file-limit.json";
   const worker = await import("../scripts/worker.mjs");
-  const sendBack = async (restore) => {
-    const t = await sentBack({ base: { [file]: list("a", "b", "c") }, commits: [{ [file]: list("a", "c") }], main: { [file]: list("b", "c") } });
+  const sendBack = async (restore, two = false) => {
+    const [base, branch, main, fixed] = two ? [list(["a", "b", "c"], ["x", "y", "z"]), list(["a", "c"], ["x", "z"]), list(["b", "c"], ["y", "z"]), list(["c"], ["z"])] : [list(["a", "b", "c"]), list(["a", "c"]), list(["b", "c"]), list(["c"])];
+    const t = await sentBack({ base: { [file]: base }, commits: [{ [file]: branch }], main: { [file]: main } });
     // The conflict pass takes main's list (--ours is main in a rebase), keeping the entry the branch removed.
     assert.throws(() => t.go("rebase", "-q", "origin/main"));
     t.go("checkout", "-q", "--ours", file);
@@ -495,7 +500,7 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
     const correct = async (lost) => {
       briefs.push(worker.correctivePassPrompt({ prompt: "TASK CARD", branch: "pendulum/1", defaultBranch: "main", from: t.from, lost }));
       if (restore) {
-        writeFileSync(join(t.r.work, file), list("c"));
+        writeFileSync(join(t.r.work, file), fixed);
         t.go("commit", "-q", "-am", "Restore the branch's removal");
       }
       return true;
@@ -511,11 +516,20 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   assert.match(brief, /^TASK CARD\n\n---\n\nYou rebased pendulum\/1 onto origin\/main, and Pendulum's rebase check found that the result drops part of this branch's change: the hunk below\. Restore each one's effect on top of the default branch's version/);
   assert.ok(brief.includes(`\`git diff origin/main...${fixed.t.from}\``), brief);
   const hunk = ["@@ -1,7 +1,6 @@", " {", '   "exceptions": [', '     "test/a.test.mjs",', '-    "test/b.test.mjs",', '     "test/c.test.mjs"', "   ]", " }"].join("\n");
-  assert.ok(brief.endsWith(`\n\n- File "${file}", hunk 1 of 1 (@@ -1,7 +1,6 @@) of the branch's change: ${JSON.stringify(hunk)}\n  The file now, lines 1 to 6 of its 6: ${JSON.stringify(list("b", "c").trimEnd())}`), brief);
+  assert.ok(brief.endsWith(`\n\n- File "${file}", hunk 1 of 1 (@@ -1,7 +1,6 @@) of the branch's change: ${JSON.stringify(hunk)}\n  The file now, lines 1 to 6 of its 6: ${JSON.stringify(list(["b", "c"]).trimEnd())}`), brief);
   // Lost, then kept after the pass: two questions, and the restored list goes out.
   assert.equal(fixed.asked.length, 2);
   assert.equal(await fixed.t.box.push(), true, fixed.t.box.error);
-  assert.equal(fixed.t.r.run(fixed.t.r.origin, "show", `pendulum/1:${file}`), list("c").trimEnd());
+  assert.equal(fixed.t.r.run(fixed.t.r.origin, "show", `pendulum/1:${file}`), list(["c"]).trimEnd());
+  // Both lists' removals dropped: the path is named for its first hunk, and its second, asked alone, is lost too; the
+  // corrective pass is told both, and restoring both pushes.
+  const both = await sendBack(true, true);
+  assert.equal(both.why, "");
+  assert.equal(both.briefs.length, 1);
+  assert.match(both.briefs[0], /the 2 hunks below\.[\s\S]*\n- File "scripts\/test-file-limit\.json", hunk 1 of 2 \(@@ [^)]*\) of the branch's change: "[^\n]*test\/b\.test\.mjs[^\n]*\n {2}The file now, [^\n]*\n- File "scripts\/test-file-limit\.json", hunk 2 of 2 \(@@ [^)]*\) of the branch's change: "[^\n]*test\/y\.test\.mjs[^\n]*\n {2}The file now, [^\n]*$/);
+  assert.equal(both.asked.length, 4, "the file, hunk 1 and hunk 2 alone, then the file again after the pass");
+  assert.equal(await both.t.box.push(), true, both.t.box.error);
+  assert.equal(both.t.r.run(both.t.r.origin, "show", `pendulum/1:${file}`), list(["c"], ["z"]).trimEnd());
   // The corrective pass changes nothing: still lost, it Blocks naming that pass, and nothing goes out.
   const again = await sendBack(false);
   assert.equal(again.briefs.length, 1, "one corrective pass per send-back");

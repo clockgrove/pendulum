@@ -677,7 +677,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * path not kept (with its new name, for a moved one), the branch's commits that changed it, the first hunk not kept
    * and why; null, with no `judge`, when a path is not exactly the branch's. A moved file kept is added to
    * `box.rebaseNote`, naming both paths. When each path not kept is named for a hunk judged surely lost (`lost` at the
-   * floor, not moot), `box.rebaseLost` lists those hunks, each {path (the head's name), at, of, header, text, merged,
+   * floor, not moot), the path's other hunks are asked alone too, and `box.rebaseLost` lists every hunk of those paths
+   * judged surely lost and not moot, each {path (the head's name), at, of, header, text, merged,
    * view: the head's lines around where it applies (kept.mjs hunkView), null when the head has no such file}.
    */
   const keptLeft = async ({ paths, old, head, onto, replayed, merged, stages, mergeConflicts, from, judge, maxMs = JUDGE_MAX_MS }) => {
@@ -724,8 +725,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const movedKept = [];
     // #740: a hunk the default branch made moot (judgePath settle): said on the progress comment too.
     const mooted = [];
-    // #763: each hunk judged surely lost and not moot, with the path's reason it was named under (judgePath settle).
+    // #763: each hunk judged surely lost and not moot, with the path's reason it was named under (judgePath settle); and
+    // for a path named for one, the rest of its hunks asked alone, so the corrective pass is told every one.
     const sure = [];
+    const sweeps = new Map();
     for (const p of paths) {
       const st = stages.get(p);
       const theirs = st ? st[3] || "" : await entry(replayed.tree, p);
@@ -937,11 +940,20 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       }
       let failed = false;
       const stop = () => failed;
+      // #763: the hunks decided alone, or kept with their group: the rest are asked alone once the path is named for a
+      // hunk surely lost (sweeps), at most a hunk question and a moot question each.
+      const alone = new Set();
       const judgeGroup = async (g) => {
         const all = await ask(item(g), stop);
         if (!all || all.skipped) return all ? undefined : null;
-        if (all.kept) return "";
-        if (g.length === 1) return settle(g[0], all);
+        if (all.kept) {
+          g.forEach((h) => alone.add(h));
+          return "";
+        }
+        if (g.length === 1) {
+          alone.add(g[0]);
+          return settle(g[0], all);
+        }
         // Each hunk alone: to name the one not kept, and, after an unsure answer for the group, to decide. A sure `lost`
         // for the group stands even when every hunk alone reads kept; with a hunk moot (settle), the group without the
         // moot hunks is asked again, and a sure `lost` for that stands.
@@ -949,6 +961,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         for (const h of g) {
           const one = await ask(item([h]));
           if (!one) return null;
+          alone.add(h);
           if (one.kept) continue;
           const r = await settle(h, one);
           if (r !== "") return r;
@@ -969,7 +982,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
           return r;
         }),
       );
-      return res.find((r) => r) ?? (res.includes(null) ? null : "");
+      const why = res.find((r) => r) ?? (res.includes(null) ? null : "");
+      if (why && sure.some((s) => s.p === p && s.said === why))
+        sweeps.set(p, async () => {
+          for (const h of open) {
+            if (alone.has(h) || over) continue;
+            alone.add(h);
+            const one = await ask(item([h]));
+            if (!one) return;
+            if (one.lost) await settle(h, one);
+          }
+        });
+      return why;
     };
     let timer;
     const deadline = new Promise((done) => (timer = setTimeout(done, maxMs)));
@@ -980,6 +1004,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const p = work[next++];
         const why = await judgePath(p);
         if (!over && why !== null) verdicts.set(p, why);
+        // #763: the path is named already; its other hunks surely lost are only for the corrective pass.
+        if (!over && why) await sweeps.get(p)?.();
       }
     };
     try {
@@ -1006,9 +1032,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (lost.length) {
       // #763: every path named for a hunk surely lost: those hunks, each with the head's lines around it, for one
       // corrective pass (worker.mjs sendBackGuard).
-      const named = paths.filter((p) => verdicts.get(p)).map((p) => sure.find((s) => s.p === p && s.said === verdicts.get(p)));
-      if (named.every(Boolean)) {
-        for (const { p, h, of, file } of named) {
+      const found = [...sure];
+      const named = paths.filter((p) => verdicts.get(p));
+      if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
+        const each = named.flatMap((p) => found.filter((s, i) => s.p === p && found.findIndex((t) => t.p === p && t.h === s.h) === i).sort((a, b) => a.h.at - b.h.at));
+        for (const { p, h, of, file } of each) {
           const { now, change, at } = prepare.get(p);
           const d = file === null || change.merged ? "" : await diff(change.before, now, p, { extra: U0, max: readMaxBytes });
           const view = file === null || d === null ? null : hunkView({ file, hunk: h.raw, moves: hunksOf(d), max: JUDGE_PATH_MAX_BYTES, context: JUDGE_VIEW_LINES, whole: false });

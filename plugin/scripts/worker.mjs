@@ -112,7 +112,8 @@ export function regenerateStep({ command, paths = [], defaultBranch }) {
  * conflict met (`paths`) and those the pass left other than the branch's (outbox.regenerated): why they are not the
  * command's output, or "". So no head with the default branch's side of a generated file goes out unchecked.
  * `correct(lost)` (#763): runs the one corrective pass (correctivePassPrompt) on the hunks the check judged surely lost
- * (outbox.rebaseLost), and resolves whether it ran; its result is checked again, and still not kept Blocks, naming it.
+ * (outbox.rebaseLost), and resolves whether it ran; its result is checked again, and still not kept Blocks, naming it:
+ * as not restoring the hunks it was told of that the check judges surely lost again, else as the pass that came before.
  */
 export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null, progress = null, limited = null, issue = null, regenerate = null, correct = null }) {
   if (!onto) return "";
@@ -135,7 +136,13 @@ export async function sendBackGuard({ outbox, onto, defaultBranch, judge = null,
     log(`rebase check: ${left}; one corrective pass on ${which}`);
     if (await correct(lost)) {
       left = await check();
-      if (left) left = `${left}; the corrective pass Pendulum ran on ${which} did not restore it`;
+      // "did not restore" only for a hunk it was told of that the check names surely lost again; anything else stands on
+      // its own reason.
+      const key = (h) => `${h.path}\0${h.at}\0${h.header}`;
+      const again = new Set((outbox.rebaseLost || []).map(key));
+      const same = lost.filter((h) => again.has(key(h)));
+      const them = same.length === lost.length ? (lost.length > 1 ? "them" : "it") : same.map((h) => `hunk ${h.at} of ${h.of} of ${h.path}`).join(", ");
+      if (left) left = same.length ? `${left}; the corrective pass Pendulum ran on ${which} did not restore ${them}` : `${left}; this is after the one corrective pass Pendulum ran on ${which}`;
     }
   }
   // A change the branch undid that the head carries anyway: said on the progress comment when the branch goes out.
