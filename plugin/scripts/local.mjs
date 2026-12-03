@@ -143,6 +143,9 @@ export function pauseNoticeBody({ stage = "work", harness, account, reset, windo
  */
 export const PAUSED_BEAT_MS = 60 * 60_000;
 
+/** Whether a paused Objective's claim (`claim`, localClaim's read: its heartbeat is GitHub's update time) is written again at `now`: once it is `everyMs` old (beatPaused). */
+export const beatDue = (claim, now, everyMs = PAUSED_BEAT_MS) => !!claim?.heartbeat && now - Date.parse(claim.heartbeat) >= everyMs;
+
 /** How often `run --wait` asks whether a stage paused on an outage may resume (waitPaused): serve's default tick. */
 export const RESUME_POLL_MS = 30_000;
 
@@ -1526,8 +1529,10 @@ export class Local {
   async harnessFor(issue, { own = null, stage = "work" } = {}) {
     const env = this.baseEnv();
     const args = { repo: this.repoFull };
-    await primeWriters(this.repo, this.opts, { maintainers: resolveInputs({ args, env }).maintainers });
-    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts });
+    // `trustRead` (a test's): the issue, labeler and permission reads as plain answers (objective-trust.mjs `gh`), and the writers' priming.
+    const read = this.trustRead ?? {};
+    await (read.prime ?? primeWriters)(this.repo, this.opts, { maintainers: resolveInputs({ args, env }).maintainers });
+    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read });
     if (!chosen.ok) return chosen;
     const harness = chosen.inputs.harness;
     let account;
@@ -1727,7 +1732,7 @@ export class Local {
     const key = `${event}:${label}@${at}`;
     const seen = at ? this.pinTrusts?.get(issue) : null;
     if (seen?.key === key) return seen.refused;
-    const refused = await labelsVouched(this.repo, issue, [label], this.opts, {}, event === "labeled" ? "Pendulum does not move the Objective to that account" : "Pendulum does not move the Objective off that account", event);
+    const refused = await labelsVouched(this.repo, issue, [label], this.opts, this.trustRead ?? {}, event === "labeled" ? "Pendulum does not move the Objective to that account" : "Pendulum does not move the Objective off that account", event);
     if (at) (this.pinTrusts ??= new Map()).set(issue, { key, label, event, refused });
     return refused;
   }
@@ -1773,7 +1778,7 @@ export class Local {
     if (pause) return this.pauseNotice(issue, { ...pause, note: line });
     if (!this.repo) return;
     this.pauseBodies?.delete(issue);
-    await upsertComment(this.repo, issue, marker(issue, "account-limit"), `Pendulum: ${line}.`, this.opts).catch((e) => log(`#${issue}: the account note could not be written (${String(e?.message || e).slice(0, 120)})`));
+    await this.noteWrite(issue, `Pendulum: ${line}.`).catch((e) => log(`#${issue}: the account note could not be written (${String(e?.message || e).slice(0, 120)})`));
   }
 
   /**
@@ -2725,10 +2730,15 @@ export class Local {
     log(`#${issue}: Blocking it: ${reason}`);
     try {
       await this.block(issue, result?.stage || "work", reason, { cause: "provider-quota", fix: `Resume through Draft once a ${h} account is free again.` });
-      await dropClaim(this.repo, issue, this.holder, this.opts);
+      await this.dropOwnClaim(issue);
     } catch (e) {
       log(`#${issue}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); the claim stays`);
     }
+  }
+
+  /** Drop this loop's claim on `issue` (lib/local.mjs dropClaim). */
+  dropOwnClaim(issue) {
+    return dropClaim(this.repo, issue, this.holder, this.opts);
   }
 
   /** Each declared account of `harness` as a Block names it: held until its reset, passed over until a guess's end, unready here, or free. */
@@ -2781,7 +2791,7 @@ export class Local {
       return this.pauseNotice(issue, plain);
     }
     if (!this.repo) return;
-    await upsertComment(this.repo, issue, marker(issue, "account-limit"), "Pendulum: one account label or none is left, so the Objective goes on.", this.opts).catch((e) => log(`#${issue}: the account note could not be written (${String(e?.message || e).slice(0, 120)})`));
+    await this.noteWrite(issue, "Pendulum: one account label or none is left, so the Objective goes on.").catch((e) => log(`#${issue}: the account note could not be written (${String(e?.message || e).slice(0, 120)})`));
   }
 
   /** A note write from a path that cannot wait on it (limitHold): kept in `notesInFlight` until it settles. */
@@ -2799,7 +2809,7 @@ export class Local {
    * write that fails is logged; the next tick tries again.
    */
   async beatPaused(issue, claim, everyMs = PAUSED_BEAT_MS) {
-    if (!claim?.heartbeat || (this.clock ?? Date.now)() - Date.parse(claim.heartbeat) < everyMs) return;
+    if (!beatDue(claim, (this.clock ?? Date.now)(), everyMs)) return;
     await writeClaim(this.repo, issue, this.holder, this.opts).catch((e) => log(`#${issue}: the paused claim's heartbeat could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`));
   }
 
@@ -2815,10 +2825,15 @@ export class Local {
     (this.pauses ??= new Map()).set(issue, pause);
     const body = pauseNoticeBody({ ...pause, free: this.freeAccounts(pause.harness, pause.hold), auto: !!this.auto && !pause.pinned });
     if ((this.pauseBodies ??= new Map()).get(issue) === body) return;
-    await upsertComment(this.repo, issue, marker(issue, "account-limit"), body, this.opts).then(
+    await this.noteWrite(issue, body).then(
       () => this.pauseBodies.set(issue, body),
       (e) => log(`#${issue}: the pause notice could not be written (${String(e?.message || e).slice(0, 120)}); the pause stands`),
     );
+  }
+
+  /** The issue's account note (`body`: the pause notice, or a line about its account labels): one comment, updated in place by its marker. */
+  noteWrite(issue, body) {
+    return upsertComment(this.repo, issue, marker(issue, "account-limit"), body, this.opts);
   }
 
   /** The pause notice of an Objective paused on a pin that is gone (movesEarly), said again as automatic choice words it. */
@@ -3195,28 +3210,36 @@ export class Local {
         // Paused on a usage limit (limitPaused: its hold, the backoff floor included) or GitHub's spent rate limit:
         // resumed once its reset has passed, with no probe; on a usage limit, sooner on another account that is free
         // (movesEarly: its account label moved it, or came off).
-        const now = (this.clock ?? Date.now)();
         const names = (issue.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
-        // More than one account label (#265): a stage that waited on them, or a usage-limit pause, waits on, past its
-        // reset too, until one is left; said once. Never Blocked for it.
-        const two = accountPin(names).two;
-        if (two && (off.pinWait || off.harness)) {
-          await this.sayTwo(issue.number, two);
-          await this.beatPaused(issue.number, c);
-          continue;
-        }
-        await this.twoCleared(issue.number);
-        const due = off.pinWait || (off.harness && Number.isFinite(off.reset) ? now >= off.reset || (!!off.hold && (this.heldNoMore(issue.number, off, now) || (await this.movesEarly(issue.number, off, names, issue.updated_at ?? null)))) : await this.outageDue(off, now));
+        const due = await this.pausedDue(issue.number, off, names, issue.updated_at ?? null, (this.clock ?? Date.now)());
         if (due) out.push(issue.number);
         // Waiting on a usage limit's reset, on its account labels or on GitHub's 5xx: its claim kept alive while this loop is.
-        else if (off.harness || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
-        // Still waiting on its account's hold: one of the holds this tick's probe pass weighs (probeHolds).
-        if (!due && off.harness && off.hold) this.wantHold(off.harness, off.hold);
+        else if (off.pinWait || off.harness || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
         continue;
       }
       if (claimResumable(c, { holder: this.holder, lapsed: !!this.lapsed?.has(issue.number) })) out.push(issue.number);
     }
     return out;
+  }
+
+  /**
+   * Whether an Objective this loop keeps paused (`off`) resumes at `now`, from its labels (`names`, read at `at`, the
+   * issue's `updated_at`). More than one account label (#265): a stage that waited on them, or a usage-limit pause,
+   * waits on, past its reset too, until one is left; said once (sayTwo), never Blocked for it. Else that line is taken
+   * back (twoCleared); a usage-limit pause resumes at its reset, or sooner once its hold ends (heldNoMore) or another
+   * account is free to move to (movesEarly); an outage once outageDue says so. One still waiting on its account's hold
+   * is one of the holds this tick's probe pass weighs (wantHold, probeHolds).
+   */
+  async pausedDue(issue, off, names, at, now) {
+    const two = accountPin(names).two;
+    if (two && (off.pinWait || off.harness)) {
+      await this.sayTwo(issue, two);
+      return false;
+    }
+    await this.twoCleared(issue);
+    const due = off.pinWait || (off.harness && Number.isFinite(off.reset) ? now >= off.reset || (!!off.hold && (this.heldNoMore(issue, off, now) || (await this.movesEarly(issue, off, names, at)))) : await this.outageDue(off, now));
+    if (!due && off.harness && off.hold) this.wantHold(off.harness, off.hold);
+    return due;
   }
 
   /** Whether an Objective this loop holds paused on an outage (`off`) is due to resume at `now` (outageDue). */

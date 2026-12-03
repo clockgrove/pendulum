@@ -116,7 +116,7 @@ test("local mode: harnessFor runs on the labels as the trust check takes them, a
   // The trust check itself is choiceTrusted (above), reached through objectiveInputs (objective-hosts.test.mjs).
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "local.mjs"), "utf8");
   const fn = src.slice(src.indexOf("  async harnessFor("));
-  assert.match(fn, /^ {2}async harnessFor\([^]*?\n {4}const chosen = await objectiveInputs\(\{ repo: this\.repo, issue, args, env, opts: this\.opts \}\);\n {4}if \(!chosen\.ok\) return chosen;\n {4}const harness = chosen\.inputs\.harness;/);
+  assert.match(fn, /^ {2}async harnessFor\([^]*?\n {4}const chosen = await objectiveInputs\(\{ repo: this\.repo, issue, args, env, opts: this\.opts, gh: read \}\);\n {4}if \(!chosen\.ok\) return chosen;\n {4}const harness = chosen\.inputs\.harness;/);
 });
 
 test("harness version: each harness's pin, else the newest release at least 3 days old; an unreadable registry Blocks the stage", async () => {

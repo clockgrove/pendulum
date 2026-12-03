@@ -123,35 +123,40 @@ async function releaseOf(c, canPush, now) {
  * whose comments are Pendulum's records (isSelf; a person's view names the issue's author).
  */
 async function recordsOn(repo, number, opts, now, own = isSelf) {
+  return recordsOf(number ? await listComments(repo, number, opts) : [], { now, own, canPush: pushCheck(repo, opts) });
+}
+
+/**
+ * The holds the holds issue's `comments` record at `now`, as recordsOn returns them; `own` as there, `canPush(login)`
+ * pushCheck's (asked only for a release by a person with no push association).
+ */
+export async function recordsOf(comments, { now, own = isSelf, canPush }) {
   const records = [];
   const releases = [];
   const readings = [];
   const forgotten = [];
-  const canPush = pushCheck(repo, opts);
-  if (number) {
-    for (const c of await listComments(repo, number, opts)) {
-      if (own(c) && (LINE.test(String(c.body || "")) || QUOTA_LINE.test(String(c.body || ""))) && edited(c)) {
-        forgotten.push(c.id);
-        continue;
-      }
-      const q = quotaOf(c, own);
-      if (q) {
-        if (q.silentAt !== undefined || Object.keys(liveWindows([q], now)).length) readings.push({ ...q, id: c.id });
-        else forgotten.push(c.id);
-        continue;
-      }
-      const rel = await releaseOf(c, canPush, now);
-      if (rel) {
-        if (forgottenAt(rel, now)) forgotten.push(c.id);
-        else releases.push(rel);
-        continue;
-      }
-      const v = rawRecord(c, own);
-      if (!v) continue;
-      const r = heldRecord(v, now);
-      if (r) records.push(r);
-      else if (Number.isSafeInteger(v.until) && forgottenAt(v, now)) forgotten.push(c.id);
+  for (const c of comments) {
+    if (own(c) && (LINE.test(String(c.body || "")) || QUOTA_LINE.test(String(c.body || ""))) && edited(c)) {
+      forgotten.push(c.id);
+      continue;
     }
+    const q = quotaOf(c, own);
+    if (q) {
+      if (q.silentAt !== undefined || Object.keys(liveWindows([q], now)).length) readings.push({ ...q, id: c.id });
+      else forgotten.push(c.id);
+      continue;
+    }
+    const rel = await releaseOf(c, canPush, now);
+    if (rel) {
+      if (forgottenAt(rel, now)) forgotten.push(c.id);
+      else releases.push(rel);
+      continue;
+    }
+    const v = rawRecord(c, own);
+    if (!v) continue;
+    const r = heldRecord(v, now);
+    if (r) records.push(r);
+    else if (Number.isSafeInteger(v.until) && forgottenAt(v, now)) forgotten.push(c.id);
   }
   return { records, releases, readings, forgotten };
 }
@@ -162,7 +167,8 @@ const selfKnown = async (opts) => {
 };
 
 const hasLabel = (i) => (i.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HOLDS_LABEL);
-const ownHolds = (i, actions) => !i.pull_request && isSelf(i) && i.title === HOLDS_TITLE && (!actions || i.locked === true);
+/** Whether issue `i` is Pendulum's own holds issue: no PR, its own, the exact title, and locked when `actions`. */
+export const ownHolds = (i, actions) => !i.pull_request && isSelf(i) && i.title === HOLDS_TITLE && (!actions || i.locked === true);
 
 /**
  * Pendulum's holds issues as a reader finds them: one labelled query (no other page), its own with the exact title,
@@ -202,10 +208,7 @@ export async function readHolds(repo, opts, { now = Date.now(), actions } = {}) 
  */
 export async function personHolds(repo, opts, { now = Date.now() } = {}) {
   const list = (await rest(`repos/${repo.full}/issues?labels=${encodeURIComponent(HOLDS_LABEL)}&state=all&sort=created&direction=asc&per_page=100`, opts)) || [];
-  const issues = list.filter((i) => !i.pull_request && i.user?.type === "Bot" && i.title === HOLDS_TITLE && i.locked === true).sort((a, b) => a.number - b.number);
-  const apps = [...new Set(issues.map((i) => i.user.login))];
-  if (apps.length > 1) throw new Error(`more than one App opened a holds issue (${issues.map((i) => `#${i.number} by ${i.user.login}`).join(", ")}), so Pendulum's cannot be told; close and unlock the ones that are not Pendulum's App's`);
-  const own = (c) => c.user?.login === apps[0];
+  const { issues, own } = personIssues(list);
   const records = [];
   for (const i of issues) {
     const r = await recordsOn(repo, i.number, opts, now, own);
@@ -213,6 +216,20 @@ export async function personHolds(repo, opts, { now = Date.now() } = {}) {
   }
   return { issue: issues[0]?.number ?? null, store: accountHolds({ seed: records }) };
 }
+
+/**
+ * Pendulum's holds issues among the labelled `list` as a person's token reads them (personHolds): {issues (oldest first),
+ * own (whether a comment is the App's own)}. Throws when two Apps opened them.
+ */
+export function personIssues(list) {
+  const issues = list.filter((i) => !i.pull_request && i.user?.type === "Bot" && i.title === HOLDS_TITLE && i.locked === true).sort((a, b) => a.number - b.number);
+  const apps = [...new Set(issues.map((i) => i.user.login))];
+  if (apps.length > 1) throw new Error(`more than one App opened a holds issue (${issues.map((i) => `#${i.number} by ${i.user.login}`).join(", ")}), so Pendulum's cannot be told; close and unlock the ones that are not Pendulum's App's`);
+  return { issues, own: (c) => c.user?.login === apps[0] };
+}
+
+/** The held entry of `account` among `known` (holds.mjs list's) that a release ends, or null: then nothing is written. */
+export const releaseVerdict = (known, account) => known.find((x) => x.account === account) ?? null;
 
 /**
  * Release `account`'s holds on GitHub (`pendulum hold release --repo`, #376): a release record, the person's own comment on
@@ -224,7 +241,7 @@ export async function personHolds(repo, opts, { now = Date.now() } = {}) {
 export async function releaseRouteHold(repo, account, opts, { now = Date.now() } = {}) {
   const { issue, store } = await personHolds(repo, opts, { now });
   const known = store.list(now);
-  const released = known.find((x) => x.account === account) ?? null;
+  const released = releaseVerdict(known, account);
   if (!released) return { released, known: known.map((x) => x.account), issue };
   const text = `Pendulum: account \`${account}\` (${HARNESS_NAMES[released.harness] || released.harness}) released by a person; every hold and guess on it recorded before this comment is over, and its back-off count starts again.`;
   const posted = await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body: `${releaseLine(account)}\n${text}` } });
@@ -255,6 +272,11 @@ async function writerIssues(repo, opts, { actions = process.env.GITHUB_ACTIONS =
   const mine = scan
     ? ((await rest(`repos/${repo.full}/issues?creator=${encodeURIComponent(self)}&state=all&sort=created&direction=asc&per_page=100`, { ...opts, paginate: true })) || []).filter((i) => ownHolds(i, false)).sort((a, b) => a.number - b.number)
     : await labelledIssues(repo, opts, actions);
+  return writerChoice(mine, { actions, now });
+}
+
+/** writerIssues' {record, strays, relabel} among Pendulum's own holds issues `mine` (oldest first) at `now`. */
+export function writerChoice(mine, { actions, now }) {
   const record = mine.find((i) => ownHolds(i, actions)) ?? null;
   const opening = (i) => i.locked !== true && now - Date.parse(i.created_at || "") < OPENING_MS;
   return { record: record?.number ?? null, strays: mine.filter((i) => i !== record && !opening(i)).map((i) => i.number), relabel: !!record && !hasLabel(record) };
@@ -282,6 +304,17 @@ async function recordIssue(repo, opts, { actions, now }) {
   return found;
 }
 
+/** The comment writeReading posts for reading `r` of `account` (`silent`: its provider reported none). */
+export function readingText(r, { harness, account, silent }) {
+  const pct = (w) => `${Math.round(w.used * 100)}%`;
+  const name = `account \`${account}\` (${HARNESS_NAMES[harness] || harness})`;
+  const text = silent ? `Pendulum: ${name} ran a stage and its provider reported no quota reading, so automatic account choice puts it after the accounts that report one.` : `Pendulum: ${name} has used ${Object.entries(r.windows).map(([w, v]) => `${pct(v)} of ${w} until ${whenText(v.resetsAt, { zone: repositoryZone() })}`).join(", ")}, as its provider last reported.`;
+  return `${quotaLine(r)}\n${text}`;
+}
+
+/** The ids of the `readings` a new reading of `account` replaces: its earlier ones, and any of an account `declared` no longer names. */
+export const readingsToDrop = (readings, account, declared) => readings.filter((x) => x.account === account || (declared && !declared.includes(x.account))).map((x) => x.id);
+
 /**
  * Record the quota reading of a stage on `account` (#391): its provider's `windows` (usage.mjs quotaReading), or with
  * `silent` that a stage the provider served reported none (holds.mjs silent), merged with the account's reading on the
@@ -302,14 +335,19 @@ export async function writeReading(repo, { harness, account, windows = {}, silen
   if (silent && !warm && store.reportsNothing(account, now)) return mine.reduce((x, y) => (y.at > x.at ? y : x));
   const r = store.reading({ harness, account, now, windows, silent, ...(warm ? { issue: objective, warmUntil } : {}) });
   if (!r) return null;
-  const pct = (w) => `${Math.round(w.used * 100)}%`;
-  const name = `account \`${account}\` (${HARNESS_NAMES[harness] || harness})`;
-  const text = silent ? `Pendulum: ${name} ran a stage and its provider reported no quota reading, so automatic account choice puts it after the accounts that report one.` : `Pendulum: ${name} has used ${Object.entries(r.windows).map(([w, v]) => `${pct(v)} of ${w} until ${whenText(v.resetsAt, { zone: repositoryZone() })}`).join(", ")}, as its provider last reported.`;
-  await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body: `${quotaLine(r)}\n${text}` } });
+  await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body: readingText(r, { harness, account, silent }) } });
   if (found.relabel) await addLabels(repo, issue, [HOLDS_LABEL], opts).catch(() => {});
-  const gone = read.readings.filter((x) => x.account === account || (declared && !declared.includes(x.account))).map((x) => x.id);
+  const gone = readingsToDrop(read.readings, account, declared);
   for (const id of [...gone, ...read.forgotten]) await rest(`repos/${repo.full}/issues/comments/${id}`, { ...opts, method: "DELETE" }).catch(() => {});
   return r;
+}
+
+/** The words under hold record `made` (writeHold's): `kind` "limit" or "spent", held or passed over until `until`. */
+export function holdText(made, { kind, harness, account, until }) {
+  const name = `account \`${account}\` (${HARNESS_NAMES[harness] || harness})`;
+  return kind === "spent"
+    ? `Pendulum: ${name} reached its usage limit with no reset reported; automatic account choice passes it over until ${whenText(until, { zone: repositoryZone() })}.`
+    : `Pendulum: ${name} reached its usage limit${made?.window ? ` (${made.window})` : ""}; it is held until ${whenText(until, { zone: repositoryZone() })}.`;
 }
 
 /**
@@ -331,11 +369,7 @@ export async function writeHold(repo, { kind, harness, account, reset = null, wi
   let made = null;
   const store = accountHolds({ seed: [...read.records, ...read.releases, ...strays.flatMap((x) => [...x.records, ...x.releases])], onPut: (r) => (made = r) });
   const until = kind === "spent" ? store.spent({ harness, account, now, window, steps }) : store.limit({ harness, account, reset, now, window });
-  const name = `account \`${account}\` (${HARNESS_NAMES[harness] || harness})`;
-  const human =
-    kind === "spent"
-      ? `Pendulum: ${name} reached its usage limit with no reset reported; automatic account choice passes it over until ${whenText(until, { zone: repositoryZone() })}.`
-      : `Pendulum: ${name} reached its usage limit${made?.window ? ` (${made.window})` : ""}; it is held until ${whenText(until, { zone: repositoryZone() })}.`;
+  const human = holdText(made, { kind, harness, account, until });
   const post = (r, text) => rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body: `${holdLine(r)}\n${text}` } });
   await post(made, human);
   // Its record is written: the clean-up, each step on its own, none failing the hold.
@@ -432,6 +466,20 @@ const heldText = (store, name, t) => {
 };
 
 /**
+ * routeLimits' `limit` decision once the hold on `account` (to `until`, `noReset`: a guess) is in `store` at `t`: {} for a
+ * pinned stage; {move: the line naming the hold} when one of `others` is free; else {note}, the sentence its Block adds.
+ */
+export function limitVerdict({ store, others, pinned, noReset, t, until, harness, account }) {
+  const who = HARNESS_NAMES[harness] || harness;
+  const line = noReset ? `${who} reached its usage limit or quota on account \`${account}\` with no reset reported, so automatic account choice passes it over until about ${whenText(until)}` : `${who} reached its usage limit on account \`${account}\`, which is held until ${whenText(until)}`;
+  if (pinned) return {};
+  if (others.some((n) => store.avoidUntil(n, t) === null)) return { move: line };
+  if (noReset) return { note: `Every other ${who} account this repository declares is held too: ${others.map((n) => heldText(store, n, t)).join("; ")}.` };
+  const first = Math.min(...others.map((n) => store.avoidUntil(n, t)));
+  return { note: `Every other ${who} account this repository declares is held too, the first until ${whenText(first)}.` };
+}
+
+/**
  * A stage's usage-limit handling on these routes with automatic account choice on (#268), or null when it does not apply
  * (the setting off, one account of the harness, or a stage on no declared account). `account` is the one the stage runs
  * on; `pinned`: a pin chose it (a label, or one a removal left standing), so the stage never moves off it; `stage`
@@ -478,19 +526,16 @@ export function routeLimits({ repo, issue, stage, pr = null, harness, account, p
       const t = now();
       const noReset = !Number.isFinite(e.resetAt);
       const { until, store } = await writeHold(repo, { kind: noReset ? "spent" : "limit", harness, account, reset: e.resetAt, window: e.refusal?.limitType ?? null, now: t, steps }, opts);
-      const line = noReset ? `${who} reached its usage limit or quota on account \`${account}\` with no reset reported, so automatic account choice passes it over until about ${whenText(until)}` : `${who} reached its usage limit on account \`${account}\`, which is held until ${whenText(until)}`;
-      if (pinned) return {};
-      if (free(store, t).length) {
+      const v = limitVerdict({ store, others, pinned, noReset, t, until, harness, account });
+      if (v.move) {
         try {
-          return { goOn: await waitOnAccounts({ repo, issue, stage, pr, limit: line, opts }) };
+          return { goOn: await waitOnAccounts({ repo, issue, stage, pr, limit: v.move, opts }) };
         } catch (x) {
           log(`the hold on account ${account} is written, but the Objective could not be sent on to another account (${String(x?.message || x).slice(0, 120)}), so the stage Blocks`);
           return {};
         }
       }
-      if (noReset) return { note: `Every other ${who} account this repository declares is held too: ${others.map((n) => heldText(store, n, t)).join("; ")}.` };
-      const first = Math.min(...others.map((n) => store.avoidUntil(n, t)));
-      return { note: `Every other ${who} account this repository declares is held too, the first until ${whenText(first)}.` };
+      return v.note ? { note: v.note } : {};
     },
     async hold(r) {
       const { until } = await writeHold(repo, { kind: "limit", harness, account, reset: r.resetAt, window: r.limitType ?? null, now: now() }, opts);

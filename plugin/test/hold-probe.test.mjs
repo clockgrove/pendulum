@@ -8,7 +8,7 @@ import { test } from "node:test";
 
 // The re-check of usage-limit holds (#613). The stage script serve starts is this file's fake worker (it writes the
 // result.json a test gives it), and the harness a probe calls is a fake `claude` on the loop's PATH that prints what a
-// test gives it: serve's real stage end, hold, pausedHere, limitHold, probeHolds and probeHold run, through the real
+// test gives it: serve's real stage end, hold, pausedDue, limitHold, probeHolds and probeHold run, through the real
 // runDecision and the machine's real holds. Set before local.mjs is loaded.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "plugin-")));
 mkdirSync(join(root, "scripts"));
@@ -59,43 +59,6 @@ async function withHome(h, fn) {
   }
 }
 
-/** A GitHub for Objective #8, Running on this machine: its labels and comments (the claim, the pause notice). */
-function fakeGitHub() {
-  const state = { labels: new Set(["pendulum:objective", "pendulum:local", "pendulum:running"]), comments: [] };
-  let id = 100;
-  const realFetch = globalThis.fetch;
-  const saved = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const issue = () => ({ number: 8, state: "open", title: "t", body: "b", labels: [...state.labels].map((name) => ({ name })), updated_at: new Date(Date.UTC(2026, 10, 15)).toISOString() });
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const p = u.pathname.replace("/repos/acme/app", "");
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (p === "/user") return json({ login: "maintainer", type: "User" });
-    if (method === "GET" && p === "/issues/8") return json(issue());
-    if (method === "GET" && p === "/issues") return json(state.labels.has(u.searchParams.get("labels")) ? [issue()] : []);
-    if (method === "GET" && p === "/issues/8/comments") return json(state.comments);
-    if (method === "POST" && p === "/issues/8/comments") {
-      const c = { id: (id += 1), user: { login: "maintainer", type: "User" }, body: JSON.parse(init.body).body, updated_at: new Date().toISOString() };
-      state.comments.push(c);
-      return json(c, 201);
-    }
-    const one = /^\/issues\/comments\/(\d+)$/.exec(p);
-    if (one && method === "PATCH") return json(Object.assign(state.comments.find((x) => String(x.id) === one[1]), { body: JSON.parse(init.body).body, updated_at: new Date().toISOString() }));
-    if (one && method === "DELETE") return state.comments.splice(state.comments.findIndex((x) => String(x.id) === one[1]), 1), json({});
-    if (p === "/graphql") return json({ data: {} });
-    return json(method === "GET" ? [] : {});
-  };
-  return {
-    restore() {
-      globalThis.fetch = realFetch;
-      if (saved === undefined) delete process.env.GITHUB_API_URL;
-      else process.env.GITHUB_API_URL = saved;
-    },
-  };
-}
-
 /**
  * A serve on the fake home (another repository's, or a second one: the machine's holds are shared), as
  * account-move.test.mjs makes one. `claude` on its PATH is the fake harness: it appends its argv and its login folder to
@@ -106,6 +69,10 @@ function serveOn(h, clock) {
   const loop = Object.assign(Object.create(Local.prototype), { dev, harness: "claude", repo: REPO, repoFull: REPO.full, wf: {}, opts: { token: "t" }, stopping: false, firstSetup: new Map(), children: new Set(), clock, holder: holderId(machineIdentity(), process.pid), claimRetryMs: 0 });
   loop.holds = accountHolds({ dir: holdsDir(h) });
   loop.harnessReady = () => [];
+  // Objective #8's labels as plain values (harnessFor's reads), its pause notice kept rather than written.
+  loop.trustRead = { prime: async () => {}, issue: async () => ({ labels: [{ name: "pendulum:objective" }, { name: "pendulum:local" }, { name: "pendulum:running" }] }) };
+  loop.notes = [];
+  loop.noteWrite = async (issue, body) => void loop.notes.push(body);
   const clone = join(loop.ws(8), "repo");
   mkdirSync(clone, { recursive: true });
   execFileSync("git", ["init", "-q", clone]);
@@ -135,26 +102,31 @@ function serveOn(h, clock) {
 
 /** A work stage that ends on its usage limit of `window`, reset at `reset` (ms), as session.mjs usageLimitExit writes it. */
 const limited = (reset, since, window = "seven_day") => ({ exit: "paused", usd: 0.1, tokens: { output: 0 }, account: "alpha", usageLimit: { harness: "claude", reset: new Date(reset).toISOString(), since: new Date(since).toISOString(), limitType: window } });
-const work = (loop) => loop.withClaim(8, () => loop.stage(8, "work", "worker.mjs", []));
+/** A work stage run as withClaim ends it: a paused one kept paused (outagePaused). */
+const work = async (loop) => {
+  const r = await loop.stage(8, "work", "worker.mjs", []);
+  if (r.exit === "paused") await loop.outagePaused(8, r);
+  return r;
+};
+/** One tick's resume decision for the paused #8 (pausedHere's per-issue part): [8] when it resumes. */
+const resumes = async (loop) => ((await loop.pausedDue(8, loop.offline.get(8), ["pendulum:objective", "pendulum:local", "pendulum:running"], null, loop.clock())) ? [8] : []);
 /** One tick's read of the paused work and the queue, then its probe pass, waited for. */
 const tick = async (loop) => {
-  const paused = await loop.pausedHere(new Map());
+  const paused = await resumes(loop);
   const held = loop.limitHold(["pendulum:objective"], 9, null);
   await loop.probeHolds();
   return { paused, held };
 };
 
-/** Run `fn` on a fake home and GitHub with the loop's log lines kept. */
+/** Run `fn` on a fake home with the loop's log lines kept. */
 async function scene(fn) {
   const h = fakeHome();
-  const gh = fakeGitHub();
   const lines = [];
   logTo({ write: (x) => lines.push(x) });
   try {
     await withHome(h, () => fn(h, lines));
   } finally {
     logTo(null);
-    gh.restore();
   }
 }
 
@@ -277,7 +249,7 @@ test("#613: an answered probe releases only the hold it was started for: a limit
     await work(loop);
     loop.says(answered(), 0, { gated: true });
     t += MIN;
-    await loop.pausedHere(new Map());
+    await resumes(loop);
     const probing = loop.probeHolds();
     await until(() => loop.calls().length === 1);
     // Another serve's stage meets the account's limit again while the probe runs.
@@ -298,7 +270,7 @@ test("#613: an answered probe releases only the hold it was started for: a limit
     await work(loop);
     loop.says(answered(), 0, { gated: true });
     t += MIN;
-    await loop.pausedHere(new Map());
+    await resumes(loop);
     const probing = loop.probeHolds();
     await until(() => loop.calls().length === 1);
     // A person releases the account while the probe runs.
@@ -311,7 +283,7 @@ test("#613: an answered probe releases only the hold it was started for: a limit
     assert.equal(probeFile(h).released, undefined);
     assert.ok(lines.some((l) => /claude account alpha: answered a probe \(\$0\.0120\); its hold had ended already/.test(l)), lines.join(""));
     // The resume says whose release it was: the person's.
-    assert.deepEqual(await loop.pausedHere(new Map()), [8]);
+    assert.deepEqual(await resumes(loop), [8]);
     assert.ok(lines.some((l) => /#8: claude account alpha was released \(pendulum hold release\) at /.test(l)), lines.join(""));
   });
 });

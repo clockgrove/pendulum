@@ -437,7 +437,7 @@ async function refreshOf(token) {
  * The token a try sends: the getter's now, refreshed first when it says it is at its expiry (token-keeper.mjs `expired`),
  * so no call goes with an expired App installation token. A refresh that fails leaves the call to GitHub's answer.
  */
-async function currentToken(token) {
+export async function currentToken(token) {
   if (refreshable(token) && token.expired?.()) {
     const { replaced, failed } = await refreshOf(token);
     if (failed) log(`the App installation token was at its expiry; ${replaced ? "refreshed it, then" : "its refresh"} failed (${why(failed)})`);
@@ -463,7 +463,7 @@ export const PROPAGATION = { windowMs: 5_000, stepMs: 1_000, tries: 3 };
  * Each is logged by its cause, never with a token. A 401 past those, or a refresh that gave no new token, is the call's
  * failure.
  */
-async function refreshedOn401(what, token, last, send) {
+export async function refreshedOn401(what, token, last, send) {
   let refreshed = false;
   let waits = 0;
   for (;;) {
@@ -597,6 +597,11 @@ export function answerError(what, status, headers, text) {
 let clockSkewMs = 0;
 /** Now on GitHub's clock (to its Date header's second): what a time GitHub wrote (a label event's) is compared with. */
 export const githubNow = () => Date.now() + clockSkewMs;
+/** Take GitHub's clock from an answer's Date header (`date`, its text): githubNow follows it; no valid date changes nothing. */
+export function readGitHubClock(date) {
+  const at = Date.parse(date || "");
+  if (Number.isFinite(at)) clockSkewMs = at - Date.now();
+}
 
 /**
  * REST call with Node's fetch and the token in memory: no token in any process environment or file. `body` is sent as
@@ -638,8 +643,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
       throw transportError(`${method} ${path}`, e);
     }
     const { r, text } = res;
-    const date = Date.parse(r.headers.get("date") || "");
-    if (Number.isFinite(date)) clockSkewMs = date - Date.now();
+    readGitHubClock(r.headers.get("date"));
     if (kept && r.status === 304) return { r, text: kept.text, link: kept.link, unchanged: true };
     if (r.ok) {
       const etag = conditional ? r.headers.get("etag") : null;

@@ -31,7 +31,7 @@ import { pickRouteAccount, readHolds, routeStarts } from "./lib/route-holds.mjs"
  * routeAutoAccounts) and no pin, the account is route-holds.mjs pickRouteAccount's, and `auto` says why: {held: [{name, until}]} (the accounts it passed over, ISO), `left` (the share of its quota the pick has left by its last reading, #391, when one stands), `until` when every
  * one is held (the stage then runs on the one whose hold ends first, as with one account: the provider's own answer
  * decides, and a reset within the job's time is waited for in place), `unread` when the holds could not be read (it
- * picks as if none is held). `read` (issue, vouch, kept) is a test's own. Throws on a failed read of the issue or its
+ * picks as if none is held). `read` (issue, vouch, kept, holds, starts, and `gh`: labelsVouched's and trustedRoutePin's) is a test's own. Throws on a failed read of the issue or its
  * labeler: the step fails and the job with it, before any credential is resolved.
  */
 export async function stageAccount({ repo, issue = null, branch = "", harness, accounts, rendered = "", opts, maintainers = [], env = {}, models: given = null, now = Date.now(), read = {} }) {
@@ -50,9 +50,9 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
   const h = c.choice.harness || harness;
   // The workflow's pinned maintainers vouch by id; anyone else by their permission, read for that one login.
   setMaintainers(repo.full, maintainers);
-  const vouch = read.vouch ?? ((label) => labelsVouched(repo, n, [label], opts, {}, "Pendulum does not run the Objective on that account"));
+  const vouch = read.vouch ?? ((label) => labelsVouched(repo, n, [label], opts, read.gh, "Pendulum does not run the Objective on that account"));
   // With no account label now, a pin whose removal no one who can push made still stands (trustedRoutePin).
-  const kept = read.kept ?? (() => trustedRoutePin(repo, n, opts));
+  const kept = read.kept ?? (() => trustedRoutePin(repo, n, opts, read.gh));
   const r = await routeAccount({ declared, harness: h, names: labels, vouch, kept });
   if (!r.account) return none(r.problem || routeTwoLine(r.two));
   // A pin (a label, or one a removal left standing) wins; with none, automatic choice when it is on for this harness.
@@ -61,7 +61,7 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
   let store = null;
   let unread = null;
   try {
-    store = (await readHolds(repo, opts, { now })).store;
+    store = (await (read.holds ?? readHolds)(repo, opts, { now })).store;
   } catch (e) {
     unread = String(e?.message || e).slice(0, 120);
   }
@@ -85,7 +85,7 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
 }
 
 /** The log line for automatic choice's pick (stageAccount `auto`), naming the accounts it passed over. */
-const autoLine = (r) => {
+export const autoLine = (r) => {
   const a = r.auto;
   if (a.unread) return `automatic account choice could not read the account holds (${a.unread}), so it picks as if none is held: account ${r.account}`;
   if (a.until) return `automatic account choice: every account of this harness is held, so this stage runs on account ${r.account}, whose hold ends first (${whenText(a.until)}); the provider then decides, as with one account: a reset within the job's time is waited for, a later one Blocks`;
