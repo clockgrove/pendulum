@@ -34,13 +34,14 @@
  *   --out FILE               the drill's JSON report (default stdout)
  *
  * `node bench/drill.mjs --repo OWNER/NAME --scenario NAME`: one scratch scenario (bench/lib/scenarios.mjs), a GitHub
- * path proven by a real run: behind-no-queue (#744), merge-race (#760), person-thread (#752), conflict-pass (#740, #763)
- * or cross-os-sandbox. It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
+ * path proven by a real run: happy-path, behind-no-queue (#744), merge-race (#760), person-thread (#752), conflict-pass
+ * (#740, #763), cross-os-sandbox, split-question (#798), safety-only (#736, #796), hand-over (#691, #705), base-red (#727)
+ * or unproven-entry (#792). It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
  * the start and stops past it, restores every repository setting it changed and closes what it opened on every exit,
  * and prints one PASS, FAIL or NOT EXERCISED line with its evidence (issue, PR, merge time, the finish card's dollars). It starts only
- * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail, 2 not started (the repository guard or the
- * preflight), 3 skipped (the scenario needs credentials or a route scratch does not have; nothing written), 4 not
- * exercised (the path did not happen, such as Pendulum merging before merge-race's second caller: run it again), 64 usage.
+ * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail (a scenario that needs credentials or a route
+ * scratch does not have fails with what is missing, and writes nothing), 2 not started (the repository guard or the
+ * preflight), 4 not exercised (the path did not happen, such as Pendulum merging before merge-race's second caller: run it again), 64 usage.
  *
  *   --scenario NAME          the scenario to run (--list names them)
  *   --dry-run                with --scenario: the read-only preflight, the steps and the Objective texts; no write
@@ -48,16 +49,28 @@
  *   --allow-repo OWNER/NAME  with --scenario: run on this exact repository; without it a scenario refuses any
  *                            repository but clockgrove/pendulum-scratch, before any GitHub call
  *   --out FILE               with --scenario: also write its JSON report here
+ *   --shared                 with --scenario: run beside other scenarios (--run-selected starts each so): no idle check,
+ *                            and only what this run opened counts as left open
+ *
+ * The release check: the scenarios that cover what a range of commits changed.
+ *
+ *   --select-for BASE..HEAD  print the scenarios `git diff --name-only BASE..HEAD` (in this checkout) selects, one per
+ *                            line with the changed files that matched (each scenario's `covers`); the happy path always.
+ *                            cross-os-sandbox is never selected. No GitHub call
+ *   --run-selected RANGE     run that selection on clockgrove/pendulum-scratch (or --repo, with --allow-repo): every
+ *                            scenario that changes nothing shared at once, then those that change scratch's settings or
+ *                            main (`shared`) one at a time; one PASS or FAIL line each (not exercised, not started and
+ *                            cannot run are FAIL). Exit 0 when all pass, 1 otherwise. With --dry-run: the plan only
  *   --help                   this text
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { runScenario, SCENARIOS } from "./lib/scenarios.mjs";
+import { EXIT, runScenario, scenarioRepoAllowed, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -66,7 +79,7 @@ import { drillRecord } from "./lib/objective.mjs";
 const run = promisify(execFile);
 const here = resolve(new URL(".", import.meta.url).pathname);
 const { values } = parseArgs({
-  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "allow-repo": { type: "string" } },
+  options: { repo: { type: "string" }, set: { type: "string" }, count: { type: "string" }, dispatch: { type: "boolean" }, local: { type: "boolean" }, "local-dir": { type: "string" }, "wait-minutes": { type: "string" }, "usage-wait-minutes": { type: "string" }, "stall-minutes": { type: "string" }, type: { type: "string" }, usage: { type: "string" }, out: { type: "string" }, scenario: { type: "string" }, "dry-run": { type: "boolean" }, list: { type: "boolean" }, help: { type: "boolean", short: "h" }, "allow-repo": { type: "string" }, "select-for": { type: "string" }, "run-selected": { type: "string" }, shared: { type: "boolean" } },
 });
 const usage = (m) => {
   process.stderr.write(`${m}\nSee the header of bench/drill.mjs.\n`);
@@ -77,8 +90,26 @@ if (values.help) {
   process.exit(0);
 }
 if (values.list) {
-  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", needs credentials" : ""}${s.unreliable ? ", closest reliable proof" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
+  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", fails unless scratch has its setup" : ""}${s.unreliable ? ", closest reliable proof" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
   process.exit(0);
+}
+const range = values["select-for"] ?? values["run-selected"];
+if (range !== undefined) {
+  if (values["select-for"] !== undefined && values["run-selected"] !== undefined) usage("give --select-for or --run-selected, not both");
+  if (!/^[^\s.][^\s]*\.\.\.?[^\s.][^\s]*$/.test(range)) usage("give the range as BASE..HEAD");
+  let files;
+  try {
+    files = (await run("git", ["-C", join(here, ".."), "diff", "--name-only", range], { maxBuffer: 64 * 1024 * 1024 })).stdout.split("\n").filter(Boolean);
+  } catch (e) {
+    usage(`git diff --name-only ${range} failed: ${String(e.stderr || e.message).trim().slice(0, 200)}`);
+  }
+  const picked = selectScenarios(files);
+  const line = (p) => `${p.name}: ${p.always ? "always (the happy path)" : p.files.join(", ")}`;
+  if (values["select-for"] !== undefined) {
+    for (const p of picked) process.stdout.write(`${line(p)}\n`);
+    process.exit(0);
+  }
+  await runSelected(picked, line);
 }
 if (!values.repo || !/^[^/]+\/[^/]+$/.test(values.repo)) usage("Give --repo OWNER/NAME");
 if (/^clockgrove\/(pendulum|clockgrove)$/.test(values.repo)) usage("the drill runs only on a scratch repository");
@@ -118,7 +149,54 @@ if (values.scenario !== undefined) {
   if (!SCENARIOS.some((s) => s.name === values.scenario)) usage(`--scenario is one of ${SCENARIOS.map((s) => s.name).join(", ")}`);
   if (values.local) usage("a scenario runs on the Actions route; --local does not apply");
   const writeOut = (file, report) => file && writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
-  await runScenario(values.scenario, { repo, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut, allowRepo: values["allow-repo"] ?? null });
+  await runScenario(values.scenario, { repo, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut, allowRepo: values["allow-repo"] ?? null, shared: !!values.shared });
+}
+
+/**
+ * --run-selected: each picked scenario as its own `--scenario NAME --shared` child (its own bound, restores and sweep),
+ * those that change nothing shared at once, then the `shared` ones (rulesets, auto-merge, variables, main's state) one
+ * at a time, so none changes a setting under another. One PASS or FAIL line each; never returns.
+ */
+async function runSelected(picked, line) {
+  const target = values.repo ?? SCRATCH;
+  const allowRepo = values["allow-repo"] ?? null;
+  if (!scenarioRepoAllowed(target, allowRepo)) usage(`scenarios run only on ${SCRATCH} (or the exact repository --allow-repo names)`);
+  const byName = new Map(SCENARIOS.map((s) => [s.name, s]));
+  const together = picked.filter((p) => !byName.get(p.name).shared);
+  const alone = picked.filter((p) => byName.get(p.name).shared);
+  for (const p of picked) process.stderr.write(`selected ${line(p)}\n`);
+  process.stderr.write(`on ${target}: at once ${together.map((p) => p.name).join(", ") || "none"}; then one at a time ${alone.map((p) => p.name).join(", ") || "none"}\n`);
+  if (values["dry-run"]) process.exit(0);
+  const open = { issues: (await ghApi(`repos/${target}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length, prs: (await ghApi(`repos/${target}/pulls?state=open&per_page=100`, { paginate: true })).length };
+  if (open.issues || open.prs) {
+    process.stdout.write(`NOT STARTED: ${target} is not idle (${open.issues} open issue(s), ${open.prs} open PR(s)); the release check starts only from zero\n`);
+    process.exit(EXIT.notStarted);
+  }
+  const one = (name) =>
+    new Promise((done) => {
+      const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "--repo", target, "--scenario", name, "--shared", ...(allowRepo ? ["--allow-repo", allowRepo] : [])], { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      let partial = "";
+      child.stderr.on("data", (d) => {
+        const lines = (partial + d).split("\n");
+        partial = lines.pop();
+        for (const l of lines) process.stderr.write(`[${name}] ${l}\n`);
+      });
+      child.on("close", (code, signal) => {
+        const last = out.split("\n").filter((l) => /^(PASS|FAIL|NOT EXERCISED|NOT STARTED) /.test(l)).at(-1) ?? `no verdict line (exit ${code ?? signal})`;
+        const what = last.replace(/^(PASS|FAIL|NOT EXERCISED|NOT STARTED) [^:]*: /, "");
+        const ok = code === EXIT.pass && last.startsWith("PASS ");
+        const word = /^(NOT EXERCISED|NOT STARTED) /.exec(last)?.[1].toLowerCase();
+        const result = `${ok ? "PASS" : "FAIL"} ${name}: ${word && !ok ? `${word}: ` : ""}${what}`;
+        process.stdout.write(`${result}\n`);
+        done({ name, ok, result });
+      });
+    });
+  const results = await Promise.all(together.map((p) => one(p.name)));
+  for (const p of alone) results.push(await one(p.name));
+  process.stderr.write(`release check: ${results.filter((r) => r.ok).length}/${results.length} passed\n`);
+  process.exit(results.every((r) => r.ok) ? 0 : 1);
 }
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */
