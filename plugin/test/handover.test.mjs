@@ -337,8 +337,19 @@ test("hand-over: every route's work stage says it before any harness, and every 
 const APP = { id: 42, slug: "acme-pendulum" };
 const labeled = (login, at = "2031-03-02T01:00:00Z", event = "labeled") => ({ event, label: { name: HANDOVER_LABEL }, actor: { login }, created_at: at });
 const posted = (id, login, patch, app = null) => ({ id, html_url: `https://github.test/acme/app/issues/7#issuecomment-${id}`, user: { login, type: app ? "Bot" : "User" }, ...(app ? { performed_via_github_app: app } : {}), body: `${handoverMarker(7)}\n${handoverText({ issue: 7, pr: 70, patch })}` });
-/** handoverVerdict on GitHub's data: `permissions`, login to permission, or "broken" for a read that failed. */
-const verdict = ({ timeline, comments, permissions = {} }, appId = "42") => handoverVerdict({ issue: 7, repoFull: "acme/app", events: timeline, comments, permissions: new Map(Object.entries(permissions).map(([k, v]) => [k, v === "broken" ? new Error("Server Error") : v])), appId });
+/**
+ * handoverVerdict on GitHub's data, as trustedHandover asks it, a permission read only when the verdict needs it:
+ * `permissions`, login to permission (absent: none), or "broken" for a read that failed; `read` lists the logins read.
+ */
+const verdict = ({ timeline, comments, permissions = {} }, appId = "42", read = []) => {
+  const known = new Map();
+  for (;;) {
+    const v = handoverVerdict({ issue: 7, repoFull: "acme/app", events: timeline, comments, permissions: known, appId });
+    if (!v.need) return v;
+    read.push(v.need);
+    known.set(v.need, permissions[v.need] === "broken" ? new Error("Server Error") : (permissions[v.need] ?? null));
+  }
+};
 
 test("hand-over: `pendulum handover` stages the trusted hand-over and stops; `--push` checks the staged change is that one, then commits with hooks off, pushes and opens its PR", async () => {
   const r = repos();
@@ -424,6 +435,12 @@ test("hand-over: `pendulum handover` trusts only the named Pendulum App or someo
   // Passing: someone who can write, by the permission GitHub gives now.
   assert.equal(verdict({ timeline: [labeled("maintainer")], comments: [posted(5, "maintainer", ok.patch)], permissions: { maintainer: "write" } }, "").who, "maintainer (write permission)");
   // A: Pendulum's hand-over is there; a triager relabels and posts their own, newer comment. It is skipped, never a lock-out.
-  const kept = verdict({ timeline: [labeled(`${APP.slug}[bot]`), labeled("triager", "2031-03-02T02:00:00Z", "unlabeled"), labeled("triager", "2031-03-02T02:01:00Z")], comments: [pendulumComment, posted(3, "triager", evil)], permissions: { triager: "read" } });
+  const read = [];
+  const kept = verdict({ timeline: [labeled(`${APP.slug}[bot]`), labeled("triager", "2031-03-02T02:00:00Z", "unlabeled"), labeled("triager", "2031-03-02T02:01:00Z"), labeled("maintainer")], comments: [posted(5, "maintainer", ok.patch), pendulumComment, posted(3, "triager", evil)], permissions: { triager: "read", maintainer: "write" } }, "42", read);
   assert.deepEqual([kept.who, kept.patch], ["the Pendulum App acme-pendulum[bot] (id 42)", ok.patch]);
+  assert.deepEqual(read, ["triager"], "a permission is read only when the verdict reaches its comment: none past the first trusted one");
+  // An unreadable permission ends the verdict there: no older comment's permission is read.
+  const stopped = [];
+  assert.throws(() => verdict({ timeline: [labeled("maintainer"), labeled("writer")], comments: [posted(6, "writer", ok.patch), posted(5, "maintainer", ok.patch)], permissions: { maintainer: "broken", writer: "write" } }, "42", stopped), /maintainer's permission on acme\/app could not be read/);
+  assert.deepEqual(stopped, ["maintainer"]);
 });

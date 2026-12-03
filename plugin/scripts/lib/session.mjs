@@ -557,15 +557,23 @@ function localSessionSources(workDir) {
     .sort((a, b) => b.at - a.at);
 }
 
+/** The names of Objective `issue`'s work and review usage artifacts. */
+const artifactNames = (issue) => [`pendulum-usage-${issue}`, `pendulum-usage-${issue}-review`];
+
+/**
+ * The artifacts a resume on Actions looks at, from GitHub's artifact lists (`lists`, one per name asked for): only
+ * Objective `issue`'s work and review usage artifacts, none expired or without its run, newest first.
+ */
+export function sessionArtifacts(issue, lists) {
+  const names = artifactNames(issue);
+  return lists.flat().filter((a) => names.includes(a?.name) && !a.expired && a.workflow_run?.id).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+}
+
 /** Actions: the Objective's work and review usage artifacts, newest first, each downloaded on demand. */
 async function artifactSessionSources({ repo, issue, token, workDir }) {
-  const arts = [];
-  for (const name of [`pendulum-usage-${issue}`, `pendulum-usage-${issue}-review`]) {
-    const r = await rest(`repos/${repo.full}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=20`, { token }).catch(() => null);
-    arts.push(...(r?.artifacts || []).filter((a) => !a.expired && a.workflow_run?.id));
-  }
-  arts.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-  return arts.map((a) => {
+  const lists = [];
+  for (const name of artifactNames(issue)) lists.push((await rest(`repos/${repo.full}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=20`, { token }).catch(() => null))?.artifacts || []);
+  return sessionArtifacts(issue, lists).map((a) => {
     const src = {
       name: a.name,
       error: null,
@@ -4520,6 +4528,17 @@ async function textEdit(repo, issue, prNumber, opts) {
 }
 
 /**
+ * The merge pass's gate on the Objective's issue as just read (`issueNow`, null when it could not be read): "pending" for
+ * an unread issue (it fails closed: the caller tries again), "stopped" for a stopped Objective (stop.mjs stopCause), else
+ * null (the pass goes on).
+ */
+export function mergeGate(issueNow, objectiveLabel) {
+  if (!issueNow) return "pending";
+  if (stopCause(issueNow, objectiveLabel)) return "stopped";
+  return null;
+}
+
+/**
  * Merge the PR when, and only when, its head is the one recorded as mergeable (or GitHub's signed update-branch merge
  * of it), its required checks are green on that head, the review is done and no maintainer decision is unread, or the
  * unread ones ask for nothing (unreadCleared). Returns
@@ -4568,17 +4587,6 @@ async function textEdit(repo, issue, prNumber, opts) {
  * already queued stays there, since Pendulum's own removal would count as a drop toward the queue's Block, and a writer
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
  */
-/**
- * The merge pass's gate on the Objective's issue as just read (`issueNow`, null when it could not be read): "pending" for
- * an unread issue (it fails closed: the caller tries again), "stopped" for a stopped Objective (stop.mjs stopCause), else
- * null (the pass goes on).
- */
-export function mergeGate(issueNow, objectiveLabel) {
-  if (!issueNow) return "pending";
-  if (stopCause(issueNow, objectiveLabel)) return "stopped";
-  return null;
-}
-
 export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", editCheck = null, commentCheck = null }, opts) {
   const pr = await getPr(repo, prNumber, opts);
   if (pr.state !== "open" || pr.draft) return "not-open";

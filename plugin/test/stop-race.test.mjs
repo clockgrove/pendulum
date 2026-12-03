@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -101,6 +101,10 @@ test("confirmRunning and the merge pass: a stopped Objective asks for the stop a
   assert.equal(mergeGate(issue([OBJ], "closed"), OBJ), "stopped");
   assert.equal(mergeGate(issue([OBJ]), OBJ), null);
   assert.equal(mergeGate(null, OBJ), "pending", "an issue that cannot be read merges nothing now");
+  // The merge pass: the dispatcher's listed issue costs no read, and the gate decides before anything else of the pass.
+  const src = readFileSync(join(SCRIPTS, "lib", "session.mjs"), "utf8");
+  const pass = src.slice(src.indexOf("export async function mergeReadyOne("));
+  assert.match(pass, /^[^\n]*\n\s+const pr = await getPr\([^\n]*\n[^\n]*"not-open";\n(?:\s+\/\/[^\n]*\n)*\s+const issueNow = issueData \?\? \(await getIssue\([^\n]*\n\s+const gate = mergeGate\(issueNow, objectiveLabel\);\n\s+if \(gate\) return gate;\n/);
 });
 
 test("stopStage: a stop racing the stage's own exit (being applied, or its merge) ends nothing", async () => {

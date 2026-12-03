@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { parseCodex } from "../scripts/lib/usage.mjs";
-import { restoreTranscript, saveTranscript, writeUsage } from "../scripts/lib/session.mjs";
+import { restoreTranscript, saveTranscript, sessionArtifacts, writeUsage } from "../scripts/lib/session.mjs";
 import { SEALED_FILE, openSealed, sealKey, stageSealKey, usageSeal } from "../scripts/lib/seal.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { sessionsOf } from "../../bench/lib/cost.mjs";
@@ -248,6 +248,13 @@ test("a sealed session binds the whole usage record it resumes from: an altered 
     assert.match(r.reason, /did not open: .*an altered usage record \(its session or sessionTotal\)/, what);
     assert.ok(!existsSync(join(r.home, "sessions")), `${what}: nothing put back`);
   }
+});
+
+test("a resume on Actions looks at this Objective's work and review usage artifacts only, none expired, newest first", () => {
+  const art = (id, name, created_at, more = {}) => ({ id, name, created_at, expired: false, workflow_run: { id: id * 10 }, ...more });
+  const work = [art(1, "pendulum-usage-7", "2026-11-16T01:00:00Z"), art(2, "pendulum-usage-7", "2026-11-16T03:00:00Z", { expired: true }), art(3, "pendulum-usage-70", "2026-11-16T04:00:00Z")];
+  const review = [art(4, "pendulum-usage-7-review", "2026-11-16T02:00:00Z"), art(5, "pendulum-usage-7-review", "2026-11-16T05:00:00Z", { workflow_run: null })];
+  assert.deepEqual(sessionArtifacts(7, [work, review]).map((a) => a.id), [4, 1]);
 });
 
 test("with publish_transcripts on, a resume takes a readable session only from a run of this repository's Pendulum workflow (#505)", async (t) => {

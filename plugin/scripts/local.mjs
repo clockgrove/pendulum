@@ -4781,14 +4781,14 @@ export async function trustedHandover(repo, issue, opts, { appId = "" } = {}) {
     throw handoverRefusal(`#${issue}'s timeline could not be read (${String(e?.message || e).slice(0, 120)}), so who applied ${HANDOVER_LABEL} is unknown`);
   }
   const comments = labelersOf(events).size ? await listComments(repo, issue, opts) : [];
-  // The permission, read now, of each person whose comment is a candidate; an Error when it could not be read.
+  // Candidate by candidate: a person's permission is read, now, only when the verdict reaches their comment (an Error
+  // when it could not be read).
   const permissions = new Map();
-  for (const c of handoverCandidates(issue, events, comments)) {
-    const login = c.user?.login ?? "";
-    if (c.performed_via_github_app || /\[bot\]$/i.test(login) || permissions.has(login)) continue;
-    permissions.set(login, await collaboratorPermission(repo, login, opts).catch((e) => (e instanceof Error ? e : new Error(String(e)))));
+  for (;;) {
+    const v = handoverVerdict({ issue, repoFull: repo.full, events, comments, permissions, appId });
+    if (!v.need) return v;
+    permissions.set(v.need, await collaboratorPermission(repo, v.need, opts).catch((e) => (e instanceof Error ? e : new Error(String(e)))));
   }
-  return handoverVerdict({ issue, repoFull: repo.full, events, comments, permissions, appId });
 }
 
 const handoverRefusal = (why) => Object.assign(new Error(why), { refusal: true });
@@ -4800,9 +4800,10 @@ const handoverCandidates = (issue, events, comments) => {
 };
 
 /**
- * trustedHandover's verdict on what GitHub gave it: the issue's timeline (`events`) and comments, and each candidate
- * person's permission (`permissions`, login to permission, falsy for none, an Error for one that could not be read).
- * Returns {patch, who, url}, or throws the refusal.
+ * trustedHandover's verdict on what GitHub gave it: the issue's timeline (`events`) and comments, and the permissions
+ * read so far (`permissions`, login to permission, falsy for none, an Error for one that could not be read). Candidates
+ * are judged newest first: returns {patch, who, url} for the first trusted one, {need: login} when it reaches a person
+ * whose permission is not read yet, or throws the refusal.
  */
 export function handoverVerdict({ issue, repoFull, events, comments, permissions, appId = "" }) {
   const id = String(appId ?? "").trim();
@@ -4820,6 +4821,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
       return { who: `the Pendulum App ${login} (id ${id})` };
     }
     if (/\[bot\]$/i.test(login)) return { why: `the hand-over comment is ${login}'s, a bot that is not the Pendulum App you named` };
+    if (!permissions.has(login)) return { need: login };
     const permission = permissions.get(login);
     if (permission instanceof Error) throw handoverRefusal(`${login}'s permission on ${repoFull} could not be read (${String(permission.message).slice(0, 120)}), so the hand-over comment is not trusted`);
     if (!HANDOVER_WRITERS.has(permission)) return { why: `${login}, who wrote the hand-over comment, cannot write to ${repoFull} (${permission || "no access"}); only Pendulum's App or someone who can write hands a change over` };
@@ -4828,6 +4830,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
   let first = null;
   for (const c of candidates) {
     const v = verdict(c);
+    if (v.need) return v;
     if (!v.who) {
       first ??= v.why;
       continue;

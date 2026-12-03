@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import { promisify } from "node:util";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -176,6 +176,16 @@ test("#538: the launcher dispatches only the configured workflow, on the stage's
     assert.match(r?.reason || "", why);
     assert.equal(r.cause, cause);
   }
+});
+
+test("#538: the launcher's dispatch goes with the launch job's token, never the App's, after its refusals are checked again at the head read and at the workflow read", () => {
+  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "cross-os.mjs"), "utf8");
+  const fn = src.slice(src.indexOf("export async function launcherDispatch("));
+  assert.match(fn, /const actions = \{ token: actionsToken, noRateWait: true \};/);
+  assert.match(fn, /\/dispatches`, \{ \.\.\.actions, method: "POST"/, "the dispatch with the job's token");
+  const at = (re) => fn.search(re);
+  const order = [/const first = refusal\(\);\n\s+if \(first\) return first;/, /git\/ref\/heads\//, /const moved = refusal\(\{ head \}\);\n\s+if \(moved\) return moved;/, /contents\/\.github\/workflows\//, /const granted = refusal\(\{ head, doc \}\);\n\s+if \(granted\) return granted;/, /\/dispatches`/].map(at);
+  assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), JSON.stringify(order));
 });
 
 test("#538 review: another claim's ask is skipped; a second ask on a head reuses its run", () => {
