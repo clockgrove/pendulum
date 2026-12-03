@@ -1263,7 +1263,7 @@ async function main() {
       const { probeHere } = await import("./local.mjs");
       const rows = probeRows(await probeHere({ checkout, repo: repo.full }));
       for (const r of rows) process.stdout.write(`${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
-      if (rows.some((r) => r.status === "FAIL")) process.exitCode = 1;
+      // Reported, not failed on: setup did its own work; serve holds new starts on a sandbox gap until it is fixed.
     } catch (e) {
       process.stdout.write(`probe: could not run (${String(e?.message || e).slice(0, 300)}); pendulum doctor --probe runs it again\n`);
     }

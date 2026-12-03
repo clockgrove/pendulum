@@ -564,12 +564,13 @@ const REPAIR_PAUSE_MS = 20_000;
  * failed install whose program for one of them is not on PATH where the install runs names it (`absent`, the programs)
  * and is not reinstalled: only setup can bring the program.
  */
-export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [] } = {}) {
+export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null } = {}) {
   const started = now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (now() - started)) : timeoutMs);
   const deadlineAt = timeoutMs ? OUTAGE.now() + timeoutMs : Infinity;
   const attempt = async () => {
-    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left() }), { deadlineAt });
+    // `probe`: the sandbox probe's violations file (lib/probe.mjs), which every try of the install appends to.
+    const r = await throughOutages("install", () => sh(checkout, command, { env, timeoutMs: left(), ...(probe ? { probe } : {}) }), { deadlineAt });
     if (!r.ok) return { ok: false, code: r.code, timedOut: r.timedOut, missing: [], met: r.met, up: r.up, proxied: r.proxied };
     const missing = await installGaps(checkout, { env, timeoutMs: left() });
     return { ok: !missing.length, code: 0, timedOut: false, missing };

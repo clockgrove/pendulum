@@ -97,7 +97,7 @@ export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = []
   const explained = hosts.length + sockets.length > 0;
   for (const c of commands) {
     if (c.ok) continue;
-    const status = c.timedOut ? "timed out" : `exited ${c.code ?? "on a signal"}`;
+    const status = commandStatus(c);
     if (explained && c.refused) continue;
     rows.push({ kind: "command", subject: `${c.step}: ${c.command}`, fix: `${c.command} ${status}; its output ends:\n${String(c.tail || "").trim()}` });
   }
@@ -105,16 +105,29 @@ export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = []
 }
 
 /**
+ * How a probed command ended: passed, timed out, its exit code, or "failed" with none (installDeps gives its reason,
+ * which is the command's tail, and no code).
+ */
+export const commandStatus = (c) => (c.ok ? "passed" : c.timedOut ? "timed out" : c.code === null || c.code === undefined ? "failed" : `exited ${c.code}`);
+
+/** The gap kinds that hold serve's new starts: the sandbox's own, which no Objective can get past. */
+export const HOLDING_GAPS = ["host", "socket", "secret"];
+
+/** Whether a probe's gap rows hold new starts: a sandbox gap does; a command that failed on its own (a red default branch, a flaky install) never does. */
+export const holdsStarts = (rows = []) => rows.some((r) => HOLDING_GAPS.includes(r.kind));
+
+/**
  * Serve's decision before it starts NEW Objectives (#805): `recorded`, the probe record kept for this clone (null for
- * none: {key, passed}); `current`, probeInputs' key now; `running`, whether a probe runs now. Returns {start, rerun,
- * line}: `rerun` when the inputs changed (or no probe ran yet) and none is running, `start` only when the last probe of
- * these same inputs passed, and `line` the hold's log line otherwise. Running Objectives are never this decision's.
+ * none: {key, hold, gaps}); `current`, probeInputs' key now; `running`, whether a probe runs now. Returns {start, rerun,
+ * line}: `rerun` when the inputs changed (or no probe ran yet) and none is running; `start` once a probe of these same
+ * inputs found no sandbox gap (holdsStarts); `line` the hold's log line otherwise. A probe that met only failed
+ * commands, or could not run at all (its record's `error`), holds nothing. Running Objectives are never this decision's.
  */
 export function probeHold({ recorded = null, current, running = false }) {
   const same = !!recorded && recorded.key === current;
-  if (same && recorded.passed) return { start: true, rerun: false, line: null };
-  if (same && !running) return { start: false, rerun: false, line: `the sandbox probe of this repository's setup, install and validation found gaps (${recorded.gaps ?? "?"}): no new Objective starts here until it passes; pendulum doctor --probe names each with its fix` };
-  return { start: false, rerun: !running, line: `the sandbox probe runs again (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): no new Objective starts here until it passes; running ones go on` };
+  if (same && !recorded.hold) return { start: true, rerun: false, line: null };
+  if (same && !running) return { start: false, rerun: false, line: `the sandbox probe found ${recorded.gaps ?? "?"} sandbox gap(s) (a refused host or socket, a missing worker secret): no new Objective starts here until a probe passes; pendulum doctor --probe names each with its fix` };
+  return { start: false, rerun: !running, line: `the sandbox probe runs again (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): no new Objective starts here until it finds no sandbox gap; running ones go on` };
 }
 
 /** The probe record for `dev`, or null when none can be read. */
@@ -142,8 +155,10 @@ export function writeProbe(dev, record) {
  * FAIL per gap with its fix.
  */
 export function probeRows(record) {
-  const rows = (record.commands || []).map((c) => ({ name: `probe: ${c.step}`, status: c.ok ? "PASS" : "FAIL", detail: `${c.command}: ${c.ok ? "passed" : c.timedOut ? "timed out" : `exited ${c.code ?? "on a signal"}`} in the local worker's sandbox`, fix: c.ok ? "" : "the gap rows below name the fix" }));
+  const rows = (record.commands || []).map((c) => ({ name: `probe: ${c.step}`, status: c.ok ? "PASS" : "FAIL", detail: `${c.command}: ${commandStatus(c)} in the local worker's sandbox`, fix: c.ok ? "" : "the gap rows below name the fix" }));
   for (const g of record.rows || []) rows.push({ name: `probe gap: ${g.kind}`, status: "FAIL", detail: g.subject, fix: g.fix });
-  if (!rows.length) rows.push({ name: "probe", status: "PASS", detail: "no setup, install or validation command to run", fix: "" });
+  // The launcher's own failure is no gap of the repository's.
+  if (record.error) rows.push({ name: "probe", status: "WARN", detail: record.error, fix: "check that srt runs here (doctor's sandbox rows), then run doctor --probe again" });
+  if (!rows.length && !record.error) rows.push({ name: "probe", status: "PASS", detail: "no setup, install or validation command to run", fix: "" });
   return rows;
 }

@@ -3,7 +3,11 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CI_FIX, gapFixes, missingWorkerSecrets, probeHold, probeInputs, probeRows, violationGaps } from "../scripts/lib/probe.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CI_FIX, gapFixes, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, probeRows, readProbe, violationGaps, writeProbe } from "../scripts/lib/probe.mjs";
+import { Local } from "../scripts/local.mjs";
 
 test("probe: srt's violation lines give the refused hosts and the refused sockets or process starts, each once", () => {
   const lines = [
@@ -59,24 +63,71 @@ test("probe: its inputs' key changes with a lockfile, an install or validation s
   assert.notEqual(probeInputs({ ...base, hosts: ["github.com", "cdn.playwright.dev"] }).key, k);
 });
 
-test("serve: new starts go on only after a probe of the current inputs passed; changed inputs rerun it and hold", () => {
-  // Unchanged and passed: start.
-  assert.deepEqual(probeHold({ recorded: { key: "k1", passed: true }, current: "k1" }), { start: true, rerun: false, line: null });
-  // Unchanged and failed: hold, no rerun until the inputs change.
-  const failed = probeHold({ recorded: { key: "k1", passed: false, gaps: 2 }, current: "k1" });
-  assert.deepEqual([failed.start, failed.rerun], [false, false]);
-  assert.match(failed.line, /found gaps \(2\).*no new Objective starts/);
+test("serve: new starts go on once a probe of the current inputs found no sandbox gap; changed inputs rerun it and hold", () => {
+  // Unchanged, no sandbox gap (passed, or only commands that failed on their own): start.
+  assert.deepEqual(probeHold({ recorded: { key: "k1", hold: false }, current: "k1" }), { start: true, rerun: false, line: null });
+  // Unchanged with a sandbox gap: hold, no rerun until the inputs change.
+  const held = probeHold({ recorded: { key: "k1", hold: true, gaps: 2 }, current: "k1" });
+  assert.deepEqual([held.start, held.rerun], [false, false]);
+  assert.match(held.line, /2 sandbox gap\(s\).*no new Objective starts/);
   // Changed (whatever the last result): rerun and hold; while it runs, hold without a second run.
-  for (const passed of [true, false]) {
-    const changed = probeHold({ recorded: { key: "k1", passed }, current: "k2" });
+  for (const hold of [true, false]) {
+    const changed = probeHold({ recorded: { key: "k1", hold }, current: "k2" });
     assert.deepEqual([changed.start, changed.rerun], [false, true]);
     assert.match(changed.line, /changed.*running ones go on/);
   }
-  assert.deepEqual(probeHold({ recorded: { key: "k1", passed: true }, current: "k2", running: true }).rerun, false);
-  // No probe yet for this clone: rerun and hold.
+  assert.equal(probeHold({ recorded: { key: "k1", hold: false }, current: "k2", running: true }).rerun, false);
   const none = probeHold({ recorded: null, current: "k1" });
   assert.deepEqual([none.start, none.rerun], [false, true]);
   assert.match(none.line, /none has run/);
+});
+
+test("probe: only a refused host or socket or a missing secret holds starts; a command that failed on its own never does", () => {
+  assert.equal(holdsStarts(gapFixes({ commands: [{ step: "validation", command: "pnpm test", ok: false, code: 1 }] })), false);
+  assert.equal(holdsStarts(gapFixes({ hosts: ["cdn.playwright.dev"] })), true);
+  assert.equal(holdsStarts(gapFixes({ sockets: ["deny process-exec /usr/bin/chromium"] })), true);
+  assert.equal(holdsStarts(gapFixes({ secrets: ["NPM_TOKEN"] })), true);
+});
+
+test("serve: probeGate holds on a sandbox gap, not on a failed command or a probe that could not run, and reruns when the key changes", async () => {
+  const dev = mkdtempSync(join(tmpdir(), "probe-gate-"));
+  let key = "k1";
+  let next = null;
+  let runs = 0;
+  const loop = Object.assign(Object.create(Local.prototype), {
+    dev,
+    probeInputsNow: () => ({ key }),
+    sandboxProbe: async () => {
+      runs += 1;
+      if (next instanceof Error) throw next;
+      writeProbe(dev, { key, ...next });
+      return { key, ...next };
+    },
+  });
+  const settle = async () => {
+    const line = loop.probeGate();
+    await loop.probeRun;
+    return line;
+  };
+  // No record yet: the probe runs and starts are held meanwhile; a refused host then holds.
+  next = { passed: false, hold: true, gaps: 1, rows: [{ kind: "host", subject: "cdn.playwright.dev", fix: "add it" }] };
+  assert.match(await settle(), /none has run/);
+  assert.match(loop.probeGate(), /1 sandbox gap/);
+  assert.equal(runs, 1, "the same inputs are not probed again");
+  // The key changes (a lockfile): rerun; a plain command failure is reported, never held.
+  key = "k2";
+  next = { passed: false, hold: false, gaps: 1, rows: [{ kind: "command", subject: "validation: pnpm test", fix: "pnpm test exited 1" }] };
+  assert.match(await settle(), /changed/);
+  assert.equal(runs, 2);
+  assert.equal(loop.probeGate(), null);
+  // The probe itself could not run (its launcher): recorded with its error, nothing held.
+  key = "k3";
+  next = new Error("srt's library could not run the command");
+  await settle();
+  assert.equal(readProbe(dev).hold, false);
+  assert.match(readProbe(dev).error, /srt's library/);
+  assert.equal(loop.probeGate(), null);
+  assert.equal(runs, 3);
 });
 
 test("probe: doctor's rows are one per command, then one FAIL per gap", () => {
