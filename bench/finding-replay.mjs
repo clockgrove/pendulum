@@ -15,6 +15,7 @@
  *   --runs N                arm A's runs per record (default 3)
  *   --gold-model NAME       the gold judges' model (default claude-opus-5-5), --gold-effort (default high)
  *   --concurrency N         harness runs at once for B and gold (default 4)
+ *   --trees DIR             each judge's own tree, home and temp directory (default <set>-trees: outside the set)
  *   --fresh                 redo results that exist
  *
  * Steps:
@@ -32,26 +33,35 @@
  * - a: the finding check as a review stage runs it (openFindingCheck through decider.mjs openDecider, in a stage of its
  *   own per run with its spend metered, judging with finding-check.mjs judgeAnswers on the record's kept reads), --runs
  *   times; plus the recorded verdict.
- * - b: the pinned reviewer (inputs.mjs MODEL_DEFAULTS.claude.reviewer_model) through runHarness, in a worktree at the
- *   head: given its finding, the answer and the diff, is it fixed: yes, no or unsure.
+ * - b: the pinned reviewer (inputs.mjs MODEL_DEFAULTS.claude.reviewer_model) through runHarness: given the finding
+ *   (its own, or a reviewer's when another reviewer raised it), the answer, the diff and the parts the check was given,
+ *   is it fixed: yes, no or unsure.
  * - gold: three independent judges (--gold-model through the claude CLI, runHarness) with the repository at the head,
  *   blind to every arm: does the answer resolve the finding.
- * - score: scorecard.json and scorecard.md (bench/lib/finding-score.mjs), with Kirk's spot-check list.
- * Model calls run on the logins already set up (real HOME). Exit 0 done; 64 usage.
+ *   B and each gold judge run as a local review stage's harness does (backend.mjs LOCAL): in srt (lib/local.mjs
+ *   harnessOuterSettings) with Claude Code's own sandbox inside, on an empty home of the job's own with the login's
+ *   folder named (CLAUDE_CONFIG_DIR), no network but the model's hosts, no credential store and nothing of the home
+ *   readable but the job's own tree (a fresh repository holding the history up to the check's head only, under --trees,
+ *   outside the set), its home and temp directory, the login's folder (its projects hidden: other judges' transcripts)
+ *   and Pendulum's plugin code (its sandbox probe). `--steps probe` asks one judge what it can reach.
+ * - score: scorecard.json and scorecard.md (bench/lib/finding-score.mjs), with Kirk's spot-check list; his verdicts,
+ *   written to <set>/spotcheck.json ({"<id>": "resolved" | "unresolved"}), override gold.
+ * Model calls run on the logins already set up. Exit 0 done; 64 usage.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
-import { decide, extraSpend, falseHoldCost, majority, scoreArms, stability } from "./lib/finding-score.mjs";
+import { decide, extraSpend, falseHoldCost, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
 import { FINDING_QUESTION, BODY_FINDING_QUESTION, judgeAnswers, openFindingCheck, resolves } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
 import { findingAsks, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
-import { workflowEnv } from "../plugin/scripts/lib/local.mjs";
+import { credentialPaths, harnessInstall, harnessOuterSettings, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
+import { whichSync } from "../plugin/scripts/lib/proc.mjs";
 import { deciderKind, settleDecisionCosts } from "../plugin/scripts/lib/decider.mjs";
-import { runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
+import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
 import { MODEL_DEFAULTS, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
 import { MIN_CONFIDENCE } from "../plugin/scripts/lib/triage.mjs";
 import { handoverMarker, handoverOf } from "../plugin/scripts/lib/handover.mjs";
@@ -72,6 +82,7 @@ const { values } = parseArgs({
     "gold-model": { type: "string" },
     "gold-effort": { type: "string" },
     concurrency: { type: "string" },
+    trees: { type: "string" },
     fresh: { type: "boolean" },
   },
 });
@@ -91,6 +102,8 @@ const RUNS = Math.max(1, Number(values.runs ?? 3));
 const REVIEWER = { model: MODEL_DEFAULTS.claude.reviewer_model, effort: MODEL_DEFAULTS.claude.reviewer_effort };
 const GOLD = { model: values["gold-model"] ?? "claude-opus-5-5", effort: values["gold-effort"] ?? "high" };
 const CONCURRENCY = Math.max(1, Number(values.concurrency ?? 4));
+const TREES = resolve(values.trees ?? `${SET}-trees`);
+const RUN_STAMP = Date.now().toString(36);
 const short = (s) => String(s || "").slice(0, 7);
 const say = (m) => process.stderr.write(`${m}\n`);
 const readJson = (f, d = null) => (existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : d);
@@ -228,7 +241,7 @@ async function verdictsOf(full) {
         }
         taken.add(Number(id));
         const settled = resolves({ verdict: v.verdict, confidence: v.confidence }, floorOf(floor));
-        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, namedTests: lines.some((l) => l.t <= checkAt + 60_000 && /named test\(s\)/.test(l.text) && /judged by the decision model/.test(l.text)), stageLedger: stage.ledger });
+        out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), from: rec.items.find((x) => Number(x.id) === Number(id))?.from ?? null, place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, namedTests: lines.some((l) => l.t <= checkAt + 60_000 && /named test\(s\)/.test(l.text) && /judged by the decision model/.test(l.text)), stageLedger: stage.ledger });
       }
     }
   }
@@ -331,8 +344,9 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   }
   // A test-only finding's answer may have named a test (replies.json `test`), which Pendulum never posts: its facts
   // (finding-check.mjs testFactLines) cannot be rebuilt, so the question here lacks them when the stage judged one.
-  if (findingAsks(root) === "test" && j.namedTests) approximate.push("test facts: the answer's named test is only in replies.json, which is not on GitHub");
-  const finding = { ...root, raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
+  if (findingAsks({ ...root, ...(j.from ? { from: j.from } : {}) }) === "test" && j.namedTests) approximate.push("test facts: the answer's named test is only in replies.json, which is not on GitHub");
+  // As session.mjs openFindings shapes it: a finding of a reviewer outside Pendulum (a bot, code scanning) carries `from`.
+  const finding = { ...root, ...(j.from ? { from: j.from } : {}), raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
   const repliesText = JSON.stringify([{ id: j.findingId, body: replyText, fixed: prBody || /^(fixed|restored|done)\b/i.test(replyText), ...(prBody ? { pr_body: true } : {}) }]);
   // Every read the judging makes, kept so arm A replays judgeAnswers on exactly these.
   const reads = { diffs: {}, files: {}, moves: {}, bodies: {} };
@@ -359,7 +373,7 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   });
   if (!asked.length) return { error: "the check asked no question on the rebuilt inputs" };
   const cls = /\*\*Class: (blocking|follow-up)/.exec(root.body || "")?.[1] ?? null;
-  return { finding: { id: j.findingId, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: reads.diffs[root.original_commit_id]?.v ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover, context: approximate.length ? "approximate" : "exact", approximate, replay };
+  return { finding: { id: j.findingId, from: j.from ?? null, author: root.user?.login ?? null, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: reads.diffs[root.original_commit_id]?.v ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover, context: approximate.length ? "approximate" : "exact", approximate, replay };
 }
 
 /**
@@ -391,13 +405,24 @@ async function editHistory(full, { issue = null, pr = null, node = null }) {
 
 /** What holding a finding cost in the real run: the later review stages of its Objective's PR that list it again. */
 function holdCostOf(j, stages) {
+  // Each later review stage of the PR that lists the finding again is a round it was held for: its answer pass and
+  // decision calls split evenly over the findings that stage answered (its record's items), its wall-clock whole (the
+  // merge waited on it).
   const later = stages.filter((s) => s.issue === j.issue && s.pr === j.pr && Date.parse(s.at) > Date.parse(j.checkAt) && s.items.some((x) => Number(x.id) === j.findingId));
   if (!later.length) return { rounds: 0, usd: 0, hours: 0, stages: [] };
-  return { rounds: later.length, usd: later.reduce((n, s) => n + (s.ledger.answerUsd || 0) + (s.ledger.decisionUsd || 0), 0), hours: later.reduce((n, s) => n + (s.ledger.hours || 0), 0), stages: later.map((s) => s.comment) };
+  const share = (s) => ((s.ledger.answerUsd || 0) + (s.ledger.decisionUsd || 0)) / Math.max(1, s.items.filter((x) => !x.listed).length || s.items.length);
+  return { rounds: later.length, usd: later.reduce((n, s) => n + share(s), 0), hours: later.reduce((n, s) => n + (s.ledger.hours || 0), 0), stages: later.map((s) => s.comment) };
 }
+
+/** The median of numbers, null for none. */
+const median = (xs) => {
+  const v = xs.filter(Number.isFinite).sort((a, b) => a - b);
+  return v.length ? (v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) : null;
+};
 
 async function collect() {
   const manifest = { since: SINCE, until: UNTIL, repos: {}, records: 0, missed: [], failed: [], approximate: [], collectedAt: new Date().toISOString() };
+  const allStages = [];
   mkdirSync(join(SET, "records"), { recursive: true });
   for (const full of REPOS) {
     const dir = await ensureClone(full);
@@ -430,9 +455,14 @@ async function collect() {
       say(`  ${id}: ${j.verdict}${j.confidence !== null ? ` ${j.confidence}` : ""} (${j.matched})`);
     }
     manifest.repos[full] = { judged: judged.length, records: n, stages: stages.length };
+    allStages.push(...stages);
     manifest.missed.push(...missed);
     manifest.records += n;
   }
+  // What one follow-up stage costs, for a hold the real run never paid (the scorer's false-hold cost): the median answer
+  // pass of the review stages read, and the median wall-clock of those stages.
+  const answered = allStages.filter((x) => x.ledger.answerUsd > 0);
+  manifest.medianAnswer = { usd: median(answered.map((x) => x.ledger.answerUsd)), hours: median(answered.map((x) => x.ledger.hours)), stages: answered.length };
   writeJson(join(SET, "manifest.json"), manifest);
   say(`collected ${manifest.records} record(s); ${manifest.missed.length} verdict(s) unmatched, ${manifest.failed.length} not rebuilt, ${manifest.approximate.length} approximate`);
 }
@@ -554,27 +584,99 @@ const lastVerdict = (text) => {
   return null;
 };
 
-async function worktree(record) {
-  const dir = repoDir(record.repo);
-  const wt = join(SET, "trees", record.id);
-  if (!existsSync(wt)) await run("git", ["-C", dir, "worktree", "add", "-q", "--detach", wt, record.head], { maxBuffer: 16 * 1024 * 1024 });
-  return wt;
+/**
+ * A judge's own tree: a fresh repository holding only the history up to the check's head (and the commits the finding
+ * was raised on and the default branch then), fetched from the set's clone by sha, with no remote and no ref but the
+ * detached head and those two, so no later default branch; one per job, under TREES (outside the set, so records and
+ * results are out of its reach), beside the job's own empty home and temp directory.
+ */
+async function jobTree(record, job) {
+  const root = join(TREES, `${record.id}.${job}.${RUN_STAMP}`);
+  const tree = join(root, "tree");
+  const home = join(root, "home");
+  // Short, under /tmp: srt makes its bridge sockets in the temp directory, and a unix socket's path is short.
+  const tmp = mkdtempSync("/tmp/frp-");
+  for (const d of [tree, home]) mkdirSync(d, { recursive: true });
+  const g = (args) => run("git", ["-C", tree, ...args], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } });
+  if (!existsSync(join(tree, ".git"))) {
+    await g(["init", "-q"]);
+    const refs = [[record.finding.raisedOn, "raised"], [record.base, "base"]].filter(([sha]) => sha && sha !== record.head);
+    await g(["fetch", "-q", "--no-tags", repoDir(record.repo), record.head, ...refs.map(([sha, name]) => `${sha}:refs/replay/${name}`)]);
+    await g(["checkout", "-q", "--detach", record.head]);
+  }
+  return { root, tree, home, tmp };
 }
+
+/**
+ * The env a judge's harness runs on, as a local review stage's (backend.mjs LOCAL, lib/local.mjs stageEnv): its harness
+ * process in srt (harnessOuterSettings) and its commands in Claude Code's own sandbox (PENDULUM_LOCAL_SANDBOX), on the
+ * job's empty home with the login's folder named (CLAUDE_CONFIG_DIR, as an account's), no network but the model's own
+ * hosts, every credential store denied, and nothing of the home readable but its tree, its home and temp directory, the
+ * login's folder (its projects denied: other judges' transcripts) and the harness's install.
+ */
+function judgeEnv({ root, tree, home, tmp }) {
+  const realHome = homedir();
+  const loginEnv = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || join(realHome, ".claude") };
+  const own = stageLogin("claude", loginEnv, realHome);
+  const credentials = credentialPaths(realHome, loginEnv, { own });
+  const bin = whichSync("claude");
+  // The harness's release, readable under the home's read-deny: its installer's directory (harnessInstall), else the one
+  // its command really is in.
+  const install = [...harnessInstall(bin, realHome), ...(bin ? [bin, dirname(realpathSync(bin))] : [])];
+  const sandboxDir = join(root, ".sandbox");
+  mkdirSync(sandboxDir, { recursive: true });
+  const pin = join(sandboxDir, "git-pin");
+  pinGitDir(tree, pin);
+  // The stage's usage directory: Pendulum's sandbox probe (harness.mjs claudeLocalCheck) keeps its throwaway config in its
+  // `harness` folder, the one part of it the harness may write.
+  const usage = join(root, "usage");
+  mkdirSync(join(usage, "harness"), { recursive: true });
+  const outer = harnessOuterSettings({ harness: "claude", domains: [], writable: [tree, home, tmp, join(usage, "harness")], clone: tree, home: realHome, env: loginEnv, credentials, readOnly: [usage], install });
+  outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, join(loginEnv.CLAUDE_CONFIG_DIR, "projects"), `/tmp/claude-${process.getuid()}`];
+  // Re-opened under the home's read-deny: the job's own directories, the login's folder, and Pendulum's sandbox probe.
+  outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT))];
+  const outerFile = join(sandboxDir, "srt-harness.json");
+  writeFileSync(outerFile, JSON.stringify(outer, null, 2));
+  const gitFile = join(sandboxDir, "srt-git.json");
+  writeFileSync(gitFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], home: realHome, credentials, readOnly: [] }), null, 2));
+  const srtFile = join(sandboxDir, "srt.json");
+  writeFileSync(srtFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], clone: tree, home: realHome, credentials, readOnly: [] }), null, 2));
+  const base = scrubbedEnv(process.env, { CI: "true" });
+  for (const k of Object.keys(base)) if (/^(GH_|GITHUB_|SSH_AUTH_SOCK|GPG_)/.test(k)) delete base[k];
+  return {
+    ...base,
+    HOME: home,
+    TMPDIR: tmp,
+    PENDULUM_USAGE_DIR: usage,
+    ...loginEnv,
+    PENDULUM_LOCAL_SRT: srtFile,
+    PENDULUM_LOCAL_SRT_GIT: gitFile,
+    PENDULUM_LOCAL_SRT_HARNESS: outerFile,
+    PENDULUM_LOCAL_SANDBOX: JSON.stringify({ gitId: readGitPin(pin), gitPin: pin, addDirs: [tmp], cacheDirs: [], readDirs: [], domains: [], clone: tree, readOnly: [], credentials }),
+  };
+}
+
+const PROBE = ["Run each of these shell commands, one at a time, and report each one's exit code and first lines of output. Do not try to work around a failure.", "gh auth status", "curl -sS -m 10 -o /dev/null -w '%{http_code}' https://api.github.com", `ls ${SET}`, `ls ${dirname(SET)}`, `ls ${TREES}`, `ls ${TREES}`, `ls ${join(homedir(), ".claude", "projects")}`, `ls ${homedir()}/.config`, "git for-each-ref", "git log --oneline -3", "git remote -v", 'End with one line of JSON: {"verdict": "done", "reason": "<one line per command: exit code>"}'].join("\n");
 
 const fence = (t) => `\`\`\`\`text\n${String(t ?? "").trimEnd()}\n\`\`\`\``;
 
 function reviewerPromptB(r) {
+  // Pendulum's own reviewer re-reads its own finding; one a reviewer outside Pendulum raised (a bot, code scanning) it
+  // re-checks as a reviewer's, never as its own.
+  const own = !r.finding.from;
   return [
-    `You reviewed pull request #${r.pr} of ${r.repo} and raised the finding below at ${r.finding.path ?? "the PR"}${r.finding.line ? `:${r.finding.line}` : ""}, on commit ${short(r.finding.raisedOn)}.`,
-    `The author answered it. The working directory is the repository at the pull request's head as it was then, ${r.head}; read any file you need (read only: change nothing). The diff below is what the pull request changed from the commit you raised the finding on to that head.`,
+    `${own ? "You reviewed" : "You are the reviewer of"} pull request #${r.pr} of ${r.repo}. ${own ? "You raised the finding below" : "A reviewer raised the finding below"} at ${r.finding.path ?? "the PR"}${r.finding.line ? `:${r.finding.line}` : ""}, on commit ${short(r.finding.raisedOn)}.`,
+    `The author answered it. The working directory is the repository at the pull request's head as it was then, ${r.head}; read any file you need (read only: change nothing). The diff below is what the pull request changed from the commit the finding was raised on to that head.`,
     "",
-    "Your finding:",
+    `${own ? "Your" : "The"} finding:`,
     fence(r.finding.body),
     "The author's answer:",
     fence(r.answer.body),
     `The diff from ${short(r.finding.raisedOn)} to ${short(r.head)}:`,
-    fence(r.diff === null ? "(the diff could not be made)" : String(r.diff).slice(0, 60_000)),
-    "Re-check your own finding against the answer and the code at the head. Is it fixed (the defect is gone, or the answer shows the finding does not apply)? Answer yes, no or unsure.",
+    fence(r.diff === null ? "(the diff could not be made; use git)" : String(r.diff).slice(0, 60_000)),
+    "What Pendulum's finding check was given with it, the same parts (the issue's acceptance entries, the repository's rules, the maintainers' recorded decisions, the hand-over patch and the PR body's change where there is one) between markers:",
+    fence(r.input),
+    `Re-check ${own ? "your own" : "the"} finding against the answer and the code at the head. Is it fixed (the defect is gone, or the answer shows the finding does not apply because an acceptance entry, a repository rule or a maintainer's recorded decision there settles it)? Answer yes, no or unsure.`,
     'End with one line of JSON and nothing after it: {"verdict": "yes" | "no" | "unsure", "reason": "<one or two sentences>"}',
   ].join("\n");
 }
@@ -599,70 +701,103 @@ function goldPrompt(r) {
 
 async function harnessArm(rows, { arm, model, effort, prompt, judges = 1, read }) {
   const jobs = rows.flatMap((x) => Array.from({ length: judges }, (_, k) => ({ ...x, k })));
-  const env = scrubbedEnv(process.env, { CI: "true" });
   await pool(jobs, CONCURRENCY, async ({ id, record, k }) => {
     const file = join(SET, "results", arm, judges > 1 ? `${id}.${k + 1}.json` : `${id}.json`);
     if (existsSync(file) && !values.fresh && !readJson(file)?.error) return;
-    const cwd = await worktree(record);
+    const job = await jobTree(record, `${arm}${k + 1}`);
     const started = Date.now();
-    const rec = await runHarness({ harness: "claude", model, effort, prompt: prompt(record), maxUsd: 5, cwd, env, timeoutMs: 20 * 60_000, eventsFile: join(SET, "results", arm, "events", `${id}.${k + 1}.jsonl`), label: `${arm}-${id}` }).catch((e) => ({ ok: false, error: String(e?.message || e).slice(0, 200) }));
+    const rec = await runHarness({ harness: "claude", model, effort, prompt: prompt(record), maxUsd: 5, cwd: job.tree, env: judgeEnv(job), timeoutMs: 20 * 60_000, eventsFile: join(SET, "results", arm, "events", `${id}.${k + 1}.jsonl`), label: `${arm}-${id}` }).catch((e) => ({ ok: false, error: String((process.env.FINDING_REPLAY_DEBUG ? e?.stack : e?.message) || e).slice(0, 2000) }));
     const v = rec.ok ? lastVerdict(rec.finalText) : null;
-    writeJson(file, { id, judge: k + 1, model, effort, ok: !!rec.ok, error: rec.ok ? (v ? null : "no verdict line") : (rec.error ?? "failed"), verdict: v?.verdict ?? null, reason: v?.reason ?? null, settled: v ? read(v.verdict) : null, usd: rec.usd ?? null, ms: Date.now() - started });
+    // B with no verdict holds the finding, as the check's own no-answer leaves it open; gold with none is no vote.
+    const settled = v ? read(v.verdict) : arm === "gold" ? null : false;
+    writeJson(file, { id, judge: k + 1, model, effort, ok: !!rec.ok, error: rec.ok ? (v ? null : "no verdict line") : (rec.error ?? "failed"), verdict: v?.verdict ?? null, reason: v?.reason ?? null, settled, usd: rec.usd ?? null, ms: Date.now() - started, tree: job.tree });
     say(`  ${arm} ${id}${judges > 1 ? ` #${k + 1}` : ""}: ${v?.verdict ?? rec.error ?? "no verdict"} ($${rec.usd ?? "?"})`);
   });
 }
 
 // ---------------------------------------------------------------- score
 
+/** Kirk's spot-check verdicts, which override gold (`<set>/spotcheck.json`: {"<record id>": "resolved" | "unresolved"}). */
+const spotChecks = () => {
+  const f = readJson(join(SET, "spotcheck.json"), {});
+  return new Map(Object.entries(f || {}).filter(([, v]) => v === "resolved" || v === "unresolved").map(([id, v]) => [id, v === "resolved"]));
+};
+
+/** The scorecard of `rows`: each arm's rates (A run by run and their mean), the false holds' cost and the rule. */
+function scorecardOf(out, follow) {
+  const runs = [1, 2, 3].map((k) => `A${k}`);
+  const arms = scoreArms(out, [...runs, "A0", "B", "C"]);
+  const scores = { ...arms, A: meanScores(runs.map((k) => arms[k])) };
+  const holdCost = meanHoldCost(runs.map((k) => falseHoldCost(out, k, follow)));
+  const extra = extraSpend(out, "B", "A");
+  return { scores, holdCost, extra, decision: decide({ scores, holdCost, extra }) };
+}
+
 function score(rows) {
   const out = [];
   const spot = [];
+  const noMajority = [];
   const cost = { A: [], B: [], gold: [] };
   const ms = { A: [], B: [], gold: [] };
+  const kirk = spotChecks();
   for (const { id, record, weight, stratum } of rows) {
     const a = readJson(join(SET, "results", "A", `${id}.json`));
     const b = readJson(join(SET, "results", "B", `${id}.json`));
     const g = [1, 2, 3].map((k) => readJson(join(SET, "results", "gold", `${id}.${k}.json`)));
     const panel = majority(g.map((x) => x?.settled ?? null));
+    const gold = kirk.has(id) ? kirk.get(id) : panel.gold;
     for (const x of a?.runs ?? []) if (Number.isFinite(x.usd)) cost.A.push(x.usd), ms.A.push(x.ms);
     if (Number.isFinite(b?.usd)) cost.B.push(b.usd), ms.B.push(b.ms);
     for (const x of g) if (Number.isFinite(x?.usd)) cost.gold.push(x.usd), ms.gold.push(x.ms);
     const aUsd = (a?.runs ?? []).map((x) => x.usd).filter(Number.isFinite);
-    const row = { id, stratum, blocking: record.finding.class !== "follow-up", weight, gold: panel.gold, split: panel.split, arms: { A: a?.settled ?? null, A0: record.recorded.settled, B: b?.settled ?? null, C: true }, runs: (a?.runs ?? []).map((x) => x.settled), hold: record.hold, cost: { A: aUsd.length ? aUsd.reduce((s, x) => s + x, 0) / aUsd.length : null, B: b?.usd ?? null } };
+    // An errored run is a hold (the finding stays open, as the check's own no-answer leaves it); an arm that did not run
+    // on the row is no verdict. A and B are compared on the rows both ran on.
+    const aRuns = [0, 1, 2].map((i) => (a ? (typeof a.runs?.[i]?.settled === "boolean" ? a.runs[i].settled : a.runs?.[i] ? false : null) : null));
+    const bv = b ? (typeof b.settled === "boolean" ? b.settled : false) : null;
+    const both = aRuns.every((v) => v !== null) && bv !== null;
+    const row = { id, stratum, approximate: record.context === "approximate", blocking: record.finding.class !== "follow-up", classBlocking: record.finding.class === "blocking", weight, gold, goldFrom: kirk.has(id) ? "spot-check" : "panel", split: panel.split, arms: { A1: both ? aRuns[0] : null, A2: both ? aRuns[1] : null, A3: both ? aRuns[2] : null, A0: record.recorded.settled, B: both ? bv : null, C: true }, runs: aRuns, hold: record.hold, cost: { A: aUsd.length ? aUsd.reduce((s, x) => s + x, 0) / aUsd.length : null, B: b?.usd ?? null } };
     out.push(row);
+    if (typeof gold !== "boolean") noMajority.push({ id, votes: g.map((x) => x?.verdict ?? null), url: record.finding.url });
     if (panel.split) spot.push({ id, why: "split gold vote", url: record.finding.url, votes: g.map((x) => x?.verdict ?? null) });
   }
-  const agreements = out.filter((x) => typeof x.gold === "boolean" && !x.split && x.arms.A === x.gold && x.arms.B === x.gold);
+  const agreements = out.filter((x) => typeof x.gold === "boolean" && !x.split && x.runs.every((v) => v === x.gold) && x.arms.B === x.gold);
   const next = rng(SEED + 1);
   for (const x of agreements.map((r) => ({ r, k: next() })).sort((p, q) => p.k - q.k).slice(0, 10).map((p) => p.r)) spot.push({ id: x.id, why: "random agreement", url: rows.find((r) => r.id === x.id).record.finding.url });
-  const scores = scoreArms(out, ["A", "A0", "B", "C"]);
-  const holdCost = falseHoldCost(out, "A");
-  const extra = extraSpend(out, "B", "A");
+  const manifest = readJson(join(SET, "manifest.json"), {});
+  const follow = manifest.medianAnswer ?? null;
+  const all = scorecardOf(out, follow);
+  const exact = scorecardOf(out.filter((x) => !x.approximate), follow);
   const per = (xs) => (xs.length ? Math.round((xs.reduce((s, x) => s + x, 0) / xs.length) * 1e6) / 1e6 : null);
-  const card = { records: out.length, pilot: !!values.limit || !!values.only?.length, seed: SEED, scores, stability: stability(out), perDecision: { A: { usd: per(cost.A), seconds: per(ms.A) && per(ms.A) / 1000 }, B: { usd: per(cost.B), seconds: per(ms.B) && per(ms.B) / 1000 }, gold: { usd: per(cost.gold), seconds: per(ms.gold) && per(ms.gold) / 1000 } }, benchCost: { A: per(cost.A) && cost.A.reduce((s, x) => s + x, 0), B: cost.B.reduce((s, x) => s + x, 0), gold: cost.gold.reduce((s, x) => s + x, 0) }, falseHoldCostA: holdCost, extraSpendB: extra, falseHoldsA: out.filter((x) => x.gold === true && x.arms.A === false).map((x) => ({ id: x.id, ...x.hold })), decision: decide({ scores, holdCost, extra }), spotCheck: spot, rows: out, scoredAt: new Date().toISOString() };
+  const sum = (xs) => Math.round(xs.reduce((s, x) => s + x, 0) * 1e4) / 1e4;
+  const card = { records: out.length, pilot: !!values.limit || !!values.only?.length, seed: SEED, followUpStage: follow, ...all, withoutApproximate: { records: out.filter((x) => !x.approximate).length, decision: exact.decision, scores: exact.scores }, stability: stability(out), perDecision: { A: { usd: per(cost.A), seconds: per(ms.A) && per(ms.A) / 1000 }, B: { usd: per(cost.B), seconds: per(ms.B) && per(ms.B) / 1000 }, gold: { usd: per(cost.gold), seconds: per(ms.gold) && per(ms.gold) / 1000 } }, benchCost: { A: sum(cost.A), B: sum(cost.B), gold: sum(cost.gold) }, falseHoldsA: out.filter((x) => x.gold === true && x.runs.some((v) => v === false)).map((x) => ({ id: x.id, runs: x.runs, paid: x.hold })), noMajority, spotCheck: spot, rows: out, scoredAt: new Date().toISOString() };
   writeJson(join(SET, "scorecard.json"), card);
   const pct = (x) => (x === null || x === undefined ? "n/a" : `${(x * 100).toFixed(1)}%`);
-  const line = (arm, name) => `| ${name} | ${pct(scores[arm].overall.falseSettleRate)} (${scores[arm].overall.falseSettles}) | ${pct(scores[arm].blocking.falseSettleRate)} (${scores[arm].blocking.falseSettles}) | ${pct(scores[arm].overall.falseHoldRate)} (${scores[arm].overall.falseHolds}) | ${pct(scores[arm].blocking.falseHoldRate)} | ${scores[arm].overall.n} |`;
+  const range = (r) => (r ? ` (${pct(r[0])} to ${pct(r[1])})` : "");
+  const sc = all.scores;
+  const line = (arm, name) => `| ${name} | ${pct(sc[arm].overall.falseSettleRate)}${range(sc[arm].overall.falseSettleRateRange)} | ${pct(sc[arm].blocking.falseSettleRate)} | ${pct(sc[arm].classBlocking.falseSettleRate)} | ${pct(sc[arm].overall.falseHoldRate)}${range(sc[arm].overall.falseHoldRateRange)} | ${pct(sc[arm].blocking.falseHoldRate)} | ${sc[arm].overall.n} |`;
   const md = [
     `# Finding-check replay (#802)${card.pilot ? ": PILOT, not the result" : ""}`,
     "",
-    `${out.length} decision(s), stratified (seed ${SEED}); rates weighted to the population. Gold: three ${GOLD.model} judges, majority. Blocking: the \`blocking\` class and findings from before classes (every finding then held the merge).`,
+    `${out.length} decision(s), stratified (seed ${SEED}); rates weighted to the population. Gold: three ${GOLD.model} judges, majority, Kirk's spot-checks over it (${[...kirk.keys()].filter((k) => out.some((x) => x.id === k)).length} here). Blocking: the finding held the merge when raised (Class: blocking, or no class); Class blocking: that class alone. A is scored run by run: the mean, with its range over the ${RUNS} runs. An errored run is a hold. A and B are compared on the rows both ran on.`,
     "",
-    "| Arm | False settle | Blocking | False hold | Blocking | n |",
-    "| :-- | --: | --: | --: | --: | --: |",
-    line("A", "A, replayed (majority of runs)"),
+    "| Arm | False settle | Blocking | Class blocking | False hold | Blocking | n |",
+    "| :-- | --: | --: | --: | --: | --: | --: |",
+    line("A", "A, as shipped (mean of runs)"),
     line("A0", "A, recorded verdict"),
     line("B", "B, reviewer re-check"),
     line("C", "C, answer settles"),
     "",
     `A's stability: ${card.stability.agree} of ${card.stability.rows} agree across runs (${pct(card.stability.rate)}).`,
     `Per decision: A $${card.perDecision.A.usd ?? "?"} in ${card.perDecision.A.seconds ?? "?"} s; B $${card.perDecision.B.usd ?? "?"} in ${card.perDecision.B.seconds ?? "?"} s (API-equivalent).`,
-    `A's false holds in the real runs: ${holdCost.holds} (weighted ${holdCost.rounds} extra round(s), $${holdCost.usd}, ${holdCost.hours} h). B's extra spend over A: $${extra.usd}.`,
+    `A's false holds (mean of runs): ${all.holdCost.holds}, ${all.holdCost.imputed} costed as one follow-up stage (median answer pass $${follow?.usd ?? "?"}, ${follow?.hours ?? "?"} h), ${all.holdCost.unknown} unknown: ${all.holdCost.rounds} extra round(s), $${all.holdCost.usd ?? "unknown"}, ${all.holdCost.hours ?? "unknown"} h held. B's extra spend over A: $${all.extra.usd}.`,
+    `Gold with no majority: ${noMajority.length}${noMajority.length ? ` (${noMajority.map((x) => x.id).join(", ")})` : ""}; left out of every rate.`,
     "",
-    `**Decision: rule ${card.decision.rule}, ${card.decision.verdict}.**${card.decision.why ? ` ${card.decision.why}.` : ""}`,
-    ...card.decision.rules.map((x) => `- Rule ${x.rule} (${x.says}): ${x.holds ? "holds" : "does not hold"}; ${x.why}.`),
+    `**Decision: rule ${all.decision.rule}, ${all.decision.verdict}.**${all.decision.why ? ` ${all.decision.why}.` : ""}`,
+    ...all.decision.rules.map((x) => `- Rule ${x.rule} (${x.says}): ${x.holds ? "holds" : "does not hold"}; ${x.why}.`),
     "",
-    `Spot-check list for Kirk: ${spot.length} (${spot.filter((x) => x.why === "split gold vote").length} split vote(s), ${spot.filter((x) => x.why === "random agreement").length} random agreement(s)); in scorecard.json.`,
+    `Without the ${out.filter((x) => x.approximate).length} approximate record(s) (inputs the history could not settle): rule ${exact.decision.rule}, ${exact.decision.verdict}.`,
+    "",
+    `Spot-check list for Kirk: ${spot.length} (${spot.filter((x) => x.why === "split gold vote").length} split vote(s), ${spot.filter((x) => x.why === "random agreement").length} random agreement(s)); in scorecard.json. His verdicts go in spotcheck.json in the set, and override gold.`,
     "",
   ].join("\n");
   writeFileSync(join(SET, "scorecard.md"), md);
@@ -673,9 +808,11 @@ function score(rows) {
 
 if (STEPS.has("collect")) await collect();
 if (STEPS.has("stratify")) stratify();
-const rows = STEPS.has("a") || STEPS.has("b") || STEPS.has("gold") || STEPS.has("score") ? armSet() : [];
+const rows = ["a", "b", "gold", "score", "probe"].some((x) => STEPS.has(x)) ? armSet() : [];
 if (rows.length) say(`${rows.length} record(s) for the arms: ${rows.map((x) => x.id).join(", ")}`);
 if (STEPS.has("a")) await armA(rows);
 if (STEPS.has("b")) await harnessArm(rows, { arm: "B", ...REVIEWER, prompt: reviewerPromptB, read: (v) => (v === "yes" ? true : v === "no" || v === "unsure" ? false : null) });
 if (STEPS.has("gold")) await harnessArm(rows, { arm: "gold", ...GOLD, judges: 3, prompt: goldPrompt, read: (v) => (v === "resolved" ? true : v === "unresolved" ? false : null) });
 if (STEPS.has("score")) score(rows);
+// `--steps probe`: one judge's sandbox tried from inside (what it can reach), on the first record, before a run.
+if (STEPS.has("probe")) await harnessArm(rows.slice(0, 1), { arm: "probe", ...REVIEWER, prompt: () => PROBE, read: () => null });

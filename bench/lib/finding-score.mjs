@@ -1,16 +1,20 @@
 // The finding-check replay's scorer (#802), pure: each judged finding's verdicts in, the rates and the pre-registered
 // decision rule out. No GitHub, no model, no file: bench/finding-replay.mjs reads the results and hands them here.
 //
-// A row is one decision of the replay set: `{id, blocking, weight, gold, arms: {A, B, C, ...}, cost?: {A, B}, hold?}`.
-// `gold` is the panel's majority (true: the answer settles the finding; false: it does not; null: no majority, left
-// out of every rate). Each arm's verdict is true (settle), false (hold) or null (no verdict: left out of that arm's
-// rates and counted in its `missing`). `weight` is the row's inverse sampling fraction (the stratified sample keeps
-// every not-fixed and split verdict and a share of the fixed ones), so a rate is over the population, not the sample.
-// `hold`: what holding this finding cost in the real run ({rounds, usd, hours}), read for A's false holds. `cost`:
-// each arm's dollars for this decision, when it ran.
+// A row is one decision of the replay set: `{id, blocking, classBlocking, weight, gold, arms: {A1, A2, A3, B, C, ...},
+// cost?: {A, B}, hold?}`. `gold` is the panel's majority, or Kirk's spot-check where he gave one (true: the answer
+// settles the finding; false: it does not; null: no majority, left out of every rate and listed). Each arm's verdict is
+// true (settle), false (hold: a no, and a run that errored, which leaves the finding open as the check's no-answer does)
+// or null (the arm did not run on the row: left out of its rates, counted in `missing`). `blocking`: the finding held
+// the merge when it was raised (Class: blocking, or no class: findings from before classes and unclassed ones of other
+// reviewers); `classBlocking`: Class: blocking itself. `weight` is the row's inverse sampling fraction (the stratified
+// sample keeps every not-fixed and split verdict and a share of the fixed ones), so a rate is over the population.
+// `hold`: what holding the finding cost in the real run ({rounds, usd, hours}), null when the real run settled it.
+// `cost`: each arm's dollars for this decision, when it ran.
 
-/** Round to 4 places (rates) or cents' hundredths (dollars), so a scorecard diff is stable. */
+/** Round to 4 places, so a scorecard diff is stable. */
 const r4 = (x) => (Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : null);
+const weightOf = (row) => (Number.isFinite(row.weight) && row.weight > 0 ? row.weight : 1);
 
 /** One arm's false settles and false holds over `rows` (the rows with a gold verdict and this arm's), weighted. */
 export function armRates(rows, arm) {
@@ -22,7 +26,7 @@ export function armRates(rows, arm) {
       out.missing += 1;
       continue;
     }
-    const w = Number.isFinite(row.weight) && row.weight > 0 ? row.weight : 1;
+    const w = weightOf(row);
     out.n += 1;
     out.weight += w;
     if (v && !row.gold) {
@@ -37,15 +41,32 @@ export function armRates(rows, arm) {
   return { n: out.n, missing: out.missing, falseSettles: out.falseSettle, falseHolds: out.falseHold, falseSettleRate: out.weight ? r4(out.falseSettleW / out.weight) : null, falseHoldRate: out.weight ? r4(out.falseHoldW / out.weight) : null };
 }
 
-/** Each arm's rates, overall and on blocking-class findings only. */
+/** The parts each arm is scored on: every row, the findings that held the merge, and Class: blocking alone. */
+export const PARTS = Object.freeze({ overall: () => true, blocking: (row) => row.blocking === true, classBlocking: (row) => row.classBlocking === true });
+
+/** Each arm's rates on each part (PARTS). */
 export function scoreArms(rows, arms = ["A", "B", "C"]) {
-  const blocking = rows.filter((x) => x.blocking === true);
-  return Object.fromEntries(arms.map((a) => [a, { overall: armRates(rows, a), blocking: armRates(blocking, a) }]));
+  return Object.fromEntries(arms.map((a) => [a, Object.fromEntries(Object.entries(PARTS).map(([part, keep]) => [part, armRates(rows.filter(keep), a)]))]));
+}
+
+/**
+ * The mean of one arm's repeated runs (`runs`: scoreArms entries, one per run), part by part: each rate's mean, with
+ * its range (`min`, `max`) across the runs, and the counts' means. A run with no rate on a part leaves the mean null.
+ */
+export function meanScores(runs) {
+  const mean = (xs) => (xs.length && xs.every((x) => typeof x === "number") ? r4(xs.reduce((s, x) => s + x, 0) / xs.length) : null);
+  const out = {};
+  for (const part of Object.keys(PARTS)) {
+    const got = runs.map((r) => r[part]);
+    const rate = (k) => ({ [k]: mean(got.map((g) => g[k])), [`${k}Range`]: got.every((g) => typeof g[k] === "number") ? [Math.min(...got.map((g) => g[k])), Math.max(...got.map((g) => g[k]))] : null });
+    out[part] = { n: got[0]?.n ?? 0, missing: Math.max(0, ...got.map((g) => g.missing)), falseSettles: mean(got.map((g) => g.falseSettles)), falseHolds: mean(got.map((g) => g.falseHolds)), ...rate("falseSettleRate"), ...rate("falseHoldRate") };
+  }
+  return out;
 }
 
 /**
  * Arm A's stability over its repeated runs (`runs`: each row's settle verdicts, true, false or null per run): the share of
- * rows whose answered runs all agree, and the rows that do not.
+ * rows whose runs all agree, and the rows that do not.
  */
 export function stability(rows) {
   let n = 0;
@@ -61,22 +82,36 @@ export function stability(rows) {
   return { rows: n, agree, rate: n ? r4(agree / n) : null, unstable };
 }
 
-/** What A's false holds cost in the real runs, weighted: extra answer rounds, dollars and hours. */
-export function falseHoldCost(rows, arm = "A") {
-  const out = { holds: 0, rounds: 0, usd: 0, hours: 0, unknown: 0 };
+/**
+ * What an arm's false holds cost, weighted: extra answer rounds, dollars and held wall-clock hours. A hold the real run
+ * paid for costs what it paid (`row.hold`); one it never paid (the real run settled the finding, so no hold record) or
+ * of unknown cost costs `follow` ({usd, hours}: one follow-up stage, the median answer pass), counted in `imputed`. With
+ * no `follow`, such a hold is `unknown` and the dollars are null: decide then holds rule 1 unproven.
+ */
+export function falseHoldCost(rows, arm = "A", follow = null) {
+  const out = { holds: 0, imputed: 0, unknown: 0, rounds: 0, usd: 0, hours: 0 };
   for (const row of rows) {
     if (row.gold !== true || row.arms?.[arm] !== false) continue;
-    const w = Number.isFinite(row.weight) && row.weight > 0 ? row.weight : 1;
+    const w = weightOf(row);
     out.holds += 1;
-    if (!row.hold || !Number.isFinite(row.hold.usd)) {
+    const paid = row.hold && Number.isFinite(row.hold.usd) ? row.hold : null;
+    const cost = paid ?? (follow && Number.isFinite(follow.usd) ? { rounds: 1, usd: follow.usd, hours: follow.hours ?? 0 } : null);
+    if (!paid && cost) out.imputed += 1;
+    if (!cost) {
       out.unknown += 1;
       continue;
     }
-    out.rounds += w * (row.hold.rounds || 0);
-    out.usd += w * row.hold.usd;
-    out.hours += w * (row.hold.hours || 0);
+    out.rounds += w * (cost.rounds || 0);
+    out.usd += w * cost.usd;
+    out.hours += w * (cost.hours || 0);
   }
-  return { holds: out.holds, unknown: out.unknown, rounds: r4(out.rounds), usd: r4(out.usd), hours: r4(out.hours) };
+  return { holds: out.holds, imputed: out.imputed, unknown: out.unknown, rounds: r4(out.rounds), usd: out.unknown ? null : r4(out.usd), hours: out.unknown ? null : r4(out.hours) };
+}
+
+/** The mean of several falseHoldCost results (one per run of an arm): null dollars when any run's are unknown. */
+export function meanHoldCost(list) {
+  const mean = (k) => (list.length && list.every((x) => typeof x[k] === "number") ? r4(list.reduce((s, x) => s + x[k], 0) / list.length) : null);
+  return { holds: mean("holds"), imputed: mean("imputed"), unknown: Math.max(0, ...list.map((x) => x.unknown)), rounds: mean("rounds"), usd: mean("usd"), hours: mean("hours") };
 }
 
 /** B's extra spend over A's on every decision of the population (weighted): what replacing A with B would cost. */
@@ -87,8 +122,7 @@ export function extraSpend(rows, more = "B", less = "A") {
     const b = row.cost?.[more];
     const a = row.cost?.[less];
     if (!Number.isFinite(b)) continue;
-    const w = Number.isFinite(row.weight) && row.weight > 0 ? row.weight : 1;
-    usd += w * (b - (Number.isFinite(a) ? a : 0));
+    usd += weightOf(row) * (b - (Number.isFinite(a) ? a : 0));
     n += 1;
   }
   return { rows: n, usd: r4(usd) };
@@ -98,32 +132,31 @@ export function extraSpend(rows, more = "B", less = "A") {
 export const C_OVERALL_MAX = 0.02;
 
 /**
- * The pre-registered decision (#802), applied mechanically to `scores` (scoreArms), `holdCost` (falseHoldCost of A) and
- * `extra` (extraSpend of B over A). Each rule's condition is evaluated on its own; exactly one of rules 1 to 3 holding
- * decides. None holding, or more than one (the measures disagree), is rule 4: keep A and write up which inputs it got
- * wrong. A rate that could not be measured (no row) makes its rule's condition false.
+ * The pre-registered decision (#802), applied mechanically to `scores` (scoreArms, A being the mean of its runs:
+ * meanScores), `holdCost` (A's false holds: falseHoldCost or meanHoldCost) and `extra` (extraSpend of B over A). The
+ * first of rules 1 to 3 whose condition holds decides; rule 4 only when none does. A figure that could not be measured
+ * (no row, a cost unknown) makes its rule's condition false.
  * 1. Keep A: A's false-settle rate on blocking findings is no worse than B's, and A's false holds cost less than B's
  *    extra spend.
  * 2. Replace A with B: B's false-settle rate (overall) is lower than A's, or equal with fewer false holds.
  * 3. Drop adjudication (C): C has zero false settles on blocking findings and at most C_OVERALL_MAX overall.
+ * 4. Otherwise keep A, and write up which inputs it got wrong.
  */
 export function decide({ scores, holdCost, extra }) {
   const fs = (arm, part = "overall") => scores?.[arm]?.[part]?.falseSettleRate;
+  const fh = (arm, part = "overall") => scores?.[arm]?.[part]?.falseHoldRate;
   const known = (...xs) => xs.every((x) => typeof x === "number" && Number.isFinite(x));
   const rules = [];
   const keepA = known(fs("A", "blocking"), fs("B", "blocking"), holdCost?.usd, extra?.usd) && fs("A", "blocking") <= fs("B", "blocking") && holdCost.usd < extra.usd;
-  rules.push({ rule: 1, holds: keepA, says: "keep A", why: `A blocking false-settle ${fs("A", "blocking")} vs B ${fs("B", "blocking")}; A false holds cost $${holdCost?.usd} vs B extra spend $${extra?.usd}` });
-  const bFs = fs("B");
-  const aFs = fs("A");
-  const fewerHolds = known(scores?.B?.overall?.falseHoldRate, scores?.A?.overall?.falseHoldRate) && scores.B.overall.falseHoldRate < scores.A.overall.falseHoldRate;
-  const replace = known(aFs, bFs) && (bFs < aFs || (bFs === aFs && fewerHolds));
-  rules.push({ rule: 2, holds: replace, says: "replace A with B", why: `B false-settle ${bFs} vs A ${aFs}; false-hold B ${scores?.B?.overall?.falseHoldRate} vs A ${scores?.A?.overall?.falseHoldRate}` });
+  rules.push({ rule: 1, holds: keepA, says: "keep A", why: `A blocking false-settle ${fs("A", "blocking")} vs B ${fs("B", "blocking")}; A false holds cost $${holdCost?.usd ?? "unknown"} vs B extra spend $${extra?.usd ?? "unknown"}` });
+  const replace = known(fs("A"), fs("B")) && (fs("B") < fs("A") || (fs("B") === fs("A") && known(fh("A"), fh("B")) && fh("B") < fh("A")));
+  rules.push({ rule: 2, holds: replace, says: "replace A with B", why: `B false-settle ${fs("B")} vs A ${fs("A")}; false-hold B ${fh("B")} vs A ${fh("A")}` });
   const cBlocking = scores?.C?.blocking?.falseSettles;
   const drop = Number.isInteger(cBlocking) && (scores?.C?.blocking?.n ?? 0) > 0 && cBlocking === 0 && known(fs("C")) && fs("C") <= C_OVERALL_MAX;
   rules.push({ rule: 3, holds: drop, says: "drop adjudication (C)", why: `C blocking false settles ${cBlocking} of ${scores?.C?.blocking?.n ?? 0}; overall false-settle ${fs("C")} (max ${C_OVERALL_MAX})` });
-  const holding = rules.filter((x) => x.holds);
-  if (holding.length === 1) return { rule: holding[0].rule, verdict: holding[0].says, rules };
-  return { rule: 4, verdict: "keep A, and write up which inputs it got wrong", why: holding.length ? `rules ${holding.map((x) => x.rule).join(" and ")} both hold: the measures disagree` : "no rule of 1 to 3 holds", rules };
+  const first = rules.find((x) => x.holds);
+  if (first) return { rule: first.rule, verdict: first.says, rules };
+  return { rule: 4, verdict: "keep A, and write up which inputs it got wrong", why: "no rule of 1 to 3 holds", rules };
 }
 
 /** Majority of the gold panel's votes (true settle, false hold, null none): `{gold, split}`; no majority is null. */
