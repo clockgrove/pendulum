@@ -161,10 +161,11 @@ export const authorExit = (t, { issue, pr = null, notify }) => (t.ok ? null : { 
 /**
  * Every stage's check (worker, review job, local mode's `deliver`): trustedIssue, and on a refusal the Block itself
  * (authorExit) through `apply` (session.mjs applyExit) after `before` (the review job drops its label). Returns
- * trustedIssue's answer: the stage acts on its `issueData`, or stops when `ok` is false, with no text for a harness.
+ * trustedIssue's answer (`check`'s): the stage acts on its `issueData`, or stops when `ok` is false, with no text for a
+ * harness.
  */
-export async function authorGate({ repo, issue, issueData, pr = null, notify, opts, apply, before = null }) {
-  const t = await trustedIssue(repo, issue, issueData, opts);
+export async function authorGate({ repo, issue, issueData, pr = null, notify, opts, apply, before = null, check = trustedIssue }) {
+  const t = await check(repo, issue, issueData, opts);
   if (t.ok) return t;
   if (before) await before();
   await apply(repo, authorExit(t, { issue, pr, notify }), opts);

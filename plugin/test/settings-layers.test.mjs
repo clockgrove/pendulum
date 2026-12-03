@@ -132,11 +132,17 @@ test("serve's start fails closed: no stage starts on the workflow's values alone
   assert.equal(organizationVariablesLine([]), null);
 });
 
-test("serve's start on a refused token (401): named, with where to replace it, every third wait; never the workflow's values (#284)", () => {
+test("serve's start on a refused token (401): named, with where to replace it, every third wait; never the workflow's values; a token replaced there is taken (#284)", async () => {
   const refused = Object.assign(new Error("Bad credentials (401)"), { status: 401 });
   const steps = [0, 1, 2, 3, 4, 5, 6].map((attempt) => startVariablesStep({ attempt, error: refused, serve: true, source: "/home/x/tokens/o/r" }));
   assert.deepEqual(steps.map((s) => s.line && "named"), ["named", null, null, "named", null, null, "named"], "seven refusals: said at the first, fourth and seventh wait");
   assert.equal(steps[0].line, "the local token was refused (401): replace it in /home/x/tokens/o/r; no stage starts until a read gets through");
   assert.ok(steps.every((s) => !s.stop && s.waitMs > 0), "serve waits on, never falling back");
   assert.equal(variablesRefusal(refused), null, "a 401 is no refusal: the workflow's values never stand on it");
+  // A token replaced in its source meanwhile is the one the next try reads with.
+  const readWith = [];
+  const loop = Object.assign(Object.create(Local.prototype), { repoFull: "o/r", token: "t", startVariablesMs: 1, tokenNow: () => "fresh" });
+  loop.readVariables = async () => (readWith.push(loop.token), readWith.length === 1 ? ((loop.variablesError = refused), "failed") : "refused");
+  await loop.startVariables();
+  assert.deepEqual(readWith, ["t", "fresh"]);
 });

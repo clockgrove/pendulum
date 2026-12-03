@@ -4528,18 +4528,21 @@ export const LOCAL_COMMAND_GATES = Object.freeze({
   "post-review": Object.freeze(["draftRelease", "trustedIssue"]),
 });
 
+/** The checks sessionGates runs for each gate. */
+const SESSION_GATES = { checkDraftRelease, startTime, authorGate, trustedIssue };
+
 /**
- * Session command `command`'s gates (LOCAL_COMMAND_GATES) on the issue as read (`data`): {events, mayGo, labeledAt,
- * trusted}. A refusal throws `<what>: <reason>`; with `block` ({notify}: deliver's), an untrusted issue is Blocked
- * (authorGate) and comes back with `trusted.ok` false instead.
+ * Session command `command`'s gates (LOCAL_COMMAND_GATES) on the issue as read (`data`), each by its check in `gates`
+ * (SESSION_GATES): {events, mayGo, labeledAt, trusted}. A refusal throws `<what>: <reason>`; with `block` ({notify}:
+ * deliver's), an untrusted issue is Blocked (authorGate) and comes back with `trusted.ok` false instead.
  */
-async function sessionGates(command, { repo, issue, label, opts, data, what, block = null }) {
+export async function sessionGates(command, { repo, issue, label, opts, data, what, block = null }, gates = SESSION_GATES) {
   const out = {};
   for (const gate of LOCAL_COMMAND_GATES[command]) {
-    if (gate === "draftRelease") Object.assign(out, await checkDraftRelease(repo, issue, label, opts, data, what));
-    else if (gate === "activation") out.labeledAt = await startTime(out.events, label, goTrust(out.events, issue, out.mayGo), data);
+    if (gate === "draftRelease") Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
+    else if (gate === "activation") out.labeledAt = await gates.startTime(out.events, label, goTrust(out.events, issue, out.mayGo), data);
     else if (gate === "trustedIssue") {
-      out.trusted = block ? await authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: applyExit }) : await trustedIssue(repo, issue, data, opts);
+      out.trusted = block ? await gates.authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: applyExit }) : await gates.trustedIssue(repo, issue, data, opts);
       if (!block && !out.trusted.ok) throw untrustedRefusal(out.trusted, what);
     } else throw new Error(`${command}: no gate ${gate}`);
   }

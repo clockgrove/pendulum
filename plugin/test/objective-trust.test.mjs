@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setMaintainers } from "../scripts/lib/logic.mjs";
 import { DRAFT_LABEL } from "../scripts/lib/activation.mjs";
-import { AUTHOR_FIX, authorExit, issueTrust, startsOf, trustVerdict } from "../scripts/lib/objective-trust.mjs";
+import { AUTHOR_FIX, authorExit, authorGate, issueTrust, objectiveTrusted, startsOf, trustVerdict } from "../scripts/lib/objective-trust.mjs";
 import { DRAFT_ACTIVATION_REFUSED, draftActivationHold } from "../scripts/lib/stop.mjs";
 import { blockedLine } from "../scripts/lib/session.mjs";
 import { inFiles } from "../scripts/lib/handoff.mjs";
-import { COMMANDS, LOCAL_COMMAND_GATES, givenChanged } from "../scripts/local.mjs";
+import { COMMANDS, LOCAL_COMMAND_GATES, givenChanged, sessionGates } from "../scripts/local.mjs";
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
 const perms = { kirk: "admin", dev: "write", reader: "read" };
@@ -57,7 +57,7 @@ test("objective activation leaves identity alone and uses the latest Draft remov
   assert.deepEqual(startsOf([identity, held, removed, first], "pendulum:objective"), [], "Draft removal without the recorded identity does not activate");
 });
 
-test("objective trust: a stranger's body Blocks, naming the stranger, and no text comes back", () => {
+test("objective trust: a stranger's body Blocks, naming the stranger, and no text comes back", async () => {
   const t = trusted(node({ author: user("stranger") }));
   assert.equal(t.ok, false);
   assert.equal(t.issueData, undefined, "nothing of the body for a harness");
@@ -65,6 +65,15 @@ test("objective trust: a stranger's body Blocks, naming the stranger, and no tex
   assert.match(trusted(node({ author: user("reader") })).reason, /author `reader` cannot push/, "read access is not enough");
   // Asked one at a time, in order: no one past the first who cannot vouch.
   assert.deepEqual(trustVerdict(repo, node({ author: user("kirk"), editor: user("dev") }), () => undefined), { ask: user("kirk") });
+  // The read: each permission asked for as the verdict needs it, none past the first who cannot vouch.
+  const read = async (n, permission) => {
+    const asked = [];
+    const t = await objectiveTrusted(repo, 7, {}, { gh: { graphql: async () => ({ repository: { issue: n } }), permission: async (_, login) => (asked.push(login), permission(login)) } });
+    return { ok: t.ok, asked };
+  };
+  assert.deepEqual(await read(node({ author: user("stranger"), editor: user("dev") }), (l) => perms[l] ?? null), { ok: false, asked: ["stranger"] });
+  assert.deepEqual(await read(node({ author: user("kirk"), editor: user("dev") }), (l) => perms[l] ?? null), { ok: true, asked: ["kirk", "dev"] });
+  assert.deepEqual(await read(node({ author: user("kirk") }), () => undefined), { ok: false, asked: ["kirk"] }, "no permission read is a refusal, asked once");
 });
 
 test("objective trust: a stranger's edit after a maintainer wrote the body Blocks", () => {
@@ -100,7 +109,7 @@ test("objective trust: a pinned maintainer id vouches without push access, a bar
   }
 });
 
-test("objective trust: the stage Blocks (stage author) before any harness, with the fix for who failed", () => {
+test("objective trust: the stage Blocks (stage author) before any harness, with the fix for who failed", async () => {
   const stranger = trusted(node({ author: user("stranger") }));
   assert.equal(stranger.ok, false);
   assert.equal(stranger.issueData, undefined, "no text for a harness");
@@ -113,6 +122,14 @@ test("objective trust: the stage Blocks (stage author) before any harness, with 
   assert.equal(authorExit(ok, { issue: 7, notify: "boss" }), null, "a trusted issue applies no exit");
   assert.equal(ok.issueData.body, "Checked body.");
   assert.equal(ok.issueData.title, "Checked title", "the title from the checked read, never the REST read's");
+  // The gate: the review job's label comes off before the Block is applied; a trusted issue applies nothing.
+  const order = [];
+  const gate = (t) => authorGate({ repo, issue: 7, issueData: rest, pr: { number: 9 }, notify: "boss", opts: { token: "t" }, before: async () => order.push("before"), apply: async (r, exit, opts) => order.push(["apply", exit, opts]), check: async () => t });
+  assert.equal(await gate(stranger), stranger);
+  assert.deepEqual(order, ["before", ["apply", authorExit(stranger, { issue: 7, pr: { number: 9 }, notify: "boss" }), { token: "t" }]]);
+  order.length = 0;
+  assert.equal(await gate(ok), ok);
+  assert.deepEqual(order, [], "no label dropped, no exit applied");
 });
 
 test("objective trust: a triager's rename before the first plan Blocks, naming the title and who renamed it", () => {
@@ -152,6 +169,33 @@ test("every local session command runs the draft and trust gates before Pendulum
     assert.ok(gates.includes("trustedIssue") && gates.indexOf("draftRelease") === 0, command);
     assert.equal(source.split(`await sessionGates(${JSON.stringify(command)}, `).length - 1, 1, `${command} runs its gates`);
   }
+  // deliver returns on a Blocked issue before anything is pushed.
+  const deliver = source.indexOf("async function deliver(");
+  const at = (x) => source.indexOf(x, deliver);
+  assert.ok(at("if (!trusted.ok) {") > at('await sessionGates("deliver", ') && at("if (!trusted.ok) {") < at("await outbox.push()"));
+  assert.match(source.slice(at("if (!trusted.ok) {"), at("if (!trusted.ok) {") + 120), /^if \(!trusted\.ok\) \{\n\s+log\([^\n]+\);\n\s+return 1;/);
+});
+
+test("a session command's trust refusal stops it: issue and post-review throw the reason and its fix; deliver Blocks and gets the refusal back", async () => {
+  const refused = { ok: false, reason: "the issue's author `stranger` cannot push", fix: AUTHOR_FIX.author };
+  const ran = [];
+  const gates = (verdict) => ({
+    checkDraftRelease: async () => (ran.push("draftRelease"), { events: [], mayGo: null }),
+    startTime: async () => (ran.push("activation"), "2026-11-19T12:00:00Z"),
+    trustedIssue: async () => (ran.push("trustedIssue"), verdict),
+    authorGate: async () => (ran.push("authorGate"), verdict),
+  });
+  const ctx = { repo, issue: 7, label: "pendulum:objective", opts: {}, data: rest, what: "nothing posted" };
+  for (const command of ["issue", "post-review"]) {
+    ran.length = 0;
+    await assert.rejects(sessionGates(command, ctx, gates(refused)), { message: `nothing posted: ${refused.reason}. ${refused.fix}` });
+    assert.deepEqual(ran, ["draftRelease", "trustedIssue"], command);
+  }
+  ran.length = 0;
+  const blocked = await sessionGates("deliver", { ...ctx, block: { notify: "boss" } }, gates(refused));
+  assert.deepEqual([blocked.trusted, blocked.labeledAt, ran], [refused, "2026-11-19T12:00:00Z", ["draftRelease", "activation", "authorGate"]]);
+  const ok = { ok: true, issueData: rest };
+  assert.equal((await sessionGates("issue", ctx, gates(ok))).trusted, ok);
 });
 
 test("session route: `pendulum deliver` delivers nothing when the Objective changed after the session read it", () => {
