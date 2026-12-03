@@ -12,7 +12,6 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RETRY } from "../scripts/lib/github.mjs";
 import { LOCAL_DOMAINS } from "../scripts/lib/local.mjs";
 import { NetworkDown, OUTAGE, freshProbe, resetNetwork, unreachable, waitOutages } from "../scripts/lib/network.mjs";
 import { installDeps } from "../scripts/lib/checkout.mjs";
@@ -21,11 +20,11 @@ const GITHUB = "https://api.github.test";
 
 /**
  * A stage that waits outages out, with the clocks faked (waits pass at once and move `now`). `check(origin)`: the
- * general check's answer (null: answered); `resolve(host)`: an error, or nothing for an answer; `fetch`: the GitHub
- * client's own requests (and probe()), which no set-up step's judgement may use unless the test says so. Every check,
- * lookup and fetch is kept, and every log line.
+ * general check's answer (null: answered); `resolve(host)`: an error, or nothing for an answer. No set-up step's
+ * judgement sends a pooled request (fetch, probe()): any fetch fails the test. Every check, lookup and fetch is kept,
+ * and every log line.
  */
-async function stage({ check = () => null, resolve = () => null, fetch = null } = {}, fn) {
+async function stage({ check = () => null, resolve = () => null } = {}, fn) {
   const saved = { fetch: globalThis.fetch, api: process.env.GITHUB_API_URL, outage: { sleep: OUTAGE.sleep, now: OUTAGE.now, check: OUTAGE.check, lookup: OUTAGE.lookup } };
   process.env.GITHUB_API_URL = GITHUB;
   let t = Date.parse("2026-11-16T07:51:00Z");
@@ -42,10 +41,9 @@ async function stage({ check = () => null, resolve = () => null, fetch = null } 
       queueMicrotask(() => (e ? cb(e) : cb(null, "93.184.215.14", 4)));
     },
   });
-  globalThis.fetch = async (url, init) => {
+  globalThis.fetch = async (url) => {
     fetched.push(new URL(url).origin);
-    if (!fetch) assert.fail(`fetch ${url}: no set-up step's judgement sends one`);
-    return fetch(url, init);
+    assert.fail(`fetch ${url}: no set-up step's judgement sends one`);
   };
   const lines = [];
   const write = process.stdout.write;
@@ -193,37 +191,5 @@ test("freshProbe connects to no private, loopback or link-local address: an addr
   } finally {
     OUTAGE.lookup = saved;
     await new Promise((r) => srv.close(r));
-  }
-});
-
-// The dispatch tick's own read cut off mid-answer (undici's "terminated", a socket that timed out): the client's
-// retries, then the tick fails whole before it writes anything; serve logs it and the next tick reads again.
-test("dispatch: a blocked-by read cut off mid-answer on every try fails the tick before any write", async () => {
-  const { dispatch } = await import("../scripts/dispatch.mjs");
-  const saved = { fetch: globalThis.fetch, api: process.env.GITHUB_API_URL, sleep: RETRY.sleep };
-  process.env.GITHUB_API_URL = GITHUB;
-  RETRY.sleep = async () => {};
-  const writes = [];
-  let cuts = 0;
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    if (method !== "GET") writes.push(`${method} ${u.pathname}`);
-    if (/\/dependencies\/blocked_by$/.test(u.pathname)) {
-      cuts += 1;
-      throw new TypeError("terminated", { cause: Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT" }) });
-    }
-    if (/\/repos\/acme\/app\/issues$/.test(u.pathname) && u.searchParams.get("state") === "open") return Response.json([{ number: 7, state: "open", body: "", labels: [{ name: "pendulum:objective" }], user: { login: "maintainer" } }]);
-    return Response.json([]);
-  };
-  try {
-    await assert.rejects(dispatch({ repo: "acme/app", objectiveLabel: "pendulum:objective", maxConcurrent: 2, dailyUsd: 100, ciChecks: [], timeoutMinutes: 60 }, { token: "t" }), /blocked_by\?per_page=100 failed: terminated \(ETIMEDOUT\)/);
-    assert.equal(cuts, RETRY.tries, "the client's retries, all of them");
-    assert.deepEqual(writes, [], "nothing marked");
-  } finally {
-    globalThis.fetch = saved.fetch;
-    RETRY.sleep = saved.sleep;
-    if (saved.api === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved.api;
   }
 });

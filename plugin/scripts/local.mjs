@@ -551,8 +551,34 @@ export function stageRelay({ logFile, prefix, write = (s) => process.stdout.writ
 /** Local settings for this process only, never copied into a stage's env: the token, where the App's key is, and automatic account choice. */
 const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
 
-/** How often serve tries a refused local token again (a 401 GitHub gave for a moment); tests lower it. */
+/** How often serve tries a refused local token again (a 401 GitHub gave for a moment). */
 export const REFUSED_PROBE = { ms: 60_000 };
+
+/**
+ * What serve does at a tick while GitHub refuses the local token `refused` (Local.serve), `now` being the token its source
+ * gives at `at` (ms): "check" a new token (one not yet tried, or tried when its check could not tell and `againAt` has
+ * come), "probe" the refused one again once `probeAt` has come and the source still gives it, else "wait".
+ */
+export function tokenStep({ refused, now, tried, againAt, probeAt, at }) {
+  if (now && now !== refused && (now !== tried || at >= againAt)) return "check";
+  if (now === refused && at >= probeAt) return "probe";
+  return "wait";
+}
+
+/**
+ * What a dispatch that failed with a 401 leads to, once the local token was read again (`taken`: GitHub took it, false
+ * when it refused it, null for any other answer or a failure that was no 401): "refused" (no new work until it is
+ * renewed); "rerun" the tick's dispatch, once (`again`), when GitHub took it (a 401 for a moment) and serve is not
+ * stopping; else "failed".
+ */
+/**
+ * serve's record after a tick that took no token (Local.serve): a token from the source other than the refused one is
+ * `tried`; a check that failed (`failed`, checkToken's error) is tried again at `againAt`, a minute on when it could not
+ * tell (`again`), else not until the source gives another (Infinity).
+ */
+export const tokenMiss = ({ refused, now, tried, againAt }, failed = null, at = Date.now()) => ({ tried: now !== refused ? now : tried, againAt: failed ? (failed.again ? at + REFUSED_PROBE.ms : Infinity) : againAt });
+
+export const after401 = (taken, again, stopping = false) => (taken === false ? "refused" : taken && again && !stopping ? "rerun" : "failed");
 
 /** Where the local token comes from, to name in a log line: the variable or the file, never the value. */
 const tokenSource = (repoFull) => (process.env.PENDULUM_LOCAL_TOKEN ? "PENDULUM_LOCAL_TOKEN (then start serve again)" : tokenFile(repoFull));
@@ -4180,21 +4206,22 @@ export class Local {
         const now = this.tokenNow();
         const check = () =>
           checkToken(this.repoFull, now, { max: this.bounded("PENDULUM_LOCAL_TOKEN_PROBE_MAX") }).then(
-            () => true,
+            () => null,
             (e) => {
-              againAt = e.again ? Date.now() + REFUSED_PROBE.ms : Infinity;
               log(`the new token in ${tokenSource(this.repoFull)} is not taken: ${e.message.slice(0, 200)}${e.again ? "; it is checked again in a minute" : ""}`);
-              return false;
+              return e;
             },
           );
-        let fresh = now && now !== refused && (now !== tried || Date.now() >= againAt) ? await check() : false;
-        if (!fresh && now === refused && Date.now() >= probeAt) {
+        const step = tokenStep({ refused, now, tried, againAt, probeAt, at: Date.now() });
+        const missed = step === "check" ? await check() : null;
+        let fresh = step === "check" && !missed;
+        if (step === "probe") {
           probeAt = Date.now() + REFUSED_PROBE.ms;
           fresh = await rest(`repos/${this.repo.full}`, { token: refused, noRateWait: true }).then(() => true, () => false);
           if (fresh) log("GitHub takes the local token again: taking work again");
         }
         if (!fresh) {
-          if (now !== refused) tried = now;
+          ({ tried, againAt } = tokenMiss({ refused, now, tried, againAt }, missed, Date.now()));
           if (once) return void (await Promise.all(running.values()));
           await new Promise((r) => setTimeout(r, intervalMs));
           continue;
@@ -4287,13 +4314,14 @@ export class Local {
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
       const failed = (again) => async (e) => {
         const taken = e?.status === 401 ? await rest(`repos/${this.repo.full}`, { token: this.token }).then(() => true, (x) => (x?.status === 401 ? false : null)) : null;
-        if (taken === false) {
+        const verdict = after401(taken, again, !!this.stopping);
+        if (verdict === "refused") {
           refused = this.token;
           probeAt = Date.now() + REFUSED_PROBE.ms;
           log(`GitHub refused the local token (HTTP 401: expired or revoked): no new work starts on this box until it is renewed in ${tokenSource(this.repoFull)}; stages already running end as they can`);
           return { ready: [], refused: true };
         }
-        if (taken && again && !this.stopping) {
+        if (verdict === "rerun") {
           log(`GitHub refused the local token once (HTTP 401: ${e.message.slice(0, 160)}) and accepted it on the re-check; the tick runs again`);
           slots.reclaim();
           return tick().catch(failed(false));

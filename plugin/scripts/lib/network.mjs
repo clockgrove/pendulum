@@ -167,7 +167,8 @@ export const lostText = (host, code, endpoint = null) => (serverDown(code) ? `${
  * to `blockMs`, and for GitHub's own 5xx GitHub's status page decides whether the request gets one more try and then
  * Blocks (adapters/github-status.mjs, local.mjs resume). runHarness waits a busy provider out in place on the same
  * doubling. `lookup` (the resolver) and `check` (a set-up step's general check, freshProbe) are what a set-up step's
- * judgement uses (stepCutOff). `now`, `sleep`, `random`, `lookup` and `check` are replaced in tests.
+ * judgement uses (stepCutOff); `probe` (probe) is what a wait for a lost host, givenUp and passCutOff ask. `now`,
+ * `sleep`, `random`, `lookup`, `check` and `probe` are replaced in tests.
  */
 export const OUTAGE = {
   stageWaitMs: 15 * 60_000,
@@ -184,6 +185,7 @@ export const OUTAGE = {
   random: Math.random,
   lookup: (host, opts, cb) => dnsLookup(host, opts, cb),
   check: (origin) => freshProbe(origin, process.env, { privateOk: true }),
+  probe: (origin) => probe(origin),
   sleep: (ms, signal) =>
     new Promise((resolve) => {
       const done = () => {
@@ -332,7 +334,7 @@ export const downFor = (origin) => {
  */
 export async function givenUp() {
   const hosts = [...GIVEN_UP.values()].filter((g) => !Number.isFinite(g.resetAt)).sort((a, b) => b.since - a.since);
-  for (const g of hosts) if ((await probe(g.origin)) !== null) return new NetworkDown(g);
+  for (const g of hosts) if ((await OUTAGE.probe(g.origin)) !== null) return new NetworkDown(g);
   return null;
 }
 
@@ -391,7 +393,7 @@ export async function unreachableNow(origins) {
  * The outage on `origin` under way, or a new one: its probe loop runs until the host answers or the limit passes. With
  * `resetAt` (ms), quota `key`'s spent rate limit: one sleep to the reset instead (spentEpisode).
  */
-function episode(origin, code, resetAt = null, key = origin, check = probe) {
+function episode(origin, code, resetAt = null, key = origin, check = OUTAGE.probe) {
   const known = EPISODES.get(key);
   if (known) return known;
   if (Number.isFinite(resetAt)) return spentEpisode(origin, resetAt, key);
@@ -500,7 +502,7 @@ function spentEpisode(origin, resetAt, key) {
  * unless the caller waits on another reading of the network under a `key` of its own (machineDown). `signal` (an
  * AbortSignal) ends this caller's wait, which throws the signal's reason; the outage and its other waiters go on.
  */
-export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt = null, key = origin, check = probe, signal = null } = {}) {
+export async function networkBack(origin, code, { deadlineAt = Infinity, resetAt = null, key = origin, check = OUTAGE.probe, signal = null } = {}) {
   signal?.throwIfAborted();
   if (!waitingOutages()) {
     const since = OUTAGE.now();
@@ -564,7 +566,7 @@ export async function passCutOff(failure, origin, { startedMs = null, endedMs = 
     const past = Number.isFinite(startedMs) ? PAST.findLast((p) => p.back >= startedMs && p.since <= end && counts(p)) : null;
     if (past) return { origin: past.origin, code: past.code, since: past.since, ongoing: false };
   }
-  const code = origin ? await probe(origin) : null;
+  const code = origin ? await OUTAGE.probe(origin) : null;
   if (code !== null) return { origin, code, since: OUTAGE.now(), ongoing: true };
   if (!failure) return null;
   return { origin, code: failure.status !== null ? `HTTP ${failure.status}` : failure.code || failure.type || "no answer", since: OUTAGE.now(), ongoing: false };

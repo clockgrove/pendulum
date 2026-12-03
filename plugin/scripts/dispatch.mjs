@@ -108,6 +108,23 @@ export async function todaysSpend(repo, inputs, { token, now = new Date(), cache
 /** Why a tick starts nothing while GitHub's primary rate limit is spent (reset at `resetAt`, ms). */
 const rateLimitLine = (resetAt) => `GitHub's API rate limit is spent until ${whenText(resetAt)}; no new stage starts until then`;
 
+/** The quota a tick's REST reads go against (network.mjs quotaKey): REST's core for `token`, never GraphQL's. */
+export const restQuota = (token, origin = githubOrigin()) => quotaKey(`${origin}/repos`, token);
+
+/**
+ * A tick's picks while its token's REST quota is spent until `spentAt` (ms; null when it is not): every pick is skipped
+ * with rateLimitLine, since the new stages' first reads would meet it too. Changes `picked` in place; returns the reason,
+ * or null when nothing was held.
+ */
+export function quotaHold(picked, spentAt) {
+  if (!spentAt || !picked.ready.length) return null;
+  const why = rateLimitLine(spentAt);
+  picked.skipped = [...picked.skipped, ...picked.ready.map((n) => ({ number: n, reason: why }))];
+  picked.ready = [];
+  picked.reason = why;
+  return why;
+}
+
 /** Whether a dispatcher run on this event may build an owed image: never a pull request's or a review's (pull_request*), whose run reads the workflow from the PR. */
 export const imageTickEvent = (eventName) => !String(eventName || "").startsWith("pull_request");
 
@@ -1588,7 +1605,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     });
   let picked = pick();
   // GitHub's REST quota spent, read once for this tick: nothing starts (below), so no start is read.
-  const spent = spentUntil(quotaKey(`${githubOrigin()}/repos`, token));
+  const spent = spentUntil(restQuota(token));
   if (!spent) for (let unchecked = picked.ready.filter((n) => !startChecked.has(n)); unchecked.length; unchecked = picked.ready.filter((n) => !startChecked.has(n))) {
     let refused = false;
     for (const n of unchecked) {
@@ -1632,13 +1649,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   }
   // GitHub's REST quota for this token spent (a read above met it and went on without its answer): nothing new starts
   // until its reset, since the new stages' first reads would meet it too. Said once. Its GraphQL quota alone holds nothing.
-  if (spent && picked.ready.length) {
-    const why = rateLimitLine(spent);
-    log(why);
-    picked.skipped = [...picked.skipped, ...picked.ready.map((n) => ({ number: n, reason: why }))];
-    picked.ready = [];
-    picked.reason = why;
-  }
+  const quotaWhy = quotaHold(picked, spent);
+  if (quotaWhy) log(quotaWhy);
   // A local loop's own capacity (local.mjs serve): it starts no more than its machine has room for, so none is labelled
   // Running idle. localSlots: that room as the loop read it; localFull: what holds the rest (the machine's budget or
   // load, the loop's own cap, or a switch to a new pinned release). localTake(n): the loop takes the slots of its machine's budget for n picks now, before

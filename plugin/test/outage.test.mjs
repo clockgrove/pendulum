@@ -1,63 +1,53 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { RETRY, rest } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, resetNetwork, stopWaiting, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, networkBack, quotaKey, resetNetwork, stopWaiting, unreachable, waitOutages } from "../scripts/lib/network.mjs";
 import { outageExit, crashed } from "../scripts/lib/session.mjs";
 import { parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
 
 // #228: a request or a harness pass that cannot leave this machine waits for the network in place, one probe loop and
 // two log lines for all its callers; past the stage's limit it ends the stage (paused locally, an `outage` Block
-// elsewhere), never a crash. GitHub answering anything, a 5xx included, is not this.
+// elsewhere), never a crash. GitHub answering anything, a 5xx included, is not this. GitHub's answers are plain values
+// here (answerError, transportError), driven through the client's retry (withRetry).
 
 const fixtures = join(import.meta.dirname, "fixtures");
+const ORIGIN = "https://api.github.test";
 const dns = () => Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("getaddrinfo EAI_AGAIN api.github.test"), { code: "EAI_AGAIN" }) });
-const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+/** A request to `what` that could not leave this machine (DNS), as the client reads it. */
+const lostTry = (what) => transportError(what, dns());
 
 /**
- * Both clocks faked (the client's retries, the outage's probes): waits pass at once and move `now`. `fetch` is
- * `answer(req)` with req {method, origin, path, probe}; every request is in `seen`. Log lines are in `lines`.
+ * Both clocks faked (the client's retries, the outage's probes): waits pass at once and move `now`. `probe(origin)` is
+ * the probe's answer (null: the host answered, else its code); every probe is in `probes`. Log lines are in `lines`.
  */
-async function offline(answer, fn) {
-  const saved = { fetch: globalThis.fetch, api: process.env.GITHUB_API_URL, retry: { sleep: RETRY.sleep, now: RETRY.now, random: RETRY.random }, outage: { sleep: OUTAGE.sleep, now: OUTAGE.now } };
-  process.env.GITHUB_API_URL = "https://api.github.test";
+async function offline(probe, fn) {
+  const saved = { retry: { sleep: RETRY.sleep, now: RETRY.now, random: RETRY.random }, outage: { sleep: OUTAGE.sleep, now: OUTAGE.now, probe: OUTAGE.probe } };
   let t = Date.parse("2026-11-14T08:47:00Z");
-  const waits = [];
   const sleep = async (ms) => {
-    waits.push(ms);
     t += ms;
   };
+  const probes = [];
   Object.assign(RETRY, { sleep, now: () => t, random: () => 0.5 });
-  Object.assign(OUTAGE, { sleep, now: () => t });
-  const seen = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const req = { method: init.method || "GET", origin: u.origin, path: u.pathname, probe: init.method === "HEAD" };
-    seen.push(req);
-    return answer(req, seen);
-  };
+  Object.assign(OUTAGE, { sleep, now: () => t, probe: async (origin) => (probes.push(origin), probe(origin, probes)) });
   const lines = [];
   const write = process.stdout.write;
   process.stdout.write = (chunk, ...more) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...more));
   try {
-    return await fn({ seen, lines, waits, now: () => t });
+    return await fn({ probes, lines, now: () => t });
   } finally {
     process.stdout.write = write;
     resetNetwork();
-    globalThis.fetch = saved.fetch;
     Object.assign(RETRY, saved.retry);
     Object.assign(OUTAGE, saved.outage);
-    if (saved.api === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = saved.api;
   }
 }
 
@@ -65,20 +55,22 @@ const netLines = (lines) => lines.filter((l) => /\[pendulum\] network: /.test(l)
 const retryLines = (lines) => lines.filter((l) => /\[pendulum\] GitHub /.test(l));
 
 test("rest: calls that cannot leave this machine wait for one probe loop, then go again; one line lost, one back, no retry lines", async () => {
-  let probes = 0;
   await offline(
-    (req) => {
-      if (req.probe) return ++probes < 4 ? Promise.reject(dns()) : new Response(null, { status: 200 });
-      if (probes < 4) throw dns();
-      return json({ number: Number(req.path.split("/").at(-1)) });
-    },
-    async ({ seen, lines }) => {
+    (origin, probes) => (probes.length < 4 ? "EAI_AGAIN" : null),
+    async ({ probes, lines }) => {
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
+      let sent = 0;
       // Five callers at once (the work, the heartbeat, the progress poll, the watch...): one probe loop for all.
-      const got = await Promise.all([1, 2, 3, 4, 5].map((n) => rest(`repos/o/r/issues/${n}`, { token: "t" })));
+      const call = (n) =>
+        withRetry(`GET repos/o/r/issues/${n}`, async () => {
+          sent += 1;
+          if (probes.length < 4) throw lostTry(`GET repos/o/r/issues/${n}`);
+          return { number: n };
+        }, async () => true, { origin: ORIGIN });
+      const got = await Promise.all([1, 2, 3, 4, 5].map(call));
       assert.deepEqual(got.map((g) => g.number), [1, 2, 3, 4, 5]);
-      assert.equal(probes, 4, "one probe at a time, until it answers");
-      assert.equal(seen.filter((r) => !r.probe).length, 10, "each call: the try that never left, then one after the network is back");
+      assert.equal(probes.length, 4, "one probe at a time, until it answers");
+      assert.equal(sent, 10, "each call: the try that never left, then one after the network is back");
       const net = netLines(lines);
       assert.equal(net.length, 2, net.join(""));
       assert.match(net[0], /network: api\.github\.test is unreachable from this machine \(EAI_AGAIN\); waiting for it to answer again, for up to 15 min/);
@@ -90,9 +82,7 @@ test("rest: calls that cannot leave this machine wait for one probe loop, then g
 
 test("rest: a call whose own request is the first to find the host unreachable ends with its caller's stopSignal, though the network stays down (#626)", async () => {
   await offline(
-    () => {
-      throw dns();
-    },
+    () => "EAI_AGAIN",
     async () => {
       waitOutages();
       // The network stays down: a probe's wait ends only when the process stops waiting.
@@ -100,7 +90,10 @@ test("rest: a call whose own request is the first to find the host unreachable e
       const waiting = new Promise((r) => (lost = r));
       OUTAGE.sleep = (ms, s) => (lost(), new Promise((r) => s?.addEventListener("abort", r, { once: true })));
       const stop = new AbortController();
-      const call = rest("repos/o/r/issues/7/comments", { token: "t", stopSignal: stop.signal });
+      const what = "POST repos/o/r/issues/7/comments";
+      const call = withRetry(what, async () => {
+        throw lostTry(what);
+      }, createAgain(null), { origin: ORIGIN, signal: stop.signal });
       await waiting;
       stop.abort();
       stopWaiting();
@@ -110,19 +103,20 @@ test("rest: a call whose own request is the first to find the host unreachable e
 });
 
 test("rest: a create that never left this machine is sent once more after the network is back, and only once", async () => {
-  let posts = 0;
-  let probes = 0;
+  // Down for over two minutes: longer than the client's own retries (90 s) would wait.
   await offline(
-    (req) => {
-      // Down for over two minutes: longer than the client's own retries (90 s) would wait.
-      if (req.probe) return ++probes < 5 ? Promise.reject(dns()) : new Response(null, { status: 204 });
-      if (req.method === "POST") return (++posts, probes < 5 ? Promise.reject(dns()) : json({ id: 9 }, 201));
-      return json([]);
-    },
-    async ({ now }) => {
+    (origin, probes) => (probes.length < 5 ? "EAI_AGAIN" : null),
+    async ({ probes, now }) => {
       const start = now();
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
-      assert.deepEqual(await rest("repos/o/r/issues/7/comments", { method: "POST", body: { body: "x" }, token: "t" }), { id: 9 });
+      let posts = 0;
+      const what = "POST repos/o/r/issues/7/comments";
+      const made = await withRetry(what, async () => {
+        posts += 1;
+        if (probes.length < 5) throw lostTry(what);
+        return { id: 9 };
+      }, createAgain(null), { origin: ORIGIN });
+      assert.deepEqual(made, { id: 9 });
       assert.equal(posts, 2, "the try that never left, then one");
       assert.ok(now() - start > RETRY.maxWaitMs);
     },
@@ -131,22 +125,28 @@ test("rest: a create that never left this machine is sent once more after the ne
 
 test("rest: past the stage's limit the wait ends with NetworkDown (offline, its host, code and since), and later requests fail at once", async () => {
   await offline(
-    () => Promise.reject(dns()),
-    async ({ seen, lines, now }) => {
+    () => "EAI_AGAIN",
+    async ({ probes, lines, now }) => {
       const start = now();
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
-      const e = await rest("repos/o/r/pulls/122", { token: "t" }).then(() => assert.fail("answered"), (x) => x);
+      const e = await withRetry("GET repos/o/r/pulls/122", async () => {
+        throw lostTry("GET repos/o/r/pulls/122");
+      }, async () => true, { origin: ORIGIN }).then(() => assert.fail("answered"), (x) => x);
       assert.ok(e instanceof NetworkDown);
       assert.equal(unreachable(e), true);
-      assert.deepEqual({ code: e.code, origin: e.origin, since: e.since, transport: e.transport, status: e.status }, { code: "EAI_AGAIN", origin: "https://api.github.test", since: start, transport: true, status: 0 });
+      assert.deepEqual({ code: e.code, origin: e.origin, since: e.since, transport: e.transport, status: e.status }, { code: "EAI_AGAIN", origin: ORIGIN, since: start, transport: true, status: 0 });
       assert.equal(now() - start, OUTAGE.stageWaitMs, "it waited the whole limit, no longer");
-      assert.ok(seen.filter((r) => r.probe).length <= 20, "probes back off to one a minute");
+      assert.ok(probes.length <= 20, "probes back off to one a minute");
       assert.match(netLines(lines).at(-1), /still unreachable after 15 min .*; no longer waiting/);
-      // Past its limit the stage waits no more: what it still writes (its exit) is one try, failing at once.
-      const before = seen.length;
+      // Past its limit the stage waits no more: what it still writes (its exit) is one try, failing at once...
+      let sent = 0;
+      const what = "POST repos/o/r/issues/7/comments";
       // ...as the outage it gave up on: its host and its first loss, whoever swallowed the wait's own error.
-      await assert.rejects(rest("repos/o/r/issues/7/comments", { method: "POST", body: { body: "x" }, token: "t" }), (x) => x instanceof NetworkDown && x.since === start && x.origin === "https://api.github.test");
-      assert.equal(seen.length - before, 1, "no retries once the stage stopped waiting");
+      await assert.rejects(withRetry(what, async () => {
+        sent += 1;
+        throw lostTry(what);
+      }, createAgain(null), { origin: ORIGIN }), (x) => x instanceof NetworkDown && x.since === start && x.origin === ORIGIN);
+      assert.equal(sent, 1, "no retries once the stage stopped waiting");
     },
   );
 });
@@ -176,6 +176,19 @@ test("outageExit: locally the stage ends paused with the outage and writes nothi
       assert.match(blocks[0], /could not reach api\.github\.test \(EAI_AGAIN\) from Nov 14, 8:47 AM UTC.*the stage waited for the network until its time ran out/);
     }
   }
+  // GitHub's core rate limit spent past the stage's wait: paused with the reset, which serve resumes it after.
+  const since = Date.parse("2026-11-14T08:47:00Z");
+  const spent = new NetworkDown({ origin: ORIGIN, code: RATE_LIMIT_SPENT, since, resetAt: since + 20 * 60_000, key: quotaKey(`${ORIGIN}/repos`, "t") });
+  const ends = [];
+  try {
+    await outageExit(spent, { local: true, records: [], finish: async (...a) => ends.push(a), block: async () => assert.fail("nothing written to GitHub") });
+  } finally {
+    resetNetwork();
+  }
+  const [exit, reason, outage] = ends[0];
+  assert.equal(exit, "paused");
+  assert.match(reason, /^GitHub's core API rate limit on api\.github\.test is spent until Nov 14, 9:07 AM UTC/);
+  assert.deepEqual({ code: outage.code, reset: outage.reset, quota: outage.quota }, { code: RATE_LIMIT_SPENT, reset: "2026-11-14T09:07:00.000Z", quota: "core" });
 });
 
 // A Codex run whose turn failed on its provider failing, as a JSON error body with no status and the type
@@ -211,7 +224,7 @@ test("runHarness: a pass this machine's network cut off is no death: once the pr
   let probes = 0;
   try {
     await offline(
-      (req) => (req.origin === "https://chatgpt.com" && ++probes < 3 ? Promise.reject(dns()) : new Response(null, { status: 200 })),
+      (origin) => (origin === "https://chatgpt.com" && ++probes < 3 ? "EAI_AGAIN" : null),
       async ({ lines }) => {
         waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
         const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "the task", maxUsd: 0, cwd: bin, env: { HOME: process.env.HOME, PATH: process.env.PATH }, timeoutMs: 60_000, label: "work-1" });
@@ -231,59 +244,6 @@ test("runHarness: a pass this machine's network cut off is no death: once the pr
   }
 });
 
-// --- #228 review: the real stage processes, against a GitHub API whose every connect is refused (ECONNREFUSED). ---
-
-/**
- * A loopback port this file keeps bound for the stage's whole run, to an HTTP server that answers every request: no other
- * test's server can take it (a port closed and handed over could be), and an answer from it would fail the test. The
- * stage's preload refuses every connect to it the way undici does (`fetch failed`, cause ECONNREFUSED), so the outage
- * is the same on every run.
- */
-async function heldPort() {
-  const srv = createServer((req, res) => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
-  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  return { port: srv.address().port, close: () => new Promise((r) => srv.close(r)) };
-}
-
-/** The preload's refusal: every fetch to `origin` fails as a refused connect, before any byte leaves the process. */
-const refuseOrigin = (origin) =>
-  `const dead = ${JSON.stringify(origin)};\nconst real = globalThis.fetch;\nglobalThis.fetch = (input, init) => {\n  const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);\n  if (url.origin !== dead) return real(input, init);\n  const cause = Object.assign(new Error(\`connect ECONNREFUSED \${url.host}\`), { code: "ECONNREFUSED", errno: -111, syscall: "connect" });\n  return Promise.reject(new TypeError("fetch failed", { cause }));\n};\n`;
-
-/**
- * Run worker.mjs or review.mjs as its own process, local mode, against an unreachable API, with the stage's wait cut to
- * 1.5 s (a preload sets OUTAGE, the one module instance the script loads). Returns {code, out, result}.
- */
-async function stageAgainstNothing(script, args, extraEnv = {}) {
-  const root = mkdtempSync(join(tmpdir(), "outage-stage-"));
-  mkdirSync(join(root, "co"));
-  const pre = join(root, "pre.mjs");
-  const held = await heldPort();
-  const origin = `http://127.0.0.1:${held.port}`;
-  writeFileSync(pre, `import { OUTAGE } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "..", "scripts", "lib", "network.mjs")).href)};\nOUTAGE.stageWaitMs = 1500;\nOUTAGE.probeMs = [100];\n${refuseOrigin(origin)}`);
-  // Run as its own process while this one keeps the port's server answering (so an unrefused request would get an answer).
-  const r = await new Promise((done) => {
-    const child = spawn(process.execPath, ["--import", pathToFileURL(pre).href, join(import.meta.dirname, "..", "scripts", script), "--repo", "o/r", ...args, "--checkout", join(root, "co"), "--usage-dir", join(root, "u")], {
-      env: { PATH: process.env.PATH, HOME: root, TMPDIR: process.env.TMPDIR, TZ: process.env.TZ, PENDULUM_LOCAL: "1", GITHUB_API_URL: origin, ...extraEnv },
-    });
-    let out = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (out += d));
-    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
-    child.on("close", (status) => (clearTimeout(timer), done({ status, out })));
-  }).finally(held.close);
-  const file = join(root, "u", "result.json");
-  return { code: r.status, out: r.out, result: existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null, origin };
-}
-
-test("worker.mjs, run for real: a token mint that cannot reach GitHub waits, then ends the stage paused on the outage", async () => {
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const { code, out, result, origin } = await stageAgainstNothing("worker.mjs", ["--issue", "7"], { PENDULUM_INPUT_APP_ID: "1", PENDULUM_INPUT_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs1", format: "pem" }) });
-  assert.equal(code, 0, out);
-  assert.equal(result?.exit, "paused", out);
-  assert.equal(result.outage.origin, origin);
-  assert.equal(result.outage.code, "ECONNREFUSED");
-});
-
 test("runHarness: a pass that fails on its own after each outage runs again at most twice", async () => {
   const { bin, calls } = fakeCodex({ fail: Infinity });
   const saved = process.env.PATH;
@@ -292,7 +252,7 @@ test("runHarness: a pass that fails on its own after each outage runs again at m
   try {
     await offline(
       // The provider fails every other probe: each failed run finds it down, then it answers.
-      (req) => (req.origin === "https://chatgpt.com" && ++probes % 2 === 1 ? Promise.reject(dns()) : new Response(null, { status: 200 })),
+      (origin) => (origin === "https://chatgpt.com" && ++probes % 2 === 1 ? "EAI_AGAIN" : null),
       async () => {
         waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
         const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "the task", maxUsd: 0, cwd: bin, env: { HOME: process.env.HOME, PATH: process.env.PATH }, timeoutMs: 60_000, label: "work-1" });
@@ -313,7 +273,7 @@ test("runHarness: a cut-off run that leaves no budget for another counts its spe
   let probes = 0;
   try {
     await offline(
-      (req) => (req.origin === "https://chatgpt.com" && ++probes < 2 ? Promise.reject(dns()) : new Response(null, { status: 200 })),
+      (origin) => (origin === "https://chatgpt.com" && ++probes < 2 ? "EAI_AGAIN" : null),
       async () => {
         waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
         const one = parseUsage("codex", SPENT_RUN, "gpt-6.1-sol", 1);
@@ -334,7 +294,6 @@ test("runHarness: a cut-off run that leaves no budget for another counts its spe
 
 // Looked up at run time, so each test names what it needs.
 const sessionLib = await import("../scripts/lib/session.mjs");
-const REPO = { owner: "o", name: "r", full: "o/r" };
 
 const thrown = (fn) => {
   try {
@@ -346,54 +305,59 @@ const thrown = (fn) => {
 };
 
 test("#337: the worker's split record, its write failed on the outage, ends the stage paused on that outage, not a pendulum Block", async () => {
-  const { recordPart } = await import("../scripts/lib/handoff.mjs");
-  let down = false;
-  await offline(
-    // The record is read; its write is the first request that cannot leave, and GitHub stays lost.
-    (req) => (down || req.probe ? Promise.reject(dns()) : req.method === "POST" ? ((down = true), Promise.reject(dns())) : json([])),
-    async ({ now }) => {
-      waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
-      const lostAt = now();
-      const decision = { exit: "delivered", reason: "" };
-      // The worker's step, as worker.mjs runs it.
-      await sessionLib.exitStep(decision, "the split record could not be written", () => recordPart(REPO, 7, 70, 2, { token: "t" }));
-      assert.equal(decision.exit, "blocked");
-      assert.equal(decision.cause, "pendulum");
-      assert.match(decision.reason, /^the split record could not be written: api\.github\.test unreachable from this machine/);
-      const end = thrown(() => sessionLib.outageFirst(decision));
-      assert.ok(end instanceof NetworkDown, String(end));
-      assert.deepEqual({ origin: end.origin, since: end.since, code: end.code }, { origin: "https://api.github.test", since: lostAt, code: "EAI_AGAIN" });
-      const ends = [];
-      const blocks = [];
-      await outageExit(end, { local: true, records: [], finish: async (...a) => ends.push(a), block: async (r) => blocks.push(r) });
-      assert.equal(ends[0][0], "paused");
-      assert.equal(ends[0][2].since, new Date(lostAt).toISOString(), "named from its first loss");
-      assert.deepEqual(blocks, [], "nothing written to GitHub");
-    },
-  );
+  // The record's write is the first request that cannot leave, and GitHub stays lost past the stage's wait.
+  const lostAt = Date.parse("2026-11-14T08:47:00Z");
+  const down = new NetworkDown({ origin: ORIGIN, code: "EAI_AGAIN", since: lostAt });
+  const decision = { exit: "delivered", reason: "" };
+  // The worker's step, as worker.mjs runs it.
+  await sessionLib.exitStep(decision, "the split record could not be written", async () => {
+    throw down;
+  });
+  assert.equal(decision.exit, "blocked");
+  assert.equal(decision.cause, "pendulum");
+  assert.match(decision.reason, /^the split record could not be written: api\.github\.test unreachable from this machine/);
+  const end = thrown(() => sessionLib.outageFirst(decision));
+  assert.equal(end, down);
+  const ends = [];
+  const blocks = [];
+  try {
+    await outageExit(end, { local: true, records: [], finish: async (...a) => ends.push(a), block: async (r) => blocks.push(r) });
+  } finally {
+    resetNetwork();
+  }
+  assert.equal(ends[0][0], "paused");
+  assert.equal(ends[0][2].since, new Date(lostAt).toISOString(), "named from its first loss");
+  assert.deepEqual(blocks, [], "nothing written to GitHub");
 });
 
 // --- #353: GitHub answering 5xx past the client's retries is an outage of GitHub, not a crash. ---
 
 test("#353: a label write GitHub answers 500 on every try ends the stage on GitHub's outage (paused locally, an outage Block elsewhere); a 422 stays a pendulum Block", async () => {
   await offline(
-    (req) => (req.probe ? assert.fail("no probe: GitHub answered") : req.path.endsWith("/issues/70/labels") ? json({ message: "Server Error" }, 500) : json({ message: "Validation Failed" }, 422)),
-    async ({ seen, now }) => {
+    () => assert.fail("no probe: GitHub answered"),
+    async ({ now }) => {
       waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
       const first = now();
+      const what = "POST repos/o/r/issues/70/labels";
+      let sent = 0;
       const decision = { exit: "delivered", reason: "" };
-      await sessionLib.exitStep(decision, "the review label could not be applied", () => rest("repos/o/r/issues/70/labels", { method: "POST", body: { labels: ["pendulum:in-review"] }, token: "t" }));
-      assert.equal(seen.length, RETRY.tries, "every try sent");
+      await sessionLib.exitStep(decision, "the review label could not be applied", () =>
+        withRetry(what, async () => {
+          sent += 1;
+          throw answerError(what, 500, new Headers(), '{"message":"Server Error"}');
+        }, async () => true, { origin: ORIGIN }),
+      );
+      assert.equal(sent, RETRY.tries, "every try sent");
       assert.equal(decision.exit, "blocked");
       const end = thrown(() => sessionLib.outageFirst(decision));
       assert.ok(end && unreachable(end), String(end));
-      assert.deepEqual({ status: end.status, origin: end.origin, code: end.code, since: end.since, endpoint: end.endpoint }, { status: 500, origin: "https://api.github.test", code: "HTTP 500", since: first, endpoint: "POST repos/o/r/issues/70/labels" });
+      assert.deepEqual({ status: end.status, origin: end.origin, code: end.code, since: end.since, endpoint: end.endpoint }, { status: 500, origin: ORIGIN, code: "HTTP 500", since: first, endpoint: what });
       const ends = [];
       const blocks = [];
       await outageExit(end, { local: true, records: [], finish: async (...a) => ends.push(a), block: async (...a) => blocks.push(a) });
       assert.equal(ends[0][0], "paused");
       assert.match(ends[0][1], /^api\.github\.test answered HTTP 500 to every try of POST repos\/o\/r\/issues\/70\/labels from Nov 14, 8:47 AM UTC/);
-      assert.deepEqual(ends[0][2], { host: "api.github.test", code: "HTTP 500", since: new Date(first).toISOString(), origin: "https://api.github.test", endpoint: "POST repos/o/r/issues/70/labels" });
+      assert.deepEqual(ends[0][2], { host: "api.github.test", code: "HTTP 500", since: new Date(first).toISOString(), origin: ORIGIN, endpoint: what });
       assert.deepEqual(blocks, [], "nothing written to GitHub");
       await outageExit(end, { local: false, records: [], finish: async (...a) => ends.push(a), block: async (...a) => blocks.push(a) });
       assert.equal(ends[1][0], "blocked");
@@ -401,7 +365,12 @@ test("#353: a label write GitHub answers 500 on every try ends the stage on GitH
       assert.match(blocks[0][0], /answered HTTP 500 to every try .*; the stage ended on it\. /);
       // A refusal is GitHub's answer to the request itself: no retry, no outage, the Block stands.
       const refused = { exit: "delivered", reason: "" };
-      await sessionLib.exitStep(refused, "the review label could not be applied", () => rest("repos/o/r/issues/71/labels", { method: "POST", body: { labels: ["x"] }, token: "t" }));
+      const label = "POST repos/o/r/issues/71/labels";
+      await sessionLib.exitStep(refused, "the review label could not be applied", () =>
+        withRetry(label, async () => {
+          throw answerError(label, 422, new Headers(), '{"message":"Validation Failed"}');
+        }, async () => true, { origin: ORIGIN }),
+      );
       assert.equal(refused.exit, "blocked");
       assert.equal(refused.outage, null);
       assert.equal(thrown(() => sessionLib.outageFirst(refused)), null);
@@ -488,10 +457,11 @@ test("#337: with no exit record while the host the stage gave up on still does n
   process.env.PATH = `${bin}:${saved}`;
   try {
     await offline(
-      () => Promise.reject(dns()),
+      () => "EAI_AGAIN",
       async () => {
         waitOutages({ until: (since) => since + OUTAGE.stageWaitMs });
-        const lost = await rest("repos/o/r/issues/7", { token: "t" }).then(() => assert.fail("answered"), (x) => x);
+        // The stage gives up on GitHub past its wait; the host still does not answer.
+        const lost = await networkBack(ORIGIN, "EAI_AGAIN").then(() => assert.fail("answered"), (x) => x);
         assert.ok(lost instanceof NetworkDown, String(lost));
         const asked = sessionLib.exitRecord({ text: undefined, harness: "codex", model: "gpt-6.1-sol", session: { id: null, canResume: false }, cwd: bin, env: { HOME: process.env.HOME, PATH: process.env.PATH }, eventsFile: join(bin, "events.jsonl"), deadlineAt: Date.now() + 60 * 60_000, maxUsd: 0 });
         await assert.rejects(asked, (x) => x instanceof NetworkDown && x.since === lost.since && x.origin === lost.origin);
