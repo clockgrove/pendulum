@@ -416,12 +416,13 @@ export const ARTIFACT_LOOKS = 3;
  * the stage's key and the repository's policy): sealed, it is opened for this Objective, the artifact's stage and the
  * record beside it, and under the sealed policy an unsealed one is refused (seal.mjs openSealed); under the published
  * policy the artifact is taken only from a run of this repository's Pendulum workflow (seal.mjs artifactRunProblem);
- * with no seal given, the sealed policy with no key. Returns `{id, from, reason}`: `id` is the session to resume, or
- * null with the reason it is not.
+ * with no seal given, the sealed policy with no key. `sources`: the earlier stages' sessions, newest first (`{name,
+ * error, run(), dir()}`, as artifactSessionSources gives them); by default read here. Returns `{id, from, reason}`: `id`
+ * is the session to resume, or null with the reason it is not.
  */
-export async function restoreTranscript({ repo, issue, token, checkout, workDir, harness, only = null, seal = null }) {
+export async function restoreTranscript({ repo, issue, token, checkout, workDir, harness, only = null, seal = null, sources: given = null }) {
   const fromStageDirs = backend().sandbox.sessions === "stage-dirs";
-  const sources = (fromStageDirs ? localSessionSources(workDir) : await artifactSessionSources({ repo, issue, token, workDir })).filter((s) => !only || s.name === only);
+  const sources = (given ?? (fromStageDirs ? localSessionSources(workDir) : await artifactSessionSources({ repo, issue, token, workDir }))).filter((s) => !only || s.name === only);
   if (!sources.length) return { id: null, from: null, reason: fromStageDirs ? "no earlier stage here" : "no earlier usage artifact" };
   // A newer stage that ran no harness (a clean rebase, an already-reviewed PR) saved no session: look past it,
   // newest first, to the most recent one that did. Locally each is a file read: every stage directory is looked at. On
@@ -2901,7 +2902,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
  * end not written, `endNow(records)` writes it synchronously and `exit(1)` ends the process; the caller exits after a
  * true answer.
  */
-export async function stopStage({ cause, label, repo, issue, pr = undefined, records, finish, opts, settleMs = STOP_SETTLE_MS, tidyMs = STOP_TIDY_MS, exitMs = STOP_EXIT_MS, endNow = null, exit = (code) => process.exit(code) }) {
+export async function stopStage({ cause, label, repo, issue, pr = undefined, records, finish, opts, settleMs = STOP_SETTLE_MS, tidyMs = STOP_TIDY_MS, exitMs = STOP_EXIT_MS, endNow = null, exit = (code) => process.exit(code), tidy = applyStop }) {
   requestStageStop(cause);
   if (exitCommitted() || !claimExit()) return false;
   const reason = stopText(cause, label);
@@ -2930,7 +2931,7 @@ export async function stopStage({ cause, label, repo, issue, pr = undefined, rec
     }
     await backend().sandbox.reap().catch((e) => log(`reap: ${String(e?.message || e).slice(0, 120)}`));
     records.splice(0, records.length, ...recordsNow());
-    await stoppedEnd({ cause, label, repo, issue, pr, finish, opts, tidyMs, onEnded: () => (ended = true) });
+    await stoppedEnd({ cause, label, repo, issue, pr, finish, opts, tidyMs, onEnded: () => (ended = true), tidy });
     return true;
   } catch (e) {
     // The end could not be written the usual way: what is known is written now, as the backstop would.
@@ -2947,19 +2948,19 @@ export async function stopStage({ cause, label, repo, issue, pr = undefined, rec
 
 /**
  * A stopped stage's end (stopStage, and a review stage whose merge pass found the Objective stopped): `finish("stopped",
- * reason)` first (its usage, its spend line, its last progress line), then the Objective left stopped (stop.mjs applyStop)
- * for at most `tidyMs`: the dispatcher's stopped pass finishes what the tidy did not.
+ * reason)` first (its usage, its spend line, its last progress line), then the Objective left stopped (`tidy`, stop.mjs
+ * applyStop) for at most `tidyMs`: the dispatcher's stopped pass finishes what the tidy did not.
  */
-export async function stoppedEnd({ cause, label, repo, issue, pr = undefined, finish, opts, tidyMs = STOP_TIDY_MS, onEnded = () => {} }) {
+export async function stoppedEnd({ cause, label, repo, issue, pr = undefined, finish, opts, tidyMs = STOP_TIDY_MS, onEnded = () => {}, tidy = applyStop }) {
   await finish("stopped", stopText(cause, label));
   onEnded();
   let timer = null;
   const late = new Promise((r) => {
     timer = setTimeout(() => r("late"), tidyMs);
   });
-  const tidy = await Promise.race([applyStop(repo, issue, { pr, closed: cause === "closed" }, opts).then(() => "done", () => "failed"), late]);
+  const tidied = await Promise.race([tidy(repo, issue, { pr, closed: cause === "closed" }, opts).then(() => "done", () => "failed"), late]);
   clearTimeout(timer);
-  if (tidy === "late") log(`#${issue}: the stop's tidy (the PR to a draft, the labels) did not finish in ${Math.round(tidyMs / 1000)} s; the dispatcher finishes it`);
+  if (tidied === "late") log(`#${issue}: the stop's tidy (the PR to a draft, the labels) did not finish in ${Math.round(tidyMs / 1000)} s; the dispatcher finishes it`);
 }
 
 /**
@@ -4567,6 +4568,17 @@ async function textEdit(repo, issue, prNumber, opts) {
  * already queued stays there, since Pendulum's own removal would count as a drop toward the queue's Block, and a writer
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
  */
+/**
+ * The merge pass's gate on the Objective's issue as just read (`issueNow`, null when it could not be read): "pending" for
+ * an unread issue (it fails closed: the caller tries again), "stopped" for a stopped Objective (stop.mjs stopCause), else
+ * null (the pass goes on).
+ */
+export function mergeGate(issueNow, objectiveLabel) {
+  if (!issueNow) return "pending";
+  if (stopCause(issueNow, objectiveLabel)) return "stopped";
+  return null;
+}
+
 export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all", editCheck = null, commentCheck = null }, opts) {
   const pr = await getPr(repo, prNumber, opts);
   if (pr.state !== "open" || pr.draft) return "not-open";
@@ -4574,8 +4586,8 @@ export async function mergeReadyOne(repo, { issue, prNumber, queue, checkNames =
   // the dispatcher (with the issue it listed), a review stage that has not seen the stop yet, a local loop following it.
   // An issue that cannot be read merges nothing now: the caller tries again.
   const issueNow = issueData ?? (await getIssue(repo, issue, opts).catch((e) => (log(`#${issue}: the issue could not be read before the merge (${errCode(e)}); next try`), null)));
-  if (!issueNow) return "pending";
-  if (stopCause(issueNow, objectiveLabel)) return "stopped";
+  const gate = mergeGate(issueNow, objectiveLabel);
+  if (gate) return gate;
   const events = issueEvents === undefined ? await listTimeline(repo, issue, opts).catch(() => null) : issueEvents;
   const hold = await readDraftActivationHold(repo, issue, objectiveLabel, opts, events);
   if (hold) {

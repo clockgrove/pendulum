@@ -196,6 +196,13 @@ const applyExit = async (...args) => {
 };
 
 /**
+ * The usage fields of a work stage a cancel ends (session.mjs cancelledEnd), from what the stage knows then (`s`): the
+ * progress comment's run, else the stage's own (session.mjs stageProgressRun: its job's run, before the comment exists),
+ * the account it runs on, what it ran (`ran`, choice.mjs ranWith), its harness and model, its passes and its billing.
+ */
+export const cancelFields = (s, env = process.env) => ({ progressRun: s.progress?.runId ?? stageProgressRun(env), ran: s.ran, account: env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: s.inputs.harness, model: s.inputs.model, passes: s.passes, credentialBasis: s.credentialBasis, billing: s.billing, reentry: s.reentry, rerun: s.rerun, workerKey: s.relay ? s.relay.totals() : null });
+
+/**
  * The work stage's answer check (lib/answer-check.mjs answerAtStart), before anything is set up: when the writer
  * comments since the Question this stint resumes give no decision, the stage commits to its exit (`settle`), puts the
  * Objective back to Question with its notice (reopenQuestion) and ends with a Question (`finish`), which a local loop
@@ -285,7 +292,7 @@ async function main() {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
       secrets: heldSecrets(),
-      fields: () => ({ progressRun: progress?.runId ?? stageProgressRun(), ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, passes, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey: relay ? relay.totals() : null }),
+      fields: () => cancelFields({ progress, inputs, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), passes, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), relay }),
       sessionOf: (recs) => ({ harness: inputs.harness, sessionId: recs.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(recs), checkout }),
     }),
   );

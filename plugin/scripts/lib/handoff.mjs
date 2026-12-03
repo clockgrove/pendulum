@@ -685,40 +685,56 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
   const parsed = prText ? parsePrText(prText, issue) : null;
   const existing = pr || (await findPr(repo, branch, opts));
   const posted = await handoverPosted(repo, issue, opts);
-  // The hand-over this publish carries: the stage's checked one, none, or (undefined) the one Pendulum's comment holds,
-  // its files read back from Pendulum's own text (patchFiles). A kept one a person has applied (they took the label off)
-  // is not labelled again: the label is the person's step, and it is done.
-  const kept = handover === undefined;
-  const current = kept ? (posted?.patch ? { patch: posted.patch, files: patchFiles(posted.patch) } : null) : handover || null;
+  const current = carriedHandover(handover, posted);
   const patch = current?.patch ?? null;
-  const applied = kept && patch ? await handoverApplied(repo, issue, opts) : false;
+  const applied = handover === undefined && patch ? await handoverApplied(repo, issue, opts) : false;
+  const label = handoverLabel({ handover, current, applied, posted });
   // The hand-over's comment first, so the PR's line can point to it.
   let comment = posted;
   let line = "";
   if (patch) {
-    comment = await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: existing?.number ?? true, patch, files: current.files, defaultBranch: base }), label: applied ? null : true }, opts);
-    line = handoverLine({ issue, url: comment?.html_url || `https://github.com/${repo.full}/issues/${issue}`, files: current.files, applied });
+    comment = await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: existing?.number ?? true, patch, files: current.files, defaultBranch: base }), label }, opts);
+    line = handoverLine({ issue, url: comment?.html_url || `https://github.com/${repo.full}/issues/${issue}`, files: current.files, applied: label === null });
   }
-  const head = line ? `${line}\n\n` : "";
   const footer = prFooter(issue, splitPart);
+  const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, footer });
   let out;
-  let harnessBody;
-  if (existing) {
-    harnessBody = closedHarnessText(withoutHandoverLine(parsed ? parsed.body : stripFooter(existing.body || "", issue), issue));
-    const body = withFooter(`${head}${harnessBody}`, footer);
-    const title = parsed?.title || existing.title;
-    out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
-  } else {
-    const title = parsed?.title || `#${issue}: ${sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " ")}`;
-    harnessBody = closedHarnessText(withoutHandoverLine(parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md."), issue));
-    out = await createPr(repo, { head: branch, base, title, body: withFooter(`${head}${harnessBody}`, footer), draft: true }, opts);
-  }
+  if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
+  else out = await createPr(repo, { head: branch, base, title, body, draft: true }, opts);
   out = await closingChecked(repo, out, { issue, splitPart, harnessBody, footer, head }, opts);
   // Now the PR's number is known: a new PR's comment names it; with no hand-over, an earlier notice or hand-over there
   // is put right (the PR carries none).
-  if (patch && !existing) await syncHandover(repo, { issue, posted: comment, text: handoverText({ issue, pr: out.number, patch, files: current.files, defaultBranch: base }), label: applied ? null : true }, opts);
-  else if (!patch && posted) await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: out.number }), label: false }, opts);
+  if (patch && !existing) await syncHandover(repo, { issue, posted: comment, text: handoverText({ issue, pr: out.number, patch, files: current.files, defaultBranch: base }), label }, opts);
+  else if (!patch && posted) await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: out.number }), label }, opts);
   return out;
+}
+
+/**
+ * The hand-over a publish carries (publishPr `handover`): the stage's checked one, none (""), or (undefined) the one
+ * Pendulum's comment holds (`posted`, handoverPosted), its files read back from Pendulum's own text (patchFiles). Null
+ * for none.
+ */
+export const carriedHandover = (handover, posted) => (handover === undefined ? (posted?.patch ? { patch: posted.patch, files: patchFiles(posted.patch) } : null) : handover || null);
+
+/**
+ * The pendulum:handover label a publish leaves (syncHandover `label`): on (true) while the PR carries a hand-over
+ * (`current`, carriedHandover), off (false) when it carries none and Pendulum's comment (`posted`) is there to put right.
+ * A kept one (`handover` undefined) a person has applied (`applied`, handoverApplied: they took the label off) is left
+ * as they left it (null): the label is the person's step, and it is done. A new patch is labelled whatever was applied.
+ */
+export const handoverLabel = ({ handover, current, applied, posted }) => (current?.patch ? (handover === undefined && applied ? null : true) : posted ? false : undefined);
+
+/**
+ * A publish's PR title and body (publishPr): Pendulum's hand-over line (`line`, "" for none) first, then the harness's
+ * text, held to closedHarnessText (pr.md's, `parsed`; else the PR's own, `existing`; else, for a new PR, `fallbackBody`
+ * sanitised), then Pendulum's closing `footer`. A new PR without pr.md takes the issue's title.
+ */
+export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", footer }) {
+  const head = line ? `${line}\n\n` : "";
+  const text = existing ? (parsed ? parsed.body : stripFooter(existing.body || "", issue)) : parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md.");
+  const harnessBody = closedHarnessText(withoutHandoverLine(text, issue));
+  const title = parsed?.title || (existing ? existing.title : `#${issue}: ${sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " ")}`);
+  return { title, body: withFooter(`${head}${harnessBody}`, footer), harnessBody, head };
 }
 
 /**
@@ -791,10 +807,14 @@ export function handoverChecker(files, outbox) {
  */
 export async function handoverUpFront(repo, issue, { named, from = "issue" }, opts) {
   if (!named.length) return false;
-  if (await handoverPosted(repo, issue, opts)) return false;
-  await upsertComment(repo, issue, handoverMarker(issue), sanitize(handoverText({ issue, named, from })), opts);
+  const text = upFrontText({ issue, named, from }, await handoverPosted(repo, issue, opts));
+  if (!text) return false;
+  await upsertComment(repo, issue, handoverMarker(issue), text, opts);
   return true;
 }
+
+/** The up-front notice's text (handoverUpFront), sanitised; null when nothing is named or Pendulum's notice (`posted`) stands. */
+export const upFrontText = ({ issue, named, from = "issue" }, posted) => (named.length && !posted ? sanitize(handoverText({ issue, named, from })) : null);
 
 /**
  * The whole change is a hand-over (nothing to push, so no PR): Pendulum's comment on the issue carries it, with the
@@ -819,19 +839,26 @@ export async function handoverApplied(repo, issue, opts) {
   const self = String(selfLogin() || "").toLowerCase();
   const events = await rest(`repos/${repo.full}/issues/${issue}/timeline?per_page=100`, { ...opts, paginate: true }).catch(() => null);
   if (!Array.isArray(events) || !self) return false;
-  const writer = new Map();
-  const canWrite = async (login) => {
-    if (/\[bot\]$/i.test(login)) return false;
-    if (!writer.has(login)) writer.set(login, await collaboratorPermission(repo, login, opts).then((p) => HANDOVER_WRITERS.has(p), () => false));
-    return writer.get(login);
-  };
+  // The permission, read now, of each person (no bot) other than Pendulum's login who took the label off; null unread.
+  const takers = new Set(events.filter((e) => e.event === "unlabeled" && e.label?.name === HANDOVER_LABEL).map((e) => String(e.actor?.login || "")).filter((l) => l.toLowerCase() !== self && !/\[bot\]$/i.test(l)));
+  const permissions = new Map();
+  for (const login of takers) permissions.set(login, await collaboratorPermission(repo, login, opts).catch(() => null));
+  return appliedFrom(events, self, permissions);
+}
+
+/**
+ * handoverApplied's reading of the issue's timeline (`events`): whether, after Pendulum's login (`self`, lower case)
+ * last applied the label, it was taken off by that login or by someone whose permission (`permissions`, login to
+ * permission, null unread) is a writer's (HANDOVER_WRITERS). A bot's removal never counts.
+ */
+export function appliedFrom(events, self, permissions) {
   let applied = false;
   for (const e of [...events].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))) {
     if (e.label?.name !== HANDOVER_LABEL) continue;
     const login = String(e.actor?.login || "");
     const mine = login.toLowerCase() === self;
     if (e.event === "labeled" && mine) applied = false;
-    if (e.event === "unlabeled" && (mine || (await canWrite(login)))) applied = true;
+    if (e.event === "unlabeled" && (mine || (!/\[bot\]$/i.test(login) && HANDOVER_WRITERS.has(permissions.get(login))))) applied = true;
   }
   return applied;
 }
