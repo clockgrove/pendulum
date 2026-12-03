@@ -436,9 +436,18 @@ export const valueProblem = (name, value) => (VALUE_RULES[name] && !VALUE_RULES[
 export function machineSettings(env = process.env, repo = null) {
   const own = {};
   for (const k of MACHINE_SETTINGS) if (env[k] && !(repo?.[k] && MACHINE_FALLBACK_SETTINGS.includes(k))) own[k] = env[k];
-  for (const k of MACHINE_LOCAL) if (env[k] !== undefined) own[k] = env[k];
+  for (const k of MACHINE_LOCAL) if (env[k] !== undefined) own[k] = UNION_LOCAL_SETTINGS.includes(k) ? unionList(repo?.[k], env[k]) : env[k];
   return own;
 }
+
+/**
+ * Local settings this machine's environment adds to rather than replaces (#761): a host list is the repository's
+ * declared needs (its workflow) plus the operator's own (this shell), so neither hides the other.
+ */
+export const UNION_LOCAL_SETTINGS = ["PENDULUM_LOCAL_DOMAINS"];
+
+/** Lists split on commas and white space, joined in first-seen order without repeats; "" for none. */
+export const unionList = (...values) => [...new Set(values.flatMap((v) => String(v ?? "").split(/[\s,]+/).filter(Boolean)))].join(" ");
 
 /** The default decision model of red-check triage and the calls on its decider (triage.mjs TRIAGE_MODEL). */
 export const TRIAGE_MODEL_DEFAULT = "perplexity/pplx-decider-v1.2";

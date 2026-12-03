@@ -174,3 +174,22 @@ test("choiceGate: the hosts the stage opens, and a Block when local mode set its
   assert.equal(moved.ok, false, "the label was applied after the loop set the sandboxes up");
   assert.deepEqual([applied[0].exit, applied[0].cause, applied[0].stage], ["blocked", "setup", "work"]);
 });
+
+test("PENDULUM_LOCAL_DOMAINS: this shell's hosts add to the workflow's, never hide them, in the sandboxes, a stage's env and doctor's view (#761)", async () => {
+  const { machineSettings } = await import("../scripts/lib/inputs.mjs");
+  const dev = mkdtempSync(join(tmpdir(), "hosts-union-"));
+  const local = await loopFor(dev);
+  const before = process.env.PENDULUM_LOCAL_DOMAINS;
+  process.env.PENDULUM_LOCAL_DOMAINS = "media.example";
+  try {
+    const hosts = local.domains();
+    for (const h of ["pypi.org", "media.example"]) assert.ok(hosts.includes(h), `${h} allowed (workflow's and shell's)`);
+    assert.equal(local.baseEnv().PENDULUM_LOCAL_DOMAINS, "pypi.org media.example", "a stage reads both lists");
+    assert.equal(machineSettings({ PENDULUM_LOCAL_DOMAINS: "media.example" }, { PENDULUM_LOCAL_DOMAINS: "pypi.org" }).PENDULUM_LOCAL_DOMAINS, "pypi.org media.example");
+    assert.equal(machineSettings({ PENDULUM_LOCAL_DB: "x" }, { PENDULUM_LOCAL_DB: "y" }).PENDULUM_LOCAL_DB, "x", "other local settings: the shell still wins");
+  } finally {
+    if (before === undefined) delete process.env.PENDULUM_LOCAL_DOMAINS;
+    else process.env.PENDULUM_LOCAL_DOMAINS = before;
+    rmSync(dev, { recursive: true, force: true });
+  }
+});

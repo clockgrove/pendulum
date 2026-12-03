@@ -19,7 +19,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -2476,7 +2476,8 @@ export async function doctorSettings({ args, checkout, repo, token, varsToken = 
   }
   const settle = (wf, from, more = []) => {
     const layers = env.GITHUB_ACTIONS ? (appliedLayers() ?? settingLayers({ workflow: workflowSettings(env).kept })) : settingLayers({ workflow: workflowSettings(wf).kept, variables, machine: env });
-    const merged = env.GITHUB_ACTIONS ? env : { ...settingLayers({ workflow: workflowSettings(wf).kept, variables }).values, ...env };
+    const repoLayer = settingLayers({ workflow: workflowSettings(wf).kept, variables }).values;
+    const merged = env.GITHUB_ACTIONS ? env : { ...repoLayer, ...env, ...Object.fromEntries(UNION_LOCAL_SETTINGS.filter((k) => repoLayer[k] || env[k]).map((k) => [k, unionList(repoLayer[k], env[k])])) };
     // What a local stage reads, as serve's baseEnv builds it: the repository's settings, under this shell's own
     // (inputs.mjs machineSettings) only.
     const repoValues = settingLayers({ workflow: workflowSettings(wf).kept, variables }).values;
@@ -2601,7 +2602,7 @@ async function main() {
   if (committed) results.push(...workflowSourceChecks(readWorkflowEnv(checkout), committed));
   if (local) results.push(...workflowEnvChecks(wf));
   if (local) results.push(...localToolchainRows({ checkout, env: process.env, commands: localCommands(checkout, env) }));
-  if (local && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, commands: localCommands(checkout, env) }));
+  if (local && inputs.harness === "claude" && platform() === "linux") results.push(await claudeLocalStart({ checkout, env, commands: localCommands(checkout, env) }));
   if (app?.error) results.push(FAIL("app token", app.error, "check PENDULUM_APP_ID, the private key, and that the App is installed on this repository"));
   const appVar = process.env.GITHUB_ACTIONS && !local ? appIdVariableCheck({ variable: appIdVariable(), appId: pre.appId, repo }) : null;
   if (appVar) results.push(appVar);
