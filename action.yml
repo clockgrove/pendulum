@@ -457,14 +457,6 @@ runs:
         fi
         "$HARNESS" --version
 
-    # The sandbox modes alone load a vendor SDK (lib/adapters): installed from plugin/package-lock.json, exactly as
-    # pinned, with no package's install scripts run. The launcher starts the same install itself (launch.mjs
-    # installAdapter), beside its GitHub reads, so a launch does not wait for it first. The other modes need none.
-    - name: Install the sandbox adapter
-      if: inputs.mode == 'image' || inputs.mode == 'sweep'
-      shell: bash
-      run: npm ci --ignore-scripts --no-audit --no-fund --prefix "$GITHUB_ACTION_PATH/plugin"
-
     - name: Run pendulum (${{ inputs.mode }})
       id: run
       shell: bash
@@ -573,6 +565,8 @@ runs:
         # step fills from the stage's (never the stage's own), so a stage cut off before that step uploads nothing of its stream.
         case "$PENDULUM_INPUT_MODE" in work|review) echo "usage_dir=$RUNNER_TEMP/pendulum-upload" >> "$GITHUB_OUTPUT" ;; esac
         mkdir -p "$PENDULUM_USAGE_DIR"
+        # The sandbox modes (launch, image, sweep) install the vendor SDK on first need, into the runner's Pendulum cache,
+        # from the adapter's lockfile (lib/adapters/vercel-sdk.mjs); the launcher starts it early, beside its GitHub reads.
         # Work and review replace this shell (exec): a cancelled job's SIGINT and SIGTERM go to the step's process alone,
         # which a shell waiting on its child never passes on, so the stage gets them and writes its usage record first.
         case "$PENDULUM_INPUT_MODE" in

@@ -20,7 +20,7 @@
 //           in the same sandbox, or the sandbox stops
 //   requeue an answered Question goes back to Queued for the dispatcher, the one place caps are decided
 // The vendor SDK runs in this process. GitHub comments carry codes and times only, never a command's or a vendor's words.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +29,7 @@ import { pathToFileURL } from "node:url";
 import { workflowTokenChecks } from "./doctor.mjs";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { harnessBudgetUsd, openSandbox, sessionCeilingUsd, stageVendorCost, storedUsd } from "./lib/adapters/sandbox.mjs";
+import { installVercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { PLUGIN_ROOT, pluginDigest } from "./lib/checkout.mjs";
 import { checksOn, findPr, findProject, getIssue, getPr, getRepo, graphql, listComments, moveCard, objectiveLabeledAt, primeWriters, projectStatuses, repoOf, requiredChecks, rest, setStateLabel, upsertComment, verifyAuthors } from "./lib/github.mjs";
 import { CLI, CODEX_LOGIN_REFUSED } from "./lib/harness.mjs";
@@ -124,28 +125,18 @@ const secs = (ms) => (Number.isFinite(ms) ? `${(ms / 1000).toFixed(1)} s` : "unk
 const NO_WATCH = { ms: {}, mark() {}, phase: () => NO_WATCH };
 
 /**
- * The vendor SDK's install (plugin/package-lock.json exactly as pinned, no package's install scripts), started as the
- * launcher starts so it runs beside the token mint and the GitHub reads; launchOne awaits it before the first vendor
- * call. Resolves on npm's exit 0. Spawn it only once the secrets are out of the environment (main), since npm inherits
- * it. `stop()` ends an install still running once the launch is over (a skip, a requeue or a block needs no SDK), so a
- * stuck registry never holds the job open.
+ * The vendor SDK's install (lib/adapters/vercel-sdk.mjs: its lockfile exactly as pinned, no package's install scripts,
+ * into Pendulum's cache; nothing when this lockfile's install is there already), started as the launcher starts so it
+ * runs beside the token mint and the GitHub reads; launchOne awaits it before the first vendor call, whose open would
+ * install it otherwise. npm gets none of the launcher's secrets (vercel-sdk.mjs NPM_ENV). `stop()` ends an install still
+ * running once the launch is over (a skip, a requeue or a block needs no SDK), so a stuck registry never holds the job
+ * open.
  */
-export function installAdapter(root = PLUGIN_ROOT, { spawnFn = spawn } = {}) {
-  let child = null;
-  const done = new Promise((resolve, reject) => {
-    child = spawnFn("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", root], { stdio: ["ignore", "inherit", "inherit"] });
-    child.on("error", (e) => reject(Object.assign(new Error(`the sandbox adapter's install did not start (${e.code || "error"})`), { code: "unavailable" })));
-    child.on("exit", (code) => (code === 0 ? resolve() : reject(Object.assign(new Error(`the sandbox adapter's install exited ${code}`), { code: "unavailable" }))));
-  });
+export function installAdapter({ install = installVercelSdk } = {}) {
+  const ac = new AbortController();
+  const done = install({ signal: ac.signal });
   done.catch(() => {});
-  return Object.assign(done, {
-    stop() {
-      if (child && child.exitCode === null && child.signalCode === null) {
-        child.unref?.();
-        child.kill?.("SIGTERM");
-      }
-    },
-  });
+  return Object.assign(done, { stop: () => ac.abort() });
 }
 const plain = (s, re = /^[A-Za-z0-9._:-]{1,80}$/) => (typeof s === "string" && re.test(s) ? s : "?");
 
@@ -1316,8 +1307,8 @@ async function main() {
   if (!inputs.sandbox) throw new Error("mode launch needs the sandbox input (for example `vercel`); without one the work and review jobs run Objectives on the runner");
   const eventName = process.env.GITHUB_EVENT_NAME || "";
   const payload = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
-  // The Action leaves the SDK's install to this process (PENDULUM_ADAPTER_INSTALL=1, action.yml), after the secrets left
-  // the environment above; anywhere else it is installed already.
+  // The Action starts the SDK's install here early (PENDULUM_ADAPTER_INSTALL=1, action.yml), beside the GitHub reads;
+  // anywhere else the adapter's open installs it when this lockfile's install is not in the cache.
   const adapterReady = !gate && process.env.PENDULUM_ADAPTER_INSTALL === "1" ? installAdapter() : null;
   let r;
   try {

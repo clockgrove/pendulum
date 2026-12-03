@@ -1,0 +1,13 @@
+{
+  "name": "pendulum-vercel-adapter",
+  "private": true,
+  "description": "The Vercel sandbox adapter's SDK (sandbox-vercel.mjs). Pendulum installs it from this lockfile on first use (vercel-sdk.mjs), never into the plugin.",
+  "dependencies": {
+    "@vercel/sandbox": "5.1.0"
+  },
+  "overrides": {
+    "@vercel/cli-config": {
+      "zod": "4.6.7"
+    }
+  }
+}

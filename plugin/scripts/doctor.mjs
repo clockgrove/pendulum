@@ -46,6 +46,7 @@ import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.
 import { ContextAccess, IndexAccess, Literal } from "../vendor/@actions/expressions/dist/ast.js";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
+import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { limitsLine, loopCap, machineBudget, machineLimits, pressureLine, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
@@ -482,11 +483,20 @@ export async function secretChecks({ inputs, repo, accounts = "" }) {
 /**
  * With a cloud sandbox and the vendor's credentials in this run: the snapshot storage now, this repository's and the
  * vendor project's, against the plan's limit when the vendor's API states one (Vercel's does not: its HTTP 402 is the
- * only sign). WARN at 80% of a stated limit. Without the credentials (a developer's run) nothing is read; the sweep job's
- * summary shows the same numbers every run.
+ * only sign). WARN at 80% of a stated limit. Without the credentials (a developer's run), or before the SDK is installed
+ * for the adapter's lockfile (doctor installs nothing), nothing is read; the sweep job's summary shows the same numbers
+ * every run.
  */
-export async function sandboxStorageChecks({ inputs, repo, token = null, repoId = null }) {
+export async function sandboxStorageChecks({ inputs, repo, token = null, repoId = null, home = homedir(), read = vercelSdk }) {
   if (!inputs.sandbox || !inputs.vercelToken || !inputs.vercelTeamId || !inputs.vercelProjectId) return [];
+  // Doctor changes nothing: opening the adapter would install its SDK first (the vercel sdk row says how).
+  let installed = false;
+  try {
+    installed = read({ home }).installed;
+  } catch {
+    installed = false;
+  }
+  if (!installed) return [PASS("sandbox storage", "not read: the Vercel SDK is not installed yet (see the vercel sdk row)")];
   try {
     const { openSandbox } = await import("./lib/adapters/sandbox.mjs");
     const { storageReport, storageLine } = await import("./sweep.mjs");
@@ -498,6 +508,21 @@ export async function sandboxStorageChecks({ inputs, repo, token = null, repoId 
   } catch (e) {
     return [WARN("sandbox storage", `not read (${e.code ?? e.status ?? "error"})`, "check the vendor's credentials")];
   }
+}
+
+/**
+ * Whether the Vercel adapter's SDK is installed for its current lockfile (lib/adapters/vercel-sdk.mjs), in Pendulum's
+ * cache. Never a FAIL: only the cloud-sandbox route loads it, and its first use there installs it.
+ */
+export function vercelSdkCheck({ home = homedir(), read = vercelSdk } = {}) {
+  let sdk;
+  try {
+    sdk = read({ home });
+  } catch (e) {
+    return WARN("vercel sdk", `the adapter's lockfile could not be read (${e.code || e.message})`, "reinstall Pendulum");
+  }
+  if (sdk.installed) return PASS("vercel sdk", `installed for the adapter's lockfile, in ${sdk.dir}`);
+  return PASS("vercel sdk", `not installed for the adapter's lockfile: the cloud-sandbox route's first use installs it into ${sdk.dir}, or run \`${sdkCommand()}\``);
 }
 
 /**
@@ -1804,7 +1829,7 @@ export async function runnerChecks({ inputs, env = process.env, srt = false }) {
   return out;
 }
 
-/** The least Node.js Pendulum runs on: @vercel/sandbox 4 (the Vercel adapter) needs 22.19. */
+/** The least Node.js Pendulum runs on: @vercel/sandbox 5 (the Vercel adapter) needs 22.19. */
 export const NODE_FLOOR = [22, 19, 0];
 
 /** The Node.js running Pendulum here (`version`, process.versions.node): FAIL below NODE_FLOOR, naming the fix. */
@@ -2589,6 +2614,7 @@ async function main() {
   results.push(...(await githubChecks({ inputs, repo, token, app, local, accounts })));
   results.push(...(await objectiveHostChecks({ inputs, repo, token })));
   results.push(...(await sandboxStorageChecks({ inputs, repo, token })));
+  results.push(vercelSdkCheck());
   results.push(...(await repositoryChecks({ inputs, checkout, runSetup: !!args["run-setup"], local, wf })));
   results.push(...(await runnerChecks({ inputs, srt: local })));
   if (!local) results.push(...(await harnessVersionChecks({ inputs })));
