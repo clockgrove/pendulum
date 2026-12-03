@@ -941,23 +941,32 @@ export const BLOCK_CAUSES = Object.freeze({
   pendulum: Object.freeze({ external: false, what: "Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply, or a cause it did not place" }),
 });
 
-/** The Blocked notice's cause line; a code outside BLOCK_CAUSES is written as `pendulum`. */
-export const blockMarker = (cause) => `<!-- pendulum:block ${JSON.stringify({ cause: Object.hasOwn(BLOCK_CAUSES, cause) ? cause : "pendulum" })} -->`;
+/**
+ * The Blocked notice's cause line; a code outside BLOCK_CAUSES is written as `pendulum`. `pr`: the PR the Block is about,
+ * when it has one (blockPrOf).
+ */
+export const blockMarker = (cause, pr = null) => `<!-- pendulum:block ${JSON.stringify({ cause: Object.hasOwn(BLOCK_CAUSES, cause) ? cause : "pendulum", ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}) })} -->`;
 
 const BLOCK_LINE = /^<!-- pendulum:block (\{[^\n]*\}) -->$/gm;
-/**
- * The cause a Blocked notice records (blockMarker), or null: none written (an older notice) or not on the list. The
- * notice's last cause line is Pendulum's (applyExit writes it after the sanitised reason and output).
- */
-export function blockCauseOf(body) {
+/** The notice's last cause line's record (Pendulum's: applyExit writes it after the sanitised reason and output), or null. */
+function blockRecordOf(body) {
   const m = [...String(body || "").matchAll(BLOCK_LINE)].at(-1);
   if (!m) return null;
   try {
-    const cause = JSON.parse(m[1])?.cause;
-    return typeof cause === "string" && Object.hasOwn(BLOCK_CAUSES, cause) ? cause : null;
+    return JSON.parse(m[1]);
   } catch {
     return null;
   }
+}
+/** The cause a Blocked notice records (blockMarker), or null: none written (an older notice) or not on the list. */
+export function blockCauseOf(body) {
+  const cause = blockRecordOf(body)?.cause;
+  return typeof cause === "string" && Object.hasOwn(BLOCK_CAUSES, cause) ? cause : null;
+}
+/** The PR a Blocked notice records it is about (blockMarker), or null. */
+export function blockPrOf(body) {
+  const pr = blockRecordOf(body)?.pr;
+  return Number.isInteger(pr) && pr > 0 ? pr : null;
 }
 
 /**

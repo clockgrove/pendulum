@@ -6,8 +6,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAnswers } from "../scripts/lib/finding-check.mjs";
-import { applyExit, mergeBlockCause, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseMarkers, rebaseNotice, recordMergeable } from "../scripts/lib/session.mjs";
-import { REBASE_LIMIT, marker, ontoRecord, setSelf, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
+import { OVERTAKEN_MS, applyExit, finishOvertaken, mergeBlockCause, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseMarkers, rebaseNotice, recordMergeable } from "../scripts/lib/session.mjs";
+import { REBASE_LIMIT, doneTidies, marker, ontoRecord, setSelf, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local } from "../scripts/local.mjs";
 import { RETRY } from "../scripts/lib/github.mjs";
 import { planTextMarker } from "../scripts/lib/handoff.mjs";
@@ -70,12 +70,18 @@ function fakeGitHub(g) {
   // the repository and its rulesets are read (0: a ruleset with no merge queue), else they are unread. `entry`: a queued
   // PR's merge queue entry (GraphQL's shape), else none is read; `entryFails`: the entry read fails. `strict`: required
   // checks must run on a head up to date with main (no merge queue): a PR behind it reads `behind` and its merge is refused.
-  const state = { strict: false, checkRuns: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }], queueTimeout: null, entry: null, entryFails: false, race: null, removals: [], entries: [], waiting: null, mainAt: "2026-01-01T00:00:00Z", threads: [], protection: false, rules: [], labelled: [], resolved: [], timeline: [], refuseOnce: false, permissions: { dana: "write", kirk: "write" } };
+  // `issues`: the fields Pendulum changed on each issue (a close).
+  const state = { strict: false, checkRuns: [{ id: 1, name: "ci", status: "completed", conclusion: "success" }], queueTimeout: null, entry: null, entryFails: false, race: null, removals: [], entries: [], waiting: null, mainAt: "2026-01-01T00:00:00Z", threads: [], protection: false, rules: [], labelled: [], resolved: [], timeline: [], refuseOnce: false, issues: {}, permissions: { dana: "write", kirk: "write" } };
   // GitHub's own rule: an unresolved conversation refuses the merge when protection or a ruleset requires them resolved.
   const conversationsHeld = () => state.threads.some((t) => !t.isResolved) && (state.protection || state.rules.some((r) => r.type === "pull_request" && r.parameters?.required_review_thread_resolution));
   let id = 1;
   const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
   const prView = (pr) => {
+    // Another pass's merge going through (#760): `merging` more reads show the PR open, then it reads merged.
+    if (pr.merging === 0) {
+      Object.assign(pr, { merged: true, state: "closed", merged_at: new Date().toISOString() });
+      delete pr.merging;
+    } else if (pr.merging) pr.merging -= 1;
     if (pr.unknownOnce) {
       pr.unknownOnce = false;
       return { ...pr, mergeable: null, mergeable_state: "unknown" };
@@ -134,11 +140,22 @@ function fakeGitHub(g) {
       return json(200, { data: {} });
     }
     if (method === "GET" && (m = /\/repos\/o\/r\/pulls\/(\d+)$/.exec(u))) return json(200, prView(prs[m[1]]));
+    if (method === "GET" && /\/repos\/o\/r\/pulls\?state=open&head=/.test(u)) return json(200, Object.values(prs).filter((p) => p.state === "open" && u.includes(encodeURIComponent(`o:${p.head.ref}`))));
+    if (method === "PATCH" && (m = /\/repos\/o\/r\/issues\/(\d+)$/.exec(u))) {
+      state.issues[m[1]] = { ...state.issues[m[1]], ...body };
+      return json(200, { number: Number(m[1]), ...state.issues[m[1]] });
+    }
     if (method === "GET" && (m = /\/repos\/o\/r\/pulls\/(\d+)\/reviews/.exec(u))) return json(200, prs[m[1]].reviews);
     if (method === "PUT" && (m = /\/repos\/o\/r\/pulls\/(\d+)\/merge$/.exec(u))) {
       const pr = prs[m[1]];
       attempts.push(pr.number);
       await runRace();
+      if (pr.merging !== undefined) return json(405, { message: "Merge already in progress" });
+      // A refusal of the moment (the base moved under it): the PR reads open and clean, and the next call merges.
+      if (pr.refuseOnce) {
+        pr.refuseOnce = false;
+        return json(405, { message: "Base branch was modified. Review and try the merge again." });
+      }
       if (pr.merged) return json(405, { message: "Pull Request is not mergeable" });
       if (conversationsHeld()) return json(405, { message: "Review conversations must be resolved" });
       if (state.strict && g.behind(pr.head.sha)) return json(405, { message: "Repository rule violations found" });
@@ -369,6 +386,62 @@ test("#2669: the dispatcher's merge pass queues or merges the PR just before the
     gh.state.race = async () => assert.equal(await direct(), "merged", "the dispatcher's pass");
     assert.equal(await direct(), "merged");
     assert.equal(mergeBlockReason("merged"), null);
+  });
+});
+
+test("#760: a merge refused while another pass is merging the PR ends merged, no Block; a racing pass's Block on a PR that merged is cleared by the next pass", async () => {
+  await withGitHub(async (g, gh) => {
+    const two = g.commit("pendulum/2", g.main(), "export const version = 1;\nexport function saveTwo() {}\n", "two");
+    const pr = gh.open(12, 2, two);
+    await recordMergeable(repo, 12, 2, two, { token: "t" });
+    // The other pass's merge is going through as this pass calls it: GitHub's 405, the PR open on the first read, merged on the next.
+    gh.state.race = async () => (pr.merging = 1);
+    const report = {};
+    assert.equal(await mergeReadyOne(repo, { issue: 2, prNumber: 12, queue: false, checkNames: ["ci"], report }, { token: "t" }), "merged");
+    assert.deepEqual(gh.attempts, [12]);
+    assert.equal(mergeBlockReason("merged", report), null);
+    assert.ok(!(gh.comments[2] || []).some((c) => c.body.startsWith(`<!-- pendulum:2:blocked:`)), "no Block");
+
+    // A refusal of the moment that no state explains (the base moved under it): the merge is asked for once more and merges.
+    const five = g.commit("pendulum/5", g.main(), "export const version = 1;\nexport function saveFive() {}\n", "five");
+    gh.open(15, 5, five).refuseOnce = true;
+    await recordMergeable(repo, 15, 5, five, { token: "t" });
+    assert.equal(await mergeReadyOne(repo, { issue: 5, prNumber: 15, queue: false, checkNames: ["ci"] }, { token: "t" }), "merged");
+    assert.deepEqual(gh.attempts, [12, 15, 15]);
+
+    // A racing pass Blocked on PR #13 as the other pass's merge went through; its notice posted through the Pendulum App,
+    // as a local loop's are, while this process runs as the operator.
+    const app = { id: 42, slug: "pendulum-local" };
+    const three = g.commit("pendulum/3", g.main(), "export const version = 1;\nexport function saveThree() {}\n", "three");
+    const blocked = gh.open(13, 3, three);
+    await applyExit(repo, { issue: 3, pr: blocked, exit: "blocked", reason: "the merge failed (HTTP 405); the job log has GitHub's answer", stage: "review", cause: "pendulum", card: false }, { token: "t" });
+    Object.assign(gh.comments[3].at(-1), { user: { login: `${app.slug}[bot]` }, performed_via_github_app: app });
+    Object.assign(blocked, { merged: true, state: "closed", merged_at: new Date().toISOString() });
+    setSelf("kirk");
+    const at = (ms) => new Date(Date.parse(gh.comments[3].at(-1).created_at) + ms).toISOString();
+    const events = (labelAt) => [{ event: "labeled", label: { name: "pendulum:blocked" }, created_at: labelAt }, ...gh.comments[3].map((c) => ({ event: "commented", ...c }))];
+    // Its label newer than the notice (a later Block whose post failed, or a keyed notice not rewritten): it stands.
+    assert.equal(await finishOvertaken(repo, { issue: 3, events: events(at(5_000)), appId: app.id }, { token: "t" }), null);
+    assert.equal(gh.state.issues[3], undefined);
+    // The next pass that sees the merge finishes the Objective.
+    const over = await finishOvertaken(repo, { issue: 3, events: events(at(-1_000)), appId: app.id }, { token: "t" });
+    assert.equal(over.end, "closed");
+    assert.equal(over.pr.number, 13);
+    assert.deepEqual(gh.state.issues[3], { state: "closed", state_reason: "completed" });
+    assert.ok(gh.comments[3].some((c) => c.body.startsWith(marker(3, "overtaken", "13"))), "a note names the merge");
+    // The Done pass then takes pendulum:blocked off the closed issue (dispatch.mjs).
+    const labels = gh.state.labelled.filter((l) => l.startsWith("3:")).map((l) => ({ name: l.slice(2) }));
+    assert.deepEqual(doneTidies([{ number: 3, labels }]), [{ number: 3, labels: ["pendulum:blocked"] }]);
+    setSelf(SELF);
+
+    // A Block its PR merged well after (a person's merge of a Blocked PR) stands.
+    const four = g.commit("pendulum/4", g.main(), "export const version = 1;\nexport function saveFour() {}\n", "four");
+    const late = gh.open(14, 4, four);
+    await applyExit(repo, { issue: 4, pr: late, exit: "blocked", reason: "a required check is red on the reviewed head", stage: "dispatch", cause: "work", card: false }, { token: "t" });
+    Object.assign(late, { merged: true, state: "closed", merged_at: new Date(Date.now() + OVERTAKEN_MS + 60_000).toISOString() });
+    const lateEvents = [{ event: "labeled", label: { name: "pendulum:blocked" }, created_at: gh.comments[4].at(-1).created_at }, ...gh.comments[4].map((c) => ({ event: "commented", ...c }))];
+    assert.equal(await finishOvertaken(repo, { issue: 4, events: lateEvents }, { token: "t" }), null);
+    assert.equal(gh.state.issues[4], undefined);
   });
 });
 

@@ -23,11 +23,10 @@ import { writeSandboxRecord } from "./launch.mjs";
 import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, selfLogin, setSelf, trustedAuthor, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, stateOf, spendText, stopwatch, sumSpend, timingLine, REBASE_LIMIT } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { CLAIM_PAUSE_MS, LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { MAX_PARTS, nextPart } from "./lib/handoff.mjs";
 import { FINISH_RETRY_MS, cardable, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
-import { applyExit, hungChecks, mergeBlockCause, mergeBlockReason, mergeReadyOne, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice, rebaseBlock } from "./lib/session.mjs";
+import { applyExit, finishOvertaken, hungChecks, mergeBlockCause, mergeBlockReason, mergeReadyOne, objectiveDecisions, partMerged, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice, rebaseBlock } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { WAIT_MAX_MS, announceStarts, clearRebaseWait, orderSiblings, prFinder, rebaseWaitReason, reviewWaitResume, sayRebaseWait, sayWaiting, sendBackOrder, siblingTrials, waitReason } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeAutoAccounts, routeTwoLine } from "./lib/accounts.mjs";
@@ -454,6 +453,15 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   const recoveryWaits = new Set();
   // Each timeline read here, kept for the relaunch pass below (its outage notice and record are on it too).
   const timelines = {};
+  // A split part's end this tick (session.mjs partMerged): "next" back to Queued, "cap" Blocked.
+  const nextParts = [];
+  const partEnd = (issue, next) => {
+    if (next === "next") {
+      nextParts.push(issue.number);
+      issue.labels = (issue.labels || []).filter((l) => !/^pendulum:(blocked|question|in-review)$/.test(typeof l === "string" ? l : l.name));
+      statuses[issue.number] = "Queued";
+    } else if (next === "cap") statuses[issue.number] = "Blocked";
+  };
   const draftHeld = async (n, events) => {
     const hold = await draftActivationHold(events, n, inputs.objectiveLabel, mayGo);
     if (!hold) return false;
@@ -513,6 +521,21 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       await setStateLabel(repo, issue.number, null, opts);
       await moveCard(project, repo, issue.number, "Queued", opts).catch(() => {});
     }
+  }
+
+  // A Block a pass racing the merge wrote about a PR that has merged (#760, session.mjs finishOvertaken): the merge
+  // finishes the Objective as any merge does, so its dependents are released. Read from the timeline read above.
+  for (const issue of wanted) {
+    const n = issue.number;
+    if (dryRun || reset.includes(n) || recoveryWaits.has(n) || restarting[n] || !timelines[n] || stateOf(issue, statuses[n] ?? null) !== "Blocked" || localLive?.(n)) continue;
+    const over = await finishOvertaken(repo, { issue: n, events: timelines[n], appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, project, maxParts: inputs.maxParts, notify: inputs.notify }, opts).catch((e) => {
+      log(`  #${n}: whether its PR's merge overtook its Block could not be read or applied (${String(e?.message || e).slice(0, 120)}); next tick`);
+      retry(`#${n}'s overtaken Block`);
+      return null;
+    });
+    if (!over) continue;
+    partEnd(issue, over.end);
+    log(`  #${n}: its Block was overtaken by PR #${over.pr.number}'s merge; ${over.end === "next" ? "the next part is queued" : over.end === "cap" ? "split to max_parts with work left: Blocked for that" : "issue closed as completed"}`);
   }
 
   // A maintainer's answer to a Question (missedAnswer: a person with write access, after the Question was asked;
@@ -1051,7 +1074,6 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // ahead of it would make it conflict again (overlap.mjs sendBackOrder). Every other In-review PR gets the merge pass.
   const sentBack = [];
   const updated = [];
-  const nextParts = [];
   const merged = [];
   // The In-review Objectives whose PR this tick merged (merged holds the queued ones too).
   const landed = [];
@@ -1143,21 +1165,12 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         if (!open) {
           // A split part merged and the issue stays open: its branch goes and the next part is queued, from the default branch.
           if (dryRun) continue;
-          const next = await nextPart(repo, issue.number, opts, { maxParts: inputs.maxParts }).catch((e) => {
+          const next = await partMerged(repo, { issue: issue.number, project, maxParts: inputs.maxParts, notify: inputs.notify }, opts).catch((e) => {
             log(`  #${issue.number}: next part: ${String(e.message).slice(0, 120)}`);
             return null;
           });
-          if (next === "next") {
-            nextParts.push(issue.number);
-            issue.labels = (issue.labels || []).filter((l) => !/^pendulum:(blocked|question|in-review)$/.test(typeof l === "string" ? l : l.name));
-            statuses[issue.number] = "Queued";
-            await setStateLabel(repo, issue.number, null, opts);
-            await moveCard(project, repo, issue.number, "Queued", opts).catch(() => {});
-            log(`  #${issue.number}: a split part merged; the next part is queued`);
-          } else if (next === "cap") {
-            statuses[issue.number] = "Blocked";
-            await applyExit(repo, { issue: issue.number, pr: null, exit: "blocked", cause: "work", reason: `split into ${inputs.maxParts ?? MAX_PARTS} PRs and work still remains (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, notify: inputs.notify, stage: "dispatch" }, opts);
-          }
+          partEnd(issue, next);
+          if (next === "next") log(`  #${issue.number}: a split part merged; the next part is queued`);
           continue;
         }
         const pr = kept && kept.landed === landed.length ? kept.pr : await getPrSettled(repo, open.number, opts).catch(() => null);
@@ -1396,9 +1409,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         } else if (decision === "stuck" || decision === "limit") {
           statuses[issue.number] = "Blocked";
           if (!dryRun) await applyExit(repo, rebaseBlock({ issue: issue.number, pr, why: decision, record: stuck || record, since, notify: inputs.notify, stage: "dispatch", limit: inputs.rebaseLimit }), opts);
-        } else if (!dryRun && inputs.autoMerge && pr && !reviewing) {
+        } else if (!dryRun && inputs.autoMerge && pr && !reviewing && !localLive?.(issue.number)) {
           // The merge: the reviewed, validated head (or GitHub's signed update of it) merges once its required checks are
-          // green, with no unread maintainer decision. Nothing is armed between ticks.
+          // green, with no unread maintainer decision. Nothing is armed between ticks. A stage of it this local loop runs
+          // (its review stage, which merges as it ends) is left to that stage, so the two never call the merge at once (#760).
           const report = {};
           if (queue && queueTimeout === undefined) {
             queueTimeout = await queueTimeoutMin(repo, opts);
@@ -1436,7 +1450,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     // The conflicting In-review PRs (#366): each goes back in the release order unless a sibling ahead of it, which
     // merges first, conflicts with it too; that one waits (at most sibling_wait_hours, with a note and a wake), since its
     // rebase now would be undone by that merge. With one conflicting PR and no sibling ahead, nothing is merged on trial.
-    const cannotMerge = new Set(["red", "queue-red", "held", "person-threads", "threads", "edited", "dropped", "stopped"]);
+    const cannotMerge = new Set(["red", "queue-red", "held", "person-threads", "threads", "edited", "dropped", "refused", "stopped"]);
     // A usage-limit hold slows a sibling only while it still needs a stage: Running, its review label on, or a merge-pass
     // answer that sends it back to review. A reviewed one waiting on its checks or the merge queue merges with no model.
     const backToReview = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);

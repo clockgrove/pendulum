@@ -42,11 +42,11 @@ export function relaunchRecordOf(comments, issue) {
 }
 
 /**
- * The issue's comments as its timeline carries them (`commented` events: id, body, author, times), so one timeline read
- * serves the label times, the outage notice and the relaunch record.
+ * The issue's comments as its timeline carries them (`commented` events: id, body, author, the App it was posted through,
+ * times), so one timeline read serves the label times, the outage notice, the relaunch record and an overtaken Block.
  */
 export const commentsOf = (events) =>
-  (events || []).filter((e) => e?.event === "commented").map((e) => ({ id: e.id, body: e.body ?? "", user: e.user ?? e.actor ?? null, author_association: e.author_association, created_at: e.created_at, updated_at: e.updated_at ?? e.created_at }));
+  (events || []).filter((e) => e?.event === "commented").map((e) => ({ id: e.id, body: e.body ?? "", user: e.user ?? e.actor ?? null, author_association: e.author_association, performed_via_github_app: e.performed_via_github_app ?? null, created_at: e.created_at, updated_at: e.updated_at ?? e.created_at }));
 
 /** When the issue last became Running (its latest `labeled pendulum:running` event, GitHub's clock), or null. */
 export function lastRunningAt(events) {

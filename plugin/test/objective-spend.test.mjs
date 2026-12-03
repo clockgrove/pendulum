@@ -358,7 +358,7 @@ test("max_objective_usd: once the Objective's known spend across its stages reac
       const notice = gh.posted.find((b) => b.startsWith("<!-- pendulum:7:blocked:"));
       assert.ok(notice, `${script}: a Blocked notice\n${out}`);
       assert.match(notice, /Blocked \((work|review)\): the Objective's known spend across its 3 stages is \$5\.25, which has reached max_objective_usd \(\$5\.00\)\. No further stage starts(\.| — PR #12 was delivered; it is a draft until this is fixed\.) Fix by raising `max_objective_usd`/);
-      assert.match(notice, /<!-- pendulum:block \{"cause":"max-objective-usd"\} -->/);
+      assert.match(notice, /<!-- pendulum:block \{"cause":"max-objective-usd"(,"pr":\d+)?\} -->/);
       assert.deepEqual(runs, [], `${script}: no harness pass ran`);
       assert.doesNotMatch(out, /plan-time Question/, `${script}: nothing after the gate ran`);
       if (script === "review.mjs") assert.ok(gh.removed.some((r) => r.endsWith("/issues/12/labels/pendulum:review")), "the review label comes off, as at any review stage's Block");
