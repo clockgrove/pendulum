@@ -276,7 +276,7 @@ test("#506 review F1: a resumed total below the one counted is unknown, and the 
 test("#506 review: every result.json Pendulum writes for a stage whose own process wrote none names the stage's progress comment and account, and says it stands in", async () => {
   const { killedRecord } = await import("../scripts/stage.mjs");
   const { earlyOutageEnd } = await import("../scripts/lib/session.mjs");
-  const { bookVendor, startedRecord } = await import("../scripts/launch.mjs");
+  const { vendorRecord, startedRecord } = await import("../scripts/launch.mjs");
   const { VERCEL_RATES } = await import("../scripts/lib/adapters/sandbox-vercel.mjs");
   const read = (dir) => JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
   // A sandbox stage its launcher ended (stage.mjs): keyed by the launcher's progress key, on the stage's account.
@@ -293,11 +293,11 @@ test("#506 review: every result.json Pendulum writes for a stage whose own proce
     for (const [k, v] of [["GITHUB_RUN_ID", saved.run], ["PENDULUM_STAGE_ACCOUNT", saved.account], ["GITHUB_OUTPUT", saved.output]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
   assert.deepEqual([read(early).progressRun, read(early).account, read(early).standIn], ["5553", "beta", undefined]);
-  // A sandbox stage whose usage never came out (launch.mjs bookVendor): the record's progress key and account.
+  // A sandbox stage whose usage never came out (launch.mjs bookVendor, vendorRecord): the record's progress key and account.
   process.env.RUNNER_TEMP = mkdtempSync(join(tmpdir(), "stand-in-vendor-"));
   const record = startedRecord({ claim: "abcdef012345" }, { base: {}, result: { home: "/h", id: "pendulum-abc", meter: { base: { wallMs: 0, activeCpuMs: 0 }, created: false, stored: { ms: 0, bytes: null }, vcpus: 2 } }, claim: "abcdef012345", progress: "5552-abcdef012345", account: "alpha", at: "2031-03-02T01:00:00Z", leaseUntil: null, entry: { stage: "work", ok: true } });
   assert.equal(record.account, "alpha", "the started record names the stage's account");
-  const booked = await bookVendor({ adapter: { rates: VERCEL_RATES }, repo: { full: "o/r" }, n: 7, opts: {}, record: { ...record, stage: "work" }, after: null, settled: true, state: "stopped", usage: null, harness: "claude", detach: true, api: { rest: async () => Promise.reject(new Error("offline")) } });
+  const booked = vendorRecord({ adapter: { rates: VERCEL_RATES }, n: 7, record: { ...record, stage: "work" }, after: null, settled: true, state: "stopped", usage: null, harness: "claude" });
   const stub = read(booked.usage.dir);
   assert.deepEqual([stub.progressRun, stub.account, stub.standIn], ["5552-abcdef012345", "alpha", true]);
   // The scorer, given the stub and the stage's progress and vendor comments on that account, counts the stage once.

@@ -38,7 +38,8 @@ import { clockText, whenText } from "./lib/clock.mjs";
 import { KEEP_LAUNCHES, MAX_FAILED_STARTS, QUOTA_WAIT_MS, START_RETRY_MAX_MS, TRANSIENT_START, settleStale, startBackoffMs, startFailures, startRetryAt, REVIEW_LABEL, SESSION_RESERVE_MS, dispatchLatency, quotaBackoff, pendulumSandboxId, failedSince, isSelf, launchDecision, launchEvent, marker, pickSandbox, pushAuthor, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, sessionCapEnv, stageDeadline, stageMinutes, stateOf, stopwatch, timingLine, vendorBody, vendorLine, withLaunch } from "./lib/logic.mjs";
 import { vendorCard } from "./lib/card-kit.mjs";
 import { currentImage, imagePaths } from "./lib/image.mjs";
-import { lockBase, lockRef, releaseLock, takeLock } from "./lib/lock.mjs";
+import { lockBase, lockRef, lockRequest, lockStep, releaseSteps, sendRequest, takeSteps } from "./lib/lock.mjs";
+import { drive } from "./lib/steps.mjs";
 import { applyExit, doctorBlock, objectiveDecisions } from "./lib/session.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -156,7 +157,6 @@ export function recordBody(rec) {
   return `${sandboxMarkerLine(rec)}\nPendulum's sandbox for this Objective: ${id} (${plain(rec.vendor)}); ${what}.${latency} ${run}`.trimEnd();
 }
 
-const API = Object.freeze({ rest, graphql });
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 /** The Objective's record lock (lib/lock.mjs): the claim comment is written only while holding it. */
 export const recordLock = (n) => lockRef(n, "record", "sandbox");
@@ -167,51 +167,98 @@ const RECORD_PAUSE_MS = 2000;
 const READ_BACK_TRIES = 4;
 const READ_BACK_PAUSE_MS = 1000;
 
-/**
- * Write the sandbox record's claim comment (`<!-- pendulum:<n>:sandbox -->`), the one part with more than one writer:
- * launchers and the sweep, which claim the sandbox against each other. Each write holds the Objective's record lock
- * (`recordLock`, a create-only ref; the dispatcher's tick clears one left stale), reads the record (merged with the
- * stage's part, logic.mjs sandboxRecord), settles what ended unseen (logic.mjs settleStale), and writes `next(cur)`
- * (cur: null when there is none), or only the settled record when that is null. It reads its write back before it releases the lock, so the next holder reads it. Returns {ok, record},
- * {refused, record} (next said no: the caller reports) or {contended} (the lock stayed held on every try).
- */
-export async function writeSandboxRecord(repo, n, opts, next, { base, api = API, tries = RECORD_TRIES, pauseMs = RECORD_PAUSE_MS, readBackPauseMs = READ_BACK_PAUSE_MS, now = Date.now } = {}) {
-  const ref = recordLock(n);
+/** The claim comment among `comments`: Pendulum's own oldest `<!-- pendulum:<n>:sandbox -->`; undefined when none. */
+export function claimCommentOf(comments, n) {
   const head = marker(n, "sandbox");
-  const list = async () => (await api.rest(`repos/${repo.full}/issues/${n}/comments?per_page=100`, { ...opts, paginate: true })) || [];
-  const claimComment = (comments) => comments.filter((c) => isSelf(c) && (c.body || "").startsWith(`${head}\n`)).sort((a, b) => a.id - b.id)[0];
-  for (let i = 0; i < tries; i += 1) {
-    if (i) await pause(pauseMs);
-    // A 422 with no ref after it: the lock came and went between the create and the read; the next try decides.
-    const held = await takeLock(repo, ref, { ...opts, base, api }).catch((e) => {
-      if (e?.status === 422) return { taken: false };
-      throw e;
-    });
+  return (comments || []).filter((c) => isSelf(c) && (c.body || "").startsWith(`${head}\n`)).sort((a, b) => a.id - b.id)[0];
+}
+
+/**
+ * One claim-comment write over `comments` read under the record lock: the record read (merged with the stage's part,
+ * logic.mjs sandboxRecord), every launch attempt that ended unseen stored first (logic.mjs settleStale at `nowMs`, the
+ * one place an absence becomes a failure, so no write erases it), then the writer's own change `next(settled)` (null:
+ * none). Returns `{ result, write }`: `result` what writeSandboxRecord answers ({ok, record}, or {refused, record} when
+ * next said no), `write` the comment to write ({id: the claim comment's, or null to post one; body}), null when nothing
+ * changes.
+ */
+export function recordWrite(comments, n, next, nowMs) {
+  const cur = sandboxRecord(comments, n);
+  const read = cur ? strip(cur) : null;
+  const settled = settleStale(read, nowMs);
+  const own = next(settled);
+  if (!own && settled === read) return { result: { refused: true, record: cur }, write: null };
+  const record = own || settled;
+  return { result: own ? { ok: true, record } : { refused: true, record }, write: { id: claimCommentOf(comments, n)?.id ?? null, body: `${marker(n, "sandbox")}\n${recordBody(record)}` } };
+}
+
+/**
+ * The GitHub request one record step is, as a plain description (lib/lock.mjs sendRequest sends it as is):
+ * `read: "comments"` (Objective `n`'s, every page), `write: "comment"` (PATCH comment `id`, or POST one on `n`, with
+ * `body`), else a lock step's (lib/lock.mjs lockRequest).
+ */
+export function recordRequest(repo, step) {
+  if (step.read === "comments") return { method: "GET", path: `repos/${repo.full}/issues/${step.n}/comments?per_page=100`, paginate: true };
+  if (step.write === "comment") return step.id ? { method: "PATCH", path: `repos/${repo.full}/issues/comments/${step.id}`, body: { body: step.body } } : { method: "POST", path: `repos/${repo.full}/issues/${step.n}/comments`, body: { body: step.body } };
+  return lockRequest(repo, step);
+}
+
+/** One record step made on GitHub: `pause` (ms), `lock: "base"` (lockBase), else recordRequest's; a list read as none is empty. */
+export const recordStep = (repo, opts) => async (step) => {
+  if ("pause" in step) return pause(step.pause);
+  if (step.lock === "base") return lockBase(repo, opts);
+  const answer = await sendRequest(recordRequest(repo, step), opts);
+  return step.read === "comments" ? answer || [] : answer;
+};
+
+/**
+ * writeSandboxRecord's control flow as steps (recordStep): each try takes the record lock (a 422 with no ref after it:
+ * the lock came and went between the create and the read; the next try decides), reads the comments, writes
+ * recordWrite's comment, reads it back until the list shows it (a fresh comment can lag the list) so the next holder
+ * reads it, and releases the lock, whatever happened. `now`: the clock settleStale reads.
+ */
+export function* recordSteps(n, next, { base, now = Date.now }) {
+  const ref = recordLock(n);
+  for (let i = 0; i < RECORD_TRIES; i += 1) {
+    if (i) yield { pause: RECORD_PAUSE_MS };
+    let held;
+    try {
+      held = yield* takeSteps(ref, { base });
+    } catch (e) {
+      if (e?.status !== 422) throw e;
+      held = { taken: false };
+    }
     if (!held.taken) continue;
     try {
-      const comments = await list();
-      const cur = sandboxRecord(comments, n);
-      // Every launch attempt that ended unseen (a lost marker, a cut-off claim) is stored first, so no write erases it
-      // (logic.mjs settleStale, the one place an absence becomes a failure); then the writer's own change.
-      const read = cur ? strip(cur) : null;
-      const settled = settleStale(read, now());
-      const own = next(settled);
-      if (!own && settled === read) return { refused: true, record: cur };
-      const rec = own || settled;
-      const body = `${head}\n${recordBody(rec)}`;
-      const c = claimComment(comments);
-      if (c) await api.rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "PATCH", body: { body } });
-      else await api.rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body } });
-      for (let k = 0; k < READ_BACK_TRIES; k += 1) {
-        if (k) await pause(readBackPauseMs);
-        if (claimComment(await list())?.body === body) break;
+      const w = recordWrite(yield { read: "comments", n }, n, next, now());
+      if (w.write) {
+        yield { write: "comment", n, ...w.write };
+        for (let k = 0; k < READ_BACK_TRIES; k += 1) {
+          if (k) yield { pause: READ_BACK_PAUSE_MS };
+          if (claimCommentOf(yield { read: "comments", n }, n)?.body === w.write.body) break;
+        }
       }
-      return own ? { ok: true, record: rec } : { refused: true, record: rec };
+      return w.result;
     } finally {
-      await releaseLock(repo, ref, { ...opts, oid: held.oid, base, api }).catch((e) => log(`#${n}: releasing ${ref} failed (${e.status ?? "error"}); it is taken over once stale`));
+      try {
+        yield* releaseSteps(ref, { oid: held.oid, base });
+      } catch (e) {
+        log(`#${n}: releasing ${ref} failed (${e.status ?? "error"}); it is taken over once stale`);
+      }
     }
   }
   return { contended: true };
+}
+
+/**
+ * Write the sandbox record's claim comment (`<!-- pendulum:<n>:sandbox -->`), the one part with more than one writer:
+ * launchers and the sweep, which claim the sandbox against each other. Each write holds the Objective's record lock
+ * (`recordLock`, a create-only ref; the dispatcher's tick clears one left stale) and writes `next(cur)` over the record
+ * read there (recordWrite; cur: null when there is none), or only the settled record when that is null (recordSteps).
+ * Returns {ok, record}, {refused, record} (next said no: the caller reports) or {contended} (the lock stayed held on
+ * every try).
+ */
+export function writeSandboxRecord(repo, n, opts, next, { base } = {}) {
+  return drive(recordSteps(n, next, { base }), recordStep(repo, opts));
 }
 
 /** Whether two reads of the record say the same (the comment's own id and time aside); none and an unreadable one are the same. */
@@ -606,20 +653,14 @@ export function stageProgressComment(comments, n, stage, claim) {
 }
 
 /**
- * Book an ended stage's vendor cost, once, where the caps and the bench read dollars: its usage record (`result.json`
- * in the collected usage directory, field `vendor`; a directory of its own when the stage left none, so the bench
- * still sees the cost) and the stage's vendor comment (`<!-- pendulum:<n>:vendor:<stage>:<key> -->`, the progress
- * comment's key: a line with the sandbox's state, seconds, size and list rates, and a spend line of the vendor's
- * dollars, which `daily_usd` adds to the progress comment's). One booker writes it: the stage's book lock
- * (`<stage>-book-<claim>`) is taken first and kept until stale, so a second booker (the sweep, a later start) writes
- * nothing. `after` is the sandbox's usage now
- * (null when it could not be read), `settled` whether its session is over (stopped), `state` what the launcher saw.
- * The vendor's errors are codes in the comment; nothing here Blocks. Returns {usage, vendor} (vendor null without the
- * record's `meter`, the start's reading: a stage started before this was built).
+ * An ended stage's vendor cost in its usage record (`result.json` in the collected usage directory `usage`, field
+ * `vendor`; a directory of its own when the stage left none, so the bench still sees the cost): no GitHub call.
+ * Returns {usage, vendor, cost, model}: vendor null without the record's `meter` (the start's reading: a stage started
+ * before this was built), `model` the harness's dollars the usage record says ({modelUsd, modelUnknown, modelBilling}).
  */
-export async function bookVendor({ adapter, repo, n, opts, record, after, settled, state, usage = null, harness = null, error = null, detach = false, base = null, api = API }) {
+export function vendorRecord({ adapter, n, record, after, settled, state, usage = null, harness = null, error = null }) {
   const v = record?.meter;
-  if (!v || typeof v !== "object") return { usage, vendor: null };
+  if (!v || typeof v !== "object") return { usage, vendor: null, cost: null, model: null };
   const cost = stageVendorCost(adapter.rates, { before: v.base ?? null, after, created: v.created === true, stored: v.stored ?? null, settled });
   const { vendor: rv, plan, region, date, source, activeCpuHour, memoryGbHour, memoryMinMs, snapshotGbMonth } = adapter.rates;
   const vendor = { ...cost, sandbox: pendulumSandboxId(record.id) ? record.id : null, stage: record.stage, claim: record.claim, state, ...(error ? { error } : {}), rates: { vendor: rv, plan, region, date, source, activeCpuHour, memoryGbHour, memoryMinMs, snapshotGbMonth }, basis: cost.usageUnknown ? "unknown: the vendor reported no usage for the stage's session (not read, or not settled); its creation and stored bytes at the listed rates" : `the vendor's usage totals across the stage's session, at ${rv} ${plan} list rates (${region}) read ${date} from ${source}; the stop snapshot's storage for the stretch before it` };
@@ -653,35 +694,57 @@ export async function bookVendor({ adapter, repo, n, opts, record, after, settle
   } catch (e) {
     log(`#${n}: the vendor cost was not written into the usage record (${e.code || "error"})`);
   }
-  // The vendor comment, keyed as the progress comment the stage was started with (stageProgressKey), found by its claim:
-  // the record's own `progress` may be missing, the claim is the record's identity.
-  const post = async () => {
-    if (!/^[0-9a-f]{12}$/.test(String(record.claim)) || !["work", "review"].includes(record.stage)) {
-      log(`#${n}: the record names no stage claim; the ${record.stage} stage's vendor cost is in the usage record only`);
-      return;
-    }
-    try {
-      const comments = (await api.rest(`repos/${repo.full}/issues/${n}/comments?per_page=100`, { ...opts, paginate: true })) || [];
-      const mine = stageProgressComment(comments, n, record.stage, record.claim);
-      const key = (mine && /^<!-- pendulum:\d+:progress:([A-Za-z0-9:-]{1,100}) -->/.exec(mine.body)?.[1]) || `${record.stage}:${stageProgressKey(record.run, record.claim)}`;
-      const held = await takeLock(repo, lockRef(n, record.stage, `book-${record.claim}`), { ...opts, base: base ?? (await lockBase(repo, opts, api)), api });
-      if (!held.taken) return log(`#${n}: the ${record.stage} stage's vendor cost is booked by another process; its comment is that one's`);
-      const head = marker(n, "vendor", key);
-      // A stage that left no progress comment has its model dollars here, so the daily sum still counts them.
-      const body = `${head}\n${vendorBody({ line: vendorLine({ id: record.id, state, cost, rates: adapter.rates, error }), vendorUsd: cost.usd, vendorUnknown: !!cost.usageUnknown, card: vendorCard({ stage: record.stage, cost, rates: adapter.rates }), ...(mine ? {} : { modelUsd, modelUnknown, modelBilling }) })}`;
-      const had = comments.find((c) => isSelf(c) && (c.body || "").startsWith(`${head}\n`));
-      if (had) await api.rest(`repos/${repo.full}/issues/comments/${had.id}`, { ...opts, method: "PATCH", body: { body } });
-      else await api.rest(`repos/${repo.full}/issues/${n}/comments`, { ...opts, method: "POST", body: { body } });
-    } catch (e) {
-      log(`#${n}: the vendor cost was not written into its comment (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"})`);
-    }
-  };
-  // `detach`: the comment's write runs on while the caller starts the next stage, and `posted` settles when it is done
-  // (it never rejects). The usage record above is written either way before this returns.
-  const posted = post();
+  return { usage, vendor, cost, model: { modelUsd, modelUnknown, modelBilling } };
+}
+
+/**
+ * The stage's vendor comment among `comments` (`<!-- pendulum:<n>:vendor:<stage>:<key> -->`), keyed as the progress
+ * comment the stage was started with (stageProgressKey), found by its claim: the record's own `progress` may be missing,
+ * the claim is the record's identity. Its line has the sandbox's state, seconds, size and list rates, and a spend line
+ * of the vendor's dollars, which `daily_usd` adds to the progress comment's; a stage that left no progress comment has
+ * its model dollars (`model`, vendorRecord's) here, so the daily sum still counts them. `{id, body}`: id the comment
+ * to update, null to post one.
+ */
+export function vendorComment(comments, { n, record, state, cost, rates, error = null, model }) {
+  const mine = stageProgressComment(comments, n, record.stage, record.claim);
+  const key = (mine && /^<!-- pendulum:\d+:progress:([A-Za-z0-9:-]{1,100}) -->/.exec(mine.body)?.[1]) || `${record.stage}:${stageProgressKey(record.run, record.claim)}`;
+  const head = marker(n, "vendor", key);
+  const body = `${head}\n${vendorBody({ line: vendorLine({ id: record.id, state, cost, rates, error }), vendorUsd: cost.usd, vendorUnknown: !!cost.usageUnknown, card: vendorCard({ stage: record.stage, cost, rates }), ...(mine ? {} : model) })}`;
+  return { id: (comments || []).find((c) => isSelf(c) && (c.body || "").startsWith(`${head}\n`))?.id ?? null, body };
+}
+
+/**
+ * The vendor comment's write as steps (recordStep): the Objective's comments read, then the stage's book lock
+ * (`<stage>-book-<claim>`, kept until stale) taken, so a second booker (the sweep, a later start) writes nothing; then
+ * vendorComment's write. `base`: the lock's (read here when null). A record with no stage claim writes nothing.
+ */
+export function* vendorSteps({ n, record, state, cost, rates, error = null, model, base = null }) {
+  if (!/^[0-9a-f]{12}$/.test(String(record.claim)) || !["work", "review"].includes(record.stage)) {
+    log(`#${n}: the record names no stage claim; the ${record.stage} stage's vendor cost is in the usage record only`);
+    return;
+  }
+  const c = vendorComment(yield { read: "comments", n }, { n, record, state, cost, rates, error, model });
+  const held = yield* takeSteps(lockRef(n, record.stage, `book-${record.claim}`), { base: base ?? (yield { lock: "base" }) });
+  if (!held.taken) return log(`#${n}: the ${record.stage} stage's vendor cost is booked by another process; its comment is that one's`);
+  yield { write: "comment", n, ...c };
+}
+
+/**
+ * Book an ended stage's vendor cost, once, where the caps and the bench read dollars: its usage record (vendorRecord)
+ * and the stage's vendor comment (vendorSteps, one booker). `after` is the sandbox's usage now (null when it could not
+ * be read), `settled` whether its session is over (stopped), `state` what the launcher saw. The vendor's errors are
+ * codes in the comment; nothing here Blocks. Returns {usage, vendor, posted} (vendor null without the record's `meter`).
+ * `detach`: the comment's write runs on while the caller starts the next stage, and `posted` settles when it is done
+ * (it never rejects). The usage record is written either way before this returns.
+ */
+export async function bookVendor({ adapter, repo, n, opts, record, after, settled, state, usage = null, harness = null, error = null, detach = false, base = null }) {
+  const booked = vendorRecord({ adapter, n, record, after, settled, state, usage, harness, error });
+  const { cost, vendor } = booked;
+  if (!vendor) return { usage, vendor: null };
+  const posted = drive(vendorSteps({ n, record, state, cost, rates: adapter.rates, error, model: booked.model, base }), recordStep(repo, opts)).catch((e) => log(`#${n}: the vendor cost was not written into its comment (${Number.isInteger(e?.status) ? `HTTP ${e.status}` : "error"})`));
   if (!detach) await posted;
   log(`#${n}: the ${record.stage} stage's sandbox cost ${cost.usageUnknown ? `$${cost.usd} known plus its unknown usage` : `$${cost.usd}`} (${cost.usageUnknown ? "the vendor reported no usage" : `${cost.activeCpuMs} ms active CPU in ${cost.wallMs} ms`}; stored $${cost.storedUsd} for ${cost.storedMs} ms)`);
-  return { usage, vendor, posted };
+  return { usage: booked.usage, vendor, posted };
 }
 
 /**
@@ -832,26 +895,25 @@ export function failedStartRecord(now, { vendor, stage, event, run, at, code }) 
 }
 
 /**
- * The failed start of a launcher that threw, written as every claim-comment write is: under the record lock
- * (writeSandboxRecord), over the record read there, so a sweep's or another launcher's write in between is kept. Another
- * launcher's live claim is left alone (its own outcome counts); this launcher's own claim is released with the failure.
- * `base` is the lock's base, read here when the throw came before the launcher had one.
+ * A failed start's record over the record `cur` read under the record lock (failedStartRecord), so a sweep's or another
+ * launcher's write in between is kept. Another launcher's live claim (its lease ahead of `now`, ms) is left alone: null,
+ * its own outcome counts. This launcher's own `claim` is released with the failure: failed, no lease.
  */
-export async function recordFailedStart({ inputs, eventName, runId, repo, n, opts, claim, base }, { stage, error, at = new Date().toISOString(), api, lockOpts = {} }) {
+export function failedStartNext(cur, { claim, vendor, stage, event, run, at, code, now }) {
+  const mine = !!claim && cur?.claim === claim;
+  if (!mine && cur?.state === "running" && cur.leaseUntil && now < Date.parse(cur.leaseUntil)) return null;
+  const rec = failedStartRecord(cur, { vendor, stage, event, run, at, code });
+  return mine ? { ...rec, state: "failed", leaseUntil: null, error: { code, status: null } } : rec;
+}
+
+/**
+ * The failed start of a launcher that threw, written as every claim-comment write is: under the record lock
+ * (writeSandboxRecord), as failedStartNext says. `base` is the lock's base, read here when the throw came before the
+ * launcher had one.
+ */
+export async function recordFailedStart({ inputs, eventName, runId, repo, n, opts, claim, base }, { stage, error, at = new Date().toISOString() }) {
   const code = typeof error?.code === "string" && /^[A-Za-z0-9_]{1,40}$/.test(error.code) ? error.code : "error";
-  const lockAt = base ?? (await (api ? lockBase(repo, opts, api) : lockBase(repo, opts)));
-  return writeSandboxRecord(
-    repo,
-    n,
-    opts,
-    (cur) => {
-      const mine = !!claim && cur?.claim === claim;
-      if (!mine && cur?.state === "running" && cur.leaseUntil && Date.now() < Date.parse(cur.leaseUntil)) return null;
-      const rec = failedStartRecord(cur, { vendor: inputs.sandbox, stage, event: eventName, run: runId, at, code });
-      return mine ? { ...rec, state: "failed", leaseUntil: null, error: { code, status: null } } : rec;
-    },
-    { base: lockAt, ...(api ? { api } : {}), ...lockOpts },
-  );
+  return writeSandboxRecord(repo, n, opts, (cur) => failedStartNext(cur, { claim, vendor: inputs.sandbox, stage, event: eventName, run: runId, at, code, now: Date.now() }), { base: base ?? (await lockBase(repo, opts)) });
 }
 
 async function afterDecision(run, ctx, decision, { adapterReady, repoId, adapter: opened = null }) {
@@ -903,21 +965,31 @@ async function requeue({ repo, n, opts }, project, why) {
 }
 
 /**
- * `fn(hold)` while holding `ref` (lib/lock.mjs); another holder means nothing is done. The lock is released after,
- * unless `fn` sets `hold.keep` (an answered request whose lock stays until stale, so it is answered once).
+ * `fn(hold)` while holding `ref` (lib/lock.mjs), as steps (lockStep): another holder means nothing is done (`out`'s
+ * skip, naming the holder). The lock is released after, whatever `fn` did, unless `fn` sets `hold.keep` (an answered
+ * request whose lock stays until stale, so it is answered once).
  */
-export async function withLock({ repo, n, opts, base, out }, ref, fn) {
+export function* lockedSteps({ n, base, out }, ref, fn) {
   if (!ref) return out({ exit: "skipped", reason: `#${n}: no stable cue to lock` });
-  const held = await takeLock(repo, ref, { ...opts, base });
+  const held = yield* takeSteps(ref, { base });
   if (!held.taken) return out({ exit: "skipped", reason: `#${n}: ${held.foreign ? "a lock Pendulum did not make holds" : "another launcher holds"} ${ref.replace(/^refs\//, "")}` });
   if (held.tookOver) log(`#${n}: took over ${ref} (stale since ${held.tookOver})`);
   const hold = { keep: false };
   try {
-    return await fn(hold);
+    return yield { await: fn(hold) };
   } finally {
-    if (!hold.keep) await releaseLock(repo, ref, { ...opts, oid: held.oid, base }).catch((e) => log(`#${n}: releasing ${ref} failed (${e.status ?? "error"}); it is taken over once stale`));
+    if (!hold.keep) {
+      try {
+        yield* releaseSteps(ref, { oid: held.oid, base });
+      } catch (e) {
+        log(`#${n}: releasing ${ref} failed (${e.status ?? "error"}); it is taken over once stale`);
+      }
+    }
   }
 }
+
+/** lockedSteps made on GitHub. */
+export const withLock = (run, ref, fn) => drive(lockedSteps(run, ref, fn), lockStep(run.repo, run.opts));
 
 /** What GitHub says now, read again under a lock (the event's time stays the first read's). */
 const reread = ({ repo, n, ev, inputs, opts, runId }, ctx) => readContext({ repo, n, ev, inputs, opts, readEventTime: false, runId }).then((c) => (c.skip ? c : { ...c, eventAt: ctx.eventAt }));

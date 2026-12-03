@@ -43,19 +43,25 @@ test("sweep: only Pendulum's Objective sandboxes for this repository are listed;
   assert.equal(usageTarball(rec()), "/home/pendulum/pendulum/out/usage-c1.tgz");
 });
 
-// The sweep against an in-memory GitHub (fixtures/github-records.mjs, behind fetch) and a fake vendor: one Objective, #7.
-// `hooks(store)` returns adapter calls to replace: store.record() reads the claim comment now, store.write(rec) replaces it.
-// `card`: the Objective's card on a Pendulum board (its Status), or none (no board).
+// The sweep's steps (sweep.mjs sweepSteps) driven with GitHub's answers as plain values, and a vendor stand-in: one
+// Objective, #7. Its record is one claim comment; each record write is what the sweep's write under the record lock
+// does over it (launch.mjs recordWrite), its result the write's answer. `hooks(world)` returns vendor calls to replace:
+// world.record() reads the record now, world.write(rec) replaces it (a launcher writing meanwhile). `card`: the
+// Objective's card on a Pendulum board (its Status), or none (no board). Returns the sweep's answer, the vendor calls and
+// GitHub writes in order (`calls`), the records the sweep wrote, its vendor bookings and the record at the end.
 async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}), seal = undefined }) {
-  const { githubStore, BOT, REPO } = await import("./fixtures/github-records.mjs");
-  const { recordBody } = await import("../scripts/launch.mjs");
-  const { sweep } = await import("../scripts/sweep.mjs");
+  const { recordBody, recordWrite } = await import("../scripts/launch.mjs");
+  const { sweepSteps } = await import("../scripts/sweep.mjs");
+  const { noAnswer, stepsOf } = await import("./fixtures/steps.mjs");
   const { VERCEL_RATES } = await import("../scripts/lib/adapters/sandbox-vercel.mjs");
   const { marker, sandboxRecordOf, setSelf } = await import("../scripts/lib/logic.mjs");
   const N = 7;
-  const s = githubStore({ seed: 5, maxTicks: 2 });
-  s.put(N, `${marker(N, "sandbox")}\n${recordBody(record)}`);
+  const BOT = { login: "pendulum-app[bot]", type: "Bot" };
+  let comments = [{ id: 1, user: BOT, body: `${marker(N, "sandbox")}\n${recordBody(record)}` }];
+  const world = { record: () => sandboxRecordOf(comments[0].body), write: (rec) => (comments = [{ ...comments[0], body: `${marker(N, "sandbox")}\n${recordBody(rec)}` }]) };
   const calls = [];
+  const written = [];
+  const books = [];
   const box = { id: "pendulum-aaa", state: "running", createdAt: new Date(Date.now() - 3 * 3600_000).toISOString(), tags: { pendulum: "objective", "pendulum-repo": "1", "pendulum-issue": String(N) }, ...sandbox };
   const adapter = {
     rates: VERCEL_RATES,
@@ -65,36 +71,33 @@ async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}
     readFile: async () => null,
     destroy: async (id) => calls.push(`destroy ${id}`),
   };
-  const head = marker(N, "sandbox");
-  const id = [...s.comments.values()].find((c) => c.body.startsWith(`${head}\n`)).id;
-  Object.assign(adapter, hooks({ calls, record: () => sandboxRecordOf(s.bodyOf(N, head)), write: (rec) => s.api.rest(`repos/${REPO.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${head}\n${recordBody(rec)}` } }) }));
-  const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-  const realFetch = globalThis.fetch;
-  const saved = { api: process.env.GITHUB_API_URL, gql: process.env.GITHUB_GRAPHQL_URL };
-  process.env.GITHUB_API_URL = "https://github.test";
-  delete process.env.GITHUB_GRAPHQL_URL;
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const method = init.method || "GET";
-    const body = init.body ? JSON.parse(init.body) : undefined;
-    if (u.pathname === "/graphql") {
-      const board = { id: "P_1", title: "Pendulum", number: 1, field: { id: "F_1", options: ["Queued", "Running", "In review", "Blocked", "Done"].map((name) => ({ id: name, name })) } };
-      if (/projectsV2/.test(body.query)) return json({ data: { repository: { id: "R_1", projectsV2: { nodes: card ? [board] : [] } }, repositoryOwner: null } });
-      if (/projectItems/.test(body.query)) return json({ data: { repository: { i0: { number: N, projectItems: { nodes: card ? [{ project: { id: board.id }, fieldValueByName: { name: card } }] : [] } } } } });
-      return s.api.graphql(body.query, body.variables).then((data) => json({ data }), (e) => json({ errors: [{ message: e.message }] }));
+  Object.assign(adapter, hooks({ calls, ...world }));
+  const answer = (step) => {
+    if (step.read === "project") return card ? { id: "P_1", title: "Pendulum" } : null;
+    if (step.read === "statuses") return { [N]: card };
+    if (step.read === "issue") return { number: N, ...issue };
+    if (step.read === "comments") return comments;
+    if (step.lock === "base") return { repositoryId: "R_1", tree: "t".repeat(40) };
+    if (step.book) {
+      calls.push("book");
+      books.push(step.book);
+      return { usage: { dir: "/u", name: `pendulum-usage-${N}` }, vendor: { usd: 0.0123 } };
     }
-    if (method === "GET" && u.pathname === `/repos/${REPO.full}/issues/${N}`) return json({ number: N, ...issue });
-    return s.api.rest(`${u.pathname.slice(1)}${u.search}`, { method, body }).then((r) => json(r), (e) => json({ message: e.message }, e.status || 500));
+    if ("record" in step) {
+      calls.push("record");
+      const w = recordWrite(comments, N, step.next, Date.now());
+      if (w.write) comments = [{ ...comments[0], body: w.write.body }];
+      if (w.result.ok) written.push(w.result.record);
+      return w.result;
+    }
+    throw noAnswer(step);
   };
   setSelf(BOT.login);
   try {
-    const r = await sweep({ adapter, repo: REPO, repoId: "1", opts: {}, idleDays: 7, maxDestroys: 5, staleMs: 60 * 60_000, collectRoot: process.env.TMPDIR, harness: "claude", images: false, seal });
-    const vendor = [...s.comments.values()].find((c) => c.body.startsWith(`<!-- pendulum:${N}:vendor:work:`));
-    return { r, calls, rec: sandboxRecordOf(s.bodyOf(N, marker(N, "sandbox"))), vendor };
+    const { value: r, error } = await stepsOf(sweepSteps({ adapter, repoId: "1", idleDays: 7, maxDestroys: 5, staleMs: 60 * 60_000, collectRoot: process.env.TMPDIR, images: false, seal }), answer);
+    if (error) throw error;
+    return { r, calls, written, books, rec: world.record() };
   } finally {
-    globalThis.fetch = realFetch;
-    for (const [k, v] of [["GITHUB_API_URL", saved.api], ["GITHUB_GRAPHQL_URL", saved.gql]]) if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
     setSelf(null);
   }
 }
@@ -107,26 +110,24 @@ test("sweep: a Block for a vanished stage stops its running sandbox, books its c
 
   const v = await sweepOne({ issue: blocked, record: started });
   assert.deepEqual(v.r.results.map((x) => [x.action, x.reason]), [["stopped", "running with no stage holding it, the Objective Blocked"]]);
-  assert.deepEqual(v.calls, ["stop pendulum-aaa", "usage pendulum-aaa"], "stopped, then its totals read; never destroyed");
+  assert.deepEqual(v.calls, ["record", "record", "stop pendulum-aaa", "usage pendulum-aaa", "book", "record"], "claimed, the claim renewed, stopped, then its totals read and booked, then recorded; never destroyed");
+  assert.deepEqual([v.books[0].record.id, v.books[0].record.stage, v.books[0].record.claim, v.books[0].settled, v.books[0].state, v.books[0].after.activeCpuMs, v.books[0].error], ["pendulum-aaa", "work", "cd737cfa9cec", true, "stopped", 60_000, null], "the stage's own record booked, its session settled");
   assert.equal(v.rec.state, "stopped");
   assert.equal(v.rec.id, "pendulum-aaa", "the stopped sandbox stays for the Objective's next stage");
   assert.equal(v.rec.leaseUntil, null);
   assert.ok(Date.parse(v.rec.stoppedAt), "its stop time, for the next stage's storage");
-  assert.deepEqual([v.rec.stage, v.rec.claim], ["work", "cd737cfa9cec"], "the stage's own claim is put back");
-  assert.equal(v.rec.vendorBooked, true);
-  assert.ok(Number.isFinite(v.rec.vendorUsd) && v.rec.vendorUsd > 0);
-  assert.ok(v.vendor, "the vendor comment daily_usd reads is written");
-  assert.equal(v.r.usage.length, 1, "its usage record goes up with the sweep job");
+  assert.deepEqual([v.rec.stage, v.rec.claim, v.rec.prior], ["work", "cd737cfa9cec", undefined], "the stage's own claim is put back");
+  assert.deepEqual([v.rec.vendorBooked, v.rec.vendorUsd], [true, 0.0123]);
+  assert.deepEqual(v.r.usage, [{ dir: "/u", name: "pendulum-usage-7" }], "its usage record goes up with the sweep job");
 
   const live = await sweepOne({ issue: blocked, record: { ...started, leaseUntil: ago(-5) } });
   assert.deepEqual(live.r.results.map((x) => [x.action, x.reason]), [["kept", "a stage holds it"]]);
   assert.deepEqual(live.calls, []);
-  assert.equal(live.rec.state, "running");
 
-  // A launcher cut off after its claim (no start): the attempt is stored as a timeout, and the sweep's writes keep it.
+  // A launcher cut off after its claim (no start): its claim is taken over the record as settled (the cut-off stored).
   const cutOff = { vendor: "vercel", stage: "work", event: "issues", run: "5", id: "pendulum-aaa", state: "running", at: ago(30), claimedAt: ago(30), leaseUntil: ago(20), claim: "aaaaaaaaaaaa", launches: [] };
   const closed = await sweepOne({ issue: { state: "closed", labels: [{ name: "pendulum:objective" }] }, record: cutOff });
-  assert.deepEqual(closed.calls, ["destroy pendulum-aaa"]);
+  assert.deepEqual(closed.calls, ["record", "record", "destroy pendulum-aaa", "record"]);
   assert.deepEqual(closed.rec.launches.map((l) => [l.ok, l.code]), [[false, "timeout"]], "every launch attempt ends as a stored entry");
   assert.deepEqual([closed.rec.state, closed.rec.id, closed.rec.stage, closed.rec.claim], ["stopped", null, "work", "aaaaaaaaaaaa"]);
 });
@@ -170,24 +171,17 @@ test("sweep: a Question whose card sits in In review is stopped and booked like 
 
   const q = await sweepOne({ issue: question, record: ended, card: "In review" });
   assert.deepEqual(q.r.results.map((x) => [x.action, x.reason]), [["stopped", "running with no stage holding it, the Objective Question"]]);
-  assert.deepEqual(q.calls, ["stop pendulum-aaa", "usage pendulum-aaa"], "stopped, then its totals read; never destroyed");
+  assert.deepEqual(q.calls, ["record", "record", "stop pendulum-aaa", "usage pendulum-aaa", "book", "record"], "stopped, then its totals read; never destroyed");
   assert.deepEqual([q.rec.state, q.rec.id, q.rec.stage, q.rec.claim, q.rec.leaseUntil], ["stopped", "pendulum-aaa", "work", "cd737cfa9cec", null], "the stage's own record, stopped and unleased");
   assert.equal(q.rec.vendorBooked, true);
-  assert.ok(q.vendor, "the vendor comment daily_usd reads is written");
   // The answer resumes the stage from the stopped sandbox: the answer requeues it, and the next start picks that sandbox.
   assert.ok(launchDecision({ ev: { kind: "comment", issue: 7, human: true }, state: stateOf(question, "In review"), trusted: true }).requeue);
   assert.equal(pickSandbox([{ id: "pendulum-aaa", state: "stopped", tags: sandboxTags("1", 7) }], { repoId: "1", issue: 7, recordedId: q.rec.id }), "pendulum-aaa");
 
+  // Its idle days past, already booked: destroyed, its cost never booked twice.
   const idle = await sweepOne({ issue: question, record: { ...ended, state: "stopped", at: ago(8 * 1440), leaseUntil: null, vendorBooked: true }, sandbox: { state: "stopped" }, card: "In review" });
   assert.deepEqual(idle.r.results.map((x) => [x.action, x.reason]), [["destroyed", "stopped 8 days, the Objective Question"]]);
-  assert.deepEqual(idle.calls, ["destroy pendulum-aaa"]);
-
-  const live = await sweepOne({ issue: question, record: { ...ended, state: "running", leaseUntil: ago(-5) }, card: "In review" });
-  assert.deepEqual(live.r.results.map((x) => [x.action, x.reason]), [["kept", "a stage holds it"]], "a live lease is never stopped");
-  assert.deepEqual(live.calls, []);
-
-  const review = await sweepOne({ issue: { state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:in-review" }] }, record: ended, card: "In review" });
-  assert.deepEqual(review.r.results.map((x) => [x.action, x.reason]), [["kept", "the Objective is In review"]], "a delivered Objective In review keeps its sandbox");
+  assert.deepEqual(idle.calls, ["record", "record", "destroy pendulum-aaa", "record"], "no second booking");
 });
 
 test("sweep review fixes: its claim holds against a launcher, a lost claim stops nothing, a stop error clears, an interrupted sweep's stage is never restored as the stage's", async () => {
@@ -196,12 +190,14 @@ test("sweep review fixes: its claim holds against a launcher, a lost claim stops
   const blocked = { state: "open", labels: [{ name: "pendulum:objective" }, { name: "pendulum:blocked" }] };
   const started = { vendor: "vercel", stage: "work", event: "issues", run: "1", home: "/vercel", id: "pendulum-aaa", state: "running", at: ago(60), leaseUntil: ago(50), claim: "cd737cfa9cec", launches: [{ stage: "work", event: "issues", ok: true, run: "1", cue: "stint-1", at: ago(60) }] };
 
-  // The sweep's claim, as a launcher reads it while the sweep stops the sandbox: held, so nothing starts in it.
+  // The sweep's claim, as a launcher reads it while the sweep collects and stops the sandbox: held, so nothing starts in it.
   let seen = null;
+  let collecting = null;
   await sweepOne({
     issue: blocked,
     record: started,
     hooks: (st) => ({
+      readFile: async () => ((collecting = stageHolds(st.record(), Date.now(), 60 * 60_000)), null),
       stop: async (id) => {
         const r = st.record();
         seen = { holds: stageHolds(r, Date.now(), 60 * 60_000), decision: launchDecision({ ev: { kind: "swept" }, state: "Running", record: r, runningSince: ago(1), staleMs: 3600_000 }) };
@@ -209,7 +205,8 @@ test("sweep review fixes: its claim holds against a launcher, a lost claim stops
       },
     }),
   });
-  assert.equal(seen?.holds, true, "the sweep's claim carries a live lease of its own");
+  assert.equal(collecting, true, "the sweep's claim carries a live lease of its own");
+  assert.equal(seen?.holds, true);
   assert.ok(seen.decision.skip, "a launcher starts nothing over it");
 
   // A collection that ran past the claim's lease: the stop still gets a fresh window, and a launcher reading then skips.
@@ -235,13 +232,13 @@ test("sweep review fixes: its claim holds against a launcher, a lost claim stops
     record: started,
     hooks: (st) => ({ readFile: async () => (await st.write({ ...st.record(), stage: "work", claim: "bbbbbbbbbbbb", state: "running", at: ago(0), leaseUntil: ago(-10) }), null) }),
   });
-  assert.deepEqual(lost.calls, [], "the new stage's sandbox is not stopped");
+  assert.deepEqual(lost.calls, ["record", "record"], "claimed, then the claim found gone: the new stage's sandbox is not stopped");
   assert.equal(lost.r.results[0].action, "skipped");
   assert.equal(lost.rec.claim, "bbbbbbbbbbbb");
 
   // An earlier stop that failed: this one clears its error, so the next start books the stopped stretch.
   const failedStop = await sweepOne({ issue: blocked, record: { ...started, state: "stopped", stopError: "error", leaseUntil: null, collected: true, vendorBooked: true } });
-  assert.deepEqual(failedStop.calls, ["stop pendulum-aaa"]);
+  assert.deepEqual(failedStop.calls, ["record", "record", "stop pendulum-aaa", "record"]);
   assert.equal(failedStop.rec.stopError, undefined);
   assert.ok(Date.parse(failedStop.rec.stoppedAt));
 

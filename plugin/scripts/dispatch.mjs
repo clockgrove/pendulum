@@ -335,7 +335,103 @@ export function* doneSteps({ number, labels, closed, local, asPerson, now = new 
   return { done: true, finished };
 }
 
-export async function dispatch(inputs, { token, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, recordWrites = null, thirdPartyReads = null, readCache = null }) {
+/**
+ * The record with each starting marker since `since` settled by its launch job as GitHub lists it, as steps: `read`
+ * jobs or run (`run`, `what` the read's name; answered `{value}` or `{error}`, never thrown), `retry` (`what`: read
+ * again soon), `lock: "base"` (the record lock's base, null when unread) and `record` (writeSandboxRecord on Objective
+ * `record` with `next` and `base`). A job that ended with the marker still there is stored as a `lost` start (under the
+ * record lock, with the marker read again there: a launcher's outcome written meanwhile settles it instead (refused),
+ * and this tick goes on from the record read there; a dry run only reads), one queued or running is in flight. A marker
+ * that names no run names no launch job: none is in flight. A run GitHub no longer holds (a 404 or 410: deleted,
+ * expired) runs no launch job either: lost at the marker's time. `ownRun`'s marker (this run's own) is in flight.
+ * Returns `{record, flight, unread}`: `flight` null when none is in flight, else when to look again: the started job's
+ * own limit, or Infinity while it waits for a runner or its group (its end ticks the dispatcher; the cron is the
+ * backstop). Any other read that fails says nothing of the launch: in flight, read again on a retry, up to the
+ * unread-claim bound (`claimPause` from the marker, at `now`). Past it, a read that still fails (not rate limited)
+ * returns `unread` too, `{run, read, code}`, the read named: the caller Blocks the Objective with cause `pendulum`, its
+ * notice naming that read.
+ */
+export function* markerSteps(n, record, since, { claimPause, dryRun = false, ownRun = process.env.GITHUB_RUN_ID, now = Date.now }) {
+  let rec = record;
+  let flight = null;
+  let unread = null;
+  const look = (t) => (flight = flight === null ? t : Math.min(flight, t));
+  for (const m of pendingMarkers(record, since)) {
+    if (m.run && m.run === ownRun) {
+      look(Infinity);
+      continue;
+    }
+    let state = { ended: m.at };
+    if (m.run) {
+      let failed = `run ${m.run}'s jobs`;
+      const jobs = yield { read: "jobs", run: m.run, what: failed };
+      state = jobs.error ? null : launchJobState(jobs.value, n);
+      let error = jobs.error;
+      if (state?.unlisted) {
+        failed = `run ${m.run}`;
+        const run = yield { read: "run", run: m.run, what: failed };
+        if (run.error) error = run.error;
+        else state = launchJobState(jobs.value, n, run.value);
+      }
+      if (error && runGone(error)) state = { ended: m.at };
+      else if (error && !error.rateLimited && now() - Date.parse(m.at) > claimPause) {
+        unread ??= { run: m.run, read: failed, code: Number.isInteger(error.status) && error.status > 0 ? `HTTP ${error.status}` : error.transport ? "network" : "error" };
+        continue;
+      } else if (error) {
+        yield { retry: `#${n}'s launch job` };
+        look(Infinity);
+        continue;
+      }
+    }
+    if (state.running) {
+      look(state.until === null ? Infinity : state.until + 1000);
+      continue;
+    }
+    const lost = { run: m.run, stage: m.stage, at: state.ended ?? new Date(now()).toISOString() };
+    if (!dryRun) {
+      const base = yield { lock: "base" };
+      let w = null;
+      if (base) {
+        try {
+          w = yield { record: n, next: (cur) => lostLaunch(cur, lost), base };
+        } catch {
+          w = null;
+        }
+      }
+      if (!w?.ok && !w?.refused) {
+        log(`  #${n}: its lost launch (run ${m.run || "none"}) was not stored; next tick`);
+        yield { retry: `#${n}'s lost launch` };
+        look(Infinity);
+        continue;
+      }
+      // Refused: the marker was gone under the lock (its launcher's outcome landed after this tick's read): the record
+      // read there is GitHub's, not this tick's copy with a lost start the record does not hold.
+      if (w.refused) {
+        rec = w.record ? { ...rec, ...w.record } : rec;
+        continue;
+      }
+    }
+    rec = lostLaunch(rec, lost) ?? rec;
+  }
+  return { record: rec, flight, unread };
+}
+
+/**
+ * What a tick does with a stage start not seen since `since` once its markers are settled (markerSteps' `{record,
+ * flight}`), at `now` (ms): `{relaunch: true}` (name it again now), or `{due: kind, at}` (a wake of that kind at `at`).
+ * A launch in flight is not named again before its marker turns into an outcome (a start-retry at its flight, Infinity
+ * arming none); a failed start is tried again after its pause (logic.mjs startRetryAt); one that never ran gets
+ * RELAUNCH_GRACE_MS for its own launch first, a wake of kind `grace`, or a start-retry when its launch job just failed
+ * (`failed`: the tick names it), since that launch will not come.
+ */
+export function relaunchAfter({ record, flight }, since, now, { grace, failed = false }) {
+  if (flight !== null) return { due: "start-retry", at: flight };
+  const again = startRetryAt(record, since, now);
+  if (again !== null) return now >= again ? { relaunch: true } : { due: "start-retry", at: again };
+  return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
+}
+
+export async function dispatch(inputs, { token, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -378,76 +474,15 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     return markerReads.get(key);
   };
   let markerBase;
-  /**
-   * The record with each starting marker since `since` settled by its launch job as GitHub lists it: a job that ended
-   * with the marker still there is stored as a `lost` start (under the record lock, with the marker read again there:
-   * a launcher's outcome written meanwhile settles it instead, and this tick goes on from the record read there; a dry
-   * run only reads), one queued or running is in flight. A marker that names no run names no launch job: none is in
-   * flight. A run GitHub no longer holds (a 404 or 410: deleted, expired) runs no launch job either: lost at the
-   * marker's time. Returns `{record, flight}`: `flight` null when none is in flight, else when to look again: the started
-   * job's own limit, or Infinity while it waits for a runner or its group (its end ticks the dispatcher; the cron is the
-   * backstop). Any other read that fails says nothing of the launch: in flight, read again on a retry, up to the
-   * unread-claim bound (claim_pause_hours from the marker, claimPause). Past it, a
-   * read that still fails (not rate limited) returns `unread` too, `{run, read, code}`, the read named: the caller Blocks
-   * the Objective with cause `pendulum`, its notice naming that read.
-   */
-  const settleMarkers = async (n, record, since) => {
-    let rec = record;
-    let flight = null;
-    let unread = null;
-    const look = (t) => (flight = flight === null ? t : Math.min(flight, t));
-    for (const m of pendingMarkers(record, since)) {
-      if (m.run && m.run === process.env.GITHUB_RUN_ID) {
-        look(Infinity);
-        continue;
-      }
-      let state = { ended: m.at };
-      if (m.run) {
-        let failed = `run ${m.run}'s jobs`;
-        const jobs = await readOnce(failed, () => runJobs(repo, m.run, readToken));
-        state = jobs.error ? null : launchJobState(jobs.value, n);
-        let error = jobs.error;
-        if (state?.unlisted) {
-          failed = `run ${m.run}`;
-          const run = await readOnce(failed, () => actionsRun(repo, m.run, readToken));
-          if (run.error) error = run.error;
-          else state = launchJobState(jobs.value, n, run.value);
-        }
-        if (error && runGone(error)) state = { ended: m.at };
-        else if (error && !error.rateLimited && Date.now() - Date.parse(m.at) > claimPause) {
-          unread ??= { run: m.run, read: failed, code: Number.isInteger(error.status) && error.status > 0 ? `HTTP ${error.status}` : error.transport ? "network" : "error" };
-          continue;
-        } else if (error) {
-          retry(`#${n}'s launch job`);
-          look(Infinity);
-          continue;
-        }
-      }
-      if (state.running) {
-        look(state.until === null ? Infinity : state.until + 1000);
-        continue;
-      }
-      const lost = { run: m.run, stage: m.stage, at: state.ended ?? new Date().toISOString() };
-      if (!dryRun) {
-        markerBase ??= recordWrites?.base ?? (await lockBase(repo, opts).catch(() => null));
-        const w = markerBase ? await writeSandboxRecord(repo, n, opts, (cur) => lostLaunch(cur, lost), { base: markerBase, ...(recordWrites?.api ? { api: recordWrites.api, pauseMs: 0, readBackPauseMs: 0 } : {}) }).catch(() => null) : null;
-        if (!w?.ok && !w?.refused) {
-          log(`  #${n}: its lost launch (run ${m.run || "none"}) was not stored; next tick`);
-          retry(`#${n}'s lost launch`);
-          look(Infinity);
-          continue;
-        }
-        // Refused: the marker was gone under the lock (its launcher's outcome landed after this tick's read): the record
-        // read there is GitHub's, not this tick's copy with a lost start the record does not hold.
-        if (w.refused) {
-          rec = w.record ? { ...rec, ...w.record } : rec;
-          continue;
-        }
-      }
-      rec = lostLaunch(rec, lost) ?? rec;
-    }
-    return { record: rec, flight, unread };
-  };
+  // markerSteps made on GitHub: each run's reads once a tick (readOnce), the record lock's base once.
+  const settleMarkers = (n, record, since) =>
+    drive(markerSteps(n, record, since, { claimPause, dryRun }), async (step) => {
+      if (step.read === "jobs") return readOnce(step.what, () => runJobs(repo, step.run, readToken));
+      if (step.read === "run") return readOnce(step.what, () => actionsRun(repo, step.run, readToken));
+      if ("retry" in step) return retry(step.retry);
+      if (step.lock === "base") return (markerBase ??= await lockBase(repo, opts).catch(() => null));
+      return writeSandboxRecord(repo, step.record, opts, step.next, { base: step.base });
+    });
   // The Block for a launch whose dispatcher run stayed unreadable past the bound (settleMarkers `unread`): Pendulum
   // cannot tell whether it started, so the Objective stops with one notice naming the read, never a silent wait.
   const blockUnreadLaunch = async (issue, { run, read, code }, stage) => {
@@ -459,9 +494,6 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     log(`  #${n}: its ${stage} launch (dispatcher run ${run}) unread for over a day (${read}: ${code}); Blocked`);
     if (!dryRun) await blockLocalWait(n, null, `its ${stage} launch, named by dispatcher run ${run}, has been unknown for over a day: ${read} could not be read (${code}), so Pendulum cannot tell whether it started; resume through Draft once GitHub answers that read`, "pendulum");
   };
-  // A launch grace for the Objective whose launch job just failed (its tick names it): the grace's end is a wake of
-  // its own, not a wait for the cron, since that launch will not come.
-  const graceDue = (n, kind, ms) => due(n, n === failedLaunch ? "start-retry" : kind, ms);
   const retry = (what) => {
     if (!deadlines.some((d) => d.kind === "retry")) due(null, "retry", now.getTime() + RETRY_WAKE_MS);
     log(`${what} unread this tick; a retry is due`);
@@ -1097,19 +1129,14 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
               await blockUnreadLaunch(issue, settled.unread, "work");
               continue;
             }
-            const again = startRetryAt(settled.record, since);
-            const flight = settled.flight;
             boxRecords.set(issue.number, settled.record);
-            if (transientHold(settled.record, since)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, since), flight: flight !== null });
+            if (transientHold(settled.record, since)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, since), flight: settled.flight !== null });
             relaunchStage[issue.number] = "work";
             // A launch whose job GitHub still lists queued or running is in flight (it may wait for a runner, or threw
             // before it could record anything): it is not named again before its marker turns into an outcome.
-            if (flight !== null) due(issue.number, "start-retry", flight);
-            else if (again !== null) {
-              if (Date.now() >= again) relaunch.push(issue.number);
-              else due(issue.number, "start-retry", again);
-            } else if (Date.now() - Date.parse(since) > RELAUNCH_GRACE_MS) relaunch.push(issue.number);
-            else graceDue(issue.number, "launch-grace", Date.parse(since) + RELAUNCH_GRACE_MS + 1000);
+            const next = relaunchAfter(settled, since, Date.now(), { grace: "launch-grace", failed: issue.number === failedLaunch });
+            if (next.relaunch) relaunch.push(issue.number);
+            else due(issue.number, next.due, next.at);
             continue;
           }
         }
@@ -1521,16 +1548,11 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
               await blockUnreadLaunch(issue, settled.unread, "review");
               continue;
             }
-            const again = startRetryAt(settled.record, labelledAt);
-            const flight = settled.flight;
             boxRecords.set(issue.number, settled.record);
-            if (transientHold(settled.record, labelledAt)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, labelledAt), flight: flight !== null });
-            if (flight !== null) due(issue.number, "start-retry", flight);
-            else if (again !== null) {
-              if (Date.now() >= again) relaunch.push(issue.number);
-              else due(issue.number, "start-retry", again);
-            } else if (Date.now() - Date.parse(labelledAt) > RELAUNCH_GRACE_MS) relaunch.push(issue.number);
-            else graceDue(issue.number, "review-grace", Date.parse(labelledAt) + RELAUNCH_GRACE_MS + 1000);
+            if (transientHold(settled.record, labelledAt)) vendorHeld.push({ n: issue.number, at: refusalStreakAt(settled.record, labelledAt), flight: settled.flight !== null });
+            const next = relaunchAfter(settled, labelledAt, Date.now(), { grace: "review-grace", failed: issue.number === failedLaunch });
+            if (next.relaunch) relaunch.push(issue.number);
+            else due(issue.number, next.due, next.at);
             relaunchStage[issue.number] = "review";
           }
         }
@@ -1987,11 +2009,11 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // pause and three Block, whatever happened to the job.
   const named = [...picked.ready.map((n) => [n, "work"]), ...relaunch.filter((n) => !picked.ready.includes(n)).map((n) => [n, relaunchStage[n] || "work"])];
   if (sandbox && !dryRun && named.length) {
-    // `recordWrites`: the record writes' {api, base} (tests); else GitHub's, with the lock's base read once.
-    const base = recordWrites?.base ?? (await lockBase(repo, opts).catch(() => null));
+    // The lock's base, read once.
+    const base = await lockBase(repo, opts).catch(() => null);
     for (const [n, stage] of named) {
       const markedAt = new Date().toISOString();
-      const w = base ? await writeSandboxRecord(repo, n, opts, (cur) => startingRecord(cur, { vendor: inputs.sandbox, stage, at: markedAt, run: process.env.GITHUB_RUN_ID || "" }), { base, ...(recordWrites?.api ? { api: recordWrites.api, pauseMs: 0, readBackPauseMs: 0 } : {}) }).catch(() => null) : null;
+      const w = base ? await writeSandboxRecord(repo, n, opts, (cur) => startingRecord(cur, { vendor: inputs.sandbox, stage, at: markedAt, run: process.env.GITHUB_RUN_ID || "" }), { base }).catch(() => null) : null;
       if (!w?.ok) log(`  #${n}: no starting marker (${w?.refused ? "a launcher's live claim holds the record" : "not written"}); the wake below and the launch grace catch a lost launch`);
       // This run owns the launch it named: a launcher that exits without a tick is looked at again, by a wake of this
       // run's, not the cron, at the earliest its job could have ended (its own limit from now); then its job's state says.

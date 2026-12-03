@@ -305,7 +305,7 @@ test("the scorer still reads a sealed artifact's figures: dollars, tokens, harne
 });
 
 test("a sandbox stage's usage that fails to come out leaves nothing of it for the upload; a link in it is never uploaded (#490)", async () => {
-  const { collectUsage, bookVendor } = await import("../scripts/launch.mjs");
+  const { collectUsage, vendorRecord } = await import("../scripts/launch.mjs");
   const { VERCEL_RATES } = await import("../scripts/lib/adapters/sandbox-vercel.mjs");
   const temp = mkdtempSync(join(tmpdir(), "runner-"));
   const saved = process.env.RUNNER_TEMP;
@@ -325,7 +325,7 @@ test("a sandbox stage's usage that fails to come out leaves nothing of it for th
     // The launcher then books the vendor cost into a record of its own there: a directory left over is emptied first.
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "events.jsonl"), READ);
-    const booked = await bookVendor({ adapter: { rates: VERCEL_RATES }, repo: repoOf(REPO), n: 7, opts: {}, record, after: null, settled: true, state: "stopped", usage: null, detach: true, api: { rest: async () => Promise.reject(new Error("offline")) } });
+    const booked = vendorRecord({ adapter: { rates: VERCEL_RATES }, n: 7, record, after: null, settled: true, state: "stopped", usage: null });
     assert.equal(booked.usage.dir, dir);
     assert.deepEqual(readdirSync(dir), ["result.json"]);
 

@@ -29,6 +29,7 @@ import { eventPayload, sealCollected, sealKey, sealKeyProblem, usageSeal } from 
 import { CLAIM_LEASE_MS, bookVendor, sameRecord, writeSandboxRecord } from "./launch.mjs";
 import { findProject, getIssue, getRepo, listComments, projectStatuses, repoOf } from "./lib/github.mjs";
 import { lockBase } from "./lib/lock.mjs";
+import { drive } from "./lib/steps.mjs";
 import { IMAGE_TAG, pruneImages } from "./lib/image.mjs";
 import { log, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { WAKE_SLACK_MS, pendulumSandboxId, sandboxRecord, settleStale, stageHolds, stateOf, sweepDecision } from "./lib/logic.mjs";
@@ -113,13 +114,48 @@ export function ownStage(record) {
  * One sweep. Returns what it did per sandbox: `{id, issue, action: "destroyed" | "stopped" | "kept" | "skipped", reason, usage}`, and
  * per image (`images`). `collectRoot` is where collected usage goes, one directory per slot; `collectSlots` slots are
  * filled in order (0 in a launcher, which has no upload steps to spare: a sandbox whose usage or vendor cost is still
- * to come out waits for the sweep job).
+ * to come out waits for the sweep job). Its control flow is sweepSteps', made on GitHub and the vendor (sweepStep).
  */
-export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys, staleMs, collectRoot, now = Date.now(), dryRun = false, harness = null, collectSlots = COLLECT_SLOTS, images = true, seal = null }) {
-  const mine = objectiveSandboxes(await adapter.list({ tag: ["pendulum-repo", String(repoId)] }), repoId);
-  const project = await findProject(repo, opts).catch(() => null);
+export function sweep({ adapter, repo, repoId, opts, harness = null, ...o }) {
+  return drive(sweepSteps({ adapter, repoId, ...o }), sweepStep({ adapter, repo, repoId, opts, harness, now: o.now ?? Date.now(), dryRun: !!o.dryRun }));
+}
+
+/**
+ * One sweep step made on GitHub (steps.mjs): `read` project, statuses (`project`, `numbers`), issue (`n`), comments
+ * (`n`); `lock: "base"`; `record` (writeSandboxRecord on Objective `record` with `next` and `base`); `book` (bookVendor
+ * with these fields); `prune` (this repository's images, lib/image.mjs pruneImages). The vendor's calls are the
+ * steps' own promises (`await`).
+ */
+export const sweepStep = ({ adapter, repo, repoId, opts, harness, now, dryRun }) => (step) => {
+  if (step.read === "project") return findProject(repo, opts);
+  if (step.read === "statuses") return projectStatuses(step.project, repo, step.numbers, opts);
+  if (step.read === "issue") return getIssue(repo, step.n, opts);
+  if (step.read === "comments") return listComments(repo, step.n, opts);
+  if (step.lock === "base") return lockBase(repo, opts);
+  if ("record" in step) return writeSandboxRecord(repo, step.record, opts, step.next, { base: step.base });
+  if (step.book) return bookVendor({ adapter, repo, opts, harness, ...step.book });
+  if (step.prune) return pruneImages(adapter, repo, { ...opts, repoId, now, dryRun, log });
+  throw new Error(`not a sweep step: ${JSON.stringify(step)}`);
+};
+
+/** sweep's control flow as steps (sweepStep): every decision on what GitHub and the vendor answer is here. */
+export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, collectRoot, now = Date.now(), dryRun = false, collectSlots = COLLECT_SLOTS, images = true, seal = null }) {
+  const mine = objectiveSandboxes(yield { await: adapter.list({ tag: ["pendulum-repo", String(repoId)] }) }, repoId);
+  let project = null;
+  try {
+    project = yield { read: "project" };
+  } catch {
+    project = null;
+  }
   const numbers = [...new Set(mine.map((s) => Number(s.tags["pendulum-issue"])))];
-  const statuses = project ? await projectStatuses(project, repo, numbers, opts).catch(() => ({})) : {};
+  let statuses = {};
+  if (project) {
+    try {
+      statuses = yield { read: "statuses", project, numbers };
+    } catch {
+      statuses = {};
+    }
+  }
   const out = [];
   const slots = [];
   let destroyed = 0;
@@ -128,7 +164,7 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
   for (const n of numbers) {
     let issue = null;
     try {
-      issue = await getIssue(repo, n, opts);
+      issue = yield { read: "issue", n };
     } catch (e) {
       // A missing issue is gone for good; any other failure is a read to try again next run.
       if (e.status !== 404 && e.status !== 410) {
@@ -136,7 +172,7 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
         continue;
       }
     }
-    const comments = issue ? await listComments(repo, n, opts) : [];
+    const comments = issue ? yield { read: "comments", n } : [];
     const record = sandboxRecord(comments, n);
     // The record as written, without the comment's own id and time that sandboxRecord adds.
     const written = record && Object.fromEntries(Object.entries(record).filter(([k]) => k !== "commentId" && k !== "updatedAt"));
@@ -177,8 +213,8 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
       const underClaim = (next) => (cur) => (cur?.claim === claim ? { ...next(cur), stage: own.stage, claim: own.claim, prior: undefined } : null);
       if (recorded) {
         claim = `sweep-${randomBytes(6).toString("hex")}`;
-        base ??= await lockBase(repo, opts);
-        const w = await writeSandboxRecord(repo, n, opts, (cur) => (sameRecord(cur, settleStale(record, Date.now())) ? ((from = cur), { ...cur, state: "running", stage: "sweep", claim, prior: own, at: new Date(now).toISOString(), leaseUntil: new Date(Date.now() + CLAIM_LEASE_MS).toISOString() }) : null), { base });
+        base ??= yield { lock: "base" };
+        const w = yield { record: n, next: (cur) => (sameRecord(cur, settleStale(record, Date.now())) ? ((from = cur), { ...cur, state: "running", stage: "sweep", claim, prior: own, at: new Date(now).toISOString(), leaseUntil: new Date(Date.now() + CLAIM_LEASE_MS).toISOString() }) : null), base };
         if (!w.ok) {
           out.push({ id: s.id, issue: n, action: "skipped", reason: w.refused ? "the sandbox record changed since it was read (a launcher claimed it)" : "another writer held the sandbox record's lock", ...(w.refused ? {} : { retry: "error" }) });
           continue;
@@ -186,9 +222,9 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
       }
       // Under the record lock, right before the sandbox is stopped or destroyed: the record still carries this claim, and
       // its lease is renewed, so a collection that ran past the lease still hands the stop a fresh window.
-      const stillClaimed = async () => {
+      const stillClaimed = function* () {
         let held = false;
-        const w = await writeSandboxRecord(repo, n, opts, (cur) => ((held = cur?.claim === claim) ? { ...cur, leaseUntil: new Date(Date.now() + CLAIM_LEASE_MS).toISOString() } : null), { base });
+        const w = yield { record: n, next: (cur) => ((held = cur?.claim === claim) ? { ...cur, leaseUntil: new Date(Date.now() + CLAIM_LEASE_MS).toISOString() } : null), base };
         return held && !!w.ok;
       };
       let usage = null;
@@ -198,12 +234,12 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
       try {
         if (d.collect) {
           const dir = join(collectRoot, `slot-${slots.length + 1}`);
-          if (await collect(adapter, s.id, { ...record, ...own }, dir, seal, n)) {
+          if (yield { await: collect(adapter, s.id, { ...record, ...own }, dir, seal, n) }) {
             usage = { dir, name: own.stage === "review" ? `pendulum-usage-${n}-review` : `pendulum-usage-${n}` };
             slots.push(usage);
           }
         }
-        if (claim && !(await stillClaimed())) {
+        if (claim && !(yield* stillClaimed())) {
           // A launcher's claim (or the lock held throughout) since this sweep claimed it: the sandbox is the launcher's now.
           out.push({ id: s.id, issue: n, action: "skipped", reason: "the sandbox record no longer carries the sweep's claim (a launcher claimed it)", usage: usage?.name ?? null });
           continue;
@@ -211,20 +247,20 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
         // Stopped before its cost is read, so the totals are its session's whole (an end the stage never announced).
         let stoppedAt = null;
         if (d.stop) {
-          await adapter.stop(s.id);
+          yield { await: adapter.stop(s.id) };
           stoppedAt = new Date().toISOString();
         }
         const settled = !!stoppedAt || s.state === "stopped";
         // A stage whose end was never answered: its vendor cost from the totals now, before they go with the sandbox.
         if (recorded && record.meter && !record.vendorBooked && (usage || slots.length < collectSlots)) {
-          const after = await adapter.usage(s.id).catch(() => null);
-          const booked = await bookVendor({ adapter, repo, n, opts, base, record: { ...written, ...own, id: s.id }, after, settled, state: settled ? "stopped" : "running", usage, harness, error: after ? null : "unread" });
+          const after = yield { await: adapter.usage(s.id).catch(() => null) };
+          const booked = yield { book: { n, base, record: { ...written, ...own, id: s.id }, after, settled, state: settled ? "stopped" : "running", usage, error: after ? null : "unread" } };
           if (!usage && booked.usage) slots.push(booked.usage);
           usage = booked.usage ?? usage;
           vendor = booked.vendor;
         }
         if (d.destroy) {
-          await adapter.destroy(s.id);
+          yield { await: adapter.destroy(s.id) };
           destroyed += 1;
         }
         out.push({ id: s.id, issue: n, action: d.stop ? "stopped" : "destroyed", reason: d.stop ?? d.destroy, usage: usage?.name ?? null });
@@ -234,23 +270,36 @@ export async function sweep({ adapter, repo, repoId, opts, idleDays, maxDestroys
         // The job log gets the message; the record keeps codes only. The sandbox stays for the next run.
         log(`sweep: ${s.id} (#${n}): ${e.code ?? "error"}: ${String(e.message).slice(0, 300)}`);
         out.push({ id: s.id, issue: n, action: "skipped", reason: `vendor ${e.code ?? "error"}`, retry: "error" });
-        if (claim) await writeSandboxRecord(repo, n, opts, underClaim((cur) => ({ ...cur, state: from.state, at: from.at, leaseUntil: from.leaseUntil })), { base }).catch(() => {});
+        if (claim) {
+          try {
+            yield { record: n, next: underClaim((cur) => ({ ...cur, state: from.state, at: from.at, leaseUntil: from.leaseUntil })), base };
+          } catch {
+            // the claim's lease runs out
+          }
+        }
         continue;
       }
       if (claim) {
         const at = new Date().toISOString();
-        await writeSandboxRecord(repo, n, opts, underClaim((cur) => ({ ...cur, ...end, collected: usage ? true : from.collected, ...(vendor ? { vendorBooked: true, vendorUsd: vendor.usd } : {}), at, leaseUntil: null })), { base }).then(
-          (w) => w.ok || log(`sweep: #${n} record: not written (${w.refused ? "another claim holds it" : "the record lock stayed held"})`),
-          (e) => log(`sweep: #${n} record: ${String(e.message).slice(0, 120)}`),
-        );
+        try {
+          const w = yield { record: n, next: underClaim((cur) => ({ ...cur, ...end, collected: usage ? true : from.collected, ...(vendor ? { vendorBooked: true, vendorUsd: vendor.usd } : {}), at, leaseUntil: null })), base };
+          if (!w.ok) log(`sweep: #${n} record: not written (${w.refused ? "another claim holds it" : "the record lock stayed held"})`);
+        } catch (e) {
+          log(`sweep: #${n} record: ${String(e.message).slice(0, 120)}`);
+        }
       }
     }
   }
   // This repository's images no stage needs, from Pendulum's record and the vendor's listing (lib/image.mjs).
-  const pruned = images ? await pruneImages(adapter, repo, { ...opts, repoId, now, dryRun, log }).catch((e) => {
-    log(`sweep: images not pruned (${e.code ?? e.status ?? "error"}): ${String(e.message).slice(0, 200)}`);
-    return { images: [], until: null, failed: true };
-  }) : { images: [], until: null };
+  let pruned = { images: [], until: null };
+  if (images) {
+    try {
+      pruned = yield { prune: true };
+    } catch (e) {
+      log(`sweep: images not pruned (${e.code ?? e.status ?? "error"}): ${String(e.message).slice(0, 200)}`);
+      pruned = { images: [], until: null, failed: true };
+    }
+  }
   return { results: out, usage: slots, images: pruned.images, imagesUntil: pruned.until, imagesFailed: !!pruned.failed || pruned.images.some((i) => i.action === "skipped") };
 }
 
