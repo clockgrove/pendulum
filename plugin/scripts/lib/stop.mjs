@@ -98,19 +98,27 @@ export async function readDraftActivationHold(repo, n, label, opts, events = und
   return draftActivationHold(events, n, label, labelTrust(repo, opts));
 }
 
-/** Recovery resets a counter at its latest legacy/state marker or a later, trusted Draft removal. */
-export async function recoveryEpoch(repo, n, label, opts, { states = [], events = undefined } = {}) {
-  if (events === undefined) events = await listTimeline(repo, n, opts);
+/**
+ * When a counter starts over on issue `n`'s timeline (`events`): its latest legacy Objective `label` or `states` label,
+ * or a later Draft removal by an actor `trusted` (labelTrust: a writer; goTrust refuses a go Pendulum's note refused)
+ * says can. Throws when that actor's permission could not be checked ("unread").
+ */
+export async function recoveryEpoch(events, n, label, trusted, { states = [] } = {}) {
   const legacy = labeledAtIn(events, [label, ...states]);
-  const trusted = goTrust(events, n, labelTrust(repo, opts));
+  const go = goTrust(events, n, trusted);
   for (const e of activationEvents(events, label, { assumeObjective: true }).reverse()) {
     if (legacy && Date.parse(e.created_at) <= Date.parse(legacy)) break;
     if (e.label.name !== DRAFT_LABEL) continue;
-    const ok = await trusted(e.actor ?? null, e);
+    const ok = await go(e.actor ?? null, e);
     if (ok === true) return e.created_at;
     if (ok === "unread") throw new Error("the Objective's Draft activation permission could not be checked");
   }
   return legacy;
+}
+
+/** recoveryEpoch on issue `n` of `repo`, its timeline read unless given (`events`), its actors' write access read (labelTrust). */
+export async function readRecoveryEpoch(repo, n, label, opts, { states = [], events = undefined } = {}) {
+  return recoveryEpoch(events === undefined ? await listTimeline(repo, n, opts) : events, n, label, labelTrust(repo, opts), { states });
 }
 
 /** The states an activation puts back to Queued, as recorded on the issue's timeline. */

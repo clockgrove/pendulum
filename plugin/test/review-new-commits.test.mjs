@@ -11,13 +11,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PLACEHOLDER_MARKER, setSelf } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
-import { RETRY } from "../scripts/lib/github.mjs";
+import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { coveredHead, mirrorDiff, reviewScope, unaddressedReviewComments } from "../scripts/lib/session.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedFrom, reviewRead } from "../scripts/review.mjs";
+import { coveredHead, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-RETRY.sleep = async () => {};
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const SELF = "pendulum-app[bot]";
 
@@ -78,37 +77,6 @@ async function inMirror(r, fn) {
 
 /** The review stage's decision, in Pendulum's own mirror of the branch as GitHub has it now. */
 const scopeNow = (r, { reviews, comments = [] }) => inMirror(r, (box) => reviewScope(box.git, { reviews, comments, issue: 7, base: box.base, head: box.expected() }));
-
-/** GitHub for PR 12 over `state` ({head, reviews, lineComments, comments}), recording the writes. */
-async function withGitHub(state, fn) {
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  state.writes = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const p = u.pathname.replace("/repos/acme/app", "");
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (method !== "GET") {
-      state.writes.push(`${method} ${p}${init.body ? ` ${JSON.parse(init.body).labels?.join(",") ?? ""}` : ""}`.trim());
-      return json({});
-    }
-    if (p === "/pulls/12") return json({ number: 12, head: { sha: state.head, ref: "pendulum/7" }, base: { ref: "main" } });
-    if (p === "/pulls/12/reviews") return json(state.reviews || []);
-    if (p === "/pulls/12/comments") return json(state.lineComments || []);
-    if (p === "/issues/12/comments") return json(state.comments || []);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
-}
-const REPO = { owner: "acme", name: "app", full: "acme/app" };
 
 const files = (diff) => [...String(diff).matchAll(/^diff --git a\/(\S+) /gm)].map((m) => m[1]).sort();
 
@@ -222,9 +190,9 @@ test("#350: a maintainer's push during the stage is neither read nor covered by 
       assert.deepEqual(files(read.reviewDiff), ["m1.txt"]);
       assert.deepEqual(files(read.diff), ["app.txt", "feature.txt", "m1.txt"], "the comments are fitted to the PR at M1");
       // Before the review goes up, GitHub's head is not Pendulum's: nothing is posted and the review label goes back on.
-      const gh = { head: m2 };
-      assert.equal(await withGitHub(gh, () => headMovedFrom({ repo: REPO, prNumber: 12, own: box.expected(), token: { token: "t" } })), m2);
-      assert.ok(gh.writes.some((w) => w.startsWith("DELETE /issues/12/labels/")) && gh.writes.at(-1) === "POST /issues/12/labels pendulum:review", gh.writes.join("\n"));
+      const moved = await runSteps(headMovedSteps(box.expected()), { pr: { number: 12, head: { sha: m2 } } });
+      assert.equal(moved.result, m2);
+      assert.deepEqual(moved.names, ["pr", "stop", "unlabel", "label"]);
       // A review on M1 (where it goes up when the head is still Pendulum's) covers M1 only: the next stage reads M2.
       const next = await scopeNow(r, { reviews: [...reviews, review(read.head, "2026-11-15T11:00:00Z")] });
       assert.equal(next.covered, false);
@@ -241,7 +209,6 @@ test("#350: a clean pass on new commits leaves the earlier review's unanswered f
   try {
     const own = (id, sha) => ({ id, user: { login: SELF, type: "Bot" }, author_association: "NONE", body: "<!-- pendulum:7:review -->\nPendulum reviewer", commit_id: sha, submitted_at: "2026-11-15T10:00:00Z" });
     const gh = {
-      head: "c".repeat(40),
       // Stage 1's review on a, with a finding nobody answered; stage 2's pass on the commits since, clean (its placeholder).
       reviews: [own(1, "a".repeat(40)), own(2, "b".repeat(40))],
       lineComments: [
@@ -249,7 +216,7 @@ test("#350: a clean pass on new commits leaves the earlier review's unanswered f
         { id: 21, pull_request_review_id: 2, path: "m1.txt", line: 1, user: { login: SELF, type: "Bot" }, body: `${PLACEHOLDER_MARKER}\nPendulum reviewer: no findings; the pass ran and returned nothing line-tied.` },
       ],
     };
-    const open = await withGitHub(gh, () => unaddressedReviewComments(REPO, 12, SELF, { token: "t", reviewIds: new Set([1, 2]), thirdParty: [] }));
+    const open = (await findingsOf(gh, SELF, { reviewIds: new Set([1, 2]), thirdParty: [] })).result;
     assert.deepEqual(open.map((c) => c.id), [11]);
     assert.deepEqual(answerList(open, { placeholder: true, first: false }).map((c) => c.id), [11], "the earlier finding is still answered");
     assert.deepEqual(answerList(open, { placeholder: true, first: true }), [], "a clean first review has nothing of Pendulum's to answer");
@@ -483,26 +450,15 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
 });
 
 test("#350: a moved head honours a stop before the review label goes back on", async () => {
-  const gh = { head: "b".repeat(40) };
+  const pr = { number: 12, head: { sha: "b".repeat(40) } };
   const stopped = new Error("stopped");
-  await assert.rejects(
-    withGitHub(gh, () =>
-      headMovedFrom({
-        repo: REPO,
-        prNumber: 12,
-        own: "a".repeat(40),
-        token: { token: "t" },
-        before: async () => {
-          throw stopped;
-        },
-      }),
-    ),
-    stopped,
-  );
-  assert.deepEqual(gh.writes, [], "no label written for a stopped stage");
-  const order = [];
-  const moved = await withGitHub(gh, () => headMovedFrom({ repo: REPO, prNumber: 12, own: "a".repeat(40), token: { token: "t" }, before: async () => order.push("stop check") }));
-  assert.equal(moved, gh.head);
-  assert.deepEqual(order, ["stop check"]);
-  assert.equal(gh.writes.at(-1), "POST /issues/12/labels pendulum:review");
+  // The stop check (`before`) throws for a stopped stage: no label written.
+  await assert.rejects(runSteps(headMovedSteps("a".repeat(40)), { pr, stop: stopped }), stopped);
+  const moved = await runSteps(headMovedSteps("a".repeat(40)), { pr });
+  assert.equal(moved.result, pr.head.sha);
+  assert.deepEqual(moved.names, ["pr", "stop", "unlabel", "label"], "the stop check, then the review label off and on again");
+  // A label that will not come off is no matter; the head not moved reads nothing more.
+  assert.deepEqual((await runSteps(headMovedSteps("a".repeat(40)), { pr, unlabel: new Error("HTTP 404") })).names, ["pr", "stop", "unlabel", "label"]);
+  const same = await runSteps(headMovedSteps(pr.head.sha), { pr });
+  assert.deepEqual([same.result, same.names], [null, ["pr"]]);
 });

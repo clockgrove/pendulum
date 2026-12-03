@@ -13,6 +13,7 @@ import { addLabels, listComments, listReviews, objectiveLabeledAt, removeLabel, 
 import { sanitize } from "./handoff.mjs";
 import { THIRD_PARTY_WAIT_MAX_MINUTES, log } from "./inputs.mjs";
 import { clockText } from "./clock.mjs";
+import { drive } from "./steps.mjs";
 import { CODE_SCANNING, REVIEW_LABEL, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
 
 /**
@@ -61,15 +62,17 @@ export const answeredReviewers = (names = []) => [...new Set([...thirdPartyRevie
  * function that reads at most once: when the base's rules require every review conversation resolved before a merge
  * (github.mjs resolutionRule), a thread by someone who can push or by an App (logic.mjs answerableReviewer) would hold
  * the merge, so the answer pass takes it as a named reviewer's. Rules that cannot be read are none here: the merge pass
- * reads them again, and GitHub's own rule decides the merge.
+ * reads them again, and GitHub's own rule decides the merge. `rule` reads the base's rule (resolutionRule).
  */
-export function unlistedRule(repo, base, opts) {
+export function unlistedRule(repo, base, opts, rule = () => resolutionRule(repo, base, opts)) {
   let read = null;
   return () =>
-    (read ??= resolutionRule(repo, base, opts).then(
-      (rule) => !!rule,
-      (e) => (log(`third-party review: the rules on ${base} could not be read (${e?.status ?? e?.code ?? "error"}); the answer pass takes no unlisted reviewer's thread`), false),
-    ));
+    (read ??= Promise.resolve()
+      .then(rule)
+      .then(
+        (found) => !!found,
+        (e) => (log(`third-party review: the rules on ${base} could not be read (${e?.status ?? e?.code ?? "error"}); the answer pass takes no unlisted reviewer's thread`), false),
+      ));
 }
 
 /** The named reviewer who wrote a review or comment (its `user.login`, matched exactly), or null. */
@@ -213,28 +216,48 @@ export function thirdPartyLine({ reviewed, missing }, sha, boundMs) {
  */
 export async function thirdPartyStep({ repo, issue, prNumber, sha, names = [], own = async () => [], skip = false, progress, token, now = Date.now, waitMs = THIRD_PARTY_WAIT_MS } = {}) {
   if (!names.length) return { logins: [], wait: null };
-  const { logins, refused } = thirdPartyReviewers(names, await own());
-  if (refused.length) log(`third_party_reviewers: ${refused.join(", ")} left out (no login, or Pendulum's own)`);
+  const opts = { token };
+  return drive(thirdPartySteps({ issue, sha, names, own: await own(), skip, self: selfLogin(), now, waitMs }), (s) => {
+    if (s.read === "reviews") return readReviews(repo, prNumber, opts);
+    if (s.read === "comments") return listComments(repo, prNumber, opts);
+    if (s.write === "clear") return clearWait({ repo, issue, prNumber, token });
+    if (s.write === "progress") return progress(s.line, s.step);
+    if (s.write === "drop") return dropWait(repo, s.wait, opts);
+    if (s.write === "edit") return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
+    return rest(`repos/${repo.full}/issues/${prNumber}/comments`, { ...opts, method: "POST", body: { body: s.body } });
+  });
+}
+
+/**
+ * thirdPartyStep's reads and writes as steps (steps.mjs), its whole decision, for named reviewers `names` (`own`,
+ * Pendulum's logins; `self`, the login it posts as, null when unknown): `{read: "reviews"}` (the PR's, null when
+ * unreadable: no reading), `{read: "comments"}` (the PR's, for the wait record), `{write: "clear"}` (an earlier record
+ * removed: clearWait), `{write: "progress", line, step}`, `{write: "drop", wait}` (a record removed: never throws),
+ * `{write: "edit", id, body}` (this process's record for the head rewritten) and `{write: "post", body}` (a new record:
+ * GitHub's answer gives its time). Returns thirdPartyStep's answer.
+ */
+export function* thirdPartySteps({ issue, sha, names, own = [], skip = false, self = null, now = Date.now, waitMs = THIRD_PARTY_WAIT_MS, note = log }) {
+  const { logins, refused } = thirdPartyReviewers(names, own);
+  if (refused.length) note(`third_party_reviewers: ${refused.join(", ")} left out (no login, or Pendulum's own)`);
   // No wait here (the cap spent: no answer pass runs): a record an earlier stage left goes, so it holds no later merge.
   if (!logins.length || skip) {
-    await clearWait({ repo, issue, prNumber, token });
+    yield { write: "clear" };
     return { logins, wait: null };
   }
-  const opts = { token };
   const head = String(sha).slice(0, 7);
   // Pendulum's own login unknown: its record could not be told from a pasted one, so a stage started again would post a
   // new record with a new bound every time. No wait.
-  if (!selfLogin()) {
-    await clearWait({ repo, issue, prNumber, token });
-    await progress(`third-party review: Pendulum's own login is unknown, so its wait record could not be read back; going on without waiting`, { step: "thirdParty", failed: "Pendulum's own login is unknown" });
+  if (!self) {
+    yield { write: "clear" };
+    yield { write: "progress", line: `third-party review: Pendulum's own login is unknown, so its wait record could not be read back; going on without waiting`, step: { step: "thirdParty", failed: "Pendulum's own login is unknown" } };
     return { logins, wait: null };
   }
-  const seen = reviewedHead(await readReviews(repo, prNumber, opts), sha, logins);
+  const seen = reviewedHead(yield { read: "reviews" }, sha, logins);
   let comments;
   try {
-    comments = await listComments(repo, prNumber, opts);
+    comments = yield { read: "comments" };
   } catch (e) {
-    await progress(`third-party review: the PR's wait record could not be read (${String(e?.message || e).slice(0, 80)}); going on without waiting`, { step: "thirdParty", failed: "the wait record could not be read" });
+    yield { write: "progress", line: `third-party review: the PR's wait record could not be read (${String(e?.message || e).slice(0, 80)}); going on without waiting`, step: { step: "thirdParty", failed: "the wait record could not be read" } };
     return { logins, wait: null };
   }
   const record = waitOf(comments, issue);
@@ -243,29 +266,29 @@ export async function thirdPartyStep({ repo, issue, prNumber, sha, names = [], o
   // Only this process's own record is rewritten; another writer's for this head gets a record of ours beside it.
   const mine = current?.own ? current : null;
   if (!seen.missing.length || passed) {
-    await progress(thirdPartyLine(seen, sha, waitMs), { step: "thirdParty", sha, reviewed: seen.reviewed, missing: seen.missing, minutes: Math.round(waitMs / 60_000) });
-    await dropWait(repo, record, opts);
+    yield { write: "progress", line: thirdPartyLine(seen, sha, waitMs), step: { step: "thirdParty", sha, reviewed: seen.reviewed, missing: seen.missing, minutes: Math.round(waitMs / 60_000) } };
+    yield { write: "drop", wait: record };
     return { logins, wait: null };
   }
   const body = waitBody(issue, { sha, logins: seen.missing, at: new Date(now()).toISOString(), waitMs });
   let since;
   try {
     if (mine) {
-      await rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } });
+      yield { write: "edit", id: mine.id, body };
       since = mine.since;
     } else {
-      const made = await rest(`repos/${repo.full}/issues/${prNumber}/comments`, { ...opts, method: "POST", body: { body } });
+      const made = yield { write: "post", body };
       since = Date.parse(made?.created_at);
       if (!Number.isFinite(since)) since = now();
-      if (record && !current) await dropWait(repo, record, opts);
+      if (record && !current) yield { write: "drop", wait: record };
     }
   } catch (e) {
-    await dropWait(repo, record, opts);
-    await progress(`third-party review: the wait could not be recorded on the PR (${String(e?.message || e).slice(0, 80)}); going on without ${seen.missing.join(", ")}`, { step: "thirdParty", failed: "the wait could not be recorded", missing: seen.missing });
+    yield { write: "drop", wait: record };
+    yield { write: "progress", line: `third-party review: the wait could not be recorded on the PR (${String(e?.message || e).slice(0, 80)}); going on without ${seen.missing.join(", ")}`, step: { step: "thirdParty", failed: "the wait could not be recorded", missing: seen.missing } };
     return { logins, wait: null };
   }
   const until = since + waitMs;
-  await progress(`third-party review: waiting until ${clockText(until)} for ${seen.missing.join(", ")} to review ${head}; this stage ends here, holding no slot, and the review goes on once that review is posted or then`, { step: "thirdParty", sha, waiting: seen.missing, until });
+  yield { write: "progress", line: `third-party review: waiting until ${clockText(until)} for ${seen.missing.join(", ")} to review ${head}; this stage ends here, holding no slot, and the review goes on once that review is posted or then`, step: { step: "thirdParty", sha, waiting: seen.missing, until } };
   return { logins, wait: { missing: seen.missing, until } };
 }
 
@@ -282,6 +305,16 @@ export async function thirdPartyStep({ repo, issue, prNumber, sha, names = [], o
  * Action's dispatcher reads on its own ticks. `unread` is set when the review label's history could not be read.
  */
 export async function waitState({ repo, issue, pr, wait, opts, now = Date.now(), reads = null }) {
+  return drive(waitSteps({ pr, wait, now, reads }), (s) => (s.read === "reviews" ? readReviews(repo, pr.number, opts) : objectiveLabeledAt(repo, pr.number, REVIEW_LABEL, opts)));
+}
+
+/**
+ * waitState's reads as steps (steps.mjs), its whole decision: `{read: "reviews"}` (the PR's, null when unreadable),
+ * read only while the bound is ahead on the record's head and not within THIRD_PARTY_POLL_MS of the last read of it
+ * (`reads`), and `{read: "labelled"}` (when the review label was last applied: a failure is `unread`), read only to
+ * resume. Returns waitState's answer.
+ */
+export function* waitSteps({ pr, wait, now = Date.now(), reads = null }) {
   if (!wait || !pr || pr.draft || pr.state === "closed") return null;
   const until = waitUntil(wait);
   let resume = wait.sha !== pr.head?.sha ? "head" : now >= until ? "deadline" : null;
@@ -290,7 +323,7 @@ export async function waitState({ repo, issue, pr, wait, opts, now = Date.now(),
     const last = reads?.get(key);
     if (Number.isFinite(last) && now - last < THIRD_PARTY_POLL_MS) return { waiting: true, until };
     reads?.set(key, now);
-    const reviews = await readReviews(repo, pr.number, opts);
+    const reviews = yield { read: "reviews" };
     if (reviews && !reviewedHead(reviews, wait.sha, wait.logins).missing.length) resume = "reviewed";
     else return { waiting: true, until };
   }
@@ -298,7 +331,7 @@ export async function waitState({ repo, issue, pr, wait, opts, now = Date.now(),
   // not remove). Unread: nothing is put back this tick.
   let labelled;
   try {
-    labelled = await objectiveLabeledAt(repo, pr.number, REVIEW_LABEL, opts);
+    labelled = yield { read: "labelled" };
   } catch {
     return { waiting: true, until, unread: true };
   }

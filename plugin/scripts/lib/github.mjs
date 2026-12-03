@@ -11,6 +11,7 @@ import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuth
 import { addBilling } from "./usage.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
+import { drive } from "./steps.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, networkBack, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
 /** Run gh and throw on non-zero exit, with stderr on the error. */
@@ -1062,25 +1063,36 @@ export async function listTimeline(repo, number, opts) {
  * Returns {review, inline, moved, inBody, retried (the status that made it retry, or 0), sent (the line comments as sent)}.
  */
 export async function postReview(repo, number, { body, comments, commitId }, opts) {
-  const post = (text, list) => rest(`repos/${repo.full}/pulls/${number}/reviews`, { ...opts, method: "POST", body: { event: "COMMENT", body: text, comments: list.map(reviewComment), ...(commitId ? { commit_id: commitId } : {}) } });
+  return drive(postReviewSteps({ number, body, comments }), (s) =>
+    s.read === "files" ? rest(`repos/${repo.full}/pulls/${number}/files?per_page=100`, { ...opts, paginate: true }).then((f) => f || []) : rest(`repos/${repo.full}/pulls/${number}/reviews`, { ...opts, method: "POST", body: { event: "COMMENT", body: s.body, comments: s.comments.map(reviewComment), ...(commitId ? { commit_id: commitId } : {}) } }),
+  );
+}
+
+/**
+ * postReview's reads and writes as steps (steps.mjs): `{read: "files"}`, the PR's file listing (only with comments to
+ * fit; a failure thrown in is no listing), then `{write: "review", body, comments}`, the review as posted (`comments`
+ * before reviewComment strips Pendulum's own fields), and once more, every comment in the body, when GitHub refuses the
+ * first with 422 and it had line comments. Returns postReview's answer; any other refusal, or a second 422, throws.
+ */
+export function* postReviewSteps({ number, body, comments, note = log }) {
   const all = comments || [];
   let fit = { inline: all, moved: 0, aside: [] };
   if (all.length) {
     try {
-      fit = fitToFiles(all, (await rest(`repos/${repo.full}/pulls/${number}/files?per_page=100`, { ...opts, paginate: true })) || []);
+      fit = fitToFiles(all, yield { read: "files" });
     } catch (e) {
       // No listing: each comment with a file and line is tried where it is, and a 422 puts them all in the body below.
       // One with neither (a diff that shows no line) goes in the body. The log names the status only, never vendor text.
-      log(`PR #${number}: the files listing failed (${e?.status ?? (/^[A-Z0-9_]+$/.test(String(e?.code)) ? e.code : "no status")}); posting each line comment where it is`);
+      note(`PR #${number}: the files listing failed (${e?.status ?? (/^[A-Z0-9_]+$/.test(String(e?.code)) ? e.code : "no status")}); posting each line comment where it is`);
       const placed = (c) => !!c?.path && Number.isInteger(c?.line) && c.line > 0;
       fit = { inline: all.filter(placed), moved: 0, aside: all.filter((c) => !placed(c)) };
     }
   }
   try {
-    return { review: await post(reviewBody(body, fit.aside), fit.inline), inline: fit.inline.length, moved: fit.moved, inBody: fit.aside.filter((c) => !isPlaceholder(c?.body)).length, retried: 0, sent: fit.inline.map(reviewComment) };
+    return { review: yield { write: "review", body: reviewBody(body, fit.aside), comments: fit.inline }, inline: fit.inline.length, moved: fit.moved, inBody: fit.aside.filter((c) => !isPlaceholder(c?.body)).length, retried: 0, sent: fit.inline.map(reviewComment) };
   } catch (e) {
     if (e?.status !== 422 || !fit.inline.length) throw e;
-    return { review: await post(reviewBody(body, all), []), inline: 0, moved: 0, inBody: all.filter((c) => !isPlaceholder(c?.body)).length, retried: e.status, sent: [] };
+    return { review: yield { write: "review", body: reviewBody(body, all), comments: [] }, inline: 0, moved: 0, inBody: all.filter((c) => !isPlaceholder(c?.body)).length, retried: e.status, sent: [] };
   }
 }
 
@@ -1118,13 +1130,23 @@ export async function reviewThreads(repo, number, issue, opts, { thirdParty = []
     if (!got?.pageInfo?.hasNextPage || !got.pageInfo.endCursor) break;
     after = got.pageInfo.endCursor;
   }
-  const mark = marker(issue, "review");
-  // An author as REST shows it (GraphQL names a Bot without "[bot]"), for trustedAuthor.
-  const asRest = (author, association, body) => ({ user: { type: author?.__typename, login: author?.__typename === "Bot" ? `${author.login}[bot]` : author?.login, ...(Number.isInteger(author?.databaseId) ? { id: author.databaseId } : {}) }, author_association: association, body });
-  const named = new Set(thirdParty.map((l) => String(l).toLowerCase()));
-  // Every author's push access the trust checks below read, verified first (verifyAuthors).
+  // Every author's push access the trust checks in threadsOf read, verified first (verifyAuthors).
   await verifyAuthors(repo, nodes.flatMap((t) => (t.comments?.nodes || []).flatMap((c) => [asRest(c.author, c.authorAssociation), asRest(c.pullRequestReview?.author, c.pullRequestReview?.authorAssociation)])), opts);
-  return nodes.map((t) => {
+  return threadsOf(nodes, { issue, thirdParty, unlisted });
+}
+
+/** An author as REST shows it (GraphQL names a Bot without "[bot]"), for trustedAuthor. */
+const asRest = (author, association, body) => ({ user: { type: author?.__typename, login: author?.__typename === "Bot" ? `${author.login}[bot]` : author?.login, ...(Number.isInteger(author?.databaseId) ? { id: author.databaseId } : {}) }, author_association: association, body });
+
+/**
+ * The review threads GitHub's GraphQL gave (`nodes`, reviewThreads' query) as Pendulum sorts them for Objective `issue`
+ * (reviewThreads says how), with the trust its authors' reads left (logic.mjs trustedAuthor): `thirdParty`, the named
+ * reviewers; `unlisted`, whether any other reviewer's thread is classified.
+ */
+export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
+  const mark = marker(issue, "review");
+  const named = new Set(thirdParty.map((l) => String(l).toLowerCase()));
+  return (nodes || []).map((t) => {
     const comments = t.comments?.nodes || [];
     const root = comments[0];
     const review = root?.pullRequestReview;
@@ -1190,11 +1212,20 @@ export async function resolveThread(id, opts) {
  * is resolved by the finding check's yes (finding-check.mjs), never here. Returns the number resolved.
  */
 export async function resolvePendulumThreads(repo, number, issue, opts, { thirdParty = [], unlisted = async () => false } = {}) {
+  return drive(resolveSteps(), (s) => (s.read === "threads" ? reviewThreads(repo, number, issue, opts, { thirdParty, unlisted: true }) : s.read === "unlisted" ? unlisted() : resolveThread(s.id, opts)));
+}
+
+/**
+ * resolvePendulumThreads' reads and writes as steps (steps.mjs): `{read: "threads"}` (reviewThreads, with `unlisted`),
+ * `{read: "unlisted"}` (whether the base's rules require every conversation resolved), asked only for an answered
+ * unlisted reviewer's thread, and `{write: "resolve", id}` for each thread it resolves. Returns the number resolved.
+ */
+export function* resolveSteps() {
   let resolved = 0;
-  for (const t of await reviewThreads(repo, number, issue, opts, { thirdParty, unlisted: true })) {
+  for (const t of yield { read: "threads" }) {
     if (t.resolved || !t.by || !t.answered) continue;
-    if (t.by === "unlisted" && !(await unlisted())) continue;
-    await resolveThread(t.id, opts);
+    if (t.by === "unlisted" && !(yield { read: "unlisted" })) continue;
+    yield { write: "resolve", id: t.id };
     resolved += 1;
   }
   return resolved;
@@ -1207,9 +1238,21 @@ export async function resolvePendulumThreads(repo, number, issue, opts, { thirdP
  * that apply to it, to anyone who can read the repository), or null for neither.
  */
 export async function resolutionRule(repo, branch, opts) {
-  const d = await graphql(`query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { refUpdateRule { requiresConversationResolution } } } }`, { owner: repo.owner, name: repo.name, ref: `refs/heads/${branch}` }, opts);
+  return drive(resolutionSteps(), async (s) =>
+    s.read === "ref"
+      ? graphql(`query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { refUpdateRule { requiresConversationResolution } } } }`, { owner: repo.owner, name: repo.name, ref: `refs/heads/${branch}` }, opts)
+      : (await rest(`repos/${repo.full}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, { ...opts, paginate: true })) || [],
+  );
+}
+
+/**
+ * resolutionRule's reads as steps (steps.mjs): `{read: "ref"}` (GraphQL's answer for the branch's refUpdateRule), then,
+ * only when branch protection does not require it, `{read: "rules"}` (the branch's active rules).
+ */
+export function* resolutionSteps() {
+  const d = yield { read: "ref" };
   if (d?.repository?.ref?.refUpdateRule?.requiresConversationResolution === true) return "branch protection";
-  const rules = (await rest(`repos/${repo.full}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, { ...opts, paginate: true })) || [];
+  const rules = yield { read: "rules" };
   return rules.some((r) => r?.type === "pull_request" && r.parameters?.required_review_thread_resolution === true) ? "a ruleset" : null;
 }
 
@@ -2276,15 +2319,19 @@ export async function ensureRuleset(repo, { branch, checks, queue = true }, opts
  */
 const WRITERS_TTL_MS = 10 * 60_000;
 const primed = new Map();
+/**
+ * Whether the writer list in memory needs no read for `repoFull` (primeWriters), last read at `at` (ms; undefined for
+ * never): it is this repository's (a process serving several reads it again per repository), a list was read (reads for
+ * another repository start it over: logic.mjs setVerified) and it is younger than WRITERS_TTL_MS.
+ */
+export const writersFresh = (repoFull, at, now = Date.now()) => writersRepo() === repoFull && writersListed() && now - (at ?? -Infinity) < WRITERS_TTL_MS;
 export async function primeWriters(repo, opts, { maintainers = null } = {}) {
-  // Whether the writer list in memory is this repository's: a process serving several reads it again per repository.
-  const same = writersRepo() === repo.full;
   if (maintainers) setMaintainers(repo.full, maintainers);
   if (!selfLogin()) await primeSelf(opts);
   // A long-lived loop (local serve) re-reads them, so access revoked meanwhile stops counting within minutes.
   // Fresh and for this repository: the list is one per process, so another repository's read never counts here.
   // Listed too: reads for another repository start the list over (logic.mjs setVerified), so this one's is read again.
-  if (same && writersListed() && Date.now() - (primed.get(repo.full) ?? -Infinity) < WRITERS_TTL_MS) return true;
+  if (writersFresh(repo.full, primed.get(repo.full))) return true;
   try {
     const list = (await rest(`repos/${repo.full}/collaborators?affiliation=all&permission=push&per_page=100`, { ...opts, paginate: true })) || [];
     setWriters(repo.full, list.map((u) => u.login));

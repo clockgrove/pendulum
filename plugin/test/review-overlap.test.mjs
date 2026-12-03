@@ -4,260 +4,174 @@
 // gets its fix passes first, as before.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { handedOffMarker, headMarks, postHandedOff, redLines, validatedMarker, validationLoop } from "../scripts/lib/session.mjs";
-import { openTriage } from "../scripts/lib/triage.mjs";
-import { answerPrompt, reviewOverlap, validatedOn } from "../scripts/review.mjs";
+import { handedOffMarker, headMarksOf, redLines, validatedMarker } from "../scripts/lib/session.mjs";
+import { answerPrompt, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
+import { runSteps } from "./fixtures/review-steps.mjs";
 
-const repo = { owner: "acme", name: "app", full: "acme/app" };
 const SHA = "a".repeat(40);
 const failingLog = ["##[group]Run npm test", "not ok 1 - adds", "  AssertionError [ERR_ASSERTION]: 2 == 3", "##[error]Process completed with exit code 1."].join("\n");
-const ran = { id: 41, name: "quality", status: "completed", conclusion: "failure", steps: [{ name: "Run npm test", status: "completed", conclusion: "failure", number: 3 }], runner_id: 5, runner_name: "r" };
-const run = (status, conclusion = null) => ({ id: 41, name: "quality", status, conclusion, check_suite: { id: 9 }, started_at: "2026-11-15T09:00:00Z", completed_at: conclusion ? "2026-11-15T09:05:00Z" : null });
+const going = { id: 41, name: "quality", status: "in_progress", conclusion: null };
+const held = { sha: SHA, failures: [{ command: "CI job quality", code: 1, output: failingLog }] };
 
 /**
- * GitHub on fetch for one head: each read of its check runs takes the next of `readings` (the last one stays; a function
- * gives each reading as it is read), the
- * failing job, its log and nothing on the default branch. `reads` lists every request.
+ * The pre-review pass as reviewOverlap runs it beside the reviewer (review.mjs: validationLoop, whose own readings, lines
+ * and fix passes fix-progress.test.mjs covers): its first reading finds a check run going (`onRead`); once `ended` (a
+ * promise) settles, the checks are red, and it asks whether that red is held (`holdRed`, each answer in `holds`), says
+ * so (`onPhase`) and ends: held, or red with nothing held.
  */
-async function withChecks(readings, fn, { mergeable = () => "clean" } = {}) {
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  const reads = [];
-  let n = 0;
-  globalThis.fetch = async (url, init = {}) => {
-    const p = new URL(url).pathname;
-    const method = init.method || "GET";
-    reads.push(`${method} ${p}`);
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (/\/commits\/[0-9a-f]+\/check-runs$/.test(p)) {
-      const now = typeof readings === "function" ? readings() : readings[Math.min(n, readings.length - 1)];
-      n += 1;
-      return json({ total_count: now.length, check_runs: now });
-    }
-    if (/\/actions\/jobs\/41\/logs$/.test(p)) return new Response(failingLog, { status: 200 });
-    if (/\/actions\/jobs\/41$/.test(p)) return json(ran);
-    if (p === "/repos/acme/app") return json({ default_branch: "main" });
-    if (p === "/repos/acme/app/commits") return json([]);
-    if (/\/pulls\/\d+$/.test(p)) return json({ number: 5, mergeable_state: mergeable(), head: { sha: SHA } });
-    if (/\/issues\/\d+\/comments$/.test(p)) return json([]);
-    return json({ message: "Not Found" }, 404);
+function pass(ended, holds) {
+  return async ({ onRead, holdRed, onPhase }) => {
+    onRead({ failed: [] }, [going]);
+    await ended;
+    const hold = holdRed();
+    holds.push(hold);
+    await onPhase(`pre-review-validation pass 1 red: required checks quality on aaaaaaa${hold ? `; ${hold}` : ""}`);
+    return hold ? { green: false, usage: [], held } : { green: false, usage: [] };
   };
-  try {
-    return await fn(reads);
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
 }
-
-/** The pre-review pass as review.mjs runs it beside the reviewer: real validationLoop, triage with no key. */
-const prePass = (home, extra = {}) => (more) =>
-  validationLoop({
-    checkout: "/nonexistent",
-    commands: [],
-    harness: "codex",
-    maxUsd: 0,
-    session: {},
-    taskCard: "",
-    env: process.env,
-    // Under a minute left: a fix pass is reached but never started (it returns the time cap, no harness runs).
-    deadlineAt: Date.now() + 30_000,
-    label: "pre-review-validation",
-    checks: { repo, issue: 4, prNumber: 5, names: ["quality"], token: "t", appearMs: 0, pollMs: 1, timeoutMs: 5000 },
-    outbox: { push: async () => true, expected: () => SHA },
-    triage: openTriage({ inputs: {}, env: {}, home, repo, issue: 4, prNumber: 5, token: "t" }),
-    ...extra,
-    ...more,
-  });
+const gate = () => {
+  let open;
+  return { ended: new Promise((r) => (open = r)), open: () => open() };
+};
 
 test("reviewOverlap: the reviewer starts at the first reading; a red found while it runs is held for the answer pass, no fix pass, and the lines say so", async () => {
-  const home = mkdtempSync(join(tmpdir(), "nokey-"));
-  try {
-    const lines = [];
-    const progress = async (l) => lines.push(l);
-    await withChecks([[run("in_progress")], [run("in_progress")], [run("completed", "failure")]], async () => {
-      const o = reviewOverlap({ run: prePass(home), progress, head: () => SHA });
-      assert.equal(await o.beside(), true, "pending at the first reading: the reviewer starts");
-      await progress(`reviewer m${o.besideText()}`);
-      // The checks end red while the reviewer still runs; then the reviewer ends.
-      const r = await o.done;
-      assert.equal(await o.reviewerDone(), r);
-      assert.equal(r.green, false);
-      assert.equal(r.harness, undefined, "no fix pass was reached: the red is held");
-      assert.deepEqual(r.usage, []);
-      assert.equal(r.held.sha, SHA);
-      assert.deepEqual(r.held.failures.map((f) => f.command), ["CI job quality"]);
-      assert.match(r.held.lead, /AssertionError \[ERR_ASSERTION\]: 2 == 3/);
-      // The answer pass's prompt carries it beside the comments, its whole output in $PENDULUM_IN/checks/.
-      const prompt = answerPrompt({ taskCard: "CARD", prNumber: 5, comments: [{ id: 1, path: "a.js", line: 2, body: "acceptance 1: x" }], red: { sha: r.held.sha, lines: redLines(r.held) } });
-      assert.match(prompt, /handle each comment once[\s\S]*Pendulum's validation found the required checks red on the head the reviewer read \(aaaaaaa\)\. Fix that cause in the code too/);
-      assert.match(prompt, /## Red required checks\n\nCommand: CI job quality\nExit: 1\nWhole output: \$PENDULUM_IN\/checks\/1-CI-job-quality\.log/);
-      // With no comment to answer, the pass is the red's alone.
-      const alone = answerPrompt({ taskCard: "CARD", prNumber: 5, comments: [], red: { sha: r.held.sha, lines: redLines(r.held) } });
-      assert.match(alone, /^CARD\n\n---\n\nPendulum's validation found the required checks red[^\n]*There are no reviewer comments to answer: write no replies\. Then rebase/);
-    });
-    assert.deepEqual(lines, [
-      "pre-review-validation pass 1 (required checks)",
-      "waiting for required checks (quality) on aaaaaaa",
-      "reviewer m beside the required checks on aaaaaaa",
-      "during the reviewer: pre-review-validation pass 1 red: required checks quality on aaaaaaa; handed to the answer pass with the review",
-      "required checks on aaaaaaa red while the reviewer runs",
-    ]);
-    // The reviewer ends first: the wait after it is the checks' alone, and the red is held all the same.
-    lines.length = 0;
-    await withChecks([[run("in_progress")], [run("in_progress")], [run("completed", "failure")]], async () => {
-      const o = reviewOverlap({ run: prePass(home), progress, head: () => SHA });
-      assert.equal(await o.beside(), true);
-      assert.equal((await o.reviewerDone()).held.sha, SHA);
-    });
-    assert.deepEqual(lines.slice(2), ["waiting for required checks on aaaaaaa after the reviewer", "pre-review-validation pass 1 red: required checks quality on aaaaaaa; handed to the answer pass with the review"]);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  const lines = [];
+  const progress = async (l) => lines.push(l);
+  const holds = [];
+  const g = gate();
+  const o = reviewOverlap({ run: pass(g.ended, holds), progress, head: () => SHA });
+  assert.equal(await o.beside(), true, "pending at the first reading: the reviewer starts");
+  await progress(`reviewer m${o.besideText()}`);
+  // The checks end red while the reviewer still runs; then the reviewer ends.
+  g.open();
+  const r = await o.done;
+  assert.equal(await o.reviewerDone(), r);
+  assert.deepEqual(holds, ["handed to the answer pass with the review"], "held for the answer pass: no fix pass");
+  assert.equal(r.held.sha, SHA);
+  // The answer pass's prompt carries it beside the comments, its whole output in $PENDULUM_IN/checks/.
+  const prompt = answerPrompt({ taskCard: "CARD", prNumber: 5, comments: [{ id: 1, path: "a.js", line: 2, body: "acceptance 1: x" }], red: { sha: r.held.sha, lines: redLines(r.held) } });
+  assert.match(prompt, /handle each comment once[\s\S]*Pendulum's validation found the required checks red on the head the reviewer read \(aaaaaaa\)\. Fix that cause in the code too/);
+  assert.match(prompt, /## Red required checks\n\nCommand: CI job quality\nExit: 1\nWhole output: \$PENDULUM_IN\/checks\/1-CI-job-quality\.log/);
+  // With no comment to answer, the pass is the red's alone.
+  const alone = answerPrompt({ taskCard: "CARD", prNumber: 5, comments: [], red: { sha: r.held.sha, lines: redLines(r.held) } });
+  assert.match(alone, /^CARD\n\n---\n\nPendulum's validation found the required checks red[^\n]*There are no reviewer comments to answer: write no replies\. Then rebase/);
+  assert.deepEqual(lines, [
+    "reviewer m beside the required checks on aaaaaaa",
+    "during the reviewer: pre-review-validation pass 1 red: required checks quality on aaaaaaa; handed to the answer pass with the review",
+    "required checks on aaaaaaa red while the reviewer runs",
+  ]);
+  // The reviewer ends first: the wait after it is the checks' alone, and the red is held all the same.
+  lines.length = 0;
+  holds.length = 0;
+  const g2 = gate();
+  const o2 = reviewOverlap({ run: pass(g2.ended, holds), progress, head: () => SHA });
+  assert.equal(await o2.beside(), true);
+  const after = o2.reviewerDone();
+  g2.open();
+  assert.equal((await after).held.sha, SHA);
+  assert.deepEqual(holds, ["handed to the answer pass with the review"]);
+  assert.deepEqual(lines, ["waiting for required checks on aaaaaaa after the reviewer", "pre-review-validation pass 1 red: required checks quality on aaaaaaa; handed to the answer pass with the review"]);
+  // Red at the first reading: no reviewer beside it, and nothing held for one (its fix passes come first).
+  let asked = null;
+  const red = reviewOverlap({ run: async ({ onRead, holdRed }) => (onRead({ failed: [going] }, [going]), (asked = holdRed()), { green: false, usage: [] }), progress, head: () => SHA });
+  assert.equal(await red.beside(), false);
+  assert.equal(asked, false);
 });
 
 test("#700: the answer pass starts when the reviewer ends, beside the checks still going; a red they show then is left to the validation after it", async () => {
-  const home = mkdtempSync(join(tmpdir(), "nokey-"));
-  try {
-    const lines = [];
-    const progress = async (l) => lines.push(l);
-    let red = false;
-    await withChecks(() => [red ? run("completed", "failure") : run("in_progress")], async () => {
-      const o = reviewOverlap({ run: prePass(home), progress, head: () => SHA });
-      assert.equal(await o.beside(), true);
-      await progress(`reviewer m${o.besideText()}`);
-      // The reviewer ends with the checks still going: nothing waits for them before the answer pass starts.
-      o.now(null);
-      assert.equal(o.settled(), false);
-      assert.equal(o.now("answer pass"), true);
-      await progress(`answer pass: 3 comment(s)${o.besideText()}`);
-      red = true;
-      const r = await o.done;
-      assert.equal(r.held.sha, SHA, "no fix pass beside the answer pass: the validation after it takes the red");
-      assert.deepEqual(r.usage, []);
-    });
-    assert.deepEqual(lines, [
-      "pre-review-validation pass 1 (required checks)",
-      "waiting for required checks (quality) on aaaaaaa",
-      "reviewer m beside the required checks on aaaaaaa",
-      "answer pass: 3 comment(s) beside the required checks on aaaaaaa",
-      "during the answer pass: pre-review-validation pass 1 red: required checks quality on aaaaaaa; left to the validation after the answer pass",
-      "required checks on aaaaaaa red while the answer pass runs",
-    ]);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  const lines = [];
+  const progress = async (l) => lines.push(l);
+  const holds = [];
+  const g = gate();
+  const o = reviewOverlap({ run: pass(g.ended, holds), progress, head: () => SHA });
+  assert.equal(await o.beside(), true);
+  await progress(`reviewer m${o.besideText()}`);
+  // The reviewer ends with the checks still going: nothing waits for them before the answer pass starts.
+  o.now(null);
+  assert.equal(o.settled(), false);
+  assert.equal(o.now("answer pass"), true);
+  await progress(`answer pass: 3 comment(s)${o.besideText()}`);
+  g.open();
+  const r = await o.done;
+  assert.equal(r.held.sha, SHA, "no fix pass beside the answer pass: the validation after it takes the red");
+  assert.deepEqual(holds, ["left to the validation after the answer pass"]);
+  assert.deepEqual(lines, [
+    "reviewer m beside the required checks on aaaaaaa",
+    "answer pass: 3 comment(s) beside the required checks on aaaaaaa",
+    "during the answer pass: pre-review-validation pass 1 red: required checks quality on aaaaaaa; left to the validation after the answer pass",
+    "required checks on aaaaaaa red while the answer pass runs",
+  ]);
+  // Settled before the answer pass: it starts with nothing beside it.
+  assert.equal(o.now("answer pass"), false);
+  assert.equal(o.besideText(), "");
 });
 
-test("headMarks: the worker's hand-off marker and the validated marker are read in one listing, from Pendulum's own comments only", async () => {
+test("headMarks: the worker's hand-off marker and the validated marker are read from Pendulum's own comments only", () => {
   setSelf("pendulum-app[bot]");
-  const comments = [];
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  globalThis.fetch = async (url, init = {}) => {
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if ((init.method || "GET") === "POST") {
-      comments.push({ id: comments.length + 1, user: { login: "pendulum-app[bot]" }, body: JSON.parse(init.body).body });
-      return json(comments.at(-1), 201);
-    }
-    return json(comments);
-  };
-  // The list read comes back too, for the PR's other records (the covered head, #350).
-  const marks = async (sha) => {
-    const { validated, handedOff, comments: read } = await headMarks(repo, 5, 4, sha, { token: "t" });
-    assert.deepEqual(read, comments);
-    return { validated, handedOff };
-  };
   try {
-    assert.deepEqual(await marks(SHA), { validated: false, handedOff: false });
-    await postHandedOff(repo, 5, 4, SHA, { token: "t" });
-    assert.ok(comments[0].body.startsWith(handedOffMarker(4, SHA)));
-    assert.deepEqual(await marks(SHA), { validated: false, handedOff: true });
+    const ours = (id, body) => ({ id, user: { login: "pendulum-app[bot]" }, body });
+    assert.deepEqual(headMarksOf([], 4, SHA), { validated: false, handedOff: false, noProgress: false, comments: [] });
+    const comments = [ours(1, `${handedOffMarker(4, SHA)}\nPendulum: aaaaaaa goes to the review.`)];
+    const marks = headMarksOf(comments, 4, SHA);
+    assert.deepEqual([marks.validated, marks.handedOff], [false, true]);
+    // The list read comes back too, for the PR's other records (the covered head, #350).
+    assert.equal(marks.comments, comments);
     comments.push({ id: 9, user: { login: "stranger" }, author_association: "NONE", body: validatedMarker(4, SHA) });
-    assert.deepEqual(await marks(SHA), { validated: false, handedOff: true }, "a pasted marker counts for nothing");
-    assert.deepEqual(await marks("b".repeat(40)), { validated: false, handedOff: false }, "another head");
+    assert.equal(headMarksOf(comments, 4, SHA).validated, false, "a pasted marker counts for nothing");
+    comments.push(ours(10, validatedMarker(4, SHA)));
+    assert.equal(headMarksOf(comments, 4, SHA).validated, true);
+    assert.deepEqual([headMarksOf(comments, 4, "b".repeat(40)).validated, headMarksOf(comments, 4, "b".repeat(40)).handedOff], [false, false], "another head");
+    assert.equal(headMarksOf(comments, 5, SHA).validated, false, "another Objective's");
   } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
+    setSelf(null);
   }
 });
 
 test("reviewOverlap: a pass that ends the stage while the reviewer runs aborts the reviewer; one that throws is no unhandled rejection", async () => {
-  const home = mkdtempSync(join(tmpdir(), "nokey-"));
-  try {
-    let n = 0;
-    await withChecks([[run("in_progress")]], async () => {
-      const o = reviewOverlap({ run: prePass(home), progress: async () => {}, head: () => SHA });
-      assert.equal(await o.beside(), true);
-      assert.equal(o.signal.aborted, false);
-      const r = await o.done;
-      assert.equal(r.conflict, true, "the PR started conflicting during the wait");
-      assert.equal(o.signal.aborted, true, "the reviewer's calls are ended");
-      assert.equal(o.ends(), true);
-    }, { mergeable: () => (++n > 1 ? "dirty" : "clean") });
-    // Green or a held red ends nothing.
-    await withChecks([[run("in_progress")], [run("completed", "success")]], async () => {
-      const o = reviewOverlap({ run: prePass(home), progress: async () => {}, head: () => SHA });
-      assert.equal(await o.beside(), true);
-      await o.done;
-      assert.deepEqual([o.signal.aborted, o.ends()], [false, false]);
-    });
-    // A pass that throws while the reviewer runs: no unhandled rejection; the reviewer is ended and the error read after.
-    let fail;
-    const o = reviewOverlap({ run: ({ onRead }) => new Promise((_, rej) => { onRead({ failed: [] }, [{ id: 1 }]); fail = rej; }), progress: async () => {}, head: () => SHA });
-    assert.equal(await o.beside(), true);
-    let seen = null;
-    const on = (e) => (seen = e);
-    process.on("unhandledRejection", on);
-    fail(new Error("GitHub 502 while waiting"));
-    await new Promise((r) => setImmediate(r));
-    process.off("unhandledRejection", on);
-    assert.equal(seen, null);
-    assert.equal(o.signal.aborted, true);
-    await assert.rejects(o.reviewerDone(), /GitHub 502/);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
+  // The PR started conflicting during the wait: the pass ends the stage, and the reviewer's calls are ended.
+  const g = gate();
+  const o = reviewOverlap({ run: async ({ onRead }) => (onRead({ failed: [] }, [going]), await g.ended, { green: false, conflict: true, usage: [] }), progress: async () => {}, head: () => SHA });
+  assert.equal(await o.beside(), true);
+  assert.equal(o.signal.aborted, false);
+  g.open();
+  assert.equal((await o.done).conflict, true);
+  assert.equal(o.signal.aborted, true, "the reviewer's calls are ended");
+  assert.equal(o.ends(), true);
+  // Green or a held red ends nothing.
+  for (const end of [{ green: true, usage: [] }, { green: false, usage: [], held }]) {
+    const g2 = gate();
+    const quiet = reviewOverlap({ run: async ({ onRead }) => (onRead({ failed: [] }, [going]), await g2.ended, end), progress: async () => {}, head: () => SHA });
+    assert.equal(await quiet.beside(), true);
+    g2.open();
+    await quiet.done;
+    assert.deepEqual([quiet.signal.aborted, quiet.ends()], [false, false]);
   }
+  // A pass that throws while the reviewer runs: no unhandled rejection; the reviewer is ended and the error read after.
+  let fail;
+  const t = reviewOverlap({ run: ({ onRead }) => new Promise((_, rej) => { onRead({ failed: [] }, [{ id: 1 }]); fail = rej; }), progress: async () => {}, head: () => SHA });
+  assert.equal(await t.beside(), true);
+  let seen = null;
+  const on = (e) => (seen = e);
+  process.on("unhandledRejection", on);
+  fail(new Error("GitHub 502 while waiting"));
+  await new Promise((r) => setImmediate(r));
+  process.off("unhandledRejection", on);
+  assert.equal(seen, null);
+  assert.equal(t.signal.aborted, true);
+  await assert.rejects(t.reviewerDone(), /GitHub 502/);
 });
 
 test("validatedOn: the validated marker goes on the head the checks were green on; a head that moved meanwhile gets no marker and the review again", async () => {
-  setSelf("pendulum-app[bot]");
-  const realFetch = globalThis.fetch;
-  const before = process.env.GITHUB_API_URL;
-  process.env.GITHUB_API_URL = "https://github.test";
-  let head = SHA;
-  const writes = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const p = new URL(url).pathname;
-    const method = init.method || "GET";
-    const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (method !== "GET") writes.push(`${method} ${decodeURIComponent(p)}${init.body ? ` ${JSON.parse(init.body).body?.split("\n")[0] ?? JSON.stringify(JSON.parse(init.body))}` : ""}`);
-    if (method === "GET" && /\/pulls\/5$/.test(p)) return json({ number: 5, head: { sha: head } });
-    if (method === "POST" && /\/issues\/5\/comments$/.test(p)) return json({ id: 1 }, 201);
-    if (/\/labels/.test(p)) return json([]);
-    return json({ message: "Not Found" }, 404);
-  };
-  try {
-    const same = await validatedOn({ repo, issue: 4, prNumber: 5, sha: SHA, token: { token: "t" } });
-    assert.equal(same.moved, "");
-    assert.deepEqual(writes, [`POST /repos/acme/app/issues/5/comments ${validatedMarker(4, SHA)}`]);
-    writes.length = 0;
-    head = "b".repeat(40);
-    const moved = await validatedOn({ repo, issue: 4, prNumber: 5, sha: SHA, token: { token: "t" } });
-    assert.match(moved.moved, /^PR #5's head moved to bbbbbbb while aaaaaaa was validated; the review runs again on the new head$/);
-    assert.deepEqual(writes, ["DELETE /repos/acme/app/issues/5/labels/pendulum:review", 'POST /repos/acme/app/issues/5/labels {"labels":["pendulum:review"]}'], "no marker; the review label off and on again");
-  } finally {
-    globalThis.fetch = realFetch;
-    if (before === undefined) delete process.env.GITHUB_API_URL;
-    else process.env.GITHUB_API_URL = before;
-  }
+  const same = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr: { number: 5, head: { sha: SHA } } });
+  assert.equal(same.result.moved, "");
+  assert.deepEqual(same.names, ["pr", "validated"]);
+  const pr = { number: 5, head: { sha: "b".repeat(40) } };
+  const moved = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr });
+  assert.match(moved.result.moved, /^PR #5's head moved to bbbbbbb while aaaaaaa was validated; the review runs again on the new head$/);
+  assert.deepEqual(moved.names, ["pr", "unlabel", "label"], "no marker; the review label off and on again");
+  // A label that will not come off is no matter: adding it starts the review again.
+  const stuck = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr, unlabel: new Error("HTTP 404") });
+  assert.deepEqual(stuck.names, ["pr", "unlabel", "label"]);
 });
