@@ -17,6 +17,18 @@ test("delivered: PR open, validation green, nothing unaddressed", () => {
   assert.deepEqual(decideExit({ harness: ok, pr: pr(), commits: 3, validation: { passes: 1, green: true } }), { exit: "delivered", reason: "" });
 });
 
+test("#792: a delivered exit with an unproven acceptance entry Blocks before review and merge, naming it; none delivers as before", () => {
+  const green = { passes: 1, green: true };
+  const decide = (exitJson) => decideExit({ harness: ok, pr: pr(), commits: 2, validation: green, record: parseExitRecord(exitJson) });
+  const sandbox = decide('{"exit":"delivered","reason":"","questions":[],"unproven":[{"entry":"CI=true pnpm test:browser passes","command":"CI=true pnpm test:browser","why":"sandbox","hosts":[]}]}');
+  assert.deepEqual(sandbox, { exit: "blocked", cause: "work", reason: 'delivered with 1 acceptance entry not proven through its stated path: "CI=true pnpm test:browser passes" (`CI=true pnpm test:browser`): the harness\'s sandbox cannot run it; the check belongs in CI as a required check listed in `PENDULUM_CI_CHECKS` (docs/INSTALL.md), so no merge goes ahead without it' });
+  const host = decide('{"exit":"delivered","unproven":[{"entry":"the browser test passes","command":"pnpm exec playwright install chromium","why":"denied-host","hosts":["Storage.googleapis.com"]}]}');
+  assert.equal(host.reason, 'delivered with 1 acceptance entry not proven through its stated path: "the browser test passes" (`pnpm exec playwright install chromium`): the sandbox denied `storage.googleapis.com`');
+  assert.match(deniedHostsFix(host.deniedHosts, [], "runner"), /applies `pendulum:host:storage\.googleapis\.com` to this issue.*add it to the Pendulum workflow's `allowed_domains` input/);
+  assert.equal(decide('{"exit":"delivered","unproven":"browser not run"}').exit, "blocked", "an unreadable field fails closed");
+  for (const none of ['{"exit":"delivered"}', '{"exit":"delivered","unproven":[]}']) assert.deepEqual(decide(none), { exit: "delivered", reason: "" });
+});
+
 test("question: the harness's exit record says so; the PR body is never read", () => {
   const green = { passes: 1, green: true };
   const record = { exit: "question", reason: "", questions: ["is this wire shape acceptable?"] };
