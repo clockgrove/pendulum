@@ -106,6 +106,33 @@ test("install: a failure while the general check fails waits for this machine's 
   );
 });
 
+// #756: Objectives that start together each fetch the same tarball; a failure with the network up pauses, jittered,
+// before the one clean reinstall, so they do not retry in lockstep. A timed-out install is not retried, so not paused.
+test("install: a failure with the network up pauses 20 to 40 s before its one clean reinstall; a timed-out one does not", async () => {
+  const random = OUTAGE.random;
+  OUTAGE.random = () => 0.75;
+  try {
+    await stage({}, async () => {
+      const sleeps = [];
+      const sleep = OUTAGE.sleep;
+      OUTAGE.sleep = async (ms) => (sleeps.push(ms), sleep(ms));
+      const c = checkout({ fails: 1 });
+      const r = await installDeps(c.dir, c.command, { env: process.env, timeoutMs: 30 * 60_000 });
+      assert.equal(r.ok, true, r.reason);
+      assert.equal(r.repaired, true);
+      assert.equal(c.runs(), 2, "one rerun");
+      assert.equal(sleeps.length, 1, `one pause: ${sleeps}`);
+      assert.ok(sleeps[0] >= 20_000 && sleeps[0] <= 40_000, `paused ${sleeps[0]} ms`);
+      sleeps.length = 0;
+      const timed = await installDeps(c.dir, "exec sleep 5", { env: process.env, timeoutMs: 1000 });
+      assert.match(timed.reason, /exec sleep 5 timed out$/);
+      assert.deepEqual(sleeps, [], "no pause");
+    });
+  } finally {
+    OUTAGE.random = random;
+  }
+});
+
 test("install: the network down past the stage's wait ends the stage on that outage (NetworkDown), never an install Block", async () => {
   const c = checkout();
   await stage({ check: () => "ENOTFOUND" }, async () => {

@@ -548,10 +548,14 @@ export async function runSetup({ tree, command, env, asRunner = false, deadlineA
 
 const remainingUntil = (deadlineAt) => (Number.isFinite(deadlineAt) ? Math.max(1000, deadlineAt - Date.now()) : undefined);
 
+/** The shortest pause before an install's clean reinstall after a failure with the network up; the longest is twice it. */
+const REPAIR_PAUSE_MS = 20_000;
+
 /**
  * The repository's install in the checkout, checked: its exit code, then (for a Node install) whether it left a
  * linked dependency or a declared binary missing. A failed or incomplete install gets one repair: the node_modules
- * directories emptied (Pendulum's package caches kept) and the install run again. Returns {ok} or {ok: false, reason},
+ * directories emptied (Pendulum's package caches kept) and the install run again, after a jittered 20 to 40 s pause
+ * when the first failure came with the network up (OUTAGE's `sleep` and `random`). Returns {ok} or {ok: false, reason},
  * the reason naming the install as infrastructure, never as a validation result: what follows an install that did not
  * finish is no verdict on the branch. A timed-out install is not retried (the stage's deadline is spent). An install
  * that fails while this machine's network is down is no try: it runs again once the network is back (throughOutages),
@@ -577,6 +581,13 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const absent = [];
   for (const t of tools) if (!(await sh(checkout, `command -v ${t.tool} >/dev/null 2>&1`, { env, timeoutMs: left(), echo: false })).ok) absent.push(t);
   if (absent.length) return { ok: false, reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool) };
+  // The pause keeps Objectives that started together from retrying in lockstep (a registry fetch each made at once);
+  // it is skipped when it would leave the reinstall less time than itself. Nothing the install printed is read.
+  const pauseMs = REPAIR_PAUSE_MS + Math.round(REPAIR_PAUSE_MS * OUTAGE.random());
+  if (first.up && deadlineAt - OUTAGE.now() >= 2 * pauseMs) {
+    log(`install: ${what(first)} with the network up; pausing ${Math.round(pauseMs / 1000)} s before the clean reinstall`);
+    await OUTAGE.sleep(pauseMs);
+  }
   const cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" clear', { env, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, timeoutMs: left(), echo: false }) : { ok: true };
   const second = await attempt();
   if (second.ok) return { ok: true, repaired: true, first: what(first) };
