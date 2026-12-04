@@ -49,7 +49,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
    `serve`, doctor and setup copy the repository variable `PENDULUM_APP_ID` to `~/.config/pendulum/repos/OWNER/NAME.json` for `pendulum report`.
 
    `~/.config/pendulum` is the key folder every sandbox hides.
-   While `~/.config/factory` (the product's previous name) exists, `serve`, `run` and doctor refuse to start and print the `mv` that fixes it.
+   While the key folder from the product's previous name exists under `~/.config`, `serve`, `run` and doctor refuse to start and print the `mv` that fixes it.
    Move that folder, never copy it.
 3. **Copilot only:** create a fine-grained token with Copilot Requests (Read) from a user with a Copilot seat.
    Save it to `~/.config/pendulum/copilot-token`, export `COPILOT_GITHUB_TOKEN`, or declare it as an account ([Accounts](#accounts)).
