@@ -644,7 +644,7 @@ function judgeEnv({ root, tree, home, tmp }) {
   // lands in the login every other session of this machine shares; a copy of it would refresh apart from them.
   const loginFiles = new Set(ownLogin("claude", loginEnv, realHome).map((f) => resolve(f)));
   const loginState = readdirSync(own.dir).map((n) => join(own.dir, n)).filter((f) => !loginFiles.has(resolve(f)));
-  outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, ...loginState, `/tmp/claude-${process.getuid()}`];
+  outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, ...loginState, "/tmp", "/var/tmp", "/dev/shm"];
   // Re-opened under the home's read-deny: the job's own directories, the login's folder, and Pendulum's sandbox probe.
   outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT))];
   const outerFile = join(sandboxDir, "srt-harness.json");
