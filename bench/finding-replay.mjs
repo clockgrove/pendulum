@@ -44,8 +44,11 @@
  *   readable but the job's own tree (a fresh repository holding the history up to the check's head only, under --trees,
  *   outside the set), its home and temp directory, the login's folder (its projects hidden: other judges' transcripts)
  *   and Pendulum's plugin code (its sandbox probe). `--steps probe` asks one judge what it can reach.
- * - score: scorecard.json and scorecard.md (bench/lib/finding-score.mjs), with Kirk's spot-check list; his verdicts,
- *   written to <set>/spotcheck.json ({"<id>": "resolved" | "unresolved"}), override gold.
+ * - score: scorecard.json and scorecard.md (bench/lib/finding-score.mjs), with the spot-check list (each split gold vote
+ *   and ten unanimous agreements at the seed) in spotcheck-todo.md; verdicts in <set>/spotcheck.json
+ *   ({"<id>": "resolved" | "unresolved"}) override gold.
+ * - spot: a spot-check judge (--spot-model, default claude-fable-5-2) on that list, as gold runs; writes spotcheck.json
+ *   and scores again (the scorecard before it kept as scorecard-panel.*).
  * Model calls run on the logins already set up. Exit 0 done; 64 usage.
  */
 import { execFile } from "node:child_process";
@@ -83,6 +86,8 @@ const { values } = parseArgs({
     "gold-effort": { type: "string" },
     concurrency: { type: "string" },
     trees: { type: "string" },
+    "spot-model": { type: "string" },
+    "spot-effort": { type: "string" },
     fresh: { type: "boolean" },
   },
 });
@@ -100,6 +105,7 @@ const SEED = Number(values.seed ?? 802);
 const FIXED_SAMPLE = Number(values["fixed-sample"] ?? 60);
 const RUNS = Math.max(1, Number(values.runs ?? 3));
 const REVIEWER = { model: MODEL_DEFAULTS.claude.reviewer_model, effort: MODEL_DEFAULTS.claude.reviewer_effort };
+const SPOT = { model: values["spot-model"] ?? "claude-fable-5-2", effort: values["spot-effort"] ?? "high" };
 const GOLD = { model: values["gold-model"] ?? "claude-opus-5-5", effort: values["gold-effort"] ?? "high" };
 const CONCURRENCY = Math.max(1, Number(values.concurrency ?? 4));
 const TREES = resolve(values.trees ?? `${SET}-trees`);
@@ -764,13 +770,14 @@ function score(rows) {
     const aRuns = [0, 1, 2].map((i) => (a ? (typeof a.runs?.[i]?.settled === "boolean" ? a.runs[i].settled : a.runs?.[i] ? false : null) : null));
     const bv = b ? (typeof b.settled === "boolean" ? b.settled : false) : null;
     const both = aRuns.every((v) => v !== null) && bv !== null;
-    const row = { id, stratum, approximate: record.context === "approximate", blocking: record.finding.class !== "follow-up", classBlocking: record.finding.class === "blocking", weight, gold, goldFrom: kirk.has(id) ? "spot-check" : "panel", split: panel.split, arms: { A1: both ? aRuns[0] : null, A2: both ? aRuns[1] : null, A3: both ? aRuns[2] : null, A0: record.recorded.settled, B: both ? bv : null, C: true }, runs: aRuns, hold: record.hold, cost: { A: aUsd.length ? aUsd.reduce((s, x) => s + x, 0) / aUsd.length : null, B: b?.usd ?? null } };
+    const row = { id, stratum, approximate: record.context === "approximate", blocking: record.finding.class !== "follow-up", classBlocking: record.finding.class === "blocking", weight, gold, goldFrom: kirk.has(id) ? "spot-check" : "panel", split: panel.split, votes: panel.votes, arms: { A1: both ? aRuns[0] : null, A2: both ? aRuns[1] : null, A3: both ? aRuns[2] : null, A0: record.recorded.settled, B: both ? bv : null, C: true }, runs: aRuns, hold: record.hold, cost: { A: aUsd.length ? aUsd.reduce((s, x) => s + x, 0) / aUsd.length : null, B: b?.usd ?? null } };
     out.push(row);
     if (typeof gold !== "boolean") noMajority.push({ id, votes: g.map((x) => x?.verdict ?? null), url: record.finding.url });
     if (panel.split) spot.push({ id, why: "split gold vote", url: record.finding.url, votes: g.map((x) => x?.verdict ?? null) });
   }
-  const agreements = out.filter((x) => typeof x.gold === "boolean" && !x.split && x.runs.every((v) => v === x.gold) && x.arms.B === x.gold);
-  const next = rng(SEED + 1);
+  // Unanimous agreements: all three gold votes, every A run and B the same. Ten of them at the set's seed.
+  const agreements = out.filter((x) => typeof x.gold === "boolean" && !x.split && x.votes === 3 && x.runs.every((v) => v === x.gold) && x.arms.B === x.gold);
+  const next = rng(SEED);
   for (const x of agreements.map((r) => ({ r, k: next() })).sort((p, q) => p.k - q.k).slice(0, 10).map((p) => p.r)) spot.push({ id: x.id, why: "random agreement", url: rows.find((r) => r.id === x.id).record.finding.url });
   const manifest = readJson(join(SET, "manifest.json"), {});
   const follow = manifest.medianAnswer ?? null;
@@ -787,7 +794,7 @@ function score(rows) {
   const md = [
     `# Finding-check replay (#802)${card.pilot ? ": PILOT, not the result" : ""}`,
     "",
-    `${out.length} decision(s), stratified (seed ${SEED}); rates weighted to the population. Gold: three ${GOLD.model} judges, majority, Kirk's spot-checks over it (${[...kirk.keys()].filter((k) => out.some((x) => x.id === k)).length} here). Blocking: the finding held the merge when raised (Class: blocking, or no class); Class blocking: that class alone. A is scored run by run: the mean, with its range over the ${RUNS} runs. An errored run is a hold. A and B are compared on the rows both ran on.`,
+    `${out.length} decision(s), stratified (seed ${SEED}); rates weighted to the population. Gold: three ${GOLD.model} judges, majority, the spot-check verdicts (spotcheck.json) over it (${[...kirk.keys()].filter((k) => out.some((x) => x.id === k)).length} here). Blocking: the finding held the merge when raised (Class: blocking, or no class); Class blocking: that class alone. A is scored run by run: the mean, with its range over the ${RUNS} runs. An errored run is a hold. A and B are compared on the rows both ran on.`,
     "",
     "| Arm | False settle | Blocking | Class blocking | False hold | Blocking | n |",
     "| :-- | --: | --: | --: | --: | --: | --: |",
@@ -834,11 +841,31 @@ function score(rows) {
 
 if (STEPS.has("collect")) await collect();
 if (STEPS.has("stratify")) stratify();
-const rows = ["a", "b", "gold", "score", "probe"].some((x) => STEPS.has(x)) ? armSet() : [];
+const rows = ["a", "b", "gold", "score", "probe", "spot"].some((x) => STEPS.has(x)) ? armSet() : [];
 if (rows.length) say(`${rows.length} record(s) for the arms: ${rows.map((x) => x.id).join(", ")}`);
 if (STEPS.has("a")) await armA(rows);
 if (STEPS.has("b")) await harnessArm(rows, { arm: "B", ...REVIEWER, prompt: reviewerPromptB, read: (v) => (v === "yes" ? true : v === "no" || v === "unsure" ? false : null) });
 if (STEPS.has("gold")) await harnessArm(rows, { arm: "gold", ...GOLD, judges: 3, prompt: goldPrompt, read: (v) => (v === "resolved" ? true : v === "unresolved" ? false : null) });
 if (STEPS.has("score")) score(rows);
 // `--steps probe`: one judge's sandbox tried from inside (what it can reach), on the first record, before a run.
+// `--steps spot`: the spot-check judge (--spot-model, Fable) on the scorecard's spot-check list (each split gold vote and ten
+// unanimous agreements), blind and sandboxed as gold, with gold's prompt; its verdicts become spotcheck.json, which
+// overrides gold. The scorecard before it is kept as scorecard-panel.{json,md}; the scorer then runs again.
+if (STEPS.has("spot")) {
+  const card = readJson(join(SET, "scorecard.json"));
+  if (!card?.spotCheck) usage("spot: no scorecard.json with a spot-check list in the set; run --steps score first");
+  writeFileSync(join(SET, "scorecard-panel.json"), readFileSync(join(SET, "scorecard.json")));
+  writeFileSync(join(SET, "scorecard-panel.md"), readFileSync(join(SET, "scorecard.md")));
+  const ids = new Set(card.spotCheck.map((x) => x.id));
+  const list = rows.filter((r) => ids.has(r.id));
+  await harnessArm(list, { arm: "spot", ...SPOT, prompt: goldPrompt, read: (v) => (v === "resolved" ? true : v === "unresolved" ? false : null) });
+  const verdicts = {};
+  for (const { id } of list) {
+    const v = readJson(join(SET, "results", "spot", `${id}.json`))?.verdict;
+    if (v === "resolved" || v === "unresolved") verdicts[id] = v;
+  }
+  writeJson(join(SET, "spotcheck.json"), verdicts);
+  say(`spot: ${Object.keys(verdicts).length} of ${list.length} verdict(s) in spotcheck.json`);
+  score(rows);
+}
 if (STEPS.has("probe")) await harnessArm(rows.slice(0, 1), { arm: "probe", ...REVIEWER, prompt: () => PROBE, read: () => null });
