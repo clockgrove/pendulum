@@ -1152,6 +1152,17 @@ export function setupSteps(argv) {
   return STEP_ORDER.filter((n) => names.includes(n) || (all && SETUP_STEPS.includes(n)));
 }
 
+/**
+ * Whether setup ends with the sandbox probe (#805): on a first setup, the one before a first Objective, either whole (no
+ * --apply, or --apply all) or step by step as the setup skill runs it, where the workflow step writes a file that was not
+ * there (`firstWorkflow`). A re-render, such as a repin's `--apply workflow`, never waits on the repository's own setup,
+ * install and validation commands; `pendulum doctor --probe` runs them on demand.
+ */
+export function probeAfter(argv, { firstWorkflow = false } = {}) {
+  const names = listOf(flagValues(argv, "apply"));
+  return !names.length || names.includes("all") || firstWorkflow;
+}
+
 async function main() {
   // A preset's settings count as flags given: a re-render takes them over the file's, and a flag beside it wins.
   const explicit = withPreset(parseArgs(process.argv.slice(2)));
@@ -1172,6 +1183,7 @@ async function main() {
   const template = readFileSync(join(PLUGIN_ROOT, "workflow-template.yml"), "utf8");
   const outPath = resolve(explicit.out || join(checkout, ".github", "workflows", "pendulum.yml"));
   let before = null;
+  const firstWorkflow = steps.includes("workflow") && !existsSync(outPath);
   if (existsSync(outPath) && steps.some((s) => s === "workflow" || s === "protection")) {
     try {
       before = workflowSettings(readFileSync(outPath, "utf8"));
@@ -1257,7 +1269,7 @@ async function main() {
       return false;
     }
   };
-  if (steps.length && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
+  if (steps.length && probeAfter(process.argv.slice(2), { firstWorkflow }) && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
     process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
     try {
       const { probeHere } = await import("./local.mjs");
