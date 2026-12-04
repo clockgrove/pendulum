@@ -48,6 +48,13 @@
  *                          (default 60, a merge queue's default timeout; lower it on a scratch repository with quick CI)
  *   --no-jobs              skip the job log (runner minutes become unknown)
  *   --out FILE             write the rows as JSON to FILE
+ *   --reuse FILE           an earlier run's --out: keep its row of an Objective that ended and has not changed since it
+ *                          was read (lib/reuse.mjs), reading only the rest; a read that fails then keeps the earlier row,
+ *                          marked stale, or lists the Objective as unscored, and the run still writes its JSON (exit 0)
+ *   --reuse-rules ID       with --reuse: the scorer's rules (such as a hash of its code), stamped on each row read; an
+ *                          earlier row stamped otherwise is read again, and kept marked stale while it cannot be
+ *   --keep-quota N         with --reuse: read nothing more once the token has fewer than N REST requests left this hour
+ *                          (other work shares the quota); what is left unread is stale or unscored, as on a failed read
  *   --md FILE              write the Markdown table to FILE (default: printed)
  *   --append FILE          merge the rows into a standing scorecard.json,
  *                          replacing rows of the same repository and issue
@@ -66,9 +73,10 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { collectObjective, listObjectives, recordingApi, snapshotApi, usageDirFor, usageFromDir } from "./lib/collect.mjs";
 import { loadPrices } from "./lib/cost.mjs";
-import { downloadArtifact, ghApi, ghGraphql } from "./lib/gh.mjs";
+import { downloadArtifact, ghApi, ghGraphql, restQuotaLeft } from "./lib/gh.mjs";
 import { HANDOVER_DEFAULT, HANDOVER_SCORING, markdownTable, OBJECTIVE_LABEL, scoreObjective, STALL_MINUTES } from "./lib/objective.mjs";
 import { pooledStreak, pooledTable, streaks, streakTable, tagTime } from "./lib/streak.mjs";
+import { branchPullsUpdated, escapesStale, oldestRead, p1Issues, reusable, withFreshEscapes } from "./lib/reuse.mjs";
 import { skillsDigest } from "./skills.mjs";
 import { existsSync as fileExists } from "node:fs";
 
@@ -121,6 +129,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       "stall-minutes": { type: "string" },
       "no-jobs": { type: "boolean" },
       out: { type: "string" },
+      reuse: { type: "string" },
+      "reuse-rules": { type: "string" },
+      "keep-quota": { type: "string" },
       md: { type: "string" },
       append: { type: "string" },
       snapshot: { type: "string" },
@@ -212,6 +223,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     return dir ? usageFromDir(dir, { readdir: readdirSync, read: (f) => readFileSync(f, "utf8"), isDir }) : null;
   };
 
+  // --reuse: the earlier run's rows (none when its file is not there yet: a first run reads everything).
+  let earlier = null;
+  if (values.reuse) {
+    try {
+      earlier = existsSync(values.reuse) ? JSON.parse(readFileSync(values.reuse, "utf8")).rows ?? [] : [];
+    } catch (error) {
+      usage(`--reuse: ${error.message}`);
+    }
+  }
+  const failed = (error) => `GitHub read failed (HTTP ${error.status || "?"})`;
+  const rules = values["reuse-rules"] ?? null;
+  if (rules !== null && !(rules && earlier)) usage("--reuse-rules takes a non-empty ID, with --reuse");
+  const keepQuota = values["keep-quota"] === undefined ? null : Number(values["keep-quota"]);
+  if (keepQuota !== null && !(Number.isInteger(keepQuota) && keepQuota >= 0 && earlier)) usage("--keep-quota takes a number of requests, with --reuse");
+  // Why nothing more is read (the quota kept for other work), or null while reading goes on.
+  const quotaStop = async () => {
+    if (keepQuota === null || snapshot) return null;
+    const left = await restQuotaLeft({ token });
+    return left !== null && left < keepQuota ? `API quota: ${left} requests left this hour, ${keepQuota} kept for other work` : null;
+  };
+  const unscored = [];
   const rows = [];
   const byRepo = {};
   let sinceAt = values.since && !sinceTag ? new Date(values.since).toISOString() : null;
@@ -220,25 +252,74 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       sinceAt = await tagTime(api, pendulumRepo, sinceTag);
       if (!sinceAt) usage(`--since ${sinceTag}: no such tag in ${pendulumRepo}`);
     }
+    let p1 = [];
+    if (earlier) {
+      try {
+        p1 = await p1Issues(api, repos, oldestRead(earlier));
+      } catch {
+        p1 = null; // unread: every kept merged row's escapes are read again
+      }
+    }
     for (const repo of repos) {
-      const numbers = issues.length ? issues : await listObjectives(api, repo, { since: sinceAt, label, app: values.app ?? null });
+      const updated = new Map();
+      let numbers;
+      let pullsUpdated = null;
+      try {
+        const stop = await quotaStop();
+        if (stop) throw Object.assign(new Error(stop), { quota: stop });
+        numbers = issues.length ? issues : await listObjectives(api, repo, { since: sinceAt, label, app: values.app ?? null, updated });
+        if (earlier) pullsUpdated = await branchPullsUpdated(api, repo, oldestRead(earlier.filter((r) => r.repository === repo)));
+      } catch (error) {
+        if (!earlier) throw error;
+        // Not listed: the earlier rows of this repository stand, marked stale.
+        unscored.push({ repository: repo, issue: null, why: error.quota ?? failed(error) });
+        byRepo[repo] = earlier.filter((r) => r.repository === repo).map((r) => ({ ...r, stale: true }));
+        rows.push(...byRepo[repo]);
+        continue;
+      }
       if (!numbers.length) {
         process.stderr.write(`no ${label} issue in ${repo} closed${values.since ? ` since ${values.since}` : ""}, Blocked, Question, In review, Running or parked\n`);
         if (!pooled) process.exit(65);
       }
       byRepo[repo] = [];
       for (const issue of numbers) {
-        const collected = snapshot?.collected?.[issue] ?? (await collectObjective(api, repo, issue, { download, usage: usageFor(issue, numbers.length) ?? (usageDir ? [] : null), jobs: !values["no-jobs"], graphql, app: values.app ?? null, label, ...(values.workflow ? { workflow: values.workflow } : {}) }));
+        const prev = earlier?.find((r) => r.repository === repo && r.issue === issue) ?? null;
+        const readAt = new Date().toISOString();
+        if (prev && reusable(prev, { issueUpdatedAt: updated.get(issue), pullsUpdatedAt: pullsUpdated.get(issue) ?? [], rules })) {
+          let row = { ...prev, stale: undefined };
+          try {
+            if (p1 === null || escapesStale(prev, p1)) row = await withFreshEscapes(api, row, readAt);
+          } catch (error) {
+            row = { ...row, stale: true };
+            unscored.push({ repository: repo, issue, why: `P1 escapes not read again: ${failed(error)}` });
+          }
+          rows.push(row);
+          byRepo[repo].push(row);
+          continue;
+        }
+        let collected;
+        try {
+          const stop = await quotaStop();
+          if (stop) throw Object.assign(new Error(stop), { quota: stop });
+          collected = snapshot?.collected?.[issue] ?? (await collectObjective(api, repo, issue, { download, usage: usageFor(issue, numbers.length) ?? (usageDir ? [] : null), jobs: !values["no-jobs"], graphql, app: values.app ?? null, label, ...(values.workflow ? { workflow: values.workflow } : {}) }));
+        } catch (error) {
+          if (!earlier) throw error;
+          if (prev) {
+            rows.push({ ...prev, stale: true });
+            byRepo[repo].push(rows.at(-1));
+          } else unscored.push({ repository: repo, issue, why: error.quota ?? failed(error) });
+          continue;
+        }
         // --usage decides on a replay too: an issue without its own directory has none, whatever the snapshot stored.
         if (usageDir && snapshot) collected.usage = usageFor(issue, numbers.length) ?? [];
         collected.harness = collected.usage.find((r) => r.harness)?.harness ?? collected.harness ?? null;
         if (values.snapshot) (calls.__collected ??= {})[issue] = collected;
-        const row = scoreObjective(collected, { prices, minutes: minutes[issue], ownerMinutes: ownerMinutes[issue], handover, read: reads[issue], baseline: values.baseline ?? null, bots, label, clockAfter, checks: values.check ?? [], skills, app: values.app ?? null, stallMinutes });
+        const row = { ...scoreObjective(collected, { prices, minutes: minutes[issue], ownerMinutes: ownerMinutes[issue], handover, read: reads[issue], baseline: values.baseline ?? null, bots, label, clockAfter, checks: values.check ?? [], skills, app: values.app ?? null, stallMinutes }), readAt, ...(rules ? { rules } : {}) };
         rows.push(row);
         byRepo[repo].push(row);
       }
     }
-    if (!rows.length) process.exit(65);
+    if (!rows.length && !earlier) process.exit(65);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exit(70);
@@ -265,8 +346,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.stderr.write(`${values.append}: ${rows.length} row(s) merged into the standing scorecard\n`);
   }
   const json = pooled
-    ? `${JSON.stringify({ version: 1, repositories: repos, scoredAt: new Date().toISOString(), handover, rows, streak: { tag: sinceTag, pooled: pool, repositories: perRepo } }, null, 2)}\n`
-    : `${JSON.stringify({ version: 1, repository: repo, scoredAt: new Date().toISOString(), handover, rows, ...(streak ? { streak: { tag: sinceTag, ...streak } } : {}) }, null, 2)}\n`;
+    ? `${JSON.stringify({ version: 1, repositories: repos, scoredAt: new Date().toISOString(), handover, rows, ...(earlier ? { unscored } : {}), streak: { tag: sinceTag, pooled: pool, repositories: perRepo } }, null, 2)}\n`
+    : `${JSON.stringify({ version: 1, repository: repo, scoredAt: new Date().toISOString(), handover, rows, ...(earlier ? { unscored } : {}), ...(streak ? { streak: { tag: sinceTag, ...streak } } : {}) }, null, 2)}\n`;
   if (values.out) {
     mkdirSync(dirname(resolve(values.out)), { recursive: true });
     writeFileSync(values.out, json);
