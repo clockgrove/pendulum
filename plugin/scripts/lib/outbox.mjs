@@ -104,40 +104,33 @@ export const gitAtLeast = (v, min) => {
 const GIT_REFUSED = /(returned error:|RPC failed; HTTP|HTTP|Client error:?.*?) 4(?!29|08)\d\d\b/i;
 
 /**
- * Whether a failed git network command (fetch, ls-remote, push, lfs push) got no answer from the remote, so it may go
- * again: it ended with an exit code (not timed out or killed) and nothing in its output is the remote's answer. The
- * answers: for a push, git's porcelain line for `ref` (done, or refused: rejected, a hook's decline), except git's
- * `[remote failure]`, a remote that failed to report the ref's status, and a `[remote rejected]` whose reason is a server
- * error (serverRefusal: GitHub failing on its side); for any command, an HTTP 4xx refusal
- * (GIT_REFUSED). Anything else (a dropped connection, DNS, TLS, a 5xx, a timeout of the remote) never completed. A
- * refusal git reports without a status (a missing ref, a 401's `Authentication failed`) is tried again within
- * GIT_RETRY's bound before it stands.
+ * Whether a failed git network command (fetch, ls-remote, push, lfs push) may go again within GIT_RETRY's bound: it
+ * ended with an exit code (not timed out or killed) and nothing in its output is a final answer from the remote. For a
+ * push, git's porcelain line for `ref` decides by its status alone, never by the reason's words: GitHub's
+ * `[remote rejected]` and `[remote failure]` go again whatever the reason (GitHub fails on its side with reasons of
+ * any wording), and once the tries are spent a reachability probe decides between an outage and a refusal that
+ * stands (the push's refusal path); git's own `[rejected]` (a stale lease) and a done line are answers. For any
+ * command, an HTTP 4xx refusal (GIT_REFUSED) is an answer. Anything else (a dropped connection, DNS, TLS, a 5xx, a
+ * timeout of the remote) never completed. A refusal git reports without a status (a missing ref, a 401's
+ * `Authentication failed`) is tried again within GIT_RETRY's bound before it stands.
  */
 export function gitTransport(r, ref = null) {
   if (!r || r.code === 0 || r.timedOut || r.code == null) return false;
   const line = ref ? refLine(r, ref) : null;
-  if (line) return /^\[remote failure\]/.test(String(line[2] || "")) || !!serverRefusal(r, ref);
+  if (line) return /^\[remote (rejected|failure)\]/.test(String(line[2] || "").trim());
   return !GIT_REFUSED.test(`${r.stdout}\n${r.stderr}`);
 }
 
 /** git's porcelain line for `ref` in a push's output, split at its tabs, or undefined. */
 const refLine = (r, ref) => String(r?.stdout ?? "").split("\n").map((l) => l.split("\t")).find((f) => f[1]?.endsWith(`:${ref}`));
 
-/** The reason phrases of the HTTP 5xx statuses a server failing on its side answers with, as GitHub puts them on a ref. */
-const SERVER_PHRASES = { "Internal Server Error": 500, "Not Implemented": 501, "Bad Gateway": 502, "Service Unavailable": 503, "Gateway Timeout": 504 };
-
 /**
- * The server error ("HTTP 500") a push's `ref` was refused with, when its porcelain line is `[remote rejected]` with a
- * reason that is exactly a 5xx reason phrase (`(Internal Server Error)`) or names an HTTP 5xx status (`(HTTP 503)`,
- * `(500 Internal Server Error)`): GitHub failing on its side, which a later try may pass. Else null: every other reason
- * (a rule, a hook, a protected branch) is GitHub's answer.
+ * What a push of `ref` refused past its retries comes to, given `down`, GitHub's probe once the tries are spent
+ * (unreachableNow's {origin, code}, or null when GitHub answers): when the push got no final answer (gitTransport: a
+ * `[remote rejected]` or `[remote failure]` on the ref, whatever its reason, or no answer at all) and GitHub does not
+ * answer the probe either, the outage `down`; else null, a refusal that stands.
  */
-export function serverRefusal(r, ref) {
-  const m = /^\[remote rejected\] \((.*)\)$/.exec(String(refLine(r, ref)?.[2] ?? "").trim());
-  if (!m) return null;
-  const status = SERVER_PHRASES[m[1]] ?? Number(/^(?:HTTP )?(5\d\d)(?: [A-Za-z ]+)?$/.exec(m[1])?.[1]);
-  return status ? `HTTP ${status}` : null;
-}
+export const pushOutage = (r, ref, down) => (down && gitTransport(r, ref) ? down : null);
 
 /**
  * The log line of a push of `branch` that `r` ({code, stdout, stderr}) refused: GitHub's own text (its `remote:` lines,
@@ -329,12 +322,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const remoteOrigin = networkOrigin;
   const net = async (what, args, { ref = null, landed = null } = {}) => {
     let end = Math.min(RETRY.now() + GIT_RETRY.maxWaitMs, stageEnd());
-    // When a push first met GitHub failing on its side (serverRefusal), on OUTAGE's clock: the outage's start.
-    let serverSince = null;
+    // When a try first got no final answer (gitTransport), on OUTAGE's clock: an outage's start, should the push's
+    // refusal path find GitHub not answering once the tries are spent.
+    let failingSince = null;
     for (let n = 1; ; n += 1) {
       const r = await git(args);
-      if (ref && serverRefusal(r, ref)) serverSince ??= OUTAGE.now();
-      r.serverSince = serverSince;
+      if (gitTransport(r, ref)) failingSince ??= OUTAGE.now();
+      r.failingSince = failingSince;
       if (r.code !== 0 && remoteOrigin && (waitingOutages() || stoppedWaiting()) && gitTransport(r, ref)) {
         const down = await unreachableNow([remoteOrigin]);
         // Stopped waiting: the stage ends on the outage (NetworkDown), never on a push refused for it.
@@ -350,7 +344,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (r.code === 0 || n >= GIT_RETRY.tries || !gitTransport(r, ref)) return r;
       const wait = Math.round(RETRY.baseMs * 2 ** (n - 1) * (0.7 + 0.6 * RETRY.random()));
       if (RETRY.now() + wait > end) return r;
-      log(`git ${what}: no answer from the remote (exit ${r.code}); try ${n + 1} of ${GIT_RETRY.tries} in ${Math.ceil(wait / 1000)} s`);
+      log(`git ${what}: no final answer from the remote (exit ${r.code}); try ${n + 1} of ${GIT_RETRY.tries} in ${Math.ceil(wait / 1000)} s`);
       await RETRY.sleep(wait);
       if (landed && (await landed().catch(() => false))) return { ...r, code: 0, landed: true };
     }
@@ -1946,11 +1940,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // GitHub's own text goes to the log here, on every stage's path (refusedPushLog): the Blocked reason is Pendulum's
       // fixed text and codes (pushRefusal), which points at this line.
       log(refusedPushLog(branch, r));
-      // GitHub failing on its side (a 5xx on the ref's line) past the retries is its outage, not a refusal: the stage
-      // ends on it as on a GitHub API 5xx past the client's retries (github.mjs outlasted), paused locally, and Blocks
-      // only past the outage bounds (network.mjs).
-      const failed = serverRefusal(r, `refs/heads/${branch}`);
-      if (failed && remoteOrigin) throw Object.assign(new Error(`git push of refs/heads/${branch}: ${new URL(remoteOrigin).host} answered ${failed} to every try`), { offline: true, origin: remoteOrigin, code: failed, since: r.serverSince ?? OUTAGE.now(), endpoint: "git push" });
+      // A refusal the retries did not pass (GitHub's [remote rejected] or [remote failure], whatever its reason, or no
+      // answer at all): one probe of GitHub decides. No answer is its outage, not a refusal: the stage ends on it as on a
+      // GitHub API failure past the client's retries (github.mjs outlasted), paused locally, and Blocks only past the
+      // outage bounds (network.mjs). An answer means the refusal stands.
+      const down = pushOutage(r, `refs/heads/${branch}`, remoteOrigin ? await unreachableNow([remoteOrigin]) : null);
+      if (down) throw Object.assign(new Error(`git push of refs/heads/${branch}: this machine could not reach ${new URL(down.origin).host} (${down.code}) after every try`), { offline: true, origin: down.origin, code: down.code, since: r.failingSince ?? OUTAGE.now(), endpoint: "git push" });
       // GitHub's refusal of a workflow file the token may not write, read only from its own reason on this ref's
       // porcelain line: named with its cause, in Pendulum's own words. Anything else is a plain refusal.
       if (out.some((l) => workflowScopeRefused(l, branch))) return refuse(workflowScopeReason({ branch, defaultBranch, ...(await workflowDrift(head).catch(() => ({}))) }));
