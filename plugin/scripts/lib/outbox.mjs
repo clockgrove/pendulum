@@ -5,6 +5,7 @@
 // saw, and reads GitHub's head back. A refused or rejected push, or a head that is not the one pushed, is sticky: the
 // stage Blocks. Pendulum runs no git command of its own in the agent's checkout for this.
 import { spawn } from "node:child_process";
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +22,8 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
+import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
+import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
 export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key (docs/PLAN.md, Worker secrets)";
@@ -558,8 +560,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * and a file the branch adds that the conflict pass renamed and kept (keptLeft), said for the progress comment, never a
    * Block; "" when none. `regenerate` (the repository has a regeneration
    * command): a path `onto` declares generated is not checked, and `box.regenerated` lists each one left out.
-   * `box.rebaseLost` (#763): when every path not kept is named for a hunk the decision model judged surely lost (keptLeft),
-   * each such hunk for the corrective pass (worker.mjs sendBackGuard); else [].
+   * `box.rebaseLost` (#763): when every path not kept is named for a hunk the decision model judged surely lost, or judged
+   * under its floor (keptLeft, #830), each such hunk for the corrective pass (worker.mjs sendBackGuard); else [].
    */
   box.rebaseLeft = async ({ from, onto, judge = null, maxMs = JUDGE_MAX_MS, regenerate = false }) => {
     box.rebaseNote = "";
@@ -680,9 +682,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * decided at its new name as the branch adding it, the question naming the old one. Returns "" or why, naming each
    * path not kept (with its new name, for a moved one), the branch's commits that changed it, the first hunk not kept
    * and why; null, with no `judge`, when a path is not exactly the branch's. A moved file kept is added to
-   * `box.rebaseNote`, naming both paths. When each path not kept is named for a hunk judged surely lost (`lost` at the
-   * floor, not moot), the path's other hunks are asked alone too, and `box.rebaseLost` lists every hunk of those paths
-   * judged surely lost and not moot, each {path (the head's name), at, of, header, text, merged,
+   * `box.rebaseNote`, naming both paths. Before any question, a hunk of a replay conflict or of a conflict of the merge
+   * into the head whose change git's merge finds in the head's file already, at line or sentence grain (sentences.mjs
+   * holdsChange, #830), is kept. When each path not kept is named for a hunk judged surely lost (`lost` at the floor, not
+   * moot) or judged under the floor (#830), the path's other hunks are asked alone too, and `box.rebaseLost` lists every
+   * hunk of those paths judged so, each {path (the head's name), at, of, header, text, merged,
    * view: the head's lines around where it applies (kept.mjs hunkView), null when the head has no such file}.
    */
   const keptLeft = async ({ paths, old, head, onto, replayed, merged, stages, mergeConflicts, from, judge, maxMs = JUDGE_MAX_MS }) => {
@@ -729,8 +733,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const movedKept = [];
     // #740: a hunk the default branch made moot (judgePath settle): said on the progress comment too.
     const mooted = [];
-    // #763: each hunk judged surely lost and not moot, with the path's reason it was named under (judgePath settle); and
-    // for a path named for one, the rest of its hunks asked alone, so the corrective pass is told every one.
+    // #763: each hunk judged surely lost and not moot, or under the floor (#830), with the path's reason it was named under
+    // (judgePath settle); and for a path named for one, the rest of its hunks asked alone, so the corrective pass is told
+    // every one.
     const sure = [];
     const sweeps = new Map();
     for (const p of paths) {
@@ -873,7 +878,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const of = hunks.length;
       const item = (hs) => ({ path: moved ?? p, ...(moved ? { moved: p } : {}), ...(movedTo.size ? { renames: [...movedTo] } : {}), of, merged: !!change.merged, file: oid(now) ? file : null, hunks: hs.map(({ at, text, view }) => ({ at, text, view })) });
       const named = (h, why) => `hunk ${h.at} of ${of} (${h.header}): ${why}`;
-      // #763: a hunk surely lost, kept for the corrective pass with what it is named under.
+      // #763: a hunk surely lost, or judged under the floor (#830), kept for the corrective pass with what it is named under.
       const lostHunk = (h, why) => {
         const said = named(h, why);
         sure.push({ p, h, said, of, file: text });
@@ -890,13 +895,29 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
         return after;
       };
+      // #830: a hunk whose change git's merge finds in the head's file already, at line grain or, in a prose file
+      // (sentences.mjs isProse, on the linguist attributes the default branch gives the path), at sentence grain
+      // (holdsChange: the branch's change of that hunk alone, from its base, merged into the file changes nothing), is
+      // kept with no question: the branch's lines or sentences resolved as the branch left them, or the same edit made on
+      // both sides. A hunk that removes lines also needs each of them gone from the head as from the branch's file
+      // (kept.mjs hunkHeld): a line the default branch moved away from where the hunk removed it is still there, and
+      // goes to the model. Not for what merging the branch's change would still change (`merged`), whose base is the
+      // head's file.
+      if (!change.merged && text !== null) {
+        const r = oid(change.before) ? await git(["cat-file", "blob", oid(change.before)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
+        const before = r.code === 0 && !r.truncated ? r.stdout : null;
+        const a = before === null ? null : await afterText();
+        const kinds = await git(["check-attr", `--source=${onto}`, "-z", ...PROSE_ATTRS, "--", moved ?? p]);
+        const prose = kinds.code === 0 && isProse(moved ?? p, proseAttrs(kinds.stdout).get(moved ?? p));
+        if (a !== null) for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose });
+      }
       const unjudged = [];
-      for (const h of hunks.filter((x) => x.over)) {
+      for (const h of hunks.filter((x) => x.over && !x.held)) {
         const a = removesAny(h.raw) ? null : await afterText();
         if (a === null || !linesHeld(addedOf(h.raw), a, text)) unjudged.push(h);
       }
       if (unjudged.length) return unjudged.map((h) => named(h, h.over)).join(", ");
-      const open = hunks.filter((h) => !h.over);
+      const open = hunks.filter((h) => !h.over && !h.held);
       if (!open.length) return "";
       // #740: the default branch's change to the file and the branch's, each a -U0 diff from the replay conflict's base,
       // read once.
@@ -910,7 +931,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // removes or replaces lines and the default branch changed or removed every one of those lines too, asked whether
       // that made it moot; "" when it did, null when the time ran out first, else the hunk named with why.
       const settle = async (h, ans) => {
-        if (!ans.lost) return named(h, ans.why);
+        // #830: a verdict under the floor goes back to the worker once, as a hunk surely lost does, before it can Block.
+        if (!ans.lost) return ans.unsure ? lostHunk(h, ans.why) : named(h, ans.why);
         if (!main) return lostHunk(h, ans.why);
         const why = ans.why;
         const end = h.raw.from + h.raw.count - 1;
@@ -994,7 +1016,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
             alone.add(h);
             const one = await ask(item([h]));
             if (!one) return;
-            if (one.lost) await settle(h, one);
+            if (one.lost || one.unsure) await settle(h, one);
           }
         });
       return why;
@@ -1008,7 +1030,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const p = work[next++];
         const why = await judgePath(p);
         if (!over && why !== null) verdicts.set(p, why);
-        // #763: the path is named already; its other hunks surely lost are only for the corrective pass.
+        // #763: the path is named already; its other hunks surely lost, or judged under the floor, are only for the
+        // corrective pass.
         if (!over && why) await sweeps.get(p)?.();
       }
     };
@@ -1034,8 +1057,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       lost.push(`${p}${movedTo.has(p) ? `, moved to ${movedTo.get(p)},` : ""}${commits.length ? ` (${listed(commits, 3)})` : ""}: ${why}`);
     }
     if (lost.length) {
-      // #763: every path named for a hunk surely lost: those hunks, each with the head's lines around it, for one
-      // corrective pass (worker.mjs sendBackGuard).
+      // #763: every path named for a hunk surely lost or judged under the floor: those hunks, each with the head's lines
+      // around it, for one corrective pass (worker.mjs sendBackGuard).
       const found = [...sure];
       const named = paths.filter((p) => verdicts.get(p));
       if (named.every((p) => found.some((s) => s.p === p && s.said === verdicts.get(p)))) {
@@ -1195,19 +1218,77 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * Rebase the Objective's branch onto the default branch in a worktree of the mirror, with Pendulum's identity and no
-   * hooks. Returns the new commit, or null when it conflicts (the harness then resolves it in its checkout).
+   * hooks. A commit whose conflicts git's merge at sentence grain resolves (proseResolve) goes on with that merge. Returns
+   * the new commit, or null when it conflicts (the harness then resolves it in its checkout).
    */
   box.rebase = async ({ name, email }) => {
     const dir = join(scratch, `rebase-${Date.now()}`);
     await must(["worktree", "add", "-q", "--detach", dir, expected]);
-    const wt = (args) => exec("git", ["-C", dir, "-c", `user.name=${name}`, "-c", `user.email=${email}`, ...args], { env: gitEnv() });
-    const r = await wt(["rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
+    const wt = (args, opts = {}) => exec("git", ["-C", dir, "-c", `user.name=${name}`, "-c", `user.email=${email}`, ...args], { env: gitEnv(), ...opts });
+    let r = await wt(["rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
+    const prose = new Set();
+    for (let done; r.code !== 0 && (done = await proseResolve(wt)); ) {
+      done.forEach((p) => prose.add(p));
+      r = await wt(["-c", "core.editor=true", "rebase", "--continue"]);
+    }
+    if (r.code === 0 && prose.size) log(`rebase: git's merge at sentence grain resolved the conflicts in ${listed([...prose].sort(), 5)}`);
     const sha = r.code === 0 ? (await wt(["rev-parse", "HEAD"])).stdout.trim() : null;
     // The paths that conflicted, for the pass that resolves them (its fix-pass scope names them).
     box.conflicts = r.code === 0 ? [] : (await wt(["diff", "--name-only", "--diff-filter=U", "-z"])).stdout.split("\0").filter(Boolean);
     if (r.code !== 0) await wt(["rebase", "--abort"]);
     await git(["worktree", "remove", "--force", dir]);
     return sha;
+  };
+
+  /**
+   * #830: a rebase stopped on conflicts in the worktree `wt` runs git in: when every path it left unmerged is a prose
+   * file (sentences.mjs isProse, on its extension and the linguist attributes git reports for it) both sides changed (all
+   * three stages, regular files of one mode, UTF-8), with no `merge` attribute of the repository's and not declared
+   * generated, and git's three-way merge at sentence grain of each is clean
+   * (sentences.mjs), each such merge is staged and checked out, and the paths are returned for `rebase --continue`; else
+   * null, and nothing is changed.
+   */
+  const proseResolve = async (wt) => {
+    const u = await wt(["ls-files", "-u", "-z"]);
+    if (u.code !== 0) return null;
+    const stages = new Map();
+    for (const rec of u.stdout.split("\0").filter(Boolean)) {
+      const m = /^(\d+) ([0-9a-f]+) ([123])\t(.+)$/s.exec(rec);
+      if (!m) return null;
+      if (!stages.has(m[4])) stages.set(m[4], {});
+      stages.get(m[4])[m[3]] = { mode: m[1], oid: m[2] };
+    }
+    if (!stages.size) return null;
+    const paths = [...stages.keys()];
+    const attrs = await wt(["check-attr", "-z", "merge", GENERATED_ATTR, "--", ...paths]);
+    if (attrs.code !== 0) return null;
+    const fields = attrs.stdout.split("\0");
+    for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i + 2] !== "unspecified") return null;
+    const kinds = await wt(["check-attr", "-z", ...PROSE_ATTRS, "--", ...paths]);
+    if (kinds.code !== 0) return null;
+    const kind = proseAttrs(kinds.stdout);
+    if (!paths.every((p) => isProse(p, kind.get(p)))) return null;
+    const merged = [];
+    for (const [p, st] of stages) {
+      const sides = [st[2], st[1], st[3]];
+      if (sides.some((x) => !x || !["100644", "100755"].includes(x.mode)) || st[2].mode !== st[3].mode) return null;
+      const texts = [];
+      for (const x of sides) {
+        const b = await wt(["cat-file", "blob", x.oid], { encoding: "buffer", maxBytes: readMaxBytes });
+        if (b.code !== 0 || b.truncated || !isUtf8(b.stdout)) return null;
+        texts.push(b.stdout.toString("utf8"));
+      }
+      const text = await sentenceMerge({ ours: texts[0], base: texts[1], theirs: texts[2], dir: scratch });
+      if (text === null) return null;
+      merged.push({ p, mode: st[2].mode, text });
+    }
+    for (const { p, mode, text } of merged) {
+      const id = await wt(["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
+      if (id.code !== 0) return null;
+      if ((await wt(["update-index", "--cacheinfo", `${mode},${id.stdout.trim()},${p}`])).code !== 0) return null;
+      if ((await wt(["checkout-index", "-f", "--", p])).code !== 0) return null;
+    }
+    return merged.map((m) => m.p);
   };
 
   /**

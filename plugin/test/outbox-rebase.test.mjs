@@ -3,12 +3,14 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
 import { openRegeneration } from "../scripts/lib/checkout.mjs";
-import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
+import { KEPT_QUESTION, hunkHeld, hunksOf, openKeptCheck } from "../scripts/lib/kept.mjs";
+import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 /**
@@ -194,9 +196,10 @@ test("outbox: a resolution that keeps a commit but takes main's side of its conf
 /**
  * A send-back whose rebase conflicts: main gets `base`, the branch one commit per entry of `commits` (each a map of
  * path to text, null to delete, or a function of the clone for a git step), and main then `main`. Returns the outbox,
- * the branch's head before (`from`), the base (`onto`) and the worker's git, with the default branch fetched.
+ * the branch's head before (`from`), the base (`onto`) and the worker's git, with the default branch fetched. `clean`:
+ * Pendulum's own rebase goes on instead, and its commit (`sha`) is returned with the repositories and the outbox.
  */
-async function sentBack({ base, commits, main, outbox = {} }) {
+async function sentBack({ base, commits, main, outbox = {}, clean = false }) {
   const r = repos();
   const apply = (cwd, files) => {
     if (typeof files === "function") return files(cwd, r);
@@ -219,7 +222,9 @@ async function sentBack({ base, commits, main, outbox = {} }) {
   r.run(r.other, "push", "-q", "origin", "HEAD:main");
   const box = await open(r, outbox);
   const from = box.expected();
-  assert.equal(await box.rebase({ name: "pendulum", email: "f@f" }), null, "Pendulum's own rebase conflicts");
+  const sha = await box.rebase({ name: "pendulum", email: "f@f" });
+  if (clean) return { r, box, sha };
+  assert.equal(sha, null, "Pendulum's own rebase conflicts");
   const go = (...a) => execFileSync("git", ["-C", r.work, "-c", "user.email=w@w", "-c", "user.name=w", ...a], { encoding: "utf8", env: { ...process.env, ...quiet, GIT_EDITOR: "true" }, stdio: "pipe" });
   go("fetch", "-q", "origin", "main");
   return { r, box, from, onto: box.base, go };
@@ -308,13 +313,14 @@ test("#452: a conflict pass that keeps the branch's change and adapts it to main
   const { asked, judge } = hunkReader();
   const { sendBackGuard } = await import("../scripts/worker.mjs");
   assert.equal(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["src/stale.ts"] }, defaultBranch: "main", judge }), "");
-  // One question for the path: both hunks of the branch's change (its TTL line, its markStale), then the whole resolved
-  // file, which holds main's touch() and the worker's adaptation beside the branch's lines.
+  // One question for the path: the hunk git cannot find in the resolved file (its markStale; its TTL line the worker
+  // kept as the branch left it, #830), then the whole resolved file, which holds main's touch() and the worker's
+  // adaptation beside the branch's lines.
   assert.equal(asked.length, 1);
   const [{ input, question, hunks }] = asked;
   assert.equal(question, KEPT_QUESTION);
-  assert.deepEqual(hunks, [1, 2]);
-  assert.match(input, /^File:\n<<<BEGIN [0-9a-f]{16}>>>\nsrc\/stale\.ts\n<<<END [0-9a-f]{16}>>>\n\nHunk 1 of 2 of the branch's change to the file:\n<<<BEGIN [0-9a-f]{16}>>>\n@@ [^\n]*\n-const TTL = 60;\n\+const TTL = 300;\n[\s\S]*\n\nHunk 2 of 2 of the branch's change to the file:\n[\s\S]*\+export function markStale/);
+  assert.deepEqual(hunks, [2]);
+  assert.match(input, /^File:\n<<<BEGIN [0-9a-f]{16}>>>\nsrc\/stale\.ts\n<<<END [0-9a-f]{16}>>>\n\nHunk 2 of 2 of the branch's change to the file:\n[\s\S]*\+export function markStale/);
   assert.match(input, /\n\nThe whole file as the rebased branch has it:\n<<<BEGIN [0-9a-f]{16}>>>\nconst TTL = 300;\n[\s\S]*export function touch[\s\S]*items = items\.map\(\(i\) => touch\(i, now\)\);\n {2}return items\.filter\(\(i\) => isStale\(i, now, TTL\)\)[\s\S]*\n<<<END [0-9a-f]{16}>>>$/);
   assert.equal(await t.box.push(), true, t.box.error);
   assert.equal(t.r.run(t.r.origin, "rev-parse", "pendulum/1"), t.r.run(t.r.work, "rev-parse", "HEAD"));
@@ -339,9 +345,12 @@ async function tableConflict(resolved) {
 }
 
 const bothNotes = (i) => (i === 600 ? "branch note 600, checked against the vendor page; main note 600" : branchNote(i));
+// The worker's join rewords each other row of the branch's too, so git finds none of its rows as the branch left them and
+// every hunk goes to the decision model (#830).
+const joined = (i) => (i % 10 === 0 && i !== 600 ? `${branchNote(i)}, joined` : bothNotes(i));
 
 test("#515: a long doc table both sides edited, over 32 KiB of the branch's diff, is judged in groups of hunks and kept when every added line survives", async () => {
-  const t = await tableConflict(table(bothNotes, intro));
+  const t = await tableConflict(table(joined, intro));
   const branchDiff = t.r.run(t.r.work, "diff", `${t.onto}~1`, t.from, "--", "docs/models.md");
   assert.ok(Buffer.byteLength(branchDiff) > JUDGE_PATH_MAX_BYTES, `the branch's diff is ${Buffer.byteLength(branchDiff)} bytes`);
   const { asked, judge } = hunkReader();
@@ -358,7 +367,7 @@ test("#515: a long doc table both sides edited, over 32 KiB of the branch's diff
   assert.match(at600.input, /\+\| model-600 \|[^\n]*branch note 600, checked against the vendor page \|\n[\s\S]*around where hunk 60 applies:\n[\s\S]*\| model-600 \|[^\n]*branch note 600, checked against the vendor page; main note 600 \|/);
   // The worker's join drops one of the branch's rows: Blocked, naming that hunk; only the group holding it is asked
   // hunk by hunk, up to that hunk, then its other hunks alone for the corrective pass (#763).
-  const dropped = await tableConflict(table((i) => (i === 900 ? null : bothNotes(i)), intro));
+  const dropped = await tableConflict(table((i) => (i === 900 ? null : joined(i)), intro));
   const d = hunkReader();
   assert.match(await dropped.box.rebaseLeft({ from: dropped.from, onto: dropped.onto, judge: d.judge }), /: docs\/models\.md \([0-9a-f]{7}\): hunk 90 of 120 \(@@ -89[0-9],7 \+89[0-9],7 @@\): the decision model \(fake\/model\) judged it lost at 0\.95$/);
   const group = d.asked.find((a) => a.hunks.length > 1 && a.hunks.includes(90)).hunks;
@@ -513,7 +522,7 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   // One corrective pass: told the file, the hunk (its removal of b) and the file's lines as main has them, as JSON data.
   assert.equal(fixed.briefs.length, 1);
   const [brief] = fixed.briefs;
-  assert.match(brief, /^TASK CARD\n\n---\n\nYou rebased pendulum\/1 onto origin\/main, and Pendulum's rebase check found that the result drops part of this branch's change: the hunk below\. Restore each one's effect on top of the default branch's version/);
+  assert.match(brief, /^TASK CARD\n\n---\n\nYou rebased pendulum\/1 onto origin\/main, and Pendulum's rebase check found that the result drops, or may drop, part of this branch's change: the hunk below\. Restore each one's effect on top of the default branch's version/);
   assert.ok(brief.includes(`\`git diff origin/main...${fixed.t.from}\``), brief);
   const hunk = ["@@ -1,7 +1,6 @@", " {", '   "exceptions": [', '     "test/a.test.mjs",', '-    "test/b.test.mjs",', '     "test/c.test.mjs"', "   ]", " }"].join("\n");
   assert.ok(brief.endsWith(`\n\n- File "${file}", hunk 1 of 1 (@@ -1,7 +1,6 @@) of the branch's change: ${JSON.stringify(hunk)}\n  The file now, lines 1 to 6 of its 6: ${JSON.stringify(list(["b", "c"]).trimEnd())}`), brief);
@@ -536,6 +545,48 @@ test("#763: a conflict pass that keeps an entry the branch removed from a JSON a
   assert.match(again.why, /: scripts\/test-file-limit\.json \([0-9a-f]{7}\): hunk 1 of 1 \(@@ [^)]*\): the decision model \(fake\/model\) judged it lost at 0\.95; the corrective pass Pendulum ran on hunk 1 of 1 of scripts\/test-file-limit\.json did not restore it; nothing of it was pushed$/);
   assert.equal(await again.t.box.push(), false);
   assert.equal(again.t.r.run(again.t.r.origin, "rev-parse", "pendulum/1"), again.t.from);
+});
+
+test("#830: prose both sides edited merges at sentence grain; a conflict pass's paragraph git finds kept is not asked, and an unsure verdict gets the corrective pass before any Block", async () => {
+  // Pendulum's own rebase: the branch and main edit different sentences of one paragraph, one line to git.
+  const own = await sentBack({ base: { "docs/a.md": "Alpha one. Beta two. Gamma three.\n" }, commits: [{ "docs/a.md": "Alpha one. Beta 2. Gamma three.\n" }], main: { "docs/a.md": "Alpha one. Beta two. Gamma 3.\n" }, clean: true });
+  assert.ok(own.sha, "Pendulum's own rebase goes on");
+  assert.equal(await own.box.push({ sha: own.sha }), true, own.box.error);
+  assert.equal(own.r.run(own.r.origin, "show", "pendulum/1:docs/a.md"), "Alpha one. Beta 2. Gamma 3.");
+  // A file with that paragraph and, far below it, one both sides edited in the same sentence: Pendulum's rebase
+  // conflicts. The conflict pass joins the first at sentence grain and takes main's side of the second.
+  const doc = (p1, p2) => [p1, ...Array.from({ length: 8 }, (_, i) => `Filler ${i + 1}.`), p2, ""].join("\n");
+  const t = await sentBack({ base: { "docs/b.md": doc("Alpha one. Beta two. Gamma three.", "Delta four. Epsilon five.") }, commits: [{ "docs/b.md": doc("Alpha one. Beta 2. Gamma three.", "Delta 4. Epsilon five.") }], main: { "docs/b.md": doc("Alpha one. Beta two. Gamma 3.", "Delta IV. Epsilon five.") } });
+  assert.throws(() => t.go("rebase", "-q", "origin/main"));
+  writeFileSync(join(t.r.work, "docs/b.md"), doc("Alpha one. Beta 2. Gamma 3.", "Delta IV. Epsilon five."));
+  t.go("add", "docs/b.md");
+  t.go("-c", "core.editor=true", "rebase", "--continue");
+  const { asked, judge } = fakeJudge({ "docs/b.md": 0.5 });
+  const lost = [];
+  const correct = async (hunks) => {
+    lost.push(...hunks.map((h) => `${h.path} ${h.at}/${h.of}`));
+    writeFileSync(join(t.r.work, "docs/b.md"), doc("Alpha one. Beta 2. Gamma 3.", "Delta 4. Epsilon five."));
+    t.go("commit", "-q", "-am", "Restore Delta 4");
+    return true;
+  };
+  const { sendBackGuard } = await import("../scripts/worker.mjs");
+  assert.equal(await sendBackGuard({ outbox: t.box, onto: { from: t.from, base: t.onto, files: ["docs/b.md"] }, defaultBranch: "main", judge, correct }), "");
+  // Only the second paragraph's hunk was asked, kept under the floor; it went back to the worker, whose restored
+  // sentence git then finds as the branch left it, with no question.
+  assert.deepEqual(asked.map((a) => [...a.input.matchAll(/\nHunk (\d+) of (\d+) /g)].map((m) => `${m[1]}/${m[2]}`)), [["2/2"]]);
+  assert.deepEqual(lost, ["docs/b.md 2/2"]);
+});
+
+test("#830 review: the sentence merge never merges edits on two adjacent lines, which git's line merge refuses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-"));
+  assert.equal(await sentenceMerge({ ours: "Alpha one.\nBeta two. Gamma 3.\n", base: "Alpha one.\nBeta two. Gamma three.\n", theirs: "Alpha 1.\nBeta two. Gamma three.\n", dir }), null);
+});
+
+test("#830 review: a hunk removing a line main moved elsewhere is not kept without the model, though git's merge of it changes nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-"));
+  const [before, after, head] = ["X();\nA();\nB();\n", "A();\nB();\n", "A();\nX();\nB();\n"];
+  const [hunk] = hunksOf("@@ -1,3 +1,2 @@\n-X();\n A();\n B();\n");
+  assert.equal(await hunkHeld({ head, before, after, hunk, dir }), false);
 });
 
 test("#452: in local mode a conflict pass the check cannot pass is kept on a branch of the Objective's clone, and nothing of it is pushed", async () => {
