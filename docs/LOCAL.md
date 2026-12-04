@@ -61,7 +61,7 @@ Copilot runs locally only on Linux and WSL2 hosts where its outer sandbox starts
    Save it to `~/.config/pendulum/copilot-token`, or export `COPILOT_GITHUB_TOKEN`, or declare it as an account (Accounts, below).
    Copilot's sandbox reads its policy from a home Pendulum owns, so your own `copilot login` is not used there.
 4. Optional, the AI Gateway's decision models: save a Vercel AI Gateway key to `~/.config/pendulum/ai-gateway-key` (chmod 600).
-   They answer red-check triage, the drift advisory, the finding check, the answer gate, the rebase check's judgement, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check (PLAN.md).
+   They answer red-check triage, the drift advisory, the answer gate, the rebase check's judgement, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check (PLAN.md).
    - **Without it,** the stage's own harness answers those decision calls on the account the stage runs on (docs/ADAPTERS.md, Decision model).
      All but the lapse check, which `serve` asks where no stage runs, so without the key it is not asked.
    - **Where it is read:** that file is the only place local mode reads it from.
@@ -76,7 +76,7 @@ Copilot runs locally only on Linux and WSL2 hosts where its outer sandbox starts
      A 403 means the token lacks Actions write and doctor warns with the fix.
      A 404 passes, saying so (it does not prove the permission: a refusal at a real rerun is named in its triage line).
      Any other answer leaves it not verified, a warning.
-   - **Models and route:** `PENDULUM_TRIAGE_MODEL` picks another AI Gateway decision model, for triage, the finding check, the answer gate (PLAN.md, Review and merge), the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check.
+   - **Models and route:** `PENDULUM_TRIAGE_MODEL` picks another AI Gateway decision model, for triage, the answer gate (PLAN.md, Review and merge), the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check.
      `PENDULUM_DRIFT_MODEL` picks the drift advisory's.
      `PENDULUM_DECISION_ROUTE` (`auto`, `gateway` or `off`; INSTALL.md) chooses who answers, on this machine too.
    - **The rebase check without a decider:** the rebase check judges by content a file a send-back's conflict pass left other than the branch's version (PLAN.md, How an Objective flows).
