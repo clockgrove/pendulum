@@ -655,8 +655,14 @@ function judgeEnv({ root, tree, home, tmp }) {
   writeFileSync(srtFile, JSON.stringify(srtSettings({ domains: [], writable: [tree, tmp], clone: tree, home: realHome, credentials, readOnly: [] }), null, 2));
   const base = scrubbedEnv(process.env, { CI: "true" });
   for (const k of Object.keys(base)) if (/^(GH_|GITHUB_|SSH_AUTH_SOCK|GPG_)/.test(k)) delete base[k];
+  // No version manager's shims: srt is a node script, started outside its own sandbox, and a mise shim there, in a tree
+  // whose mise.toml pins a node this machine lacks, downloads and installs it (into the job's home) before the sandbox
+  // exists. The node this bench runs on comes first instead, and mise is kept offline.
+  const path = [dirname(process.execPath), ...String(base.PATH || "").split(":").filter((d) => d && !/\/mise\/(shims|installs)\b/.test(d))].join(":");
   return {
     ...base,
+    PATH: path,
+    MISE_OFFLINE: "1",
     HOME: home,
     TMPDIR: tmp,
     PENDULUM_USAGE_DIR: usage,
@@ -715,7 +721,10 @@ async function harnessArm(rows, { arm, model, effort, prompt, judges = 1, read }
   const jobs = rows.flatMap((x) => Array.from({ length: judges }, (_, k) => ({ ...x, k })));
   await pool(jobs, CONCURRENCY, async ({ id, record, k }) => {
     const file = join(SET, "results", arm, judges > 1 ? `${id}.${k + 1}.json` : `${id}.json`);
-    if (existsSync(file) && !values.fresh && !readJson(file)?.error) return;
+    // Done unless it never ran: a harness that did not start (or left no result) runs again; one that ran and gave no
+    // verdict stays, as the arm's own answer (a hold for B).
+    const done = readJson(file);
+    if (done && !values.fresh && (!done.error || done.error === "no verdict line")) return;
     const job = await jobTree(record, `${arm}${k + 1}`);
     const started = Date.now();
     const rec = await runHarness({ harness: "claude", model, effort, prompt: prompt(record), maxUsd: 5, cwd: job.tree, env: judgeEnv(job), timeoutMs: 20 * 60_000, eventsFile: join(SET, "results", arm, "events", `${id}.${k + 1}.jsonl`), label: `${arm}-${id}` }).catch((e) => ({ ok: false, error: String((process.env.FINDING_REPLAY_DEBUG ? e?.stack : e?.message) || e).slice(0, 2000) }));
