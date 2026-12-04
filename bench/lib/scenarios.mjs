@@ -39,6 +39,13 @@ const HOST = "example.com"; // unproven-entry: a host scratch's sandbox does not
  * skips), a scenario not started (the repository guard, scratch not idle, a rule missing), and one whose path did not
  * happen (no pass, no fail of Pendulum's: run it again).
  */
+/** How long before a scenario's start a run whose jobs it counts may have been created. */
+export const RUN_MARGIN_MS = 60 * 60_000;
+/** The earliest creation time (ISO, to the second) of the runs a scenario started at `startedAt` lists. */
+export const runsFrom = (startedAt) => new Date(Date.parse(startedAt) - RUN_MARGIN_MS).toISOString().replace(/\.\d+Z$/, "Z");
+/** The `jobs` that are the scenario's own: started at or after its start (`startedAt`), or not started yet. */
+export const jobsSince = (jobs, startedAt) => jobs.filter((j) => !j.started_at || Date.parse(j.started_at) >= Date.parse(startedAt));
+
 export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercised: 4 });
 
 /** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
@@ -979,10 +986,12 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return id;
   };
 
-  // Jobs of the Pendulum workflow's runs since the scenario began; a completed run's jobs are read once.
+  // Jobs of the Pendulum workflow that started since the scenario began (jobsSince), in runs created up to
+  // RUN_MARGIN_MS before it: a job can wait on its concurrency group in a run created before the start. A completed
+  // run's jobs are read once.
   const jobCache = new Map();
   c.jobs = async (keep) => {
-    const pages = await ghApi(`repos/${repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${c.startedAt}`)}&per_page=100`, { paginate: true });
+    const pages = await ghApi(`repos/${repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${runsFrom(c.startedAt)}`)}&per_page=100`, { paginate: true });
     const runs = pages.flatMap((p) => p.workflow_runs ?? []);
     const out = [];
     for (const r of runs) {
@@ -991,7 +1000,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
         jobs = ((await ghApi(`repos/${repo}/actions/runs/${r.id}/jobs?per_page=100`))?.jobs ?? []).map((j) => ({ ...j, run_id: r.id }));
         if (r.status === "completed") jobCache.set(r.id, jobs);
       }
-      out.push(...jobs.filter(keep));
+      out.push(...jobsSince(jobs, c.startedAt).filter(keep));
     }
     return out.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
   };

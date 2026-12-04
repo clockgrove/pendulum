@@ -682,11 +682,18 @@ export const commitAuthor = (identity) =>
 /** Render the task card and append the issue verbatim: the prompt the harness gets. */
 /**
  * The maintainers' decisions on an Objective: comments on its issue and PR, the PR's review bodies and inline review
- * comments, by people with write access or more to the repository (checked per author: an author association of
+ * comments, and the same on every earlier PR of the Objective (partPrs: a split's merged parts, read from its exit
+ * records, so an answer given on part 1's PR reaches part 2's stages), by people with write access or more to the repository (checked per author: an author association of
  * COLLABORATOR or MEMBER can be read-only), oldest first, minus Pendulum's own review threads. A failed read keeps
  * nothing from that list or author; with `strict` it throws instead, for a caller that must not merge on a partial read.
  * `quiet` (a dispatcher tick's read, every tick) logs its count line only when a read failed.
  */
+/**
+ * The PRs whose comments are an Objective's decisions: each PR its exit `records` name (a split's earlier parts, a PR
+ * a later one replaced) and the current one (`prNumber`, or null), oldest first, each once.
+ */
+export const partPrs = (records, prNumber = null) => [...new Set([...(records || []).map((r) => r.pr), prNumber].filter((n) => Number.isInteger(n) && n > 0))];
+
 export async function objectiveDecisions(repo, { issue, prNumber = null }, opts, { strict = false, quiet = false } = {}) {
   const failed = [];
   const read = (what, p) =>
@@ -697,10 +704,15 @@ export async function objectiveDecisions(repo, { issue, prNumber = null }, opts,
     });
   // `on`: where each was said, the Objective's issue or its PR (a reader may put the issue's first).
   const all = (await read(`issue #${issue} comments`, listComments(repo, issue, opts))).map((c) => ({ ...c, on: "issue" }));
-  if (prNumber) {
-    all.push(...(await read(`PR #${prNumber} comments`, listComments(repo, prNumber, opts))).map((c) => ({ ...c, on: "pr" })));
-    for (const r of (await read(`PR #${prNumber} reviews`, listReviews(repo, prNumber, opts))) || []) all.push({ ...r, kind: "review", created_at: r.submitted_at, on: "pr" });
-    for (const c of await read(`PR #${prNumber} review comments`, listReviewComments(repo, prNumber, opts))) all.push({ ...c, kind: "line", body: `${c.path}:${c.line ?? c.original_line ?? "?"}: ${c.body || ""}`, on: "pr" });
+  const records = exitsOf(all, issue);
+  if (records.unread) {
+    if (strict) throw new Error(`issue #${issue}'s exit records could not be read`);
+    failed.push(`issue #${issue}'s exit records`);
+  }
+  for (const n of partPrs(records.unread ? [] : records.records, prNumber)) {
+    all.push(...(await read(`PR #${n} comments`, listComments(repo, n, opts))).map((c) => ({ ...c, on: "pr" })));
+    for (const r of (await read(`PR #${n} reviews`, listReviews(repo, n, opts))) || []) all.push({ ...r, kind: "review", created_at: r.submitted_at, on: "pr" });
+    for (const c of await read(`PR #${n} review comments`, listReviewComments(repo, n, opts))) all.push({ ...c, kind: "line", body: `${c.path}:${c.line ?? c.original_line ?? "?"}: ${c.body || ""}`, on: "pr" });
   }
   const candidates = maintainerDecisions(all);
   const can = new Map();
