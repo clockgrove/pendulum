@@ -3,8 +3,7 @@
 // Two backends implement them: `actions`, a hosted runner (the default), and `local`, a developer's box
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
-import { getIssue } from "./github.mjs";
-import { CLAIM_PAUSE_MS, GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localClaim, localSandbox } from "./local.mjs";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox } from "./local.mjs";
 import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input } from "./inputs.mjs";
@@ -13,61 +12,6 @@ import { fileURLToPath } from "node:url";
 
 /** The sandbox probe's launcher (lib/probe-srt.mjs): srt's library with its violations read. */
 const PROBE_SRT = fileURLToPath(new URL("./probe-srt.mjs", import.meta.url));
-
-/**
- * A local loop holds the Objective while its claim's heartbeat is fresh. A claim that cannot be read or checked
- * (ClaimUnread) is read again a few times. A marked comment whose author still cannot be checked may be a live loop's,
- * so the runner job steps aside. A comments read that keeps failing counts as not claimed, as it always has: only an
- * Objective without the pendulum:local label gets here (stepsAside), and a runner job that skipped it would leave it
- * Running for the dispatcher to Block.
- */
-const claimedLocally = async (repo, issue, opts, { tries = 3, pauseMs = 2000 } = {}) => {
-  for (let i = 1; ; i += 1) {
-    try {
-      return claimedVerdict({ claim: await localClaim(repo, issue, opts) });
-    } catch (e) {
-      if (i < tries) {
-        await new Promise((r) => setTimeout(r, pauseMs));
-        continue;
-      }
-      if (!e?.marked) process.stdout.write(`[pendulum] #${issue}: the local claim could not be read (${String(e?.message || e).slice(0, 160)}); not held by a local loop\n`);
-      else process.stdout.write(`[pendulum] #${issue}: a local claim's author cannot be checked (${String(e.message).slice(0, 160)}); stepping aside\n`);
-      return claimedVerdict({ error: e });
-    }
-  }
-};
-
-/**
- * Whether a runner job steps aside (claimedLocally), from localClaim's last answer: its `claim` (null for none), or the
- * ClaimUnread `error` it threw. Only a fresh claim, or a marked comment whose author cannot be checked, holds it.
- */
-export const claimedVerdict = ({ claim = null, error = null }) => (error ? !!error.marked : claim?.fresh === true);
-
-/**
- * A local loop's hold on a Running Objective: "alive" while its heartbeat is fresh, "paused" while it is stale but
- * younger than `pauseMs` (the repository's claim_pause_hours, CLAIM_PAUSE_MS by default: the machine sleeps or serve
- * stopped; that machine's serve resumes it), "expired" past
- * that, "unread" when the claim could not be read or its author checked (no answer: the caller reads again next tick,
- * and it never counts as held), and null with no claim. `holder` names the loop.
- */
-const localHold = async (repo, issue, opts, now = Date.now(), pauseMs = CLAIM_PAUSE_MS) => {
-  let c;
-  try {
-    c = await localClaim(repo, issue, opts, now);
-  } catch (e) {
-    return holdOf({ error: e }, now, pauseMs);
-  }
-  return holdOf({ claim: c }, now, pauseMs);
-};
-
-/** localHold's answer from localClaim's: its `claim` (null for none), or the ClaimUnread `error` it threw. */
-export function holdOf(read, now, pauseMs = CLAIM_PAUSE_MS) {
-  const { claim = null, error } = read;
-  if ("error" in read) return { state: "unread", reason: String(error?.message || error).slice(0, 160), updatedAt: error?.updatedAt ?? null };
-  if (!claim) return null;
-  const state = claim.fresh ? "alive" : now - Date.parse(claim.heartbeat) < pauseMs ? "paused" : "expired";
-  return { state, holder: claim.holder, heartbeat: claim.heartbeat, commentId: claim.commentId };
-}
 
 /** The hosts this stage's local sandboxes allow, read from PENDULUM_LOCAL_SANDBOX as-is (a notice never fails on it). */
 const sandboxDomains = (env) => {
@@ -118,9 +62,6 @@ const ACTIONS = {
     sandboxRoute: true,
     asPerson: false,
     /** A runner job steps aside from an Objective a local loop holds: labelled pendulum:local, or freshly claimed. */
-    stepsAside: async (repo, issue, opts, issueData) => hasLocalLabel(issueData ?? (await getIssue(repo, issue, opts).catch(() => null))) || (await claimedLocally(repo, issue, opts)),
-    claimedLocally,
-    localHold,
   },
   sandbox: {
     /**
@@ -179,10 +120,6 @@ const LOCAL = {
     sandboxRoute: false,
     /** Under the developer's login: a label change the scorer cannot tell from a person's is recorded as Pendulum's first. */
     asPerson: true,
-    /** The local loop's claim is how it holds an Objective (local.mjs withClaim); a stage never steps aside. */
-    stepsAside: async () => false,
-    claimedLocally,
-    localHold,
   },
   sandbox: {
     /**

@@ -8,7 +8,8 @@
 // once every recorded job passes there it refreshes the PR's own red (GitHub's update-branch when the default branch
 // moved, else a rerun of those jobs on the PR's head) and puts the review label back, which starts the review stage again
 // as it always does. A person can still resume or restart it meanwhile.
-import { addLabels, checkRuns, findProject, listComments, markReady, moveCard, objectiveLabeledAt, rest, updatePrBranch } from "./github.mjs";
+import { project } from "./reconcile.mjs";
+import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest, updatePrBranch } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { REVIEW_LABEL, isSelf, trustedAuthor } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
@@ -75,7 +76,7 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
   }
   const end = await waitEnd({ repo, issue, prNumber: pr.number, labels, token });
   if (!end.ok) return end;
-  if (work) await moveCard(await findProject(repo, opts).catch(() => null), repo, issue, "In review", opts).catch((e) => log(`card: ${String(e?.message || e).slice(0, 120)}`));
+  if (work) await project(repo, issue, "In review", opts, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
   return { ok: true };
 }
 

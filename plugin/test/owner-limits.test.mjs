@@ -1,12 +1,13 @@
+import { reconcile } from "../scripts/lib/reconcile.mjs";
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { localLimits, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { LIMIT } from "../scripts/lib/harness.mjs";
 import { OUTAGE } from "../scripts/lib/network.mjs";
-import { CLAIM_PAUSE_MS } from "../scripts/lib/local.mjs";
+import { LEASE_PAUSE_MS as CLAIM_PAUSE_MS } from "../scripts/lib/reconcile.mjs";
 import { WAIT_MAX_MS } from "../scripts/lib/overlap.mjs";
-import { MAX_PARTS, partSteps } from "../scripts/lib/handoff.mjs";
+import { MAX_PARTS } from "../scripts/lib/handoff.mjs";
 import { STALL_DEFAULTS } from "../scripts/lib/logic.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -54,31 +55,11 @@ test("#423: every owner limit is a setting whose default is today's value; a val
   assert.equal(resolveInputs({ env: { PENDULUM_CLAIM_PAUSE_HOURS: "1" } }).claimPauseMs, CLAIM_PAUSE_MS);
 });
 
-/** nextPart's steps for split Objective #7 with `parts` merged parts and work left, GitHub's answers as plain values. */
-const split = (parts, o = {}, more = {}) => {
-  const prs = Array.from({ length: parts }, (_, i) => 100 + i);
-  const merged = (number) => ({ number, merged_at: "2026-11-15T00:00:00Z" });
-  const answers = { open: null, parts: { prs, remaining: 2 }, pr: (s) => merged(s.number), closed: [[...prs].reverse().map(merged)], deleteBranch: null, ...more };
-  return stepsOf(partSteps(7, o), inOrder(answers, (s) => s.read ?? s.write));
-};
-const names = (r) => r.asked.map((s) => s.read ?? s.write);
-
-test("#423: max_parts is the part cap: six merged parts with work left Block by default, and go on to a seventh under a cap of ten", async () => {
-  const cap = await split(6);
-  assert.equal(cap.value, "cap");
-  assert.deepEqual(names(cap), ["open", "parts", "pr", "closed"], "at the cap the branch is kept");
-  assert.deepEqual(cap.asked[2], { read: "pr", number: 105 }, "the record's last part");
-  const next = await split(6, { maxParts: resolveInputs({ env: { PENDULUM_MAX_PARTS: "10" } }).maxParts });
-  assert.deepEqual([next.value, names(next).at(-1)], ["next", "deleteBranch"], "the branch goes and the next part starts from the default branch");
-  // The branch already gone is no failure; any other refusal is.
-  assert.equal((await split(1, {}, { deleteBranch: refusal(422) })).value, "next");
-  assert.equal((await split(1, {}, { deleteBranch: refusal(500) })).error?.status, 500);
-
-  // Not a split waiting on its next part: an open PR, no work left, the last part unmerged or unread, or a newer merge.
-  assert.deepEqual(names(await split(1, {}, { open: { number: 9 } })), ["open"]);
-  assert.equal((await split(1, {}, { parts: { prs: [100], remaining: 0 } })).value, null);
-  assert.equal((await split(1, {}, { pr: { number: 100, merged_at: null } })).value, null);
-  const unread = await split(1, {}, { pr: refusal(502) });
-  assert.deepEqual([unread.value, names(unread)], [null, ["open", "parts", "pr"]]);
-  assert.equal((await split(1, {}, { closed: [[{ number: 120, merged_at: "2026-11-16T00:00:00Z" }]] })).value, null);
+test("#423: max_parts is the part cap: six merged parts with work left Block by default, and go on to a seventh under a cap of ten", () => {
+  // Six parts merged and followed, the sixth leaving work: what its merge is followed by is reconcile's (lib/reconcile.mjs).
+  const exits = [...[100, 101, 102, 103, 104].map((n) => ({ kind: "followed", stage: "dispatch", followed: n, at: "2026-11-15T00:00:00Z" })), { kind: "delivered", stage: "work", pr: 105, remaining: 2, at: "2026-11-15T01:00:00Z" }];
+  const facts = (maxParts) => ({ now: Date.parse("2026-11-15T02:00:00Z"), issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits, pr: { number: 105, state: "merged", draft: false, head: "a", base: "clean", mergeableState: "clean", review: false }, holder: "run:1", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts, pauseMs: 1 });
+  const cap = reconcile(facts(resolveInputs({ env: {} }).maxParts));
+  assert.deepEqual([cap.action, cap.cause, cap.followed], ["block", "work", 105]);
+  assert.equal(reconcile(facts(resolveInputs({ env: { PENDULUM_MAX_PARTS: "10" } }).maxParts)).action, "next part");
 });

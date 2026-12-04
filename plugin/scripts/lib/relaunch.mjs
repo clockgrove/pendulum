@@ -4,7 +4,7 @@
 // starts the Objective's work again on its branch, in the slot it held, at most RELAUNCH_MAX times since a person last
 // started it; past that it Blocks for a person. The count is a record Pendulum owns on the issue, so a dispatcher that
 // restarts keeps it. The local route pauses and resumes a stage itself (local.mjs) and never gets here.
-import { addLabels, listTimeline, moveCard, removeLabel, rest, setStateLabel, upsertComment, workflowFile } from "./github.mjs";
+import { listTimeline, rest, upsertComment, workflowFile } from "./github.mjs";
 import { CLOCK_SKEW_MS, blockCauseOf, isSelf, marker, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 import { startTime } from "./objective-trust.mjs";
 import { failedStep, neverStarted, reports } from "./triage.mjs";
@@ -48,38 +48,17 @@ export function relaunchRecordOf(comments, issue) {
 export const commentsOf = (events) =>
   (events || []).filter((e) => e?.event === "commented").map((e) => ({ id: e.id, body: e.body ?? "", user: e.user ?? e.actor ?? null, author_association: e.author_association, performed_via_github_app: e.performed_via_github_app ?? null, created_at: e.created_at, updated_at: e.updated_at ?? e.created_at }));
 
-/** When the issue last became Running (its latest `labeled pendulum:running` event, GitHub's clock), or null. */
-export function lastRunningAt(events) {
-  let last = null;
-  for (const e of events || []) if (e?.event === "labeled" && e.label?.name === "pendulum:running" && Number.isFinite(Date.parse(e.created_at)) && (!last || Date.parse(e.created_at) > Date.parse(last))) last = e.created_at;
-  return last;
-}
-
-/**
- * The issue's Running stint as its timeline shows it: the newest `labeled` or `unlabeled` pendulum:running event (the later
- * in the timeline's order on a tie). `key` names that event, so any label change since gives another key (`none`
- * without one); `at` is its time; `running` is whether it applied the label.
- */
-export function runningStint(events) {
-  let last = null;
-  for (const e of events || []) {
-    if ((e?.event !== "labeled" && e?.event !== "unlabeled") || e.label?.name !== "pendulum:running" || !Number.isFinite(Date.parse(e.created_at))) continue;
-    if (!last || Date.parse(e.created_at) >= Date.parse(last.created_at)) last = e;
-  }
-  return last ? { key: `${last.event}:${last.id ?? ""}@${last.created_at}`, at: last.created_at, running: last.event === "labeled" } : { key: "none", at: null, running: false };
-}
-
 /** The key of an outage Block notice: its comment and the time it was last written (a stage may rewrite one in place). */
 export const blockKey = (c) => `block:${c.id}@${c.updated_at ?? c.created_at ?? ""}`;
-/** The key of a vanished Running stint: when it became Running. */
+/** The key of a vanished work stint: when it began (its work lease's `since`: reconcile.mjs stintOf). */
 export const stintKey = (since) => `stint:${since ?? "unknown"}`;
 
 /**
  * The outage Block a stage of this route wrote, when it is the issue's newest Blocked notice: Pendulum's own, written by
- * a stage that ended on its network (session.mjs outageExit: stage `outage`, cause `outage`), after the Objective last
- * became Running (`runningAt`, GitHub's clock). Null otherwise: a later Blocked notice is the newest (the dispatcher's
- * own once the relaunches are used up, or any other), or the notice is from before the last Running stint (a relaunch
- * began since, so a later Block whose notice never landed is not taken for it; applyExit sets the label first).
+ * a stage that ended on its network (session.mjs outageExit: stage `outage`, cause `outage`), after `runningAt` (GitHub's
+ * clock: outageSince, the exit record before that Block's). Null otherwise: a later Blocked notice is the newest (the
+ * dispatcher's own once the relaunches are used up, or any other), or the notice is from before that record (an earlier
+ * Block's, so a later Block whose notice never landed is not taken for it).
  */
 export function outageBlockOf(comments, issue, runningAt) {
   const head = `<!-- pendulum:${issue}:blocked:`;
@@ -88,6 +67,17 @@ export function outageBlockOf(comments, issue, runningAt) {
   if (!newest || !newest.body.startsWith(`${head}outage:`) || blockCauseOf(newest.body) !== "outage") return null;
   if (!Number.isFinite(Date.parse(runningAt)) || !(time(newest) > Date.parse(runningAt))) return null;
   return { id: newest.id, key: blockKey(newest), at: newest.created_at };
+}
+
+/**
+ * The time an outage Block's notice must be newer than, from the Objective's exit records (`exits`, oldest first), or
+ * null when its newest record is no outage Block: the record before that Block (the epoch when it is the first). A
+ * notice older than it belongs to an earlier Block.
+ */
+export function outageSince(exits) {
+  const last = exits?.at(-1);
+  if (last?.kind !== "blocked" || last.cause !== "outage") return null;
+  return exits.at(-2)?.at ?? new Date(0).toISOString();
 }
 
 /**
@@ -114,7 +104,7 @@ export function relaunchDecision({ record, start, key, lost, at, run = null, set
   const since = triesSince(record, start);
   const same = since.find((t) => t.key === key);
   // The same loss again: a relaunch whose new stint was not written. This run makes that stint, so the record names it
-  // (stintRun reads the stint's job in the run the record names).
+  // (the record keeps which run made each relaunch).
   if (same) return { relaunch: true, tries: since.length, record: run && same.run !== String(run) ? { tries: (record?.tries || []).map((t) => (t === same ? { ...t, run: String(run) } : t)) } : null };
   if (since.length >= max) return { block: true, tries: since.length };
   const tries = [...(record?.tries || []), { at, lost, key, start: start ?? null, ...(run ? { run: String(run) } : {}), ...(setup ? { setup: { step: setup.step ?? null, number: setup.number ?? null } } : {}) }].slice(-KEEP_TRIES);
@@ -243,11 +233,7 @@ export function notLostBlock(end, note = "") {
   return { reason: `worker job vanished: Running with no job in progress${note}`, cause: "pendulum" };
 }
 
-/**
- * How long a Running stint on the runners waits for its `work (N)` job to show up before the dispatcher judges it with
- * no live job: the grace is for a job GitHub has not started yet, so a job that already ended is judged within it
- * (jobEndedInStint), and the dispatcher's wake (logic.mjs `job-grace`) ticks at its end.
- */
+/** How far before a stint's start one runs listing reaches, so stints that began close together share it (stintReads). */
 export const JOB_GRACE_MS = 15 * 60_000;
 
 /**
@@ -256,6 +242,31 @@ export const JOB_GRACE_MS = 15 * 60_000;
  * earlier stint's (a relaunch's new stint starts after the job it relaunched from ended).
  */
 export const jobEndedInStint = (job, since) => job?.status === "completed" && Date.parse(job.completed_at) > Date.parse(since);
+
+/**
+ * How long after its cue (the review label's event, a pick's lease) a review job may not show among the live jobs yet:
+ * GitHub makes the run from the event within seconds, and its listing can trail that. Eventual consistency, nothing else.
+ */
+export const RUN_SHOWS_MS = 60_000;
+
+/**
+ * Whether a review stage with no live job (the caller read the live jobs: none of this Objective's) is lost, from what
+ * can be read at once on the runners: "lost", or `{wait}` (ms: when it is read again).
+ *  - Its lease names a running review (`review`): the holder's own run's review `job` ended in the stint
+ *    (jobEndedInStint: completed, cancelled or failed, with no exit record since) is lost now; an expired lease is too;
+ *    a job not readable waits for the lease's expiry.
+ *  - A pick's lease (`start review`) or none at all (`anchor`, ISO: the review label's event or the ended wait's
+ *    record): no job RUN_SHOWS_MS after its cue is lost.
+ */
+export function reviewLost({ lease = null, job = null, anchor = null, now }) {
+  if (lease?.action === "review") {
+    if (!lease.live || jobEndedInStint(job, lease.since)) return "lost";
+    return { wait: lease.expires + 1000 };
+  }
+  const cue = Date.parse(lease?.since ?? anchor);
+  if (!Number.isFinite(cue)) return { wait: now + RUN_SHOWS_MS };
+  return now - cue >= RUN_SHOWS_MS ? "lost" : { wait: cue + RUN_SHOWS_MS };
+}
 
 /**
  * One tick's reads of the workflow's runs and jobs, shared by every Objective's stintWorkJob: each run's jobs read once,
@@ -295,26 +306,11 @@ export function stintReads(repo, opts, { pad = JOB_GRACE_MS, now = Date.now } = 
 }
 
 /**
- * The run a relaunch made the Objective's current stint in, or null: the latest try's `run` in the record, when the
- * stint began with the first `pendulum:running` label applied after the record was last written (the relaunch writes its
- * record, then that label). A stint begun any other way (a person's start after the relaunch) is no relaunch's.
- */
-export function stintRun(record, events, since) {
-  const run = record?.tries?.at(-1)?.run;
-  const written = Date.parse(record?.updatedAt);
-  if (!run || !Number.isFinite(written) || !since) return null;
-  const first = (events || [])
-    .filter((e) => e?.event === "labeled" && e.label?.name === "pendulum:running" && Date.parse(e.created_at) >= written)
-    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
-  return first && Date.parse(first.created_at) === Date.parse(since) ? String(run) : null;
-}
-
-/**
- * The Running stint's `work (N)` job, or null: only a job created in the stint (from `since`) counts. The dispatcher that
- * applied `pendulum:running` named the job in its own run: `run`, when the record names the relaunch's run, is read
- * first, and with `only` (the stint is that relaunch's: stintRun) a job is that run's or none; else the runs created in
- * the hour up to the label (that run was created before it; any status, since a run's wake job may still sleep), the
- * newest first, at most `maxRuns` of them, one jobs read each. `reads`: the tick's shared reads (stintReads).
+ * The work stint's `work (N)` job, or null: only a job created in the stint (from `since`, its work lease's) counts.
+ * The dispatcher that took the lease named the job in its own run: `run`, the run its holder names (reconcile.mjs
+ * holderRun), is read first, and with `only` a job is that run's or none; else the runs created in the hour up to the
+ * stint's start (that run was created before it; any status, since a run's wake job may still sleep), the newest
+ * first, at most `maxRuns` of them, one jobs read each. `reads`: the tick's shared reads (stintReads).
  */
 export async function stintWorkJob(repo, n, since, opts, { run = null, only = false, maxRuns = 10, reads = stintReads(repo, opts) } = {}) {
   const at = Date.parse(since);
@@ -340,16 +336,3 @@ export const timelineOf = (repo, n, opts) => listTimeline(repo, n, opts);
 
 /** Write the record (one comment, updated in place). */
 export const writeRelaunchRecord = (repo, n, record, count, opts) => upsertComment(repo, n, marker(n, "relaunch"), relaunchBody(record, count), opts);
-
-/**
- * A new Running stint for the Objective: `pendulum:running` applied afresh (taken off first when on), so the stint's
- * start (github.mjs runningSince) is now and the grace a job or sandbox start gets counts from the relaunch. Any other
- * state label goes; the card moves to Running.
- */
-export async function newStint(repo, n, { project, wasRunning }, opts) {
-  if (wasRunning) {
-    await removeLabel(repo, n, "pendulum:running", opts);
-    await addLabels(repo, n, ["pendulum:running"], opts);
-  } else await setStateLabel(repo, n, "running", opts);
-  await moveCard(project, repo, n, "Running", opts).catch(() => {});
-}

@@ -1,3 +1,5 @@
+import { setSelf } from "../scripts/lib/logic.mjs";
+import { exitRecord, exitsBody, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -182,15 +184,20 @@ test("liveStage: a recorded stage counts while it is the same process", () => {
 const pr = (o = {}) => ({ number: 5, state: "open", draft: false, labels: [{ name: "pendulum:review" }], head: { ref: "pendulum/7" }, ...o });
 const issue = (...labels) => ({ number: 7, labels: labels.map((name) => ({ name })) });
 
+/** Objective #7's facts with exit records `exits` and PR `p`, as reconcile reads them (lib/reconcile.mjs factsOf). */
+const BOT = { login: "pendulum[bot]", type: "Bot" };
+setSelf(BOT.login);
+const record = (...exits) => [{ id: 1, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: exitsBody(7, exits.map((x) => exitRecord({ at: "2026-11-01T00:00:00Z", ...x }))) }];
+const decisionOf = (p, exits = [], more = {}) => reconcile(factsOf({ issue: { ...issue("pendulum:objective"), state: "open" }, comments: record(...exits), pr: p, now: Date.parse("2026-11-01T01:00:00Z"), holder: "box", ...more }));
+
 test("stageFor: the stage an Objective's state calls for", () => {
-  assert.equal(stageFor({ pr: pr(), issue: issue("pendulum:in-review") }), "review");
-  assert.equal(stageFor({ pr: pr(), issue: issue("pendulum:running") }), "review");
-  assert.equal(stageFor({ pr: null, issue: issue("pendulum:running") }), "work");
-  assert.equal(stageFor({ pr: pr({ draft: true }), issue: issue("pendulum:running") }), "work");
-  assert.equal(stageFor({ pr: pr({ labels: [] }), issue: issue("pendulum:in-review") }), "merge");
-  assert.equal(stageFor({ pr: pr({ draft: true }), issue: issue("pendulum:question") }), null);
-  assert.equal(stageFor({ pr: null, issue: issue("pendulum:objective") }), null);
-  assert.equal(stageFor({ pr: null, issue: null }), null);
+  const delivered = { kind: "delivered", stage: "work", pr: 5 };
+  assert.equal(stageFor(decisionOf(pr(), [delivered])), "review");
+  assert.equal(stageFor(decisionOf(null)), "work");
+  assert.equal(stageFor(decisionOf(pr({ labels: [] }), [{ ...delivered, stage: "review" }])), "merge");
+  assert.equal(stageFor(decisionOf(pr({ draft: true }), [{ kind: "question", stage: "work", pr: 5, form: "pr" }])), null);
+  assert.equal(stageFor(decisionOf(null, [{ kind: "blocked", stage: "work", reason: "x" }])), null);
+  assert.equal(stageFor(null), null);
 });
 
 /** A loop whose stages are recorded instead of run; its GitHub reads are `gh`'s. */
@@ -201,26 +208,30 @@ function loop() {
     repo: { owner: "o", name: "r", full: "o/r" },
     opts: { token: "t" },
     wf: {},
-    withClaim: async (n, fn) => fn(),
+    withLease: async (n, action, fn) => fn(),
+    holder: "box",
     review: async (n, prNumber, o) => (ran.push(["review", n, prNumber, o.wait]), { exit: "delivered" }),
     runObjective: async (n, o) => (ran.push(["work", n, o.wait]), { exit: "delivered" }),
     followMerge: async (n, prNumber) => (ran.push(["merge", n, prNumber]), true),
   });
   return { l, ran };
 }
-const reads = (p, i) => ({ findPr: async () => p, getIssue: async () => i });
+const reads = (p, i) => ({ findPr: async () => p, getIssue: async () => i, ...offline });
+/** The reads an Objective handed to review answers with: its delivery's exit record, no activation, its writers known. */
+setSelf("pendulum[bot]");
+const offline = { listComments: async () => record({ kind: "delivered", stage: "work", pr: 5 }), timelineOf: async () => [], primeWriters: async () => true };
 const failing = () => Promise.reject(new Error("HTTP 502"));
 
 test("pendulum run starts nothing when it cannot tell where the Objective stands", async () => {
   // A PR read that keeps failing, on an In-review Objective: retried, then refused, never a work pass.
   let tries = 0;
   const { l, ran } = loop();
-  await assert.rejects(l.runIssue(7, { waitMs: 1, gh: { findPr: () => (tries++, failing()), getIssue: async () => issue("pendulum:in-review"), timelineOf: async () => [] } }), /reading the open PR of pendulum\/7 failed 3 times .*nothing was started/);
+  await assert.rejects(l.runIssue(7, { waitMs: 1, gh: { findPr: () => (tries++, failing()), getIssue: async () => issue("pendulum:objective"), ...offline } }), /reading the open PR of pendulum\/7 failed 3 times .*nothing was started/);
   assert.equal(tries, 3);
-  await assert.rejects(l.runIssue(7, { waitMs: 1, gh: { findPr: async () => null, getIssue: failing } }), /reading issue #7 failed/);
+  await assert.rejects(l.runIssue(7, { waitMs: 1, gh: { ...offline, findPr: async () => null, getIssue: failing } }), /reading issue #7 failed/);
   // A read that fails once and then answers is used.
   let once = 0;
-  await l.runIssue(7, { waitMs: 1, gh: { findPr: () => (once++ ? Promise.resolve(pr()) : failing()), getIssue: async () => issue("pendulum:in-review"), timelineOf: async () => [] } });
+  await l.runIssue(7, { waitMs: 1, gh: { findPr: () => (once++ ? Promise.resolve(pr()) : failing()), getIssue: async () => issue("pendulum:objective"), ...offline } });
   assert.deepEqual(ran, [["review", 7, 5, false]]);
   // A closed issue: nothing to run.
   ran.length = 0;

@@ -61,7 +61,7 @@ Copilot runs locally only on Linux and WSL2 hosts where its outer sandbox starts
    Save it to `~/.config/pendulum/copilot-token`, or export `COPILOT_GITHUB_TOKEN`, or declare it as an account (Accounts, below).
    Copilot's sandbox reads its policy from a home Pendulum owns, so your own `copilot login` is not used there.
 4. Optional, the AI Gateway's decision models: save a Vercel AI Gateway key to `~/.config/pendulum/ai-gateway-key` (chmod 600).
-   They answer red-check triage, the drift advisory, the finding check, the answer gate, the rebase check's judgement, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check (PLAN.md).
+   They answer red-check triage, the drift advisory, the answer gate, the rebase check's judgement, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check (PLAN.md).
    - **Without it,** the stage's own harness answers those decision calls on the account the stage runs on (docs/ADAPTERS.md, Decision model).
      All but the lapse check, which `serve` asks where no stage runs, so without the key it is not asked.
    - **Where it is read:** that file is the only place local mode reads it from.
@@ -76,7 +76,7 @@ Copilot runs locally only on Linux and WSL2 hosts where its outer sandbox starts
      A 403 means the token lacks Actions write and doctor warns with the fix.
      A 404 passes, saying so (it does not prove the permission: a refusal at a real rerun is named in its triage line).
      Any other answer leaves it not verified, a warning.
-   - **Models and route:** `PENDULUM_TRIAGE_MODEL` picks another AI Gateway decision model, for triage, the finding check, the answer gate (PLAN.md, Review and merge), the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check.
+   - **Models and route:** `PENDULUM_TRIAGE_MODEL` picks another AI Gateway decision model, for triage, the answer gate (PLAN.md, Review and merge), the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check and the lapse check.
      `PENDULUM_DRIFT_MODEL` picks the drift advisory's.
      `PENDULUM_DECISION_ROUTE` (`auto`, `gateway` or `off`; INSTALL.md) chooses who answers, on this machine too.
    - **The rebase check without a decider:** the rebase check judges by content a file a send-back's conflict pass left other than the branch's version (PLAN.md, How an Objective flows).
@@ -121,7 +121,7 @@ Flags and exits:
 Label an Objective `pendulum:local` and the local loop takes it, while the Action leaves it alone.
 Where no Action runs, `serve` takes the Objectives without the label too, and adds `pendulum:local` to each just before it marks it Running, so every later pass, and the Action if it is enabled later, treats it as this machine's; `pendulum run` labels the Objective it runs the same way.
 Each such label gets one Pendulum comment whose marker names that label event, read from the issue's timeline, so the scorer counts the label as Pendulum's, not yours.
-When the timeline does not show the event yet, or the comment cannot be posted, the Objective starts all the same, and the same `serve` or `run` process writes the mark at the claim's start or a later heartbeat (up to 5 tries).
+When the timeline does not show the event yet, or the comment cannot be posted, the Objective starts all the same, and the same `serve` or `run` process writes the mark when it takes the lease or at a later renewal (up to 5 tries).
 Only the labels that process put on are marked: Pendulum posts as you here, so any other `pendulum:local` label of your login may be your own, and stays a person's action; an adoption whose process stopped before its mark was written is scored that way too.
 Whether an Action runs is GitHub's answer for the repository (`--repo`'s, when given), from its list of workflows: `.github/workflows/pendulum.yml` active means one, disabled or not in the list means none, and anything else (a failed read, a token without Actions read) changes nothing.
 GitHub lists a workflow that has only run from another branch (the setup PR's, before it merges) as active too, so the loop then leaves unlabelled Objectives to the Action, the safe side.
@@ -129,7 +129,7 @@ It is read at the start and then every few minutes (with the settings), and said
 With the Action active, `serve` says once per start how many queued Objectives it leaves to it for want of `pendulum:local`; add the label to run one here.
 `--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active: use it only where the Action should not run Objectives, since then both routes race for each unlabelled one.
 
-The loop's sweep (stale Running, Done) touches only the Objectives it takes, and a Running one a local loop claimed.
+The loop's sweep (stale Running, Done) touches only the Objectives it takes, and a Running one a local loop holds.
 Before its Done pass removes a closed Objective's state labels under your login, it posts a `done` marker naming them, which the scorer reads as Pendulum's.
 
 The Objectives the loop takes run on your machine even when the workflow sets a cloud sandbox (`PENDULUM_SANDBOX`): the loop writes no sandbox record or launch entry for them, and leaves the sandbox route's records and launch locks to that route.
@@ -165,12 +165,12 @@ Nothing restarts `serve` after a reboot; start it again.
 
 ### Stopping and pausing
 
-Stop `serve`, `run` or `review` with Ctrl-C, SIGTERM or SIGHUP (a closed terminal, a parent session ending) and its Objectives pause: they stay Running with their claims.
+Stop `serve`, `run` or `review` with Ctrl-C, SIGTERM or SIGHUP (a closed terminal, a parent session ending) and its Objectives pause: they stay Running with their leases.
 - The `pendulum` front end passes each signal on.
   The loop ends every stage process, and each stage kills its harness's whole process group and writes its spend so far (at most 5 s) before it exits, since the harness runs in a group of its own that no terminal signal reaches.
-- A start with no claim written yet writes none: the loop waits for the tick under way (a dispatch marks no more picks Running once the signal comes, and one that fails midway still names those it marked).
-  An Objective it marked Running whose start has no claim goes back to Queued (only `pendulum:running` comes off), so none is left Running with nothing to resume it.
-  One with a claim on it by then, another loop's that picked it too, stays as it is.
+- A start that has not taken its stage's lease yet takes none: the loop waits for the tick under way (a dispatch picks no more once the signal comes, and one that fails midway still names those it picked).
+  An Objective it picked whose stage has not begun goes back to Queued (its pick's lease released), so none is left Running with nothing to resume it.
+  One another loop holds by then stays as it is.
 - A second signal more than a second after the first exits at once.
 - The same pause happens when the machine sleeps or shuts down.
 
@@ -185,14 +185,14 @@ The dispatcher Blocks one only after the claim pause away (`claim_pause_hours`, 
 
 Apply `pendulum:draft` to stop an Objective and keep its `pendulum:objective` identity. Closing the issue also stops it. This is separate from pausing a process by stopping the local loop.
 Its stage here reads the issue once a minute, ends its harness's process group, records its spend line and exits with `exit: stopped`.
-The loop drops its claim, does not resume it, and starts no review of its PR, which the stage leaves a draft.
+The loop drops its lease, does not resume it, and starts no review of its PR, which the stage leaves a draft.
 
 A validation or setup command running at the stop is not in the harness's group: it runs to its end after the stage exits, and the stage starts no command, push or PR change after the stop.
-`serve`'s next tick tidies a stopped one no stage holds. Once the stage has stopped and released its claim, remove `pendulum:draft` to return the Objective to the queue. [An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)
+`serve`'s next tick tidies a stopped one no stage holds. Once the stage has stopped and released its lease, remove `pendulum:draft` to return the Objective to the queue. [An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)
 
 ### Drafts
 
-File a draft with both `pendulum:objective` and `pendulum:draft`. While Draft is on the issue, `serve` skips it for new work, resumes and reviews. `pendulum run`, `pendulum issue` and `pendulum deliver` refuse it before any claim. Removing `pendulum:draft` lets the next tick consider it on its configured route.
+File a draft with both `pendulum:objective` and `pendulum:draft`. While Draft is on the issue, `serve` skips it for new work, resumes and reviews. `pendulum run`, `pendulum issue` and `pendulum deliver` refuse it before any lease. Removing `pendulum:draft` lets the next tick consider it on its configured route.
 
 ### Restarting one Objective
 
@@ -219,7 +219,7 @@ If the stop never reached GitHub (a fresh read of the issue shows it Queued), it
 
 ### Waiting on the queue
 
-When a session supervises the queue, it checks the issue's readiness and follows the existing dispatcher. The assigned worker handles source discovery and implementation. A loop pick or Running label can appear before work begins. Use a recorded stage start or current claim to confirm it.
+When a session supervises the queue, it checks the issue's readiness and follows the existing dispatcher. The assigned worker handles source discovery and implementation. A loop pick or Running label can appear before work begins. Use a recorded stage start or current lease to confirm it.
 
 `pendulum wait` is for an agent that supervises the queue: started in the background, it exits when something needs a look.
 It reads GitHub, not this machine, so it tells every route's Objectives (the Action's, a cloud sandbox's, any machine's `serve`), with or without a `serve` here.
@@ -255,7 +255,7 @@ It adds one read of the PRs when an Objective closes and, when any event is new,
 
 ### Third-party reviewers
 
-With `PENDULUM_THIRD_PARTY_REVIEWERS` set (INSTALL.md), a review stage whose named reviewer has not reviewed the head yet records the wait on the PR and ends `waiting`, its claim dropped and its slot free for other work and reviews.
+With `PENDULUM_THIRD_PARTY_REVIEWERS` set (INSTALL.md), a review stage whose named reviewer has not reviewed the head yet records the wait on the PR and ends `waiting`, its lease dropped and its slot free for other work and reviews.
 - Each `serve` tick reads the PR's reviews at most once a minute and puts `pendulum:review` back once that review exists or the wait (`PENDULUM_THIRD_PARTY_WAIT_MINUTES`, 20 by default) has passed, and the next tick reviews it, without running Pendulum's reviewer again.
 - The wait lives on the PR, so a restarted or stopped `serve` loses nothing: the next one, or the Action's dispatcher for an Objective it routes, takes it up.
 - `run` and `review`, which may have no `serve` behind them, do the same in place (once a minute) and then review again, so the label is never left off with nothing to put it back.
@@ -304,7 +304,7 @@ Pendulum reads them inside the same sandbox, then pushes and posts.
 
 ### GitHub holds all state
 
-A claim comment with a heartbeat marks an Objective a local loop is running, so the Action and other loops leave it alone.
+Every decision about an Objective is made from what GitHub holds: its issue, its PR, and Pendulum's own records on the issue (how each stage ended, and the lease of the pass that holds it now). Its state label and its Project card are drawn from those and decide nothing. The lease, renewed while a stage runs, is how the Action and other loops know to leave an Objective alone (The lease and deadlines, below).
 
 ### Spend
 
@@ -349,7 +349,7 @@ A pause on a model provider's host waits on the same doubling, never judged by G
 **GitHub's status page.** For a pause on GitHub's own API, once each wait is over `serve` asks GitHub's status page (githubstatus.com's `summary.json`, ADAPTERS.md; `GITHUB_STATUS_URL` sets another page's base URL) about API Requests, Issues and Pull Requests.
 - **An incident:** any of them not operational, an unresolved incident that affects one of them or names no components, a maintenance in progress, or the page not readable (no page speaks for GitHub Enterprise Server or GHE.com unless `GITHUB_STATUS_URL` names one).
   It resumes and waits on, up to those twelve hours.
-- **All operational:** the 5xx is that request's, so it gets one more try, made once its stage's process starts (a resume that starts nothing, or whose claim or start fails, makes none).
+- **All operational:** the 5xx is that request's, so it gets one more try, made once its stage's process starts (a resume that starts nothing, or whose lease or start fails, makes none).
   When that try pauses on a 5xx of the same request again, the next resume, after its wait, Blocks it with the cause `pendulum` if the page still reads operational, naming the request, the status, when that request first failed and what the page reported.
 - An incident seen in between, a 5xx on another request, or a pause on anything else starts the one try afresh.
 - Each reading is logged once per pause, a component the page no longer lists named as Pendulum's contract with the page breaking.
@@ -360,7 +360,7 @@ A pause on a model provider's host waits on the same doubling, never judged by G
 - A harness pass cut off by its provider or the network runs again from its session, at most twice.
 
 **Ending paused.** Past fifteen minutes (`PENDULUM_LOCAL_WAIT_MINUTES`) from the first loss (or the stage's wall clock, if less) the stage ends `paused`.
-- It writes nothing more to GitHub (its progress comment keeps the spend line that last landed), keeps its claim, and its `result.json` names the host, the error code and when it was first lost.
+- It writes nothing more to GitHub (its progress comment keeps the spend line that last landed), keeps its lease, and its `result.json` names the host, the error code and when it was first lost.
 - These then pause the stage rather than Block it, and the harness is not asked what happened (PLAN.md has which Blocks count): a GitHub write on the way to delivery that failed on the outage, a pass cut off so while the host it gave up on still does not answer, and a run left with no exit record.
 - A review paused after its `pendulum:review` label came off (on its way to the merge) runs again when `serve` resumes it.
 
@@ -373,16 +373,16 @@ It resumes a paused Objective once the host it could not reach answers a probe, 
 - An outage that begins within fifteen minutes of `serve` resuming the Objective counts as the same one.
   Pauses on GitHub's spent rate limit one after another, with no other end between, count as one however long the runs between them last.
   Either holds only while nothing was done between them: a stage whose provider served a harness pass (its `result.json`'s `servedPasses`; a decision call Pendulum made through the harness is none) before it paused made progress, so its pause counts from its own start.
-- The dispatcher Blocks an Objective whose claim has been quiet for a day (`claim_pause_hours`; cause `setup`, naming the loop) on its own, from GitHub's side.
+- The dispatcher Blocks an Objective whose lease has been quiet for a day (`claim_pause_hours`; cause `setup`, naming the loop) on its own, from GitHub's side.
   So an outage between the two bounds ends in the `outage` Block, and one that keeps this machine off GitHub for longer ends in the dispatcher's instead (doctor warns when the outage bound is not under the claim pause).
 - The count lives in that `serve`'s memory: another `serve` on the machine resumes the Objective with the twelve hours counted afresh.
 
 **`run --wait` and `review --wait`** wait in place as `serve` does, for any stage they run, the review and rebase on the way to the merge included: every 30 seconds (`serve`'s tick) they ask whether the stage may resume, by the same rules (a probe of the host, the reset, the doubling wait), and once it may, resume it here and follow it on to the merge.
-- While GitHub answers, they write the claim's heartbeat every two minutes, as a running stage does, so no `serve` takes it for a loop gone away.
-- They resume nothing once a person stopped the Objective (its claim goes, as a stopped stage's does), or once its claim is another loop's.
-- A resume that starts nothing (a read that fails, a claim that cannot be read) leaves the pause as it stands, and the next poll tries again; after a failed start of its work, not before that start's backoff (5 minutes, doubling), as `serve` waits it, so the third failed start in a row Blocks only after it (Claims and deadlines, A start that fails, below).
+- While GitHub answers, they renew the lease every two minutes, as a running stage does, so no `serve` takes it for a loop gone away.
+- They resume nothing once a person stopped the Objective (its lease goes, as a stopped stage's does), or once its lease is another loop's.
+- A resume that starts nothing (a read that fails, a lease that cannot be read) leaves the pause as it stands, and the next poll tries again; after a failed start of its work, not before that start's backoff (5 minutes, doubling), as `serve` waits it, so the third failed start in a row Blocks only after it (Claims and deadlines, A start that fails, below).
 - They wait up to the same twelve hours (`PENDULUM_LOCAL_OUTAGE_HOURS`) from the first loss.
-  Past them they Block nothing, unlike `serve`: they exit 75, paused and resumable, with the claim kept.
+  Past them they Block nothing, unlike `serve`: they exit 75, paused and resumable, with the lease kept.
 - Within them, a pause on GitHub's 5xx is judged by GitHub's status page as `serve` judges it, so its one more try failing the same way still Blocks it with the cause `pendulum` (GitHub's status page, above).
 
 **Ending paused.** `run` and `review` exit 75 whenever the Objective ends paused: past those twelve hours with `--wait`, on a usage limit, or on any pause without `--wait`.
@@ -405,7 +405,7 @@ A pass that ends on its subscription's usage limit is no crash, and no other mod
 
 **Waiting or pausing.**
 - With the reset known and within fifteen minutes (`PENDULUM_LOCAL_WAIT_MINUTES`, or the stage's wall clock, if less), the stage waits for it in place and runs the pass again (at most `usage_limit_waits` times, two by default).
-- Further out, the stage ends `paused`: it writes nothing to GitHub, keeps its claim, and its `result.json` names the harness, the reset, the limit's window (`limitType`, when the harness names one) and when the limit was met.
+- Further out, the stage ends `paused`: it writes nothing to GitHub, keeps its lease, and its `result.json` names the harness, the reset, the limit's window (`limitType`, when the harness names one) and when the limit was met.
   The loop then posts the pause notice on the issue, which names the free accounts to move it to (Accounts, below).
 - With no reset reported, the stage Blocks with the External cause `provider-quota`, unless automatic choice picked its account (Accounts, below).
 
@@ -417,10 +417,10 @@ With one account per harness (one login, or one declared account), a hold on it 
 - at the first tick that reads nothing holding its account (a probe it answered or a release, both below; the folder cleared by hand);
 - or once it is moved to a free account (Accounts, below).
 
-While it waits, that `serve` writes the Objective's claim again once an hour, so a long wait (a weekly window) is never taken for a loop gone away and Blocked after the claim pause; if that `serve` stops, the usual claim pause applies.
+While it waits, that `serve` renews the Objective's lease once an hour, so a long wait (a weekly window) is never taken for a loop gone away and Blocked after the claim pause; if that `serve` stops, the usual claim pause applies.
 
 **Continuing the paused pass.** A work stage's work pass paused this way continues where it stopped in the next work stage on this machine: on the clone as the pass left it, its unpushed commits, uncommitted changes and untracked files in place (nothing is copied or snapshotted), and in its own harness session.
-- It continues only when the branch on GitHub (its head, or its absence), the newest restart record, the Objective's Running stint and its text are all as they were at the pause, which the paused stage records in its `result.json` (`usageLimit.continue`), and the clone is still on the branch the pass built on.
+- It continues only when the branch on GitHub (its head, or its absence), the newest restart record, the Objective's run of stages (since its last restart, Question, Block or stop, read from its exit records) and its text are all as they were at the pause, which the paused stage records in its `result.json` (`usageLimit.continue`), and the clone is still on the branch the pass built on.
 - Otherwise the stage starts fresh from the branch as GitHub has it, then removes the abandoned pass's untracked files (a removal that fails Blocks the stage, cause `setup`), and its progress line names what changed.
 - A work stage's folder whose process never started (a `serve` stopping as it began one) does not count as a later stage; a review stage's always does, since its start cleans the clone first.
 - A continued session is told to read the maintainers' decisions again.
@@ -539,15 +539,14 @@ How a change applies:
 
 **Following a new pin.** A new Pendulum pin (`uses: clockgrove/pendulum@<ref>`, a release tag `vX.Y.Z` or a full commit SHA) is followed by a `serve` that runs a release: started from a checkout at its own release tag with no tracked file changed, or from one `serve` fetched.
 - Only a later release is followed: a tag of an older version, or a SHA the running commit does not come before on Pendulum's `main`, is named once (start `serve` from it yourself to downgrade).
-- `serve` says it is switching, and runs on the new release at the first tick no stage is in flight here.
+- `serve` says it is switching, starts every new stage on the new release as soon as it has fetched and checked it, and runs on it itself at the first tick no stage is in flight here.
 - It fetches the ref from `github.com/clockgrove/pendulum` only, with none of your git config, `GIT_*` variables or `.netrc`, into a new directory under `~/.cache/pendulum/releases` (no sandbox may write there; the newest three are kept, and any one a live `serve` on this machine runs).
 - Right after the fetch it checks the checkout with git (HEAD is the fetched commit; no tracked file is flagged to hide a change, changed or added, ignored files included; a tag's `plugin.json` names that release) and records a SHA-256 of every file in it, its `.git` included, in its own memory.
 - Right before it runs the checkout it hashes every file again, without git, and runs it only if every file, and no other, matches.
 - Then, once no stage runs here, it starts again on it in the same process, which takes up the Objectives it held paused at once, as after any restart.
-- Stages in flight are never interrupted, and they hold the switch, not every other stage: until the switch, stages go on starting on the release `serve` runs (the same release as those in flight, with the settings it takes from the workflow as above).
-  - From 15 minutes after `serve` saw the pin, it starts no new stage for 15 minutes in every 30, so those in flight can end and it can switch; a long stage holds the others for at most 15 minutes at a time.
-  - Each tick's log line names the stages that hold the switch, with when each started and when `serve` saw the pin.
-  - The first time a stage holds such a window, its Objective gets one comment that @mentions `PENDULUM_NOTIFY` (as the notice App, when there is one), naming the stage, since when, and that removing `pendulum:objective` stops it so the switch can happen.
+- No stage waits for the switch. An Objective no lease holds starts its next stage on the new release at once; one whose stage is in flight (under its lease) ends that stage on the release it began on, and takes the new one with its next stage, once the lease is released.
+  - So for a while a stage of the new release can run under a `serve` of the old one: the stage's own code (its harness run, its exit, its merge) is the new release's, and what `serve` does around it (the pick, the sandbox's set-up, the heartbeat) is the old one's until its own switch.
+  - Each tick's log line names the stages still in flight on the old release, with when each started and when `serve` saw the pin.
 
 **What it does not follow.**
 - A `serve` started from any other checkout (a branch, a commit between releases, a change of your own) keeps running it and says the pin differs, as does `serve --once`.
@@ -556,15 +555,17 @@ How a change applies:
 - A switch to a new pin starts at most once in 30 minutes after the last switch.
 - If the new release stops at its start, its last line names the release it came from and how to start that one again.
 
-### Claims and deadlines
+### The lease and deadlines
 
-- **A claim's age** is GitHub's update time on its comment, so a machine clock that is off never makes it stale.
-- **A claim that cannot be read:** a claim the dispatcher cannot read, or whose author it cannot check, is unread: that tick leaves the Objective alone and reads again, since no Block may rest on one failed read.
-  - A read that keeps failing Blocks it, naming the read (cause `pendulum`), only once the claim pause (`claim_pause_hours`, a day by default) has passed since the Objective began waiting and the issue shows no sign of a live stage in that time.
-    Signs of a live stage: a comment created or updated by Pendulum's login, or carrying a Pendulum marker by a person with push access (a stage's progress comment changes every few minutes), a label change by Pendulum's login, or a claim comment updated by either.
-    When that evidence cannot be read either, it keeps waiting.
-  - A runner job steps aside from an Objective whose claim comment it sees but whose author it cannot check; a comments read that keeps failing counts as not claimed, as before, so the job runs (only an Objective without `pendulum:local` is checked this way).
-- **A stage that ends without an exit record** (killed, crashed) keeps its claim.
+Every pass that changes an Objective (a local loop's stage, the Action's dispatcher, a runner's or a sandbox's stage, a merge) first takes the Objective's lease, one comment on the issue under the marker `<!-- pendulum:<n>:lease -->` that names its holder and what it holds it for.
+`serve` holds it for each stage it runs and for each merge it follows, and releases it when the stage ends with an exit record.
+
+- **A lease's age** is GitHub's update time on its comment, so a machine clock that is off never makes it stale. A running stage renews it every two minutes, and one not renewed for 15 minutes has expired.
+- **A lease that cannot be read,** or whose author cannot be checked, decides nothing: that pass leaves the Objective alone and reads again, since no start, merge or Block may rest on one failed read.
+- **Two passes at once:** the lease is taken by writing it and reading it back, and the oldest unexpired holder wins. Of two loops that write at once, the later reads the other's name back, deletes its own comment and leaves the Objective alone.
+  - Each renewal reads the holder before it writes: one that names another live holder ends this loop's stage of the Objective, with no lapse counted, and this loop never resumes the Objective from that lease.
+  - A lease left by a dead loop of this same machine is over at once: the next `serve` there takes it.
+- **A stage that ends without an exit record** (killed, crashed) keeps its lease.
   - Whether the same `serve` resumes it is the lapse check's, a decision call on the AI Gateway (`~/.config/pendulum/ai-gateway-key`; ADAPTERS.md, Decision model).
     It is given the stage, its exit code or signal, the set-up error's code, the last 150 lines of its log and the machine's load when it ended, and the same for the lapse before it, and asked: would the same stage started again end the same way?
   - `same_again` at triage's confidence floor or more (0.7 by default; PLAN.md, Red-check triage) Blocks it at once.
@@ -577,43 +578,29 @@ How a change applies:
     One from a command Pendulum runs (preparing the clone in its sandbox, a git or Git LFS command on the checkout or Pendulum's mirror, the hand-off folders) is named by what failed, its exit and git's own cause, every absolute path on the machine replaced by `<path>` (a quoted one whole, a `file:` URL included; a path in the clone stays as git prints it).
     The loop's or the stage's log has the paths and the command's output.
   - A stage that crashes is Blocked the same way.
-    A `serve` that stopped instead leaves the claim for the next `serve` on that machine, as a pause does.
-- **A start that never wrote its claim:** its loop was killed between the Running label and the claim.
-  That is a `pendulum:local` Objective Running for 5 minutes on GitHub's clock (its label event's time against the Date of GitHub's answers) with no claim comment at all, no stage of it on the machine and none the loop is starting.
-  - `serve`'s tick puts it back to Queued, removing only `pendulum:running`, and logs it once.
-  - It reads the label time and the claim its dispatch already reads, and acts only once a fresh read of the issue still shows it open and Running in no other state, and its timeline shows no removal of the label since.
-  - Any claim on the issue, a stale one or another machine's, leaves it to the rules below.
-- **The Running stint:** a work start reads the Objective's Running stint (its newest `pendulum:running` label event) first, and again before and after it writes its claim.
-  - When it changed meanwhile (the start waited long enough for another loop to put the Objective back to Queued, or to pick it again), the start steps aside: it writes no claim, or deletes the claim comment its write created.
-  - A claim comment it updated instead was the other loop's, under the same login: it stays for that loop's next heartbeat to name it again, and this loop never resumes the Objective from it.
-    One that was this machine's own claim (a resume's) stays resumable, as any paused claim.
-  - A stint that cannot be read back after the write is no answer: the claim stays, as after a read-back that fails, and this loop resumes the Objective once it is stale.
-  - Its timeline reads are conditional, so an unchanged page costs no rate limit.
-- **Two loops at once:** two loops that write the claim at once can each read their own name back.
-  - Each heartbeat reads the claim before it writes it: one that names another live loop (fresh, and not a dead loop of this machine) ends this loop's stage of the Objective instead of overwriting it, with no lapse counted, and this loop never resumes the Objective from that claim.
-  - Until that heartbeat, up to 2 minutes, both loops' stages of the Objective run; nothing merges unreviewed, but the ended stage's spend is lost and it may leave a progress comment behind.
-  - A claim that cannot be read is written as before.
-- **No loop claims it:** any other `pendulum:local` Objective no loop claims waits a day (`claim_pause_hours`), Running or in review with its review owed, then Blocks naming the fix: start `pendulum serve` on the machine that runs it (cause `setup`; an expired claim's Block names its loop too).
-  - In review, the day counts from the later of its entering In review and the PR's last `pendulum:review` label, so a re-review owes a new day.
-  - A review that ended waiting for a third-party reviewer (its label off, its wait record on the PR, no review taken up since) is owed too, its day counted from the later of entering In review and the record's last write.
+    A `serve` that stopped instead leaves the lease for the next `serve` on that machine, as a pause does.
+- **A pick whose stage never began:** a loop killed between its pick and its stage leaves a lease that says only that the work was about to start. Once it expires the Objective is Queued again, for the next pick, with nothing else written.
+- **The loop is away:** a `pendulum:local` Objective whose stage's lease expired with no exit record waits the claim pause (`claim_pause_hours`, a day by default) from the lease's last renewal for `serve` to run on that machine again and resume it, then Blocks naming the loop and the fix: start `pendulum serve` on the machine that runs it (cause `setup`).
+  - In review with its review owed and no loop holding it, the same pause counts from the later of its delivery and the PR's last `pendulum:review` label, so a re-review owes a new day.
+  - A review that ended waiting for a third-party reviewer (its label off, its wait record on the PR, no review taken up since) is owed too, its day counted from the later of its delivery and the record's last write.
   - A review `serve` is about to run, or waits for a slot for, is never Blocked by its own tick.
 - **A reviewed PR** waiting on checks or the merge queue has no local deadline: the merge pass tends it, with the queue's own drop and hang rules.
   `serve` runs that pass on every interval (`run --wait` while it follows the PR); the Action's dispatcher leaves `pendulum:local` PRs to it, so with no `serve` running such a PR waits.
-- **A start that fails:** a start never runs beside a stage of the same Objective still running on the machine (an earlier `serve`'s): it does nothing and leaves the claim.
-  A start that fails before its stage runs (the claim, the clone, a directory) logs the error.
-  - When the claim was this loop's, the Objective goes back to Queued.
-  - When the claim could not be read, or is another loop's, nothing on GitHub changes at first; after the backoff the loop reads the claim again and puts the Objective back to Queued once no other loop holds it live.
+- **A start that fails:** a start never runs beside a stage of the same Objective still running on the machine (an earlier `serve`'s): it does nothing and leaves the lease.
+  A start that fails before its stage runs (the lease, the clone, a directory) logs the error.
+  - When the lease was this loop's, the Objective goes back to Queued.
+  - When the lease could not be read, or is another loop's, nothing on GitHub changes at first; after the backoff the loop reads the lease again and puts the Objective back to Queued once no other loop holds it live.
   - Either way that loop leaves the Objective for 5 minutes, then 10, doubling up to an hour, and the third failed start in a row Blocks it once with the error (cause `setup`).
   - An error from a file or process call on the machine (an account's folder or token file included) reaches GitHub as its code and call alone (`EACCES from mkdir`); the loop's log has it whole, path included.
   - A start that gets its stage running clears the count, which lives only in that loop's memory.
-- **A cause on the machine:** a failed start's cause is its kind (the claim's read or write, the clone, the clone's preparation in its sandbox, any other set-up) and its code (a system code such as `ENOSPC`, a network code, GitHub's HTTP status, a command's exit).
+- **A cause on the machine:** a failed start's cause is its kind (the lease's read or write, the clone, the clone's preparation in its sandbox, any other set-up) and its code (a system code such as `ENOSPC`, a network code, GitHub's HTTP status, a command's exit).
   - The same cause on two or more Objectives within 5 minutes, at the same moment included, is the machine's (a full disk, a broken sandbox, GitHub out of reach).
     That loop then holds new starts until a probe of the cause passes, counts no failed start while the hold lasts, and says so once in its log, naming the cause and the fix.
   - A clone's hold holds new work only; any other also holds resumes and reviews.
   - The probes, each run at most once a minute:
     - 2 GB free on the disk the error named (else the disk of the Objectives' folders), for a full disk;
     - `git ls-remote` of the repository with the local token, with the disk, for a clone;
-    - GitHub's API reading the repository with the local token, for a claim;
+    - GitHub's API reading the repository with the local token, for a lease;
     - srt's sandbox starting, with the disk, for the clone's preparation;
     - one start tried again after the backoff, for any other cause.
   - Each tick's line names the hold while it lasts.
@@ -673,13 +660,13 @@ After the start, a failed read keeps the last values read.
   Only this shell sets it: the workflow file and repository variables cannot, and a stage never sees it.
   Each `serve` reads its own at its start, so two `serve`s on one machine can run one on and one off.
 - **`PENDULUM_LOCAL_WAIT_MINUTES`:** how long a local stage waits in place for this machine's network, or for a usage limit's reset, before it ends paused for `serve` to resume; 15 by default, a number above 0 and at most 60.
-  A stage waiting in place writes no heartbeat while the network is down, so the most is half the least `claim_pause_hours` (two hours): its wait ends well before the dispatcher takes its claim for a loop gone away.
+  A stage waiting in place renews no lease while the network is down, so the most is half the least `claim_pause_hours` (two hours): its wait ends well before the dispatcher takes its lease for a loop gone away.
   Keep it under `PENDULUM_LOCAL_OUTAGE_HOURS`, or a stage that waits an outage out ends paused already past that bound and is Blocked at once; doctor warns when it is not.
 - **`PENDULUM_LOCAL_OUTAGE_HOURS`:** how long an Objective stays paused on one outage before `serve` Blocks it with the cause `outage`; 12 by default, a number above 0 and at most 720.
-  Keep it under `claim_pause_hours` (INSTALL.md), the dispatcher's bound for a quiet claim, so the `outage` Block comes first.
+  Keep it under `claim_pause_hours` (INSTALL.md), the dispatcher's bound for a quiet lease, so the `outage` Block comes first.
 - **`PENDULUM_LOCAL_MAX_CONCURRENT`:** how many Objective stages (work or review) this loop runs at once, below the machine's stage budget, which every loop on the machine shares (Run it, One machine, one budget); default the budget.
   The workflow's `max_concurrent` still caps the repository as a whole.
-- **`PENDULUM_LOCAL_LAPSE_MAX`:** the lapse in a row (a stage ending with no exit record) that Blocks an Objective the lapse check judges transient (Claims and deadlines); a whole number from 2 to 10, default 3.
+- **`PENDULUM_LOCAL_LAPSE_MAX`:** the lapse in a row (a stage ending with no exit record) that Blocks an Objective the lapse check judges transient (The lease and deadlines); a whole number from 2 to 10, default 3.
 - **`PENDULUM_LOCAL_TOKEN_PROBE_MAX`:** the most other public repositories to probe (ones you can push to, or this repository's owner owns) that the local token may list for its write check (Set it up, step 2).
   One more refuses the token, and each is one write request against its API quota; a whole number from 1 to 1000, default 100.
 
@@ -735,7 +722,7 @@ No sandbox can read it; it must be a regular file of yours, with one link, that 
   - The label is never an edit to the Objective: the plan's record and the edit-after-plan rule ignore it.
 - **What it does not move:**
   - Two account labels move nothing, to the default or anywhere else: the Objective waits on no account until one is left.
-    A queued one is not picked, a paused one stays paused past its reset, and a stage that starts meanwhile starts nothing and keeps its claim, which `serve` writes again once an hour while it waits.
+    A queued one is not picked, a paused one stays paused past its reset, and a stage that starts meanwhile starts nothing and keeps its lease, which `serve` writes again once an hour while it waits.
     The loop's log and the issue (the pause notice, or that comment alone) say so once, and the note is taken back once one label or none is left.
     It never Blocks for this.
   - A label from someone who cannot push, a name no account on this machine has, or another harness's account: a paused Objective stays paused (said once, on the pause notice and in the log, and again if it comes back after being fixed).
@@ -1015,7 +1002,7 @@ So what it runs on the host itself (its git, a hook, a config a future version l
 
 The login the stage runs on stays readable inside it; no other login does.
 The harness's version check (`--version`), for the outer probe and for each stage's usage record, runs in `srt` too.
-Anything a stage launches in `srt` (the harness, its sandbox probe, a setup, install or validation command, Pendulum's git on the clone) that finds `srt` gone from the PATH (a reinstall relinks it) waits in place, as for the network: the stage keeps its claim and work, checks `srt --version` for 0.0.83 or newer, and launches it again once `srt` is back, with what is left of its time.
+Anything a stage launches in `srt` (the harness, its sandbox probe, a setup, install or validation command, Pendulum's git on the clone) that finds `srt` gone from the PATH (a reinstall relinks it) waits in place, as for the network: the stage keeps its lease and work, checks `srt --version` for 0.0.83 or newer, and launches it again once `srt` is back, with what is left of its time.
 Past fifteen minutes (`PENDULUM_LOCAL_WAIT_MINUTES`) the stage Blocks, naming the fix: `npm i -g @anthropic-ai/sandbox-runtime@latest`.
 
 **The harness's own sandbox inside it.** The harness's own sandbox runs inside the outer one, which needs nested user namespaces and unix sockets in `srt`.

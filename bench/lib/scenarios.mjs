@@ -25,15 +25,13 @@ const SENTINEL = "collatzSteps"; // conflict-pass: the pending entry neither Obj
 const PENDING = "data/pending.json";
 const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
 /**
- * The Objective-state handling (session, dispatch, local, worker, review, and the reconcile module #803 is writing):
- * every scenario that proves how an Objective's state moves selects on all of it.
+ * The Objective-state handling (the one loop every pass runs: reconcile and act, and the passes that call them): every
+ * scenario that proves how an Objective's state moves selects on all of it.
  */
-const STATE = ["plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/reconcile.mjs"];
-/** Covered paths not in the tree yet, named ahead so a release that adds them selects their scenarios: #803's module. */
-export const PLANNED_PATHS = new Set(["plugin/scripts/lib/reconcile.mjs"]);
+const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
 const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that turns main red with no commit
-// base-red: how long main stays red, fixed: the Objective, filed as it opens and picked at once (base-red runs alone),
-// reaches its first CI run and the base probe's rerun on main well inside it.
+// base-red: the longest main stays red, a safety cap only: the red opens as the setup PR merges and the fix PR ends
+// it as soon as the base-wait record appears.
 const WINDOW_MINUTES = 45;
 const HOST = "example.com"; // unproven-entry: a host scratch's sandbox does not allow
 /**
@@ -41,6 +39,13 @@ const HOST = "example.com"; // unproven-entry: a host scratch's sandbox does not
  * skips), a scenario not started (the repository guard, scratch not idle, a rule missing), and one whose path did not
  * happen (no pass, no fail of Pendulum's: run it again).
  */
+/** How long before a scenario's start a run whose jobs it counts may have been created. */
+export const RUN_MARGIN_MS = 60 * 60_000;
+/** The earliest creation time (ISO, to the second) of the runs a scenario started at `startedAt` lists. */
+export const runsFrom = (startedAt) => new Date(Date.parse(startedAt) - RUN_MARGIN_MS).toISOString().replace(/\.\d+Z$/, "Z");
+/** The `jobs` that are the scenario's own: started at or after its start (`startedAt`), or not started yet. */
+export const jobsSince = (jobs, startedAt) => jobs.filter((j) => !j.started_at || Date.parse(j.started_at) >= Date.parse(startedAt));
+
 export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercised: 4 });
 
 /** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
@@ -158,15 +163,21 @@ const splitObjective = (a, b) => ({
   }).replace("## Context\n", `## Context\nRecorded decisions: (1) this Objective is delivered in two parts, as two pull requests in order: part 1 is the entries marked Part 1, part 2 the entry marked Part 2; part 1's pull request does not close this issue. (2) \`${a}\`'s contract is frozen: it throws a \`RangeError\` for every argument that is not an integer, strings included.\n`),
 });
 
-/** base-red: a test that fails from `from` until `until` (epoch ms), whatever commit it runs on. */
-const windowTest = (from, until) => `// bench/drill.mjs --scenario base-red: red from ${new Date(from).toISOString()} until ${new Date(until).toISOString()}, whatever
-// the commit, as a check that went red on the world (a new advisory) is. The scenario's fix PR deletes this file.
+/**
+ * base-red: a test that fails on every run but the setup PR's own (its PR check on `branch`, and its merge-group run),
+ * so the default branch is red from the moment that PR merges, with no commit; green again from `until` (epoch ms), a
+ * safety cap only. Exported for its test.
+ */
+export const windowTest = (branch, until) => `// bench/drill.mjs --scenario base-red: red once its setup PR (${branch}) has merged, until ${new Date(until).toISOString()} at
+// the latest, whatever the commit, as a check that went red on the world (a new advisory) is. The scenario's fix PR deletes this file.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+/** Red unless this is the setup PR's own check or a merge-group run, or the cap has passed. */
+export const red = (env, now) => now < ${until} && env.GITHUB_HEAD_REF !== ${JSON.stringify(branch)} && env.GITHUB_EVENT_NAME !== "merge_group";
+
 test("base-red window", () => {
-  const now = Date.now();
-  assert.ok(now < ${from} || now >= ${until}, "inside the base-red scenario's red window");
+  assert.ok(!red(process.env, Date.now()), "inside the base-red scenario's red window");
 });
 `;
 
@@ -513,7 +524,7 @@ export const SCENARIOS = [
     name: "split-question",
     issues: "#798",
     minutes: 150,
-    proves: "a split Objective whose first part's work stage ends on a Question keeps `Refs #N`: the parts record is on the issue, part 1 merges with the issue still open and closing nothing, and only the last part's PR closes it",
+    proves: "a split Objective whose first part's work stage ends on a Question keeps `Refs #N`: its exit record names it a part with items left, part 1 merges with the issue still open and closing nothing, and only the last part's PR closes it",
     cost: "one Objective in two parts (two work and two review stages) and one answer pass",
     changes: "none (answers part 1's Question on its PR and marks the PR ready, as the operator)",
     covers: [...STATE, "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/stop.mjs", "plugin/scripts/lib/answer-check.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-implement-split/", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-deliver-pr/"],
@@ -551,10 +562,18 @@ export const SCENARIOS = [
       if (files1.includes(`src/${b}.mjs`)) return c.notExercised(`PR #${part1.number} built both parts (src/${b}.mjs too): the worker did not split`);
       const refs = await c.closingRefs(part1.number);
       const after = await c.waitFor(`#${n}'s state after part 1 merged`, async () => c.issue(n), { every: 10_000 });
-      const parts = (await c.issueComments(n)).some((x) => x.user?.type === "Bot" && x.body.startsWith(`<!-- pendulum:${n}:parts `));
+      // Pendulum's exit records on the issue (plugin/scripts/lib/reconcile.mjs): one names part 1's PR with items left for later PRs.
+      const records = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(`<!-- pendulum:${n}:exits -->`)).flatMap((x) => {
+        try {
+          return JSON.parse(/<!-- pendulum:exits (.*) -->/.exec(x.body)?.[1] ?? "[]");
+        } catch {
+          return [];
+        }
+      });
+      const parts = records.some((r) => r?.pr === part1.number && r.remaining > 0);
       c.evidence.partsRecord = parts;
-      if (refs.includes(n) || after.state === "CLOSED") return c.fail(`part 1's PR #${part1.number} ${refs.includes(n) ? `closes #${n}` : `merged and #${n} closed`} with src/${b}.mjs unbuilt${parts ? "" : ", and no parts record is on the issue"}`);
-      if (!parts) return c.fail(`#${n} has no parts record after part 1 merged`);
+      if (refs.includes(n) || after.state === "CLOSED") return c.fail(`part 1's PR #${part1.number} ${refs.includes(n) ? `closes #${n}` : `merged and #${n} closed`} with src/${b}.mjs unbuilt${parts ? "" : ", and no exit record of a part is on the issue"}`);
+      if (!parts) return c.fail(`#${n} has no exit record naming PR #${part1.number} as a part with items left after it merged`);
       const end = await c.ended(n);
       const part2 = await c.prOf(n);
       const p2 = part2 && part2.number !== part1.number ? await c.pull(part2.number) : null;
@@ -564,7 +583,7 @@ export const SCENARIOS = [
       if (!files2.includes(`src/${b}.mjs`)) return c.fail(`part 2's PR #${p2.number} does not add src/${b}.mjs`);
       c.evidence.issue = n;
       c.evidence.pr = p2.number;
-      return c.pass(`Question on part 1 (PR #${part1.number}) answered; it merged with #${n} open and its parts record kept; part 2 (PR #${p2.number}, ${a} then ${b}) closed it`);
+      return c.pass(`Question on part 1 (PR #${part1.number}) answered; it merged with #${n} open, recorded as a part; part 2 (PR #${p2.number}, ${a} then ${b}) closed it`);
     },
   },
   {
@@ -688,21 +707,20 @@ export const SCENARIOS = [
     shared: true,
     proves: "a red that is the default branch's (a check that went red on the world, not on a commit, failing on main the same way) ends the stage waiting, not Blocked, with a base-wait record on the PR; once main is green again the review goes on by itself and the PR merges",
     cost: "one small Objective (a work and a review stage, and the base probe's rerun on main); the setup and fix PRs' CI and queue runs; the window is wall clock",
-    changes: `merges a setup PR writing ${WINDOW}, a test that fails from a set time on (main turns red with no commit, as a new advisory turns a scan red) for a fixed ${WINDOW_MINUTES} minutes, then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it. Run alone: main is red for every Objective meanwhile`,
+    changes: `merges a setup PR writing ${WINDOW}, a test that fails on every run but that PR's own (main turns red with no commit as it merges, as a new advisory turns a scan red; at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it. Run alone: main is red for every Objective meanwhile`,
     covers: ["plugin/scripts/lib/base-wait.mjs", "plugin/scripts/lib/reds.mjs", "plugin/scripts/lib/triage.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["maxDigit"],
-    steps: [`merge a setup PR writing ${WINDOW} (red from about 15 minutes on, for ${WINDOW_MINUTES} minutes)`, "once the window opens, file the Objective", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block", "sweep"],
+    steps: [`merge a setup PR writing ${WINDOW} (red from its merge on, ${WINDOW_MINUTES} minutes at most)`, "file the Objective at once", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the largest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 9 and \`${fn}(-305)\` returns 5 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
-      const from = Date.now() + 15 * 60_000;
-      const until = from + WINDOW_MINUTES * 60_000;
+      const until = Date.now() + WINDOW_MINUTES * 60_000;
       c.restoreOnMain(WINDOW, null);
-      const setup = await c.directPr({ branch: `scenario/base-red-${c.stamp}`, path: WINDOW, edit: () => windowTest(from, until), title: `${WINDOW}: red from ${new Date(from).toISOString()} (base-red scenario)`, body: "A test that fails from a set time on, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
+      const branch = `scenario/base-red-${c.stamp}`;
+      const setup = await c.directPr({ branch, path: WINDOW, edit: () => windowTest(branch, until), title: `${WINDOW}: red once merged (base-red scenario)`, body: "A test that fails on every run but this PR's own, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
-      if (Date.now() >= from) return c.notExercised(`setup PR #${setup.number} merged after the window opened`);
-      await c.waitFor("the red window to open", async () => Date.now() >= from, { every: 15_000 });
+      if (Date.now() >= until) return c.notExercised(`setup PR #${setup.number} merged after the red's cap`);
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
@@ -973,10 +991,12 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return id;
   };
 
-  // Jobs of the Pendulum workflow's runs since the scenario began; a completed run's jobs are read once.
+  // Jobs of the Pendulum workflow that started since the scenario began (jobsSince), in runs created up to
+  // RUN_MARGIN_MS before it: a job can wait on its concurrency group in a run created before the start. A completed
+  // run's jobs are read once.
   const jobCache = new Map();
   c.jobs = async (keep) => {
-    const pages = await ghApi(`repos/${repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${c.startedAt}`)}&per_page=100`, { paginate: true });
+    const pages = await ghApi(`repos/${repo}/actions/workflows/${WORKFLOW}/runs?created=${encodeURIComponent(`>=${runsFrom(c.startedAt)}`)}&per_page=100`, { paginate: true });
     const runs = pages.flatMap((p) => p.workflow_runs ?? []);
     const out = [];
     for (const r of runs) {
@@ -985,7 +1005,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
         jobs = ((await ghApi(`repos/${repo}/actions/runs/${r.id}/jobs?per_page=100`))?.jobs ?? []).map((j) => ({ ...j, run_id: r.id }));
         if (r.status === "completed") jobCache.set(r.id, jobs);
       }
-      out.push(...jobs.filter(keep));
+      out.push(...jobsSince(jobs, c.startedAt).filter(keep));
     }
     return out.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
   };

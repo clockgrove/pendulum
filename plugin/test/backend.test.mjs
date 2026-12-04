@@ -25,7 +25,6 @@ test("sandbox and gate: local wraps Pendulum's commands in srt (and pendulum-db 
   assert.match(BACKENDS.local.sandbox.cardNotes({ PENDULUM_LOCAL_DB: "1" }), /pendulum-db npm run test:db/);
   assert.match(BACKENDS.local.sandbox.cardNotes({}), /`deniedHosts`/);
   assert.deepEqual([BACKENDS.actions.gate.commandsFirst, BACKENDS.local.gate.commandsFirst], [false, true]);
-  assert.equal(await BACKENDS.local.trigger.stepsAside(), false);
 });
 
 test("trustedAuthor: Pendulum acts on a marker only from its own login or someone who can push, never another App", () => {

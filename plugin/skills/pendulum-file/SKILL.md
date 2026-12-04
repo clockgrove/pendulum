@@ -46,4 +46,4 @@ Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labe
 
 ## After
 
-Print the issue's URL and state. Draft removal queues the Objective. Cite a run, current progress comment or verified active claim before reporting that work began. Use pendulum-status or pendulum-serve to follow it.
+Print the issue's URL and state. Draft removal queues the Objective. Cite a run, current progress comment or verified live lease for its stage before reporting that work began. Use pendulum-status or pendulum-serve to follow it.

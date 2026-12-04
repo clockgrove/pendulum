@@ -103,12 +103,6 @@ export const throughApp = (c) => {
   return !!app && app.slug !== "github-actions" && typeof app.slug === "string" && c.user?.login === `${app.slug}[bot]`;
 };
 
-/**
- * Whether a closed Objective gets a finish card by its labels (#589): every Objective Pendulum ran (a state label still on
- * it at its close) gets one, merged or not, Blocked or on a Question when it closed.
- */
-export const cardable = (labels) => labels.some((n) => STATE_LABELS[n] !== undefined);
-
 const HARNESS_LINE = /^<!-- pendulum:harness (\{[^\n]*\}) -->$/m;
 /** The stage's own model from its progress comment's harness line (logic.mjs harnessMarker), or null. */
 function stageModel(body) {

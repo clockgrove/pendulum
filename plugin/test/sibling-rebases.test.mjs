@@ -103,11 +103,6 @@ test("#243: send-backs that cannot be counted (the issue's timeline unread) hold
   // Two account labels on the routes: no rebase goes to a worker, but a Block or an update is no stage and goes ahead.
   assert.equal(sendBackStep({ decision: "rebase", unread: false, twoAccounts: true }), "accounts");
   assert.equal(sendBackStep({ decision: "limit", unread: false, twoAccounts: true }), null);
-  // The hold comes before the update, the send-back and the Block.
-  const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
-  const at = src.indexOf("const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) })");
-  assert.ok(at > 0 && /if \(sendHeld === "retry"\) \{\s*retry\([^)]*\);\s*continue;/.test(src.slice(at, at + 400)));
-  assert.ok(at < src.indexOf('if (decision === "update") await updateBranch()'));
 });
 
 test("#243: only Pendulum's own markers and records count: a writer's pasted ones are neither rebases toward the bound nor a stuck base", async () => {

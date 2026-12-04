@@ -8,7 +8,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { blockCauseOf, setSelf, stateOf } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, setSelf } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL } from "./local.mjs";
@@ -38,8 +38,8 @@ const httpWhy = (e) => (e?.status ? `HTTP ${e.status}` : plain(e?.message, 80) |
 const refused = (e) =>
   !(e instanceof BudgetStop) && !e?.rateLimited && !e?.transport && (e?.status === 403 || e?.status === 404 || (e?.status === 0 && Array.isArray(e?.body?.errors) && e.body.errors.length > 0 && e.body.errors.every((x) => x?.type === "NOT_FOUND" || x?.type === "FORBIDDEN")));
 
-/** An open issue's Pendulum state: Draft, or its state label's (logic.mjs stateOf, no board), or Queued; closed: Done. */
-const objectiveState = (i) => (i.state === "closed" ? "Done" : names(i).includes(DRAFT_LABEL) ? "Draft" : stateOf(i, null));
+/** An open issue's Pendulum state as its label shows it (the projection reconcile.mjs draws; this view decides nothing): Draft, its state label's, or Queued; closed: Done. */
+const objectiveState = (i) => (i.state === "closed" ? "Done" : names(i).includes(DRAFT_LABEL) ? "Draft" : (STATE_LABELS[names(i).find((n) => STATE_LABELS[n])] ?? "Queued"));
 
 /** Whether an issue is an Objective: it carries `objectiveLabel`, or the Draft label. */
 const objectiveBy = (objectiveLabel) => (i) => names(i).includes(objectiveLabel) || names(i).includes(DRAFT_LABEL);

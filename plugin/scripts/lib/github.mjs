@@ -875,14 +875,6 @@ export async function removeLabel(repo, number, label, opts) {
   }
 }
 
-/** Set exactly one of the pendulum:* state labels. */
-export async function setStateLabel(repo, number, state, opts) {
-  const all = ["pendulum:running", "pendulum:blocked", "pendulum:question", "pendulum:in-review"];
-  const want = state ? `pendulum:${state}` : null;
-  for (const l of all) if (l !== want) await removeLabel(repo, number, l, opts);
-  if (want) await addLabels(repo, number, [want], opts);
-}
-
 export async function ensureLabel(repo, name, color, description, opts) {
   try {
     await rest(`repos/${repo.full}/labels/${encodeURIComponent(name)}`, opts);
@@ -2231,15 +2223,6 @@ export async function downloadArtifactResult(repo, artifact, token) {
 export const workflowFile = (env = process.env) => /\/(\.github\/workflows\/([^@/]+))@/.exec(env.GITHUB_WORKFLOW_REF || "")?.[2] || "pendulum.yml";
 
 /**
- * Issue numbers with a worker job (`work (<n>)`) not yet completed in any live run of the workflow. Needs actions: read.
- * Strict: a failed listing throws, never an empty set, since callers decide liveness on it (the dispatcher Blocks a
- * Running Objective with no live job; a failed read must leave it alone, not Block it as vanished).
- */
-export async function activeWorkIssues(repo, opts) {
-  return (await activePendulumJobs(repo, opts, { strict: true })).work;
-}
-
-/**
  * The work job's last step, which ticks the dispatcher as the job ends (workflow-template.yml): its name as the
  * workflow file gives it, the part every rendered workflow carries.
  */
@@ -2336,14 +2319,6 @@ export async function labelRemovedAt(repo, number, label, opts) {
   const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
   let last = null;
   for (const e of events) if (e.event === "unlabeled" && e.label?.name === label && (!last || Date.parse(e.created_at) > Date.parse(last))) last = e.created_at;
-  return last;
-}
-
-/** When the issue last became Running (its `labeled pendulum:running` event), or null. */
-export async function runningSince(repo, number, opts) {
-  const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
-  let last = null;
-  for (const e of events) if (e.event === "labeled" && e.label?.name === "pendulum:running") last = e.created_at;
   return last;
 }
 

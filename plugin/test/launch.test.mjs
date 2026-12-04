@@ -1,5 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { stintOf } from "../scripts/lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { renderWorkflow } from "../scripts/setup.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
-import { dispatchLatency, launchDecision, launchEvent, launchedSince, marker, pickSandbox, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, stageHolds, stateOf } from "../scripts/lib/logic.mjs";
+import { dispatchLatency, launchDecision, launchEvent, launchedSince, marker, pickSandbox, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, stageHolds } from "../scripts/lib/logic.mjs";
 import { START, launchCue } from "../scripts/launch.mjs";
 
 const REPO = "o/r";
@@ -34,6 +35,21 @@ test("launchEvent: each trigger names its Objective; other events, forks and Pen
   assert.match(launchEvent("schedule", {}).skip, /names no Objective/);
 });
 
+test("#803: a sandbox work start is anchored on the work lease's `since`: one launch a stint, a relaunch's new lease is a new stint, no work lease starts nothing", () => {
+  const swept = { kind: "swept", issue: 1 };
+  const lease = (since, action = "start work") => ({ holder: "run:5", route: "sandbox", action, since, live: true });
+  const pick = lease("2026-11-08T10:00:00Z");
+  const launched = { state: "stopped", launches: [{ stage: "work", at: "2026-11-08T10:01:00Z", ok: true }] };
+  assert.deepEqual(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(pick) }), { stage: "work" });
+  assert.match(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(pick), record: launched }).skip, /already started/);
+  // The stage that took the pick's lease over renews it in place: the same stint, so no second launch.
+  assert.match(launchDecision({ ev: swept, state: "Running", runningSince: stintOf({ ...pick, action: "work" }), record: launched }).skip, /already started/);
+  // A relaunch takes a new lease after the lost stage's: the launch before it is another stint's.
+  assert.deepEqual(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(lease("2026-11-08T10:30:00Z")), record: launched }), { stage: "work" });
+  // Running with no work lease (a review's, a merge's, none): nothing starts on a guess.
+  for (const none of [null, lease("2026-11-08T10:00:00Z", "review"), { unread: true }]) assert.match(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(none) }).skip, /unknown time/);
+});
+
 test("launchDecision: the stage each event starts; an answer requeues and never takes a slot", () => {
   const swept = { kind: "swept", issue: 1 };
   const since = "2026-11-08T10:00:00Z";
@@ -49,8 +65,8 @@ test("launchDecision: the stage each event starts; an answer requeues and never 
   const comment = { kind: "comment", issue: 1, human: true };
   assert.ok(launchDecision({ ev: comment, state: "Question", trusted: true }).requeue, "a maintainer's answer goes back to Queued for the dispatcher");
   const asked = { labels: [{ name: "pendulum:question" }] };
-  assert.ok(launchDecision({ ev: comment, state: stateOf(asked, "In review"), trusted: true }).requeue, "on a board a Question's card is In review: the label says Question");
-  assert.match(launchDecision({ ev: comment, state: stateOf(asked, "Running"), trusted: true }).skip, /starts nothing/, "a stale question label on a Running Objective is no answer");
+  assert.ok(launchDecision({ ev: comment, state: "Question", trusted: true }).requeue, "a Question");
+  assert.match(launchDecision({ ev: comment, state: "Running", trusted: true }).skip, /starts nothing/, "a Running Objective takes no answer");
   assert.match(launchDecision({ ev: comment, state: "Question", trusted: false }).skip, /not a maintainer/);
   assert.match(launchDecision({ ev: { ...comment, human: false }, state: "Question", trusted: true }).skip, /bot/);
 

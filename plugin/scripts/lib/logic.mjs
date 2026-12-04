@@ -763,7 +763,7 @@ export function parseBlockedBy(body) {
   return [...out];
 }
 
-/** The statuses that keep an issue out of the ready list, as the card shows them or the label says. */
+/** The states that keep an issue out of the ready list. */
 export const NOT_READY_STATUSES = new Set(["Running", "Blocked", "Question", "In review", "Done"]);
 /** The label Pendulum puts on an Objective it is working. */
 export const RUNNING_LABEL = "pendulum:running";
@@ -775,31 +775,22 @@ export const STATE_LABELS = {
 };
 
 /**
- * The issue's state from its Project card, else from its fallback label, else Queued. The board has no Question
- * column: a Question's card sits in In review (applyExit), and its `pendulum:question` label says which it is, so a
- * card In review with that label is a Question, as the label alone says without a board.
+ * The Done pass's work (dispatch.mjs): each recently closed Objective this process tends (its backend's `tends`) whose
+ * finish is due by its records (`ran[number]`: `{ran, finished}`, whether a stage of it left an exit record and
+ * whether its newest one is `finished`: reconcile's finish for a closed issue), or whose projection still shows it (a
+ * state label on it, a card not in Done: the projection clearing up after itself), with the state labels it removes
+ * and `due`, whether its finish card is. A local loop tends only the Objectives it routes: another route's are that
+ * route's to tidy (#2668).
  */
-export function stateOf(issue, cardStatus) {
-  const names = (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name));
-  if (cardStatus === "In review" && names.includes("pendulum:question")) return "Question";
-  if (cardStatus && cardStatus !== "Queued") return cardStatus;
-  for (const n of names) if (STATE_LABELS[n]) return STATE_LABELS[n];
-  return cardStatus || "Queued";
-}
-
-/**
- * The Done pass's work (dispatch.mjs): each recently closed Objective this process tends (its backend's `tends`) that
- * still carries a state label, or whose card is not Done, with the state labels it removes. A local loop tends only
- * the Objectives it routes: another route's are that route's to tidy (#2668).
- */
-export function doneTidies(closed, { cards = {}, project = false, tends = () => true } = {}) {
+export function doneTidies(closed, { cards = {}, project = false, tends = () => true, ran = {} } = {}) {
   const out = [];
   for (const issue of closed) {
     if (!tends(issue)) continue;
     const labels = (issue.labels || []).map((l) => (typeof l === "string" ? l : l.name)).filter((n) => STATE_LABELS[n]);
     const card = project ? (cards[issue.number] ?? null) : null;
-    if (!labels.length && (!card || card === "Done")) continue;
-    out.push({ number: issue.number, labels });
+    const due = !!ran[issue.number]?.ran && !ran[issue.number].finished;
+    if (!due && !labels.length && (!card || card === "Done")) continue;
+    out.push({ number: issue.number, labels, due });
   }
   return out;
 }
@@ -813,7 +804,7 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
  *  issues:      open issues with the objective label; each {number, labels, body, blockedBy?: [{number, state}], relationsUnread?}
- *  statuses:    {number: cardStatus|null}
+ *  statuses:    {number: state}, each Objective's state as reconcile decided it (lib/reconcile.mjs); Queued when absent
  *  openIssues:  Set of open issue numbers (to resolve body references)
  *  held:        {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
@@ -829,7 +820,7 @@ export function selectReady({ issues, statuses = {}, openIssues = new Set(), hel
   let running = 0;
   const candidates = [];
   for (const issue of issues) {
-    const state = stateOf(issue, statuses[issue.number] ?? null);
+    const state = statuses[issue.number] ?? "Queued";
     if (state === "Running") running += 1;
     if (NOT_READY_STATUSES.has(state)) {
       skipped.push({ number: issue.number, reason: state });
@@ -2784,7 +2775,7 @@ export function findingDecision(f, issue) {
  * recorded decision (`decision`, its record: session.mjs objectiveDecisions, key `line:<writerId>`) and answered outside
  * its own thread, under the handled marker, `<!-- pendulum:<issue>:handled:<writerId> -->`. Two routes answer it:
  * - a finding of Pendulum's reviewer that carries the decision out, resolved by the finding check: `answerUrl` (that
- *   finding's thread) and `verdict` (the check's evidence sentence; null when the check is off);
+ *   finding's thread) and `verdict` (the check's evidence sentence);
  * - an answer pass fed the decision that ended applying it (no `answerUrl`): no link and no verdict.
  * Either way the reply names the commit that carries it (`commit`, when known) and says the thread stays open for a
  * person to resolve: Pendulum never resolves it (#752). `replies`: the thread's replies as they stand. `update` is the id
@@ -2802,7 +2793,7 @@ export function handledReply({ issue, writerId, decision, answerUrl = null, comm
     ? [
         mark,
         `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and answered in another thread: ${answerUrl}.${carried}`,
-        verdict ? `The finding check's verdict on that answer: ${verdict}` : "The finding check is off, so that answer stands unjudged.",
+        `The finding check's verdict on that answer: ${verdict}`,
       ]
     : [mark, `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and applied by Pendulum's answer pass, outside this thread.${carried}`];
   lines.push("This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.");
@@ -3240,10 +3231,11 @@ export function spendParts(body) {
 
 /**
  * How a review finding ended (#546), from exact fields only, never from prose: `fixed-test` (a test the answer named
- * fails without the fix and passes with it), `fixed-verdict` (the finding check's `fixed` at the confidence floor),
- * `answered` (its `rebutted` or `decided` there: resolved without a change), `not-fixed` (the named test failed on the
- * head, or any other verdict), `not-checkable` (no verdict, or no decision model and no test that decides: the answer
- * stands unjudged) and `open` (no answer of Pendulum's, or its resolution could not be posted).
+ * fails without the fix and passes with it), `fixed-verdict` (the reviewer's re-check's `fixed`), `answered` (its
+ * `answered`: resolved without a change, by an acceptance entry, a rule or a maintainer's decision), `not-fixed` (the
+ * named test failed on the head, or the re-check's `unresolved`), `not-checkable` (no verdict: the re-check errored or
+ * its answer could not be read, the answer held) and `open` (no answer of Pendulum's, or its resolution could not be
+ * posted).
  */
 export const FINDING_OUTCOMES = Object.freeze(["fixed-test", "fixed-verdict", "answered", "not-fixed", "not-checkable", "open"]);
 /**
@@ -3908,10 +3900,10 @@ export function dueStage({ state, record, runningSince = null, review = null }) 
 /**
  * Which stage, if any, an event starts for an Objective (pure; the caller supplies what GitHub said):
  *   ev           launchEvent()'s result
- *   state        the Objective's state (stateOf: card first, then the label)
+ *   state        the Objective's state (lib/reconcile.mjs reconcile)
  *   record       its sandbox record (sandboxRecord), or null
  *   trusted      whether a comment's author is a maintainer (pushAuthor), and not Pendulum itself
- *   runningSince when the Objective last became Running (its label event)
+ *   runningSince when the Objective's work stint began (its work lease's `since`: lib/reconcile.mjs stintOf)
  *   review       {pr, labelled, labelledAt, readyAt, since, draft} for its PR (reviewRequestOf): a sweep's or a stage
  *                end's only when the PR carries pendulum:review, a review event's always; null when unread
  *   headSha      the pendulum/<n> branch's head now (for a finished check)
@@ -4116,7 +4108,7 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  * - `retry`: a read this run could not make, read again soon; never armed by a run a retry wake started;
  * - `third-party`: a review stage's wait for a third-party reviewer reaching its bound (third-party-review.mjs);
  * - `sibling-wait`: a hand-off to review waiting for a sibling on the same files reaching its bound (overlap.mjs);
- * - `job-grace`: the end of a Running stint's grace on the runners (relaunch.mjs JOB_GRACE_MS) with no work job alive:
+ * - `job-grace`: the expiry of a work stint's lease on the runners (reconcile.mjs LEASE_MS) with no work job alive:
  *   a job that never started, or ended with no tick of its own, is judged then.
  * The rest are their owners' (an event's launch, a local loop's serve) and the cron's backstop; the run lists them so
  * its log shows every wait: `launch-grace`, `review-grace`, `checks-grace`, `answer-grace`, `local-pause`.

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, asksStatusPage, claimAside, claimEnd, claimHere, claimResumable, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
@@ -44,7 +44,6 @@ test("serve: a Question or Block exit is held through a stale Running or Queued 
   assert.equal(stopStep({ listed: true, cleared: false, state: "Queued" }), "read");
   assert.equal(stopStep({ listed: true, cleared: true, state: "Question" }), "release", "a trusted answer re-queues it");
   assert.equal(stopStep({ listed: false, cleared: false, state: undefined }), "release", "it left the Objectives");
-  assert.match(source("dispatch.mjs"), /if \(step === "release"\) released\.push\(n\);\n\s+else if \(step === "read"\) \{\n\s+const fresh = await getIssue\(repo, n, opts\)\.catch\(\(\) => null\);\n\s+if \(fresh && stateOf\(fresh, statuses\[n\] \?\? null\) === "Queued"\) \{\n\s+released\.push\(n\);\n[^\n]*\n\s+\} else held\[n\] \?\?= reason;/);
   // Each stop is an object of its own, and the dispatch is given a copy: a stop recorded while it ran survives its release.
   const given = { why: "its stage here Blocked; waiting for a human" };
   const newer = { why: "its stage here Blocked; waiting for a human" };
@@ -54,35 +53,6 @@ test("serve: a Question or Block exit is held through a stale Running or Queued 
   const serve = source("local.mjs");
   assert.match(serve, /if \(why\) stopped\.set\(n, \{ why \}\);/);
   assert.ok(serve.indexOf("const given = new Map(stopped);") < serve.indexOf("releaseStops(stopped, given, result.released);"));
-});
-
-test("withClaim: a stage that ends with no exit record keeps its claim and is resumed once; a second such end Blocks it with its exit and log (cause pendulum); an exit record drops the claim (#167)", () => {
-  const died = { code: 137, signal: null, exit: null, usd: null, stage: "work", log: "/x/.pendulum/7/usage/stage.log" };
-  assert.equal(claimEnd({ result: died }), "lapse");
-  assert.equal(claimEnd({ failure: new Error("threw") }), "lapse");
-  assert.equal(claimEnd({ result: { exit: "delivered" } }), "drop");
-  assert.equal(claimEnd({ result: { exit: null } }), "drop", "a merge followed and not merged yet is no stage's end");
-  assert.equal(claimEnd({ result: { exit: "paused", stage: "work" } }), "paused", "a pause is no lapse");
-  assert.equal(claimEnd({ stopping: true, result: died }), "kept", "stopping serve pauses its work");
-  assert.equal(claimEnd({ failure: { startFailed: "claim" } }), "kept", "a failed start is unstart's");
-  assert.equal(claimEnd({ lost: other, result: died }), "ceded");
-  assert.equal(claimEnd({ lost: other, stopping: true, result: died }), "ceded", "a claim another loop took is that loop's, stopping or not");
-  assert.equal(claimEnd({ failure: new Error("threw after"), result: { exit: "delivered" } }), "drop", "an exit record drops it");
-  // With no verdict: resumed once, and the second in a row Blocks.
-  assert.equal(lapseResumes({ verdict: null, count: 1, max: 3 }), true);
-  assert.equal(lapseResumes({ verdict: null, count: 2, max: 3 }), false);
-  assert.equal(lapseReason({ stage: "work", result: died, count: 2, judged: "" }), "the work stage ended with no exit record (exit code 137) twice in a row on this machine; its log on this machine: /x/.pendulum/7/usage/stage.log");
-  const local = source("local.mjs");
-  assert.match(local, /await this\.block\(issue, stage, lapseReason\(\{ stage, result, failure, count, judged \}\), \{ cause: "pendulum", /);
-  assert.match(local, /if \(lapseResumes\(\{ verdict, count, max: this\.bounded\("PENDULUM_LOCAL_LAPSE_MAX"\) \}\)\) \{\n\s+lapsed\.set\(issue, \{ count, facts \}\);/);
-  // Each end as claimEnd names it: the claim ceded, paused, lapsed or dropped.
-  assert.match(local, /const end = claimEnd\(\{ lost, stopping: !!this\.stopping, failure, result \}\);\n[^\n]*\n\s+if \(end === "ceded"\) \{\n\s+\(this\.ceded \?\?= new Set\(\)\)\.add\(issue\);\n\s+this\.lapsed\?\.delete\(issue\);\n\s+this\.offline\?\.delete\(issue\);\n\s+\}/);
-  assert.match(local, /else if \(end === "paused"\) await this\.outagePaused\(issue, result\);/);
-  assert.match(local, /else if \(end === "lapse"\) \{\n\s+this\.offline\?\.delete\(issue\);\n\s+await this\.lapse\(issue, result, failure\);\n\s+\} else if \(end === "drop"\) \{\n\s+this\.lapsed\?\.delete\(issue\);\n\s+this\.offline\?\.delete\(issue\);\n\s+await dropClaim\(/);
-  // Its one resume is at once (its own claim, still fresh), not while it runs here; once Blocked nothing is left to resume.
-  assert.equal(claimResumable({ holder: me, fresh: true }, { holder: me, lapsed: true }), true);
-  assert.equal(claimResumable({ holder: me, fresh: true }, { holder: me, lapsed: false }), false);
-  assert.match(local, /if \(running\.has\(issue\.number\) \|\| out\.includes\(issue\.number\)\) continue;/);
 });
 
 test("#421: the lapse check decides a stage's lapse: same_again Blocks at once naming the verdict; transient resumes, and the PENDULUM_LOCAL_LAPSE_MAX-th lapse in a row Blocks; a verdict under the floor is none", async () => {
@@ -159,30 +129,6 @@ test("outageDue: a network pause resumes once its host answers a probe; GitHub's
   const quota = { ...net, origin: "https://api.github.com", host: "api.github.com", code: "RATE_LIMIT_SPENT", reset };
   assert.equal(await outageDue(quota, reset - 1, noProbe), false);
   assert.equal(await outageDue(quota, reset, noProbe), true);
-});
-
-test("resume: a pause on this machine's network Blocks with cause outage past the 12 h bound, naming the host and since when; a usage limit's pause never does, a weekly reset past the bound included (#228, #254)", () => {
-  const since = Date.parse("2026-11-14T08:47:00Z");
-  const off = { since, stage: "work", origin: "https://api.anthropic.test", host: "api.anthropic.test", code: "EAI_AGAIN" };
-  assert.equal(outageBlocks(off, since + OUTAGE.blockMs - 1, null), false);
-  assert.equal(outageBlocks(off, since + OUTAGE.blockMs, null), true);
-  assert.equal(asksStatusPage(off, since), false, "only GitHub's own 5xx asks its status page");
-  assert.equal(asksStatusPage({ ...off, code: "HTTP 500", server: { at: since, pauses: 1 } }, since), false, "a provider's 5xx is not GitHub's page's to judge");
-  const resume = source("local.mjs").slice(source("local.mjs").indexOf("  async resume(issue,"));
-  assert.match(resume, /const verdict = asksStatusPage\(off, now\) \? await this\.serverVerdict\(issue, off\) : null;\n\s+const own = verdict\?\.block \?\? null;/);
-  assert.match(resume, /if \(outageBlocks\(off, now, own\)\) \{/);
-  const back = outageBlock({ off, now: since + OUTAGE.blockMs, own: null, back: true });
-  assert.match(back.reason, /^this machine could not reach api\.anthropic\.test \(EAI_AGAIN\) from Nov 14, 8:47 AM UTC for 12 h, past Pendulum's 12 h bound for an outage\. The network is back: resume through Draft/);
-  assert.equal(back.cause, "outage");
-  assert.match(outageBlock({ off, now: since + OUTAGE.blockMs, own: null, back: false }).reason, /api\.anthropic\.test is still unreachable from this machine: resume through Draft once it answers/);
-  // Blocked, then its claim goes and its pause is over.
-  const local = source("local.mjs");
-  assert.match(local, /await this\.block\(issue, off\.stage \|\| "work", reason, \{ cause \}\);\n\s+await dropClaim\(this\.repo, issue, this\.holder, this\.opts\);\n\s+this\.offline\.delete\(issue\);/);
-  // A usage limit's pause keeps its claim with no lapse, and waits for its reset however far.
-  assert.equal(claimEnd({ result: { exit: "paused", stage: "review", usageLimit: { harness: "claude" } } }), "paused");
-  const limit = { harness: "claude", reset: since + OUTAGE.blockMs + MIN, since, hold: { key: "claude", shared: true } };
-  assert.equal(outageBlocks(limit, since + OUTAGE.blockMs + MIN, null), false);
-  assert.equal(outageBlocks({ pinWait: true, since }, since + OUTAGE.blockMs, null), false, "nor one waiting on its account labels");
 });
 
 /** GitHub's status page's summary.json as it answers: `components` as {name: status}; `more`: its incidents and maintenances. */
@@ -291,39 +237,18 @@ test("#389: a stage paused on GitHub's 5xx while GitHub's status page reports it
   assert.match(source("local.mjs"), /\} else if \(end === "drop"\) \{\n\s+this\.lapsed\?\.delete\(issue\);\n\s+this\.offline\?\.delete\(issue\);/);
 });
 
-test("withClaim: a read-back or a Running stint that cannot be read keeps the claim, which this loop resumes once stale and not while it runs here (#167)", () => {
-  assert.deepEqual(claimAside({ mine: undefined, holder: me, picked: "s", after: "s" }), { stay: true });
-  assert.deepEqual(claimAside({ mine: { holder: me }, holder: me, picked: "s", after: undefined }), { stay: true });
-  assert.equal(claimResumable({ holder: me, fresh: false }, { holder: me, lapsed: false }), true, "a stale claim of this loop's own");
-  assert.equal(claimResumable({ holder: other, fresh: true }, { holder: me, lapsed: false }), false);
-  assert.equal(claimHere({ holder: other, fresh: false }, { holder: me, ceded: false }), false, "another machine's is never this one's to resume");
-  // Another live loop of this machine (this test's parent process stands in for it): never at once, lapse or not.
-  assert.equal(claimResumable({ holder: holderId(machineIdentity(), process.ppid), fresh: true }, { holder: me, lapsed: true }), false);
-  const here = source("local.mjs").slice(source("local.mjs").indexOf("  async pausedHere("));
-  assert.match(here, /if \(!claimHere\(c, \{ holder: this\.holder, ceded: !!this\.ceded\?\.has\(issue\.number\) \}\)\) continue;/);
-  assert.match(here, /if \(claimResumable\(c, \{ holder: this\.holder, lapsed: !!this\.lapsed\?\.has\(issue\.number\) \}\)\) out\.push\(issue\.number\);/);
-  assert.match(source("local.mjs"), /const verdict = claimAside\(\{ mine, holder: this\.holder, picked, after \}\);\n\s+if \(verdict\?\.stay\) \{\n[^\n]*\n[^\n]*\n\s+return \{ exit: "skipped" \};\n\s+\}\n\s+if \(verdict\) \{/);
-  // A claim that cannot be read is a failed start whose holder is unknown: nothing about the Objective changes.
-  assert.match(source("local.mjs"), /held = await this\.readClaim\(issue\);\n\s+\} catch \(e\) \{\n[^\n]*\n\s+throw Object\.assign\(e, \{ startFailed: "claim-read" \}\);/);
-});
-
 test("unstart: a failed start goes back to Queued and is held for a doubling backoff; the third in a row Blocks once with its error (setup); one no longer Running is forgotten; an unread claim changes nothing; a start clears it (#167, #305)", () => {
   assert.deepEqual([1, 2, 3, 10].map(startBackoffMs), [START_BACKOFF_MS, 2 * START_BACKOFF_MS, 4 * START_BACKOFF_MS, START_BACKOFF_MAX_MS]);
   assert.deepEqual([1, 2, 3].map((count) => unstartStep({ running: true, count, unknown: false })), ["requeue", "requeue", "block"]);
   assert.equal(unstartStep({ running: false, count: 3, unknown: false }), "forget", "a person moved it: no label changes");
-  assert.equal(unstartStep({ running: true, count: 1, unknown: holderUnknown({ startFailed: "claim-read" }) }), "recheck");
-  assert.equal(holderUnknown({ startFailed: "claim", othersClaim: true }), true);
+  assert.equal(unstartStep({ running: true, count: 1, unknown: holderUnknown({ startFailed: "lease-read" }) }), "recheck");
+  assert.equal(holderUnknown({ startFailed: "lease", othersLease: true }), true);
   assert.equal(holderUnknown({ startFailed: "work" }), false);
   // A system error as Node throws it: its message names the path; GitHub gets its code and call (#305).
   const e = Object.assign(new Error("ENOSPC: no space left on device, mkdir '/srv/accounts/claude-x/hooks'"), { errno: -28, code: "ENOSPC", syscall: "mkdir", path: "/srv/accounts/claude-x/hooks", startFailed: "work" });
   const reason = startBlockReason(3, e, postedError(e));
   assert.match(reason, /^could not start on this machine 3 times in a row \(work, ENOSPC\): ENOSPC from mkdir; the local loop's log names the path\./);
   assert.ok(!reason.includes("/srv/accounts"), "no path of this machine's set-up");
-  const local = source("local.mjs");
-  assert.match(local, /await this\.block\(issue, "work", startBlockReason\(count, e, error\)\);\n\s+failures\.delete\(issue\);\n\s+if \(!unknown\) await dropClaim/);
-  assert.match(local, /async block\(issue, name, reason, \{ key = null, cause = "setup", /);
-  assert.match(local, /if \(step === "forget"\) \{\n[^\n]*\n\s+failures\.delete\(issue\);\n\s+\} else if \(step === "block"\) \{/);
-  assert.match(local, /\} else if \(step === "recheck"\) log\(`[^`]*`\);\n\s+else \{\n\s+await this\.requeue\(issue\);/);
   // Held until its backoff ends; this loop's count only.
   let now = Date.parse("2026-11-13T08:00:00Z");
   const loop = bareLoop({ clock: () => now, startFailures: new Map([[7, { count: 1, retryAt: now + START_BACKOFF_MS, recheck: false }]]) });
@@ -332,7 +257,6 @@ test("unstart: a failed start goes back to Queued and is held for a doubling bac
   assert.ok(loop.startHolds()[7], "still held before the backoff ends");
   now += 2000;
   assert.deepEqual(loop.startHolds(), {}, "free to pick once it ends");
-  assert.match(local, /throw Object\.assign\(e instanceof Error \? e : new Error\(String\(e\)\), \{ startFailed: "work" \}\);\n\s+\}\);\n\s+\/\/ The stage started: [^\n]*\n\s+this\.startFailures\?\.delete\(issue\);/);
 });
 
 test("machineFault: the same failed start on two Objectives is the machine's: no start is counted while new starts are held, said once, until the disk probe passes; a cause on one Objective alone is its own (#370)", async () => {
@@ -377,12 +301,6 @@ test("machineFault: the same failed start on two Objectives is the machine's: no
 
 test("serve: a review this loop owes is held from its own dispatch, so a day-old In-review Objective is reviewed, never Blocked as no loop running its review (#167)", () => {
   assert.deepEqual(heldHere({ starts: { 5: "its last start here failed (1 in a row)" }, pending: [{ issue: 7, pr: 9 }], running: [8] }), { 5: "its last start here failed (1 in a row)", 7: "its review runs on this box", 8: "its stage runs on this box" });
-  assert.match(source("local.mjs"), /const localHeld = heldHere\(\{ starts: this\.startHolds\(\), pending, running: \[\.\.\.running\.keys\(\)\] \}\);/);
-  assert.match(source("dispatch.mjs"), /if \(!kept && hasLocalLabel\(issue\) && !localHeld\?\.\[issue\.number\] && stateOf\(issue, statuses\[issue\.number\] \?\? null\) === "In review" && \(await reviewLapsed\(issue\)\)\) continue;/);
-});
-
-test("runObjective: a stage of this Objective still running on this machine is never doubled, and its claim is left alone (#167)", () => {
-  assert.match(source("local.mjs"), /const live = liveStage\(this\.ws\(issue\)\);\n\s+if \(live\) \{\n\s+log\(`\$\{liveStageLine\(issue, live\)\}; not starting beside it`\);\n\s+return \{ exit: "skipped" \};\n\s+\}\n\s+try \{\n\s+return await this\.withClaim\(/);
 });
 
 test("#575: run --wait exits 0 only once its PR merged: a merge follow that ends without a merge exits 1; a pause on its merge path is that pause", () => {
@@ -406,8 +324,6 @@ test("#575: run --wait resumes nothing for an Objective stopped while paused (it
   assert.equal(read(running, { holder: me }), null);
   assert.equal(read(running, undefined), null, "an unread claim waits on");
   assert.equal(read(null, undefined), null, "an unread issue waits on");
-  assert.match(source("local.mjs"), /if \(read === "stopped"\) \{\n\s+this\.offline\.delete\(issue\);\n\s+if \(c\?\.holder === this\.holder\) await dropClaim\(/);
-  assert.match(source("local.mjs"), /if \(read === "taken"\) \{\n\s+this\.offline\.delete\(issue\);\n[^\n]*\n\s+return \{ exit: "skipped" \};/);
 });
 
 test("serve: while the loop's harness's usage limit is spent, no new work or review starts on it (#254)", () => {
@@ -420,8 +336,8 @@ test("serve: while the loop's harness's usage limit is spent, no new work or rev
   assert.match(source("dispatch.mjs"), /if \(localHold\) for \(const issue of wanted\) \{\n\s+const why = localHold\(issue\);\n\s+if \(why\) held\[issue\.number\] \?\?= why;/);
 });
 
-test("resume: a failed read of the issue or its PR keeps the claim and runs nothing; read fine with nothing left, the claim goes (#167)", () => {
+test("resume: a failed read of the issue or its PR keeps the lease and runs nothing; read fine with nothing left, the lease goes (#167)", () => {
   const resume = source("local.mjs").slice(source("local.mjs").indexOf("  async resume(issue,"));
-  assert.match(resume, /try \{\n\s+pr = await findPr\(this\.repo, `pendulum\/\$\{issue\}`, this\.opts\);\n\s+data = await getIssue\(this\.repo, issue, this\.opts\);\n\s+\} catch \(e\) \{\n\s+log\([^\n]*the claim stays and the next tick tries again`\);\n\s+return \{ exit: "skipped" \};/);
+  assert.match(resume, /try \{\n\s+pr = await findPr\(this\.repo, `pendulum\/\$\{issue\}`, this\.opts\);\n\s+data = await getIssue\(this\.repo, issue, this\.opts\);\n\s+\} catch \(e\) \{\n\s+log\([^\n]*the lease stays and the next tick tries again`\);\n\s+return \{ exit: "skipped" \};/);
   assert.ok(resume.indexOf("data = await getIssue(this.repo, issue, this.opts);") < resume.indexOf("nothing left to run here"));
 });

@@ -644,30 +644,18 @@ export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
  */
 export function deciderCheck({ inputs, env = process.env, home = homedir() }) {
   const kind = deciderKind({ inputs, env, home });
-  const offText = "every red goes to the fix pass, no drift check runs, every answer commit after the review gets a review pass, a reply resolves its finding unjudged, a send-back's conflict pass is checked by matching commits, a writer's comment resumes a Question unjudged, a red after a fix pass the exact checks cannot judge Blocks, any edit to an Objective's text after its plan makes it stale, a fix pass's lockfile change outside its scope is refused unjudged, and a writer's comment no pass has read holds a reviewed PR's merge until the review stage applies it";
+  const offText = "every red goes to the fix pass, no drift check runs, every answer commit after the review gets a review pass, a send-back's conflict pass is checked by matching commits, a writer's comment resumes a Question unjudged, a red after a fix pass the exact checks cannot judge Blocks, any edit to an Objective's text after its plan makes it stale, a fix pass's lockfile change outside its scope is refused unjudged, and a writer's comment no pass has read holds a reviewed PR's merge until the review stage applies it";
   if (kind.name === "off") return PASS("decision calls", kind.route === "off" ? `off (decision_route off): ${offText}` : `off: decision_route gateway and no AI Gateway key (${kind.code}), so ${offText}`);
   if (kind.name === "ai-gateway") return PASS("decision calls", `the AI Gateway's decision models (triage ${inputs.triageModel || TRIAGE_MODEL}, drift ${inputs.driftModel || DRIFT_MODEL})`);
   const harness = inputs.harness ? `the stage's own harness (${inputs.harness})` : "the stage's own harness";
   // On Copilot each such call is a prompt of its own: one premium request, billed to the seat as AI credits (#565).
   const copilot = inputs.harness === "copilot";
-  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the finding check, the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
+  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
   if (kind.code !== "no-key") return WARN("decision calls", text, "fix ~/.config/pendulum/ai-gateway-key as docs/LOCAL.md says (a regular file, chmod 600, in a ~/.config/pendulum no harness can read), or remove it");
   // Pendulum's own key, never a worker secret: the worker's keys are the worker's.
   const ownKey = env.GITHUB_ACTIONS ? "the workflow's `ai_gateway_api_key` input (the repository secret AI_GATEWAY_API_KEY)" : "~/.config/pendulum/ai-gateway-key as docs/LOCAL.md says";
   if (copilot) return WARN("decision calls", text, `give Pendulum its own AI Gateway key (${ownKey}) so the gateway's decision models answer them, or set decision_route off to make none`);
   return PASS("decision calls", text);
-}
-
-/**
- * The finding check (lib/finding-check.mjs) as doctor says it: on wherever a decision call runs (deciderKind: the
- * gateway's model, or the stage's harness); with none (decision_route off, or gateway with no key) a WARN, since
- * Pendulum's reply then answers a reviewer finding unjudged.
- */
-export function findingCheckRow({ inputs, env = process.env, home } = {}) {
-  const kind = deciderKind({ inputs, env, ...(home ? { home } : {}) });
-  if (kind.name === "ai-gateway") return PASS("finding check", "an AI Gateway key: the decision model judges each answer to a reviewer finding before its thread is resolved");
-  if (kind.name === "harness") return PASS("finding check", "the stage's own harness judges each answer to a reviewer finding before its thread is resolved");
-  return WARN("finding check", `off (${kind.code}): reviewer findings are not judged; Pendulum's reply answers each one`, kind.route === "off" ? "set decision_route to auto (INSTALL.md)" : env.GITHUB_ACTIONS ? "pass an AI_GATEWAY_API_KEY secret as the workflow's ai_gateway_api_key, or set decision_route to auto (PLAN.md, Red-check triage)" : "save an AI Gateway key in ~/.config/pendulum/ai-gateway-key (LOCAL.md, step 4), or set decision_route to auto");
 }
 
 /**
@@ -783,8 +771,6 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   if (local && !job && token && deciderKind({ inputs, env }).name !== "off") out.push(await probeRerun({ repo, token }));
   // Which decider answers the decision calls (red-check triage, the drift advisory): where the key is read, a job or local mode.
   if (job || local) out.push(deciderCheck({ inputs, env }));
-  // Where the key is in reach (local mode's file, the job's input): whether reviewer findings are judged.
-  if (local || job) out.push(findingCheckRow({ inputs, env }));
 
   // The workflow as the default branch on GitHub has it (what the next run uses), not a local copy that may be behind.
   const repoData = await getRepo(repo, { token });

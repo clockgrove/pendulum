@@ -109,7 +109,7 @@ const review435 = (stop = null) =>
     Object.assign(last, { end: at("2026-11-18T05:07:00Z"), outcome: "passed" });
     await p.findings(FINDINGS);
     await p("finding check: 2 of 2 named test(s) fail without the fix and pass with it", { step: "check", tests: { proven: 2, of: 2 }, start: at("2026-11-18T05:07:05Z"), end: at("2026-11-18T05:07:20Z") });
-    await p("finding check (perplexity/pplx-decider-v1.2): 1 of 1 answer(s) resolve their findings", { step: "check", judged: { resolved: 1, of: 1 }, model: "perplexity/pplx-decider-v1.2", start: at("2026-11-18T05:07:20Z"), end: at("2026-11-18T05:07:30Z") });
+    await p("finding check, the reviewer's re-check (claude-fable-5-2): 1 of 1 answer(s) resolve their findings", { step: "check", judged: { resolved: 1, of: 1 }, start: at("2026-11-18T05:07:20Z"), end: at("2026-11-18T05:07:30Z") });
     p.spend(3.10318, SPEND, LEDGER);
     await p.decisionsRead({});
     await p("exit: delivered; usd 3.10318 (review 1.59, answer 1.51)", endStep({ issue: 433, exit: "delivered" }));
@@ -127,7 +127,7 @@ const OLD_LOG = [
   "- 8:59 PM PST<!-- 04:59Z --> review-validation pass 1 (required checks)",
   "- 9:05 PM PST<!-- 05:05Z --> waiting for required checks (ci) on e755fde",
   "- 9:07 PM PST<!-- 05:07Z --> finding check: 2 of 2 named test(s) fail without the fix and pass with it",
-  "- 9:07 PM PST<!-- 05:07Z --> finding check (perplexity/pplx-decider-v1.2): 1 of 1 answer(s) resolve their findings",
+  "- 9:07 PM PST<!-- 05:07Z --> finding check, the reviewer's re-check (claude-fable-5-2): 1 of 1 answer(s) resolve their findings",
   "- 9:07 PM PST<!-- 05:07Z --> exit: delivered; usd 3.10318 (review 1.59, answer 1.51)",
 ].join("\n");
 /** Its marker lines, after the Full log, unchanged. */
@@ -224,7 +224,7 @@ test("render (spec 4.3): delivered, each step's Took and cents on its row, AI ju
     details,
     [
       "- **Run:** 1794976879130 on GitHub Actions · agent Claude Code",
-      "- **Models:** worker Opus 5.5 · sub-agents Sonnet 5.5 · reviewer Fable 5.2 · AI judge perplexity/pplx-decider-v1.2",
+      "- **Models:** worker Opus 5.5 · sub-agents Sonnet 5.5 · reviewer Fable 5.2",
       "- **Session:** new (resume policy is fresh)",
       "- **Unknown cost:** 7 AI judge calls went through the AI Gateway, which did not report their cost. They are counted as unknown, never as $0.",
       "- **Cost notes:** API-equivalent is what this usage would cost at API list prices; you are on a subscription, so it is not billed.",

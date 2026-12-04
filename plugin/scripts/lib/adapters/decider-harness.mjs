@@ -91,7 +91,7 @@ export function runError(rec) {
  * account at its limit is not asked again, and it holds nothing (the stage's own passes meet the limit as they do). At
  * most HARNESS_CALLS run at once; the rest wait their turn, each slot handed straight to the next in line. A model that
  * refused the low reasoning effort is asked with its own from then on. `limited()`: the provider's refusal that stopped
- * the adapter (usage.mjs providerRefusal's), for a caller that ends its stage on it (review.mjs, the finding check).
+ * the adapter (usage.mjs providerRefusal's), for a caller that ends its stage on it (kept.mjs, the send-back's check).
  * `decide(input, question, {signal, reserve})`: `signal` ends the call early (no answer: `unavailable`); `reserve`: the
  * drift reserve pays it (harness.mjs carveDriftReserve).
  */

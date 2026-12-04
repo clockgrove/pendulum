@@ -12,9 +12,10 @@
 // structure Pendulum already has: an open PR's changed files (GitHub's list) and the plan comment's `Files:` lines
 // (pendulum-objective-plan). An Objective with neither (a first run before its plan) has unknown files: it overlaps
 // nothing at its start.
+import { readFacts, reconcile } from "./reconcile.mjs";
 import { addLabels, getIssue, listComments, listIssuesByLabel, objectiveLabeledAt, removeLabel, rest, upsertComment } from "./github.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, isSelf, marker, priorityOf, selfLogin, stateOf, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, isSelf, marker, priorityOf, selfLogin, trustedAuthor } from "./logic.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
 import { waitOf, waitUntil } from "./third-party-review.mjs";
@@ -287,7 +288,7 @@ export async function orderSiblings(repo, { issues, statuses = {}, ready, prs = 
   const byNumber = new Map(issues.map((i) => [i.number, i]));
   const states = activeStates(autoMerge);
   // One whose PR this tick merged (`landed`) is still listed In review, but is gone as a sibling.
-  const active = issues.filter((i) => states.has(stateOf(i, statuses[i.number] ?? null)) && !ready.includes(i.number) && !landed.includes(i.number));
+  const active = issues.filter((i) => states.has(statuses[i.number]) && !ready.includes(i.number) && !landed.includes(i.number));
   const pool = ready.map((n) => byNumber.get(n)).filter(Boolean);
   const none = { ready, notes: [], seen: {} };
   // Nothing to compare: no active sibling, and at most one pick.
@@ -302,7 +303,7 @@ export async function orderSiblings(repo, { issues, statuses = {}, ready, prs = 
   }
   // Siblings are read only when some candidate's files are known: nothing can overlap an unknown one.
   const siblings = [];
-  if (candidates.some((c) => c.files?.length)) for (const issue of active) siblings.push({ number: issue.number, state: stateOf(issue, statuses[issue.number] ?? null), files: (await read(issue)).files });
+  if (candidates.some((c) => c.files?.length)) for (const issue of active) siblings.push({ number: issue.number, state: statuses[issue.number], files: (await read(issue)).files });
   const { notes, ...order } = siblingOrder({ candidates, siblings, slots: pool.length });
   return { ...order, notes: notes.map((n) => ({ ...n, hold: autoMerge })), seen };
 }
@@ -482,6 +483,12 @@ function* aheadSteps({ issue, head, key, others, state, skip = [], scope }) {
  * siblingState, once per `memo`; `{read: "note", issue}` the issue's comments (commentsOf); `{write: "note"}` writes the
  * overlap comment (say); the rest are the GitHub reads and writes they name.
  */
+/** The open Objectives of `repo` (label `label`), each with its state as reconcile reads it from its facts: `[{issue, state}]`. */
+async function objectiveStates(repo, label, opts) {
+  const issues = (await listIssuesByLabel(repo, label, opts)).filter((i) => !i.pull_request);
+  return Promise.all(issues.map(async (issue) => ({ issue, state: reconcile(await readFacts(repo, issue.number, opts, { issue, label })).state })));
+}
+
 function overlapIO(repo, opts, { prOf = null, memo = new Map(), trials = null, stuck = () => false, log = () => {}, now = Date.now() } = {}) {
   const scopes = new Map();
   return (s) => {
@@ -490,7 +497,7 @@ function overlapIO(repo, opts, { prOf = null, memo = new Map(), trials = null, s
       if (!scopes.has(s.scope)) scopes.set(s.scope, trials().scope());
       return scopes.get(s.scope).conflicts(s.head, s.theirs);
     }
-    if (s.read === "issues") return listIssuesByLabel(repo, s.label, opts);
+    if (s.read === "objectives") return objectiveStates(repo, s.label, opts);
     if (s.read === "comments") return listComments(repo, s.pr, opts);
     if (s.read === "issue") return getIssue(repo, s.n, opts);
     if (s.read === "pr") return prOf(s.n);
@@ -596,7 +603,7 @@ export function* sendBackSteps({ dirty, issues, statuses = {}, landed = [], held
       const unread = [];
       let first = null;
       try {
-        const earlier = issues.filter((s) => s.number !== d.issue.number && byRelease(s, d.issue) < 0 && !landed.includes(s.number) && !held.has(s.number) && ["In review", "Running"].includes(stateOf(s, statuses[s.number] ?? null))).sort(byRelease);
+        const earlier = issues.filter((s) => s.number !== d.issue.number && byRelease(s, d.issue) < 0 && !landed.includes(s.number) && !held.has(s.number) && ["In review", "Running"].includes(statuses[s.number])).sort(byRelease);
         for (const s of head ? earlier : []) {
           if (yield { check: "stuck", issue: s }) continue;
           const theirs = yield { read: "pr", n: s.number };
@@ -604,7 +611,7 @@ export function* sendBackSteps({ dirty, issues, statuses = {}, landed = [], held
           const r = yield* trialSteps(d.issue.number, head, theirs.head.sha, skip);
           if (!r || (!r.unread && !r.conflict)) continue;
           const { record, sentBack, cause } = yield { read: "sibling", n: s.number };
-          if (!sendBackVerdict({ record, released: released.has(s.number), cause, state: stateOf(s, statuses[s.number] ?? null), sentBack })) continue;
+          if (!sendBackVerdict({ record, released: released.has(s.number), cause, state: statuses[s.number], sentBack })) continue;
           if (r.unread) {
             unread.push(r.unread);
             first ??= s.number;
@@ -686,8 +693,9 @@ export async function reviewHold(repo, { issue, pr, head = pr?.head?.sha, autoMe
 }
 
 /**
- * reviewHold as steps (steps.mjs), its whole decision: nothing is read when nothing can hold it; then `{read: "issues",
- * label}` for the In-review and Running Objectives; `{read: "comments", pr}`, its own PR's (its record, its hand-off
+ * reviewHold as steps (steps.mjs), its whole decision: nothing is read when nothing can hold it; then `{read:
+ * "objectives", label}`, the open Objectives each with its state from its facts (`[{issue, state}]`: the In-review and
+ * Running ones count); `{read: "comments", pr}`, its own PR's (its record, its hand-off
  * markers); `{read: "issue", n}`, its own issue; aheadSteps over the others (one trial scope, its issue's number); and
  * when one is ahead, `{write: "record"}` (its review-wait record) before noteSteps (the issue's note). Any step that
  * fails holds nothing.
@@ -695,9 +703,14 @@ export async function reviewHold(repo, { issue, pr, head = pr?.head?.sha, autoMe
 export function* holdSteps({ issue, pr, head = pr?.head?.sha, autoMerge, hold = true, objectiveLabel = "pendulum:objective", rebaseMode = false, reviewed = false, waitMaxMs = WAIT_MAX_MS }, { log = () => {}, now = Date.now() } = {}) {
   if (!autoMerge || !hold || !pr || !head || (rebaseMode && reviewed)) return null;
   try {
-    const has = (i, name) => (i.labels || []).some((l) => (typeof l === "string" ? l : l.name) === name);
+    // The siblings and their states come from each one's facts, reconciled (never from a state label of Pendulum's own).
     const others = new Map();
-    for (const label of ["pendulum:in-review", "pendulum:running"]) for (const i of yield { read: "issues", label }) if (i.number !== issue && has(i, objectiveLabel)) others.set(i.number, i);
+    const states = new Map();
+    for (const o of yield { read: "objectives", label: objectiveLabel }) {
+      if (o.issue.number === issue || (o.state !== "In review" && o.state !== "Running")) continue;
+      others.set(o.issue.number, o.issue);
+      states.set(o.issue.number, o.state);
+    }
     if (!others.size) return null;
     const ownComments = yield { read: "comments", pr: pr.number };
     const own = reviewWaitOf(ownComments, issue);
@@ -706,7 +719,7 @@ export function* holdSteps({ issue, pr, head = pr?.head?.sha, autoMerge, hold = 
     const self = yield { read: "issue", n: issue };
     // One hold episode keeps its first start; held again past the bound, a new episode starts.
     const since = own && now - own.since < waitMaxMs ? own.since : now;
-    const wait = yield* aheadSteps({ issue: self, head, key: keyOf(since, self), others: [...others.values()], state: (s) => (has(s, "pendulum:in-review") ? "In review" : "Running"), scope: issue });
+    const wait = yield* aheadSteps({ issue: self, head, key: keyOf(since, self), others: [...others.values()], state: (s) => states.get(s.number), scope: issue });
     if (!wait) return null;
     yield { write: "record", n: issue, pr: pr.number, kind: "review-wait", wait: { on: wait.on, since, unread: wait.unread }, text: `Pendulum: ${waitReason(wait)}; the dispatcher puts \`${REVIEW_LABEL}\` on this PR once it has.` };
     yield* waitingSteps(self, pr.number, wait, since, waitMaxMs);
@@ -759,10 +772,10 @@ export function* resumeSteps({ issue, pr, wait, issues, statuses = {}, landed = 
   }
   const gaveUp = now - wait.since >= waitMaxMs;
   if (autoMerge && hold && !gaveUp) {
-    const others = issues.filter((i) => i.number !== issue.number && !landed.includes(i.number) && ["In review", "Running"].includes(stateOf(i, statuses[i.number] ?? null)));
+    const others = issues.filter((i) => i.number !== issue.number && !landed.includes(i.number) && ["In review", "Running"].includes(statuses[i.number]));
     let on;
     try {
-      on = yield* aheadSteps({ issue, head: pr.head?.sha, key: keyOf(wait.since, issue), others, state: (s) => stateOf(s, statuses[s.number] ?? null), skip: wait.unread, scope: issue.number });
+      on = yield* aheadSteps({ issue, head: pr.head?.sha, key: keyOf(wait.since, issue), others, state: (s) => statuses[s.number], skip: wait.unread, scope: issue.number });
     } catch (e) {
       if (e instanceof TrialUnread || e instanceof TrialCap) {
         log(`  #${issue.number}: its trial merges are unread this tick (${String(e.message).slice(0, 120)}); it still waits`);

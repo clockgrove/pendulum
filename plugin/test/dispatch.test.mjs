@@ -2,11 +2,13 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { parseBlockedBy, priorityOf, selectReady, stateOf, sumSpend } from "../scripts/lib/logic.mjs";
-import { claimBody } from "../scripts/lib/local.mjs";
+import { parseBlockedBy, priorityOf, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
+/** selectReady with each Objective's state (reconcile's, as the dispatcher hands it on) as the fixture's labels name it. */
+const STATE = { "pendulum:running": "Running", "pendulum:blocked": "Blocked", "pendulum:question": "Question", "pendulum:in-review": "In review" };
+const selectReady = (o) => selectReadyOf({ statuses: Object.fromEntries(o.issues.map((i) => [i.number, i.labels.map((l) => STATE[l.name]).find(Boolean) ?? "Queued"])), ...o });
 const issue = (number, labels = [], body = "", extra = {}) => ({ number, labels: labels.map((name) => ({ name })), body, ...extra });
 
 test("priority: P0 before P1 before P2 before unlabelled, then by number", () => {
@@ -24,22 +26,6 @@ test("blocked by an open issue (body lines) is skipped; closed blockers do not b
   assert.deepEqual(skipped.map((s) => [s.number, s.reason]), [[1, "blocked by #5"], [2, "blocked by #7"]]);
   assert.deepEqual(parseBlockedBy("intro\nBlocked by #12 and #13\nnot a blocker #99"), [12, 13]);
   assert.deepEqual(parseBlockedBy("Depends on #4"), []);
-});
-
-test("Running, Blocked, Question and In review are excluded, from the card first, then the label", () => {
-  const issues = [issue(1), issue(2, ["pendulum:running"]), issue(3, ["pendulum:blocked"]), issue(4, ["pendulum:question"]), issue(5), issue(6, ["pendulum:in-review"])];
-  const statuses = { 1: "Queued", 5: "Running" };
-  const { ready, running, skipped } = selectReady({ issues, statuses, maxConcurrent: 10, dailyUsd: 100 });
-  assert.deepEqual(ready, [1]);
-  assert.equal(running, 2);
-  assert.deepEqual(skipped.map((s) => s.reason), ["Running", "Blocked", "Question", "Running", "In review"]);
-  assert.equal(stateOf(issue(9, ["pendulum:blocked"]), "Queued"), "Blocked", "a Queued card with a blocked label: the label wins");
-  assert.equal(stateOf(issue(9, ["pendulum:blocked"]), "Running"), "Running", "a non-Queued card wins over the label");
-  // The board has no Question column: a Question's card sits in In review, and its label says Question (#57).
-  assert.equal(stateOf(issue(9, ["pendulum:question"]), "In review"), "Question");
-  assert.equal(stateOf(issue(9, ["pendulum:in-review"]), "In review"), "In review");
-  assert.equal(stateOf(issue(9, ["pendulum:question"]), "Running"), "Running", "a stale question label on a Running card is no Question");
-  assert.deepEqual(selectReady({ issues: [issue(4, ["pendulum:question"])], statuses: { 4: "In review" }, maxConcurrent: 10, dailyUsd: 100 }).skipped, [{ number: 4, reason: "Question" }]);
 });
 
 test("max_concurrent minus running caps the start list", () => {
@@ -227,230 +213,11 @@ test("activePendulumJobs: a run's jobs not yet completed are live, by Objective;
   const { liveJobsOf } = await import("../scripts/lib/github.mjs");
   assert.deepEqual([...liveJobsOf([{ name: "work (12)", status: "in_progress" }, { name: "work (13)", status: "completed" }]).work], [12]);
   const github = source("lib/github.mjs");
-  assert.match(github, /export async function activeWorkIssues\(repo, opts\) \{\n {2}return \(await activePendulumJobs\(repo, opts, \{ strict: true \}\)\)\.work;/);
   assert.match(github, /const read = \(path\) => rest\(path, opts\)\.catch\(\(e\) => \{\n {4}if \(strict\) throw e;\n {4}return null;/, "a failed listing is no answer, never 'no job alive'; the lenient listing reads it as none");
   assert.match(source("dispatch.mjs"), /: await activePendulumJobs\(repo, readToken, \{ strict: true \}\)\.catch\(\(e\) => \{\n\s+log\(`live jobs could not be listed[^\n]*stale Running left alone`\);\n\s+retry\("live jobs"\);\n\s+return null;/);
 });
 
-test("local loop: every sweep pass acts only on the Objectives it routes; its Done pass records each removal as Pendulum's first (#2668)", async () => {
-  const { BACKENDS, holdOf } = await import("../scripts/lib/backend.mjs");
-  const { blockReason, localHoldVerdict, waitBlock } = await import("../scripts/dispatch.mjs");
-  const { doneTidies } = await import("../scripts/lib/logic.mjs");
-  const { CLAIM_PAUSE_MS } = await import("../scripts/lib/local.mjs");
-  const now = Date.now();
-  const iss = (number, labels, state = "open") => ({ number, state, labels: labels.map((name) => ({ name })), body: "" });
-  // #373's shape: an Actions/sandbox Objective merged and closed, still In review; #380 the local loop's own.
-  const closed = [iss(373, ["pendulum:objective", "pendulum:in-review"], "closed"), iss(380, ["pendulum:objective", "pendulum:local", "pendulum:in-review"], "closed")];
-  const tends = (env) => (i) => BACKENDS.local.trigger.tends(i, env);
-  assert.deepEqual(doneTidies(closed, { tends: tends({}) }), [{ number: 380, labels: ["pendulum:in-review"] }]);
-  assert.deepEqual(doneTidies(closed, { tends: tends({ PENDULUM_LOCAL_ALL: "1" }) }).map((d) => d.number), [373, 380], "with --all the loop routes, and tends, every Objective");
-  assert.deepEqual(doneTidies(closed, { tends: BACKENDS.actions.trigger.tends }).map((d) => d.number), [373, 380]);
-  assert.deepEqual(doneTidies([iss(9, ["pendulum:objective", "pendulum:local"], "closed")], { tends: tends({}), project: true, cards: { 9: "In review" } }), [{ number: 9, labels: [] }], "a card left behind moves, with nothing to record");
-  assert.equal(BACKENDS.local.trigger.asPerson, true);
-  assert.equal(BACKENDS.actions.trigger.asPerson, false, "the App's removals need no record");
-  // Under a person's login the record comes first, and no label goes without it: they wait for the next tick.
-  const { doneSteps } = await import("../scripts/dispatch.mjs");
-  const { drive } = await import("../scripts/lib/steps.mjs");
-  const tidy = (asPerson, failed = null) => {
-    const steps = [];
-    return drive(doneSteps({ number: 380, labels: ["pendulum:in-review"], closed: null, local: true, asPerson, note: () => {} }), (s) => {
-      steps.push(s.write);
-      if (s.write === failed) throw new Error("HTTP 502");
-    }).then((r) => [r.done, steps]);
-  };
-  assert.deepEqual(await tidy(true), [true, ["done-record", "label", "card-move", "stop"]]);
-  assert.deepEqual(await tidy(true, "done-record"), [false, ["done-record"]]);
-  assert.deepEqual(await tidy(false), [true, ["label", "card-move", "stop"]]);
-  const dispatch = source("dispatch.mjs");
-  assert.ok(dispatch.slice(dispatch.indexOf("for (const { number, labels } of doneTidies(")).includes("asPerson: backend().trigger.asPerson, now }), step);"), "the pass's own login decides");
-
-  // Running: #5, an Actions Objective no loop claimed, is that route's to judge; #6, one a loop with --all claimed and left
-  // away past the claim pause, a loop without --all still Blocks, naming the holder, and its expired claim goes with the Block.
-  const read = { at: new Date(now - 2 * 86_400_000).toISOString() };
-  const running = iss(6, ["pendulum:objective", "pendulum:running"]);
-  assert.equal(BACKENDS.local.trigger.tends(running, {}), false);
-  assert.equal(localHoldVerdict({ read, hold: null, tends: false }), "skip");
-  const away = holdOf({ claim: { holder: "box-a", heartbeat: new Date(now - 1.5 * 86_400_000).toISOString(), fresh: false, commentId: 66 } }, now, CLAIM_PAUSE_MS);
-  assert.equal(away.state, "expired");
-  assert.equal(localHoldVerdict({ read, hold: away, tends: false }), null, "judged on: no loop came back to it");
-  const end = waitBlock({ what: "Running", hold: away, local: false, pauseText: "a day", lostEnd: { reason: "lost", cause: "pendulum" } });
-  assert.deepEqual([end.hold, end.cause], [away, "setup"]);
-  assert.match(blockReason(end.hold, end.noClaim, "a day"), /^the local loop holding it \(box-a\) has been away over a day; start `pendulum serve` on the machine that runs it/);
-  assert.match(dispatch, /if \(written && hold\?\.commentId\) await rest\(`repos\/\$\{repo\.full\}\/issues\/comments\/\$\{hold\.commentId\}`, \{ \.\.\.opts, method: "DELETE" \}\)/);
-});
-
 const HOUR = 3600_000;
-/** A local claim comment on #7 by `login`, its heartbeat and GitHub's update at `at`. */
-const claimed = (login, at, holder = "box-a:1:abc:m:b") => ({ id: 70, user: { login, type: "User" }, body: `<!-- pendulum:7:local -->\n${claimBody(holder, new Date(at))}`, updated_at: new Date(at).toISOString() });
-
-test("local claim read: a failed read, or an author that cannot be checked (the writer list unread), is unread, never 'no claim'; a stranger's marker never holds (#167)", async () => {
-  const { CLAIM_PAUSE_MS, ClaimUnread, claimOf } = await import("../scripts/lib/local.mjs");
-  const { holdOf } = await import("../scripts/lib/backend.mjs");
-  const { localHoldVerdict, waitBlock } = await import("../scripts/dispatch.mjs");
-  const { setSelf, setWriters } = await import("../scripts/lib/logic.mjs");
-  const now = Date.now();
-  const read = { at: new Date(now - 40 * 60_000).toISOString() };
-  setSelf("pendulum-app[bot]");
-  setWriters("acme/app", ["maintainer"]);
-  try {
-    // The comments read failed: no Block rests on it, and a retry is due.
-    const unread = holdOf({ error: new ClaimUnread("#7's comments could not be read (502)") }, now);
-    assert.equal(unread.state, "unread");
-    assert.equal(localHoldVerdict({ read, hold: unread, tends: true, lapsed: false }), "retry");
-    assert.equal(localHoldVerdict({ read: null, hold: null, tends: true }), "retry", "nor on a Running time unread");
-    assert.equal(localHoldVerdict({ read, hold: unread, tends: true, lapsed: true }), "block", "past its bound, with no sign of Pendulum on the issue");
-    assert.equal(localHoldVerdict({ read, hold: unread, tends: false, lapsed: true }), "retry", "only on an Objective this process tends");
-    for (const what of ["Running", "In review"]) {
-      const end = waitBlock({ what, hold: unread, pauseText: "a day" });
-      assert.deepEqual([end.hold, end.cause], [null, "pendulum"], `${what}: the Block names the read, and deletes no claim`);
-    }
-    // The next tick reads it: alive, the heartbeat fresh.
-    const alive = holdOf({ claim: claimOf([claimed("maintainer", now - 30_000)], 7, { writersKnown: true, now }) }, now);
-    assert.equal(alive.state, "alive");
-    assert.equal(localHoldVerdict({ read, hold: alive, tends: true }), "skip");
-    // A stale heartbeat inside the claim pause: the machine sleeps or its serve stopped, and the claim keeps the Objective
-    // paused for that serve to resume, never Blocked or its claim deleted.
-    const asleep = holdOf({ claim: claimOf([claimed("maintainer", now - HOUR)], 7, { writersKnown: true, now }) }, now, CLAIM_PAUSE_MS);
-    assert.equal(asleep.state, "paused");
-    assert.equal(localHoldVerdict({ read, hold: asleep, tends: true }), "paused");
-    assert.match(source("dispatch.mjs"), /if \(verdict === "paused"\) \{\n\s+paused\.push\(issue\.number\);\n\s+due\(issue\.number, "local-pause", Date\.parse\(hold\.heartbeat\) \+ claimPause\);\n\s+continue;/);
-    // The writer list unread: the developer's marked claim cannot be checked, so it is unread too.
-    assert.throws(() => claimOf([claimed("dev", now)], 7, { writersKnown: false, now }), (e) => e instanceof ClaimUnread && e.marked === true);
-    // With the writers read, a marker by someone who cannot push is no claim (nor a comment Pendulum deletes): the
-    // unclaimed Running one is a lost runner job, relaunched (relaunch.test.mjs).
-    assert.equal(claimOf([claimed("stranger", now, "box-x:1:abc:m:b")], 7, { writersKnown: true, now }), null);
-    assert.equal(holdOf({ claim: null }, now), null);
-  } finally {
-    setSelf(null);
-  }
-});
-
-test("local deadlines: a pendulum:local Objective with no claim waits the claim pause, Running or in review, then Blocks naming pendulum serve; a runner job gets 15 minutes (#167)", async () => {
-  const { localHoldVerdict, noClaimWait, reviewOwedSince, waitBlock } = await import("../scripts/dispatch.mjs");
-  const { CLAIM_PAUSE_MS: claimPause } = await import("../scripts/lib/local.mjs");
-  const now = Date.now();
-  const at = (ms) => new Date(now - ms).toISOString();
-  // Running 2 hours, unclaimed: no 15-minute grace for a local Objective; a wake at the claim pause's end.
-  assert.equal(localHoldVerdict({ read: { at: at(2 * HOUR) }, hold: null, tends: true }), null);
-  assert.deepEqual(noClaimWait({ hold: null, local: true, since: at(2 * HOUR), now, claimPause }), { due: now - 2 * HOUR + claimPause });
-  // Past the claim pause: Blocked, and the reason names the fix.
-  assert.equal(noClaimWait({ hold: null, local: true, since: at(25 * HOUR), now, claimPause }), null);
-  for (const what of ["Running", "In review"]) {
-    const end = waitBlock({ what, hold: null, local: true, pauseText: "a day" });
-    assert.equal(end.cause, "setup", what);
-    assert.match(end.noClaim, /no local loop[^]*start `pendulum serve` on the machine that runs it/);
-  }
-  // An unlabelled Objective's runner job still gets 15 minutes; then it is lost, and relaunched (relaunch.test.mjs).
-  assert.deepEqual(noClaimWait({ hold: null, local: false, since: at(10 * 60_000), now, claimPause }), { runner: true });
-  assert.equal(noClaimWait({ hold: null, local: false, since: at(20 * 60_000), now, claimPause }), null);
-  // In review for three days, but pendulum:review re-applied to its PR 2 hours ago (a re-review): its day counts from that label.
-  assert.equal(reviewOwedSince({ entered: at(72 * HOUR), waited: null, owed: at(2 * HOUR) }), at(2 * HOUR));
-  assert.equal(reviewOwedSince({ entered: at(25 * HOUR), waited: null, owed: at(26 * HOUR) }), at(25 * HOUR), "a label older than its In-review entry");
-  assert.equal(reviewOwedSince({ entered: at(72 * HOUR), waited: { updatedAt: now - 3 * HOUR }, owed: at(HOUR) }), null, "a review label since the wait record's last write took it up");
-  assert.equal(reviewOwedSince({ entered: at(72 * HOUR), waited: { updatedAt: now - 3 * HOUR }, owed: null }), at(3 * HOUR), "a third-party wait with no review label since: owed from its last write");
-  // Reviewed and waiting on a person (no review label, no wait record): no review is owed, so no deadline.
-  assert.match(source("dispatch.mjs"), /waited = waitOf\(comments, n\);\n\s+if \(!waited\) return false;/);
-});
-
-test("serve on a repository with a cloud sandbox: an unread sandbox record is no absent lease, and a live lease holds the Objective, from a restart too, until it ends; serve writes no record (#235, #430)", async () => {
-  const { leaseHold, leaseWake } = await import("../scripts/dispatch.mjs");
-  const { WAKE_SLACK_MS } = await import("../scripts/lib/logic.mjs");
-  const { BACKENDS } = await import("../scripts/lib/backend.mjs");
-  const now = Date.now();
-  const iso = (ms) => new Date(ms).toISOString();
-  const leased = { vendor: "vercel", id: "pendulum-63", stage: "work", state: "running", claim: "abcabcabcabc", at: iso(now - 20 * 60_000), leaseUntil: iso(now + 30 * 60_000), launches: [] };
-  const timeoutMs = 60 * 60_000;
-  assert.equal(leaseHold(null, now, timeoutMs), "unread", "neither Blocked nor sent back to Queued that tick: read again");
-  assert.equal(leaseHold({ record: leased }, now, timeoutMs), "lease");
-  assert.equal(leaseWake(leased), Date.parse(leased.leaseUntil) + WAKE_SLACK_MS, "looked at again when its lease ends");
-  assert.equal(leaseHold({ record: null }, now, timeoutMs), null, "no record: judged on its claim");
-  assert.equal(leaseWake(null), null);
-  const dispatch = source("dispatch.mjs");
-  assert.match(dispatch, /if \(leaseHold\(comments \? \{ record: sandboxRecord\(comments, n\) \} : null, now\(\), timeoutMs\)\) return true;/, "a restart waits for it as for a live job (mayRunSteps)");
-  // A local loop's dispatcher is never the sandbox route's: it reads a record, and writes no record, launch entry or lock.
-  assert.match(dispatch, /const sandbox = !!inputs\.sandbox && backend\(\)\.trigger\.sandboxRoute === true;/);
-  assert.equal(BACKENDS.local.trigger.sandboxRoute, false);
-});
-
-test("max_concurrent caps the repository as a whole: every route's Running Objectives count, each route picks only its own (#240)", async () => {
-  const { BACKENDS } = await import("../scripts/lib/backend.mjs");
-  const { stopCause } = await import("../scripts/lib/stop.mjs");
-  const obj = (number, ...labels) => issue(number, ["pendulum:objective", ...labels]);
-  // #1 the Action's, Running; #2 a local loop's, paused (still Running); #3 a local loop's, alive. #4 the Action's and #5
-  // a local loop's, Queued. #6 a draft still labelled Running, never among the tick's Objectives.
-  const issues = [obj(1, "pendulum:running"), obj(2, "pendulum:local", "pendulum:running"), obj(3, "pendulum:local", "pendulum:running"), obj(4), obj(5, "pendulum:local")];
-  assert.equal(stopCause(obj(6, "pendulum:running", "pendulum:draft"), "pendulum:objective"), "draft");
-  const running = issues.filter((i) => stateOf(i, null) === "Running").length;
-  const pick = (env, maxConcurrent) => selectReady({ issues: issues.filter((i) => (env.PENDULUM_LOCAL ? BACKENDS.local : BACKENDS.actions).trigger.routes(i, env)), running, maxConcurrent, dailyUsd: 0 });
-  for (const env of [{}, { PENDULUM_LOCAL: "1" }, { PENDULUM_LOCAL: "1", PENDULUM_LOCAL_ALL: "1" }]) {
-    const r = pick(env, 3);
-    assert.deepEqual([r.ready, r.running, r.reason], [[], 3, "max_concurrent reached"], JSON.stringify(env));
-  }
-  // One slot free: each route takes it with its own Objective; serve --all routes both and takes the first.
-  assert.deepEqual(pick({}, 4).ready, [4]);
-  assert.deepEqual(pick({ PENDULUM_LOCAL: "1" }, 4).ready, [5]);
-  assert.deepEqual(pick({ PENDULUM_LOCAL: "1", PENDULUM_LOCAL_ALL: "1" }, 4).ready, [4]);
-  // The count is of the tick's every Objective (`issues`, drafts out), not of the route's own (`wanted`).
-  const dispatch = source("dispatch.mjs");
-  assert.match(dispatch, /const running = issues\.filter\(\(i\) => stateOf\(i, statuses\[i\.number\] \?\? null\) === "Running"\)\.length;/);
-  assert.match(dispatch, /const issues = listed\.filter\(\(i\) => !drafts\.includes\(i\.number\)\);/);
-});
-
-test("local loop where no Action runs (adopt): a Queued pick without pendulum:local is read again, labelled first, and Pendulum's mark names that exact label event, before the Running mark (#455)", async () => {
-  const { adoptableBy, stillQueued } = await import("../scripts/dispatch.mjs");
-  const { localRouteEvent, localRouteMarker } = await import("../scripts/lib/local.mjs");
-  const { setSelf } = await import("../scripts/lib/logic.mjs");
-  const queued = issue(9, ["pendulum:objective"]);
-  assert.equal(adoptableBy(queued, { adopt: true, named: null }), true);
-  assert.equal(adoptableBy(queued, { adopt: false, named: null }), false, "an Action runs, or it is unknown: not this loop's, counted for the start line");
-  assert.equal(adoptableBy(issue(9, ["pendulum:objective", "pendulum:running"]), { adopt: true, named: null }), false);
-  // The Action, turned on mid-tick, took it before the label: read again, it is Running, so it is neither labelled nor started.
-  assert.equal(stillQueued(queued, "pendulum:objective"), true);
-  assert.equal(stillQueued(issue(9, ["pendulum:objective", "pendulum:running"]), "pendulum:objective"), false);
-  assert.equal(stillQueued(null, "pendulum:objective"), false, "unread: not started this tick");
-  // The timeline after the label write: the filing, a stranger's earlier pendulum:local event, and this login's own.
-  setSelf("maintainer");
-  try {
-    const timeline = [
-      { id: 4000, event: "labeled", label: { name: "pendulum:objective" }, actor: { login: "maintainer", type: "User" } },
-      { id: 4100, event: "labeled", label: { name: "pendulum:local" }, actor: { login: "other", type: "User" } },
-      { id: 4242, event: "labeled", label: { name: "pendulum:local" }, actor: { login: "maintainer", type: "User" } },
-    ];
-    assert.deepEqual(localRouteEvent(timeline), { id: "4242", mine: true });
-  } finally {
-    setSelf(null);
-  }
-  assert.equal(localRouteMarker(9, "4242"), "<!-- pendulum:9:local-route:4242 -->");
-  // The writes: read again, labelled and marked (adoptLocal: the label, then its mark), then Running.
-  const local = source("lib/local.mjs");
-  assert.match(local, /await addLabels\(repo, n, \[LOCAL_LABEL\], opts\);\n {2}return markLocalRoute\(repo, n, opts, \{ timeline \}\);/);
-  const dispatch = source("dispatch.mjs");
-  const mark = dispatch.slice(dispatch.indexOf("for (const [i, n] of picked.ready.entries()) {"));
-  const order = ["if (issue && adoptable(issue)) {", "if (!stillQueued(fresh, inputs.objectiveLabel)) {", "await adoptLocal(repo, n, opts)", 'await setStateLabel(repo, n, "running", opts);'].map((s) => mark.indexOf(s));
-  assert.ok(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1])), JSON.stringify(order));
-  assert.match(dispatch, /const unrouted = inputs\.issue \? \[\] : issues\.filter\(\(i\) => !wanted\.includes\(i\) && stateOf\(i, statuses\[i\.number\] \?\? null\) === "Queued"\)/);
-});
-
-test("claimedLocally: a runner job steps aside only for a fresh claim, or a marked claim whose author cannot be checked; a comments read that keeps failing is not claimed (#167)", async () => {
-  const { claimedVerdict } = await import("../scripts/lib/backend.mjs");
-  const { ClaimUnread, claimOf } = await import("../scripts/lib/local.mjs");
-  const { setSelf, setWriters } = await import("../scripts/lib/logic.mjs");
-  const now = Date.now();
-  assert.equal(claimedVerdict({ error: new ClaimUnread("#7's comments could not be read (502)") }), false, "an unlabelled Objective's runner job works it, never skips");
-  assert.equal(claimedVerdict({ error: new ClaimUnread("#7's claim author could not be checked", { marked: true }) }), true, "may be a live loop's");
-  assert.equal(claimedVerdict({ claim: null }), false);
-  const backend = source("lib/backend.mjs");
-  assert.match(backend, /return claimedVerdict\(\{ claim: await localClaim\(repo, issue, opts\) \}\);/);
-  assert.match(backend, /return claimedVerdict\(\{ error: e \}\);/);
-  setSelf("pendulum-app[bot]");
-  setWriters("acme/app", ["maintainer"]);
-  try {
-    assert.equal(claimedVerdict({ claim: claimOf([claimed("maintainer", now)], 7, { writersKnown: true, now }) }), true);
-    assert.equal(claimedVerdict({ claim: claimOf([claimed("maintainer", now - HOUR)], 7, { writersKnown: true, now }) }), false, "a stale claim holds nothing");
-  } finally {
-    setSelf(null);
-  }
-});
 
 test("#715: GitHub's 304 is counted apart from the calls its rate limit counts, with the quota left by a tag of the token; serve keeps its read cache across ticks", async () => {
   const { callPurpose, callsLine, noteCall } = await import("../scripts/lib/github.mjs");

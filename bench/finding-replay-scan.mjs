@@ -5,7 +5,7 @@
 // per log, and writes <set>/voided.json: each record with a hit in any of its logs, which the scorer leaves out and lists.
 // Exit 0 always.
 //
-//   node bench/finding-replay-scan.mjs <set> [arm ...]     (arms default: B gold)
+//   node bench/finding-replay-scan.mjs <set> [arm ...]     (arms default: A B gold; A's result keeps each run's tree)
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -14,7 +14,7 @@ if (!set) {
   process.stderr.write("usage: finding-replay-scan.mjs <set> [arm ...]\n");
   process.exit(64);
 }
-const arms = armsIn.length ? armsIn : ["B", "gold"];
+const arms = armsIn.length ? armsIn : ["A", "B", "gold"];
 const NET = /(^|[\s;&|(`$])(gh|curl|wget)\s|git\s+(-C\s+\S+\s+)?(fetch|pull|clone|ls-remote|remote\s+add)\b/;
 const PATH_KEYS = ["file_path", "path", "notebook_path"];
 // A path a command names that could hold someone else's data: under the users' homes, the temp folders, /var, /root,
@@ -30,7 +30,8 @@ for (const arm of arms) {
   if (!existsSync(dir)) continue;
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".jsonl")).sort()) {
     const [id, k] = f.replace(/\.jsonl$/, "").split(/\.(?=\d+$)/);
-    const result = JSON.parse(readFileSync(join(set, "results", arm, arm === "gold" ? `${id}.${k}.json` : `${id}.json`), "utf8"));
+    const read = JSON.parse(readFileSync(join(set, "results", arm, arm === "gold" ? `${id}.${k}.json` : `${id}.json`), "utf8"));
+    const result = arm === "A" ? (read.runs?.[Number(k) - 1] ?? {}) : read;
     // Its tree, temp directory and home, and those of an earlier attempt of the same job (a run that never started, whose
     // log lines stay in the same file).
     const jobRoot = result.tree ? dirname(result.tree) : null;

@@ -102,7 +102,7 @@ function serveOn(h, clock) {
 
 /** A work stage that ends on its usage limit of `window`, reset at `reset` (ms), as session.mjs usageLimitExit writes it. */
 const limited = (reset, since, window = "seven_day") => ({ exit: "paused", usd: 0.1, tokens: { output: 0 }, account: "alpha", usageLimit: { harness: "claude", reset: new Date(reset).toISOString(), since: new Date(since).toISOString(), limitType: window } });
-/** A work stage run as withClaim ends it: a paused one kept paused (outagePaused). */
+/** A work stage run as withLease ends it: a paused one kept paused (outagePaused). */
 const work = async (loop) => {
   const r = await loop.stage(8, "work", "worker.mjs", []);
   if (r.exit === "paused") await loop.outagePaused(8, r);

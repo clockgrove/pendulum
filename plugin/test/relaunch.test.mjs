@@ -5,7 +5,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { leaseHold, noClaimWait, sandboxDeferral, waitBlock } from "../scripts/dispatch.mjs";
+import { sandboxDeferral, waitBlock } from "../scripts/dispatch.mjs";
 import { blockCauseOf, marker, selectReady, setSelf } from "../scripts/lib/logic.mjs";
 import { DRAFT_ACTIVATION_REFUSED, DRAFT_REMOVAL_UNREAD, draftActivationHold, stopCause } from "../scripts/lib/stop.mjs";
 import { JOB_GRACE_MS, RELAUNCH_MAX, blockKey, endedNotLost, jobEndedInStint, notLostBlock, outageBlockOf, outageRelaunchable, personStart, relaunchBody, relaunchCapped, relaunchDecision, relaunchRecordOf, relaunchSlot, relaunchUsedBlock, relaunchedNote, stintKey, triesSince } from "../scripts/lib/relaunch.mjs";
@@ -31,8 +31,6 @@ const label = (event, name, min, actor = PERSON) => ({ event, label: { name }, a
 
 test("a vanished Running stage is relaunched, and relaunched again, then Blocked with the count; the count is the issue's record", () => {
   // Inside its job's start grace a runner stint is not lost yet; past it, it is judged.
-  assert.deepEqual(noClaimWait({ hold: null, local: false, since: at(0), now: T0 + JOB_GRACE_MS - 1, claimPause: 0 }), { runner: true });
-  assert.equal(noClaimWait({ hold: null, local: false, since: at(0), now: T0 + JOB_GRACE_MS, claimPause: 0 }), null);
   const start = at(-60);
   let record = null;
   for (const k of [1, 2]) {
@@ -46,9 +44,9 @@ test("a vanished Running stage is relaunched, and relaunched again, then Blocked
     assert.deepEqual(relaunchDecision({ record, start, key, lost: "vanished", at: at(99) }), { relaunch: true, tries: k, record: null }, "the same loss found again adds no try");
   }
   assert.deepEqual(relaunchDecision({ record, start, key: stintKey(at(60)), lost: "vanished", at: at(76) }), { block: true, tries: RELAUNCH_MAX }, "used: Blocked, no try added");
-  const end = waitBlock({ what: "Running", hold: null, local: false, pauseText: "a day", lostEnd: notLostBlock(null, relaunchedNote(2)) });
-  assert.equal(end.noClaim, "worker job vanished: Running with no job in progress; Pendulum relaunched its stage 2 times since the Objective was last started");
-  assert.deepEqual([end.hold, end.cause], [null, "pendulum"], "no stage recorded an outage: the vanished cause");
+  const end = waitBlock({ what: "Running", pauseText: "a day", lostEnd: notLostBlock(null, relaunchedNote(2)) });
+  assert.equal(end.reason, "worker job vanished: Running with no job in progress; Pendulum relaunched its stage 2 times since the Objective was last started");
+  assert.equal(end.cause, "pendulum", "no stage recorded an outage: the vanished cause");
   // Only Pendulum's own record counts.
   assert.equal(relaunchRecordOf([{ ...recordComment(7, { record: record, tries: 2 }), user: { login: "stranger", type: "User" } }], 7), null);
 });
@@ -142,20 +140,6 @@ test("max_concurrent: a relaunch takes the slot its stage held, before any new p
   assert.deepEqual(selectReady({ issues, statuses: { 8: "Running" }, maxConcurrent: 2, dailyUsd: 0 }).ready, [9]);
 });
 
-test("the cloud sandbox: a sandbox record that cannot be read is no absent record; that Objective waits for the next tick's read (#430)", () => {
-  assert.equal(leaseHold(null, T0, 60 * MIN), "unread");
-  assert.deepEqual(sandboxDeferral(null, T0), { reason: "its sandbox record could not be read; read again next tick" });
-  assert.equal(sandboxDeferral({ record: null }, T0), null, "no record written: picked as usual");
-  const quota = { quota: { retryAt: at(30) } };
-  assert.deepEqual(sandboxDeferral({ record: quota }, T0).due, T0 + 30 * MIN);
-  assert.equal(sandboxDeferral({ record: quota }, T0 + 31 * MIN), null, "past the vendor's backoff");
-  // The Running and In-review passes decide nothing on an Objective whose record read failed.
-  const source = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
-  const reads = [...source.matchAll(/const read = await recordRead\(issue\.number\);\n\s*(.*)\n/g)].map((m) => m[1]);
-  assert.equal(reads.length, 3);
-  for (const next of reads) assert.match(next, /^if \(!read\) continue;$|^const lease = leaseHold\(read,/);
-});
-
 test("daily_usd: a lost stage is not relaunched while today's spend has reached the cap", () => {
   assert.equal(relaunchCapped({ spentToday: 5 }, 1), true);
   assert.equal(relaunchCapped({ spentToday: 1 }, 1), true, "at the cap");
@@ -167,14 +151,6 @@ test("daily_usd: a lost stage is not relaunched while today's spend has reached 
 });
 
 test("a relaunch whose record cannot be written is tried again next tick, never Blocked, however old the loss", () => {
-  // The dispatcher's relaunch: the record first, then the new stint; a failed write retries and decides nothing more.
-  const source = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
-  const body = /const relaunchLost = async \(issue, d, lost\) => \{([^]*?)\n {2}\};/.exec(source)[1];
-  assert.ok(body.indexOf("writeRelaunchRecord(") < body.indexOf("newStint("), "the count is recorded before the new stint");
-  const failed = /catch \(e\) \{([^]*?)\n {6}\}/.exec(body)[1];
-  assert.match(failed, /retry\(/);
-  assert.match(failed, /return false;/);
-  assert.doesNotMatch(body, /applyExit|blockLocalWait|vanished\.push/, "no Block on a failed write");
   // Nothing was written, so the next tick's decision on the same record and loss is the same one.
   const loss = { record: null, start: at(0), key: stintKey(at(-120)), lost: "vanished", at: at(10) };
   assert.deepEqual(relaunchDecision(loss), relaunchDecision({ ...loss, at: at(10) }));
@@ -190,8 +166,8 @@ test("a work job cancelled inside its grace is Blocked on the next tick, not rel
   assert.equal(jobEndedInStint(null, since), false);
   const end = endedNotLost({ job: cancelled });
   assert.deepEqual(end, { by: "cancelled" });
-  const block = waitBlock({ what: "Running", hold: null, local: false, pauseText: "a day", lostEnd: notLostBlock(end) });
-  assert.equal(block.noClaim, "worker job vanished: its work job was cancelled (a person, or its timeout); a stop, so it was not relaunched");
+  const block = waitBlock({ what: "Running", pauseText: "a day", lostEnd: notLostBlock(end) });
+  assert.equal(block.reason, "worker job vanished: its work job was cancelled (a person, or its timeout); a stop, so it was not relaunched");
   assert.equal(block.cause, "pendulum");
   assert.equal(blockCauseOf(`x\n<!-- pendulum:block {"cause":"${block.cause}"} -->`), "pendulum");
 });
@@ -200,10 +176,10 @@ test("the dispatcher's relaunch caps, vanished-stage relaunch, stopped pass and 
   const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
   const wait = readFileSync(new URL("../scripts/lib/wait.mjs", import.meta.url), "utf8");
   const pass = src.slice(src.indexOf("let busy = issues.filter("), src.indexOf("relaunchesUsed.push(n);"));
+  assert.ok(pass.length > 0);
   assert.match(src, /const dayCapped = relaunchCapped\(spentNow, inputs\.dailyUsd\);/, "the day's cap is read");
-  assert.match(pass, /if \(!outageRelaunchable\(\{ local: hasLocalLabel\(issue\), restarting: !!restarting\[n\], state: stateOf\(issue, statuses\[n\] \?\? null\) \}\)\) continue;/, "only a relaunchable stage is relaunched");
   assert.match(pass, /const slot = relaunchSlot\(\{ capped: dayCapped, busy, maxConcurrent: inputs\.maxConcurrent \}\);\s*if \(slot === "cap"\) \{\s*capHold\(n\);\s*continue;\s*\}\s*if \(slot === "full"\) \{[^]*?continue;\s*\}\s*if \(await relaunchLost\(issue, d, "outage"\)\) busy \+= 1;/, "a capped or full slot relaunches nothing, and each relaunch takes a slot");
   assert.match(src, /if \(d\.block\) note = relaunchedNote\(d\.tries\);\s*else if \(capHold\(n\)\) continue;/, "a vanished stage is not relaunched past daily_usd");
   assert.match(src, /const when = stopDue\(label, off, Date\.now\(\)\);\s*if \(when === "retry"\) retry\([^\n]*\);\s*if \(when !== "tidy"\) continue;\s*await applyStop\(/, "a stage still stopping itself is not tidied");
-  assert.equal(wait.match(/\{ \.\.\.opts, (paginate: true, )?cache \}/g)?.length, 2, "both of the wait's reads stay conditional");
+  assert.equal(wait.match(/\{ \.\.\.opts, (paginate: true, )?cache \}/g)?.length, 3, "the wait's reads (events, open Objectives, each one's facts) stay conditional");
 });

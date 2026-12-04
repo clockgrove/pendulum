@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rulesetBody } from "../lib/scenarios.mjs";
+import { jobsSince, rulesetBody, runsFrom, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -35,14 +35,36 @@ test("a release check selects the happy path always, and each scenario whose cov
 
 test("the drill's own scenarios: the happy path is selected for any diff, cross-os-sandbox never, and every covered path exists", async () => {
   const { existsSync } = await import("node:fs");
-  const { PLANNED_PATHS, SCENARIOS, selectScenarios } = await import("../lib/scenarios.mjs");
+  const { SCENARIOS, selectScenarios } = await import("../lib/scenarios.mjs");
   const root = new URL("../../", import.meta.url).pathname;
-  for (const s of SCENARIOS) for (const p of s.covers ?? []) assert.ok(PLANNED_PATHS.has(p) || existsSync(`${root}${p}`), `${s.name} covers ${p}, which does not exist`);
+  for (const s of SCENARIOS) for (const p of s.covers ?? []) assert.ok(existsSync(`${root}${p}`), `${s.name} covers ${p}, which does not exist`);
   const every = SCENARIOS.flatMap((s) => s.covers ?? []);
   const names = selectScenarios(every).map((s) => s.name);
   assert.equal(names[0], "happy-path");
   assert.ok(!names.includes("cross-os-sandbox"));
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/base-wait.mjs"]).map((s) => s.name), ["happy-path", "base-red"]);
-  // #803's reconcile module, before it exists: every scenario that proves an Objective's state moves selects on it.
+  // The reconcile module (lib/reconcile.mjs): every scenario that proves an Objective's state moves selects on it.
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "behind-no-queue", "merge-race", "person-thread", "conflict-pass", "split-question"]);
+});
+
+test("a scenario counts the jobs that started since it began, in runs created up to an hour before: a job that waited on its group in an earlier run is its own", () => {
+  const start = "2026-12-04T05:26:21Z";
+  assert.equal(runsFrom(start), "2026-12-04T04:26:21Z");
+  // `work (182)` started at 05:27:20 in a run created at 05:26:05, before the start.
+  const jobs = [{ name: "work (182)", started_at: "2026-12-04T05:27:20Z" }, { name: "work (170)", started_at: "2026-12-04T05:20:00Z" }, { name: "review (pendulum/182)", started_at: null }];
+  assert.deepEqual(jobsSince(jobs, start).map((j) => j.name), ["work (182)", "review (pendulum/182)"]);
+});
+
+test("base-red: the test is green on its setup PR's own runs and red on every other from the merge on, with no lead; the cap ends it", async () => {
+  const until = Date.parse("2026-12-04T07:00:00Z");
+  const src = windowTest("scenario/base-red-1", until);
+  const body = /export const red = ([^\n]+);/.exec(src)[1];
+  const red = new Function(`return ${body}`)();
+  const now = until - 60_000;
+  assert.equal(red({ GITHUB_HEAD_REF: "scenario/base-red-1", GITHUB_EVENT_NAME: "pull_request" }, now), false, "the setup PR's check");
+  assert.equal(red({ GITHUB_EVENT_NAME: "merge_group" }, now), false, "its merge-group run");
+  assert.equal(red({ GITHUB_HEAD_REF: "pendulum/7", GITHUB_EVENT_NAME: "pull_request" }, now), true, "the Objective's PR");
+  assert.equal(red({ GITHUB_EVENT_NAME: "workflow_dispatch" }, now), true, "the base probe's rerun on main");
+  assert.equal(red({}, now), true, "a worker's own run of the suite");
+  assert.equal(red({ GITHUB_HEAD_REF: "pendulum/7" }, until), false, "past the cap");
 });
