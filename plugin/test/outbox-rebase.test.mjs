@@ -3,12 +3,14 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { JUDGE_PATH_MAX_BYTES } from "../scripts/lib/outbox.mjs";
 import { openRegeneration } from "../scripts/lib/checkout.mjs";
-import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
+import { KEPT_QUESTION, hunkHeld, hunksOf, openKeptCheck } from "../scripts/lib/kept.mjs";
+import { sentenceMerge } from "../scripts/lib/sentences.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 /**
@@ -573,6 +575,18 @@ test("#830: prose both sides edited merges at sentence grain; a conflict pass's 
   // sentence git then finds as the branch left it, with no question.
   assert.deepEqual(asked.map((a) => [...a.input.matchAll(/\nHunk (\d+) of (\d+) /g)].map((m) => `${m[1]}/${m[2]}`)), [["2/2"]]);
   assert.deepEqual(lost, ["docs/b.md 2/2"]);
+});
+
+test("#830 review: the sentence merge never merges edits on two adjacent lines, which git's line merge refuses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-"));
+  assert.equal(await sentenceMerge({ ours: "Alpha one.\nBeta two. Gamma 3.\n", base: "Alpha one.\nBeta two. Gamma three.\n", theirs: "Alpha 1.\nBeta two. Gamma three.\n", dir }), null);
+});
+
+test("#830 review: a hunk removing a line main moved elsewhere is not kept without the model, though git's merge of it changes nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "merge-"));
+  const [before, after, head] = ["X();\nA();\nB();\n", "A();\nB();\n", "A();\nX();\nB();\n"];
+  const [hunk] = hunksOf("@@ -1,3 +1,2 @@\n-X();\n A();\n B();\n");
+  assert.equal(await hunkHeld({ head, before, after, hunk, dir }), false);
 });
 
 test("#452: in local mode a conflict pass the check cannot pass is kept on a branch of the Objective's clone, and nothing of it is pushed", async () => {

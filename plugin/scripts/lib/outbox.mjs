@@ -22,8 +22,8 @@ import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stopp
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchTextProblem, rawEntries } from "./handover.mjs";
-import { addedOf, allChanged, hunkView, hunksOf, keptInput, linesHeld, removesAny, withHunk } from "./kept.mjs";
-import { holdsChange, sentenceMerge } from "./sentences.mjs";
+import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
+import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
 export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key (docs/PLAN.md, Worker secrets)";
@@ -895,15 +895,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         }
         return after;
       };
-      // #830: a hunk whose change git's merge finds in the head's file already, at line or sentence grain (sentences.mjs
-      // holdsChange: the branch's change of that hunk alone, from its base, merged into the file changes nothing), is
+      // #830: a hunk whose change git's merge finds in the head's file already, at line grain or, in a prose file
+      // (sentences.mjs isProse, on the linguist attributes the default branch gives the path), at sentence grain
+      // (holdsChange: the branch's change of that hunk alone, from its base, merged into the file changes nothing), is
       // kept with no question: the branch's lines or sentences resolved as the branch left them, or the same edit made on
-      // both sides. Not for what merging the branch's change would still change (`merged`), whose base is the head's file.
+      // both sides. A hunk that removes lines also needs each of them gone from the head as from the branch's file
+      // (kept.mjs hunkHeld): a line the default branch moved away from where the hunk removed it is still there, and
+      // goes to the model. Not for what merging the branch's change would still change (`merged`), whose base is the
+      // head's file.
       if (!change.merged && text !== null) {
         const r = oid(change.before) ? await git(["cat-file", "blob", oid(change.before)], { maxBytes: readMaxBytes }) : { code: 0, stdout: "" };
         const before = r.code === 0 && !r.truncated ? r.stdout : null;
         const a = before === null ? null : await afterText();
-        if (a !== null) for (const h of hunks) h.held = await holdsChange({ head: text, base: before, theirs: withHunk(before, a, h.raw), dir: scratch });
+        const kinds = await git(["check-attr", `--source=${onto}`, "-z", ...PROSE_ATTRS, "--", moved ?? p]);
+        const prose = kinds.code === 0 && isProse(moved ?? p, proseAttrs(kinds.stdout).get(moved ?? p));
+        if (a !== null) for (const h of hunks) h.held = await hunkHeld({ head: text, before, after: a, hunk: h.raw, dir: scratch, prose });
       }
       const unjudged = [];
       for (const h of hunks.filter((x) => x.over && !x.held)) {
@@ -1235,9 +1241,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
-   * #830: a rebase stopped on conflicts in the worktree `wt` runs git in: when every path it left unmerged is a text file
-   * both sides changed (all three stages, regular files of one mode, UTF-8), with no `merge` attribute of the
-   * repository's and not declared generated, and git's three-way merge at sentence grain of each is clean
+   * #830: a rebase stopped on conflicts in the worktree `wt` runs git in: when every path it left unmerged is a prose
+   * file (sentences.mjs isProse, on its extension and the linguist attributes git reports for it) both sides changed (all
+   * three stages, regular files of one mode, UTF-8), with no `merge` attribute of the repository's and not declared
+   * generated, and git's three-way merge at sentence grain of each is clean
    * (sentences.mjs), each such merge is staged and checked out, and the paths are returned for `rebase --continue`; else
    * null, and nothing is changed.
    */
@@ -1257,6 +1264,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (attrs.code !== 0) return null;
     const fields = attrs.stdout.split("\0");
     for (let i = 0; i + 2 < fields.length; i += 3) if (fields[i + 2] !== "unspecified") return null;
+    const kinds = await wt(["check-attr", "-z", ...PROSE_ATTRS, "--", ...paths]);
+    if (kinds.code !== 0) return null;
+    const kind = proseAttrs(kinds.stdout);
+    if (!paths.every((p) => isProse(p, kind.get(p)))) return null;
     const merged = [];
     for (const [p, st] of stages) {
       const sides = [st[2], st[1], st[3]];

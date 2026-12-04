@@ -13,6 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { openDecider } from "./decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
+import { holdsChange } from "./sentences.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
 /** The one question: asked about every hunk of the branch's change to a path at once, then, unless kept, about each alone. */
@@ -115,6 +116,7 @@ export function hunkView({ file, hunk, moves = [], max, context, whole = true })
 
 /** #740: the lines a hunk adds (its `+` lines, the mark dropped), and whether it removes any. */
 export const addedOf = (hunk) => String(hunk.text).split("\n").slice(1).filter((l) => l.startsWith("+")).map((l) => l.slice(1));
+export const removedOf = (hunk) => String(hunk.text).split("\n").slice(1).filter((l) => l.startsWith("-")).map((l) => l.slice(1));
 export const removesAny = (hunk) => String(hunk.text).split("\n").slice(1).some((l) => l.startsWith("-"));
 
 /**
@@ -145,6 +147,26 @@ export function withHunk(before, after, hunk) {
   const at = hunk.count ? hunk.from - 1 : hunk.from;
   const to = hunk.toCount ? hunk.to - 1 : hunk.to;
   return [...b.slice(0, at), ...a.slice(to, to + hunk.toCount), ...b.slice(at + hunk.count)].join("");
+}
+
+/**
+ * #830: whether `head` (a file's text) holds each line of `removed` no more times than `after` (the branch's version of
+ * the file) does: exact lines, blank ones aside, no model. True when `removed` has no line that is not blank.
+ */
+export function linesGone(removed, after, head) {
+  const count = (text, l) => String(text ?? "").split("\n").filter((x) => x === l).length;
+  return [...new Set(removed.filter((l) => l.trim()))].every((l) => count(head, l) <= count(after, l));
+}
+
+/**
+ * #830: whether one hunk of the diff from `before` to `after` (the branch's change) is in `head` already, with no model:
+ * each line it removes gone from `head` as from `after` (linesGone: a line the default branch moved away from where the
+ * hunk removed it is still there), and git's merge of that hunk alone into `head` clean and changing nothing
+ * (sentences.mjs holdsChange, at sentence grain too for a `prose` file).
+ */
+export async function hunkHeld({ head, before, after, hunk, dir, prose = false }) {
+  if (!linesGone(removedOf(hunk), after, head)) return false;
+  return holdsChange({ head, base: before, theirs: withHunk(before, after, hunk), dir, prose });
 }
 
 /** #740: whether `moves` (hunksOf a diff of the same old file) remove or replace every one of `lines`; false for none. */
