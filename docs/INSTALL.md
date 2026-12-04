@@ -60,7 +60,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
    - It opens a page on `127.0.0.1` (`$BROWSER` when set) that sends GitHub a pre-filled App ([App Manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)): `Pendulum (<repo>)`, private, webhook off, the permissions above. A user-owned repository's App gets no projects permission; labels carry the state.
    - Click Create. Setup checks the App GitHub made, saves the secrets through `gh secret set` on standard input, and never prints or writes the key. It sets the `PENDULUM_APP_ID` variable and a copy in `~/.config/pendulum/repos/OWNER/NAME.json`. Then install the App on this repository only.
    - `--secret-scope org` saves organization secrets shared with this repository; it needs an owner's `gh` login with `admin:org`.
-   - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal within the hour.
+   - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal and press Enter; setup waits 30 minutes for it.
    - The step needs github.com. On GitHub Enterprise Server, create the App by hand.
 
    By hand: create an App at `https://github.com/settings/apps/new` (or `/organizations/<org>/settings/apps/new`) with webhooks off and the permissions above. Install it on this repository only, then run `gh secret set PENDULUM_APP_ID`, `gh secret set PENDULUM_APP_PRIVATE_KEY < key.pem` and `gh variable set PENDULUM_APP_ID --body <id>`.
@@ -128,6 +128,8 @@ Each job uploads `pendulum-usage-<issue>` (`-review` for a review job):
 
 ## Inputs that tune cost
 
+A repository variable may set every input in this section except those marked "File" ([Settings in layers](#settings-in-layers)).
+
 `harness`, `model`, `subagent_model` and `reviewer_model` are the repository's defaults. An Objective overrides each with a label: `pendulum:harness:<name>`, `pendulum:model:<id>`, `pendulum:subagent-model:<id>`, `pendulum:reviewer-model:<id>` ([USAGE.md](USAGE.md), Choose the harness and models).
 
 | Cap | Default | What it caps |
@@ -151,25 +153,23 @@ Each figure also names its billing (`billing` and `usdByBilling` in `result.json
 
 The caps count every figure whatever its billing.
 
-"Variable" below means a repository variable may set the input ([Settings in layers](#settings-in-layers)); "file" means only the workflow file may.
-
 | Input | What it does |
 | --- | --- |
 | `effort` | The worker's effort level. Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
 | `reviewer_effort` | The reviewer's effort. Codex defaults to `high`; Claude Code and Copilot to the CLI's default. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. |
-| `sibling_hold` | `on`: a hand-off to review waits while a conflicting sibling's PR is ahead ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: overlapping PRs rebase on conflict. Variable. |
+| `sibling_hold` | `on`: a hand-off to review waits while a conflicting sibling's PR is ahead ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: overlapping PRs rebase on conflict. |
 | `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the AI Gateway with `ai_gateway_api_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses a fixed rule. A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when its scope names them ([PLAN.md](PLAN.md), Not allowed). Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
-| `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. Variable. |
-| `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. Variable. |
-| `usage_limit_waits` | `2`: times a pass waits for its usage limit to reset before the stage ends. 0 to 10. Variable. |
-| `usage_limit_move_minutes` | `60`: with automatic account choice, a reset further off than this moves the Objective to a free account. At most 1440. Variable. |
-| `claim_pause_hours` | `24`: how long a local loop may stay away from its paused Objective before the dispatcher Blocks it ([LOCAL.md](LOCAL.md#the-lease-and-deadlines)). 2 to 720; keep it above `PENDULUM_LOCAL_OUTAGE_HOURS`. Variable. |
-| `sibling_wait_hours` | `6`: the longest a hand-off or rebase waits for a sibling. At most 168. Variable. |
-| `max_parts` | `6`: the most sequential PRs one Objective splits into. A plan that needs more Blocks before any is built. Each part's jobs get their own `max_usd`. 1 to 50. Variable. |
-| `step_stall_factor`, `step_stall_floor_minutes` | `3` and `15`: a required check's step has hung once it runs past the factor times its longest recent green duration and past that duration plus the floor. On the queue, Pendulum then requeues the PR once. Variable. |
-| `queue_stall_minutes` | `10`: how long a queue commit may wait with no CI started before Pendulum requeues the PR once. Variable. |
+| `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. |
+| `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |
+| `usage_limit_waits` | `2`: times a pass waits for its usage limit to reset before the stage ends. 0 to 10. |
+| `usage_limit_move_minutes` | `60`: with automatic account choice, a reset further off than this moves the Objective to a free account. At most 1440. |
+| `claim_pause_hours` | `24`: how long a local loop may stay away from its paused Objective before the dispatcher Blocks it ([LOCAL.md](LOCAL.md#the-lease-and-deadlines)). 2 to 720; keep it above `PENDULUM_LOCAL_OUTAGE_HOURS`. |
+| `sibling_wait_hours` | `6`: the longest a hand-off or rebase waits for a sibling. At most 168. |
+| `max_parts` | `6`: the most sequential PRs one Objective splits into. A plan that needs more Blocks before any is built. Each part's jobs get their own `max_usd`. 1 to 50. |
+| `step_stall_factor`, `step_stall_floor_minutes` | `3` and `15`: a required check's step has hung once it runs past the factor times its longest recent green duration and past that duration plus the floor. On the queue, Pendulum then requeues the PR once. |
+| `queue_stall_minutes` | `10`: how long a queue commit may wait with no CI started before Pendulum requeues the PR once. |
 | `resume_policy` | `fresh`: fix, answer and rebase passes start fresh sessions. `fix-passes` resumes the worker's session, which cost three to seven times more at equal outcomes on 30-turn Objectives. |
 | `publish_transcripts` | `false`: a public repository's artifacts carry sealed sessions; `true` makes them readable ([PRIVACY.md](PRIVACY.md#what-goes-to-github)). File. |
 | `prompt_cache_ttl` | Claude Code only. `off`: the CLI's own. `auto`: one hour when billing an API key, which otherwise rewrites the cache after each CI wait. `1h` or `5m` force one. |
