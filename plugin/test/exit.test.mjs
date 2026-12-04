@@ -42,6 +42,21 @@ test("#792: a delivered exit with an unproven acceptance entry Blocks before rev
   assert.ok(many.reason.endsWith("; and 2 more") && many.reason.length < 1000, many.reason);
 });
 
+test("#811: an unproven entry naming a listed required check as its check is proven by it; an unlisted one still Blocks", () => {
+  const green = { passes: 1, green: true };
+  const entry = (check) => `{"entry":"the Godot pack tests pass","command":"cd packages/assetgrove-godot && pnpm test","why":"sandbox"${check ? `,"check":"${check}"` : ""}}`;
+  const decide = (json, ciChecks) => decideExit({ harness: ok, pr: pr(), commits: 2, validation: green, record: parseExitRecord(json), ciChecks });
+  assert.deepEqual(decide(`{"exit":"delivered","unproven":[${entry("ci")}]}`, ["ci"]), { exit: "delivered", reason: "" });
+  assert.deepEqual(deliverExit(parseExitRecord(`{"exit":"delivered","reason":"","unproven":[${entry("ci")}]}`), ["ci"]), { exit: "delivered", reason: "", cause: "work" });
+  const unlisted = decide(`{"exit":"delivered","unproven":[${entry("pack")}]}`, ["ci"]);
+  assert.equal(unlisted.exit, "blocked");
+  assert.match(unlisted.reason, /it names `pack`, which is not a required check here \(the required checks are `ci`\)/);
+  const unnamed = decide(`{"exit":"delivered","unproven":[${entry("")}]}`, ["ci"]);
+  assert.match(unnamed.reason, /names no required check that runs it \(the required checks are `ci`\): the worker names the one that does as the entry's `check`/);
+  const mixed = decide(`{"exit":"delivered","unproven":[${entry("ci")},{"entry":"the browser test passes","command":"pnpm test:browser","why":"other"}]}`, ["ci"]);
+  assert.match(mixed.reason, /^delivered with 1 acceptance entry not proven .*"the browser test passes"/);
+});
+
 test("question: the harness's exit record says so; the PR body is never read", () => {
   const green = { passes: 1, green: true };
   const record = { exit: "question", reason: "", questions: ["is this wire shape acceptable?"] };
