@@ -4994,7 +4994,7 @@ async function deliver(issue, flags) {
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closesWith(priorExits, open?.number, ownRemaining([record])), pr: open, handover }, opts);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
-  const end = deliverExit(record);
+  const end = deliverExit(record, inputs.ciChecks);
   // The items this part leaves for the next go on the exit's record (reconcile.mjs writeExit).
   const remaining = ownRemaining([record]);
   if (end.exit === "delivered") {
@@ -5013,7 +5013,7 @@ async function deliver(issue, flags) {
  * The exit `pendulum deliver` applies from the session's exit record: its own, except that one naming unproven
  * acceptance entries Blocks instead (logic.mjs unprovenBlocked, #792), so it never gets the ready mark or review label.
  */
-export const deliverExit = (record) => unprovenBlocked(record) ?? { exit: record.exit, reason: record.exit === "question" ? `question: ${clip(record.questions[0] || "")}` : record.reason, cause: "work" };
+export const deliverExit = (record, ciChecks = []) => unprovenBlocked(record, ciChecks) ?? { exit: record.exit, reason: record.exit === "question" ? `question: ${clip(record.questions[0] || "")}` : record.reason, cause: "work" };
 
 /**
  * The session's replies (replies.json) on delivery, posted as the review stage's answer pass posts them: only to the open

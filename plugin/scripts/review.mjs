@@ -2400,6 +2400,7 @@ async function main() {
   // send-back, whose rebase brings it back to review, where open findings within their rounds get their answer (#677).
   const conflict = !!validation.conflict;
   const exitArgs = {
+    ciChecks: inputs.ciChecks,
     harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
     pr: { exists: true, draft: pr.draft, body: pr.body },
     commits: after.delta.count,
