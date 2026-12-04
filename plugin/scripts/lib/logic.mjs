@@ -2775,7 +2775,7 @@ export function findingDecision(f, issue) {
  * recorded decision (`decision`, its record: session.mjs objectiveDecisions, key `line:<writerId>`) and answered outside
  * its own thread, under the handled marker, `<!-- pendulum:<issue>:handled:<writerId> -->`. Two routes answer it:
  * - a finding of Pendulum's reviewer that carries the decision out, resolved by the finding check: `answerUrl` (that
- *   finding's thread) and `verdict` (the check's evidence sentence; null when the check is off);
+ *   finding's thread) and `verdict` (the check's evidence sentence);
  * - an answer pass fed the decision that ended applying it (no `answerUrl`): no link and no verdict.
  * Either way the reply names the commit that carries it (`commit`, when known) and says the thread stays open for a
  * person to resolve: Pendulum never resolves it (#752). `replies`: the thread's replies as they stand. `update` is the id
@@ -2793,7 +2793,7 @@ export function handledReply({ issue, writerId, decision, answerUrl = null, comm
     ? [
         mark,
         `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and answered in another thread: ${answerUrl}.${carried}`,
-        verdict ? `The finding check's verdict on that answer: ${verdict}` : "The finding check is off, so that answer stands unjudged.",
+        `The finding check's verdict on that answer: ${verdict}`,
       ]
     : [mark, `Pendulum: this comment was taken as a maintainer's decision (\`${key}\`) and applied by Pendulum's answer pass, outside this thread.${carried}`];
   lines.push("This thread stays open for a person to resolve: the PR does not merge until its author or another writer resolves it.");
@@ -3231,10 +3231,11 @@ export function spendParts(body) {
 
 /**
  * How a review finding ended (#546), from exact fields only, never from prose: `fixed-test` (a test the answer named
- * fails without the fix and passes with it), `fixed-verdict` (the finding check's `fixed` at the confidence floor),
- * `answered` (its `rebutted` or `decided` there: resolved without a change), `not-fixed` (the named test failed on the
- * head, or any other verdict), `not-checkable` (no verdict, or no decision model and no test that decides: the answer
- * stands unjudged) and `open` (no answer of Pendulum's, or its resolution could not be posted).
+ * fails without the fix and passes with it), `fixed-verdict` (the reviewer's re-check's `fixed`), `answered` (its
+ * `answered`: resolved without a change, by an acceptance entry, a rule or a maintainer's decision), `not-fixed` (the
+ * named test failed on the head, or the re-check's `unresolved`), `not-checkable` (no verdict: the re-check errored or
+ * its answer could not be read, the answer held) and `open` (no answer of Pendulum's, or its resolution could not be
+ * posted).
  */
 export const FINDING_OUTCOMES = Object.freeze(["fixed-test", "fixed-verdict", "answered", "not-fixed", "not-checkable", "open"]);
 /**

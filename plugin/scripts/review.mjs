@@ -2087,11 +2087,28 @@ async function main() {
   // Pendulum's placeholder (no finding of its own) still leaves a named reviewer's or code scanning's comments to answer.
   // The foundation pass posted alone with nothing found (a PR reviewed before its label) leaves the earlier review's open
   // comments too.
-  // The finding check (#368): what it judges each answer by, and its answers the gateway gave no verdict on (`unjudged`,
-  // over this stage). The repository's rules: AGENTS.md at the head, the protected paths and the validation commands.
-  // The decisions: the maintainers' this stage read (objectiveDecisions, authors with write access), which can settle a
-  // finding (#474).
-  const findingCheck = openFindingCheck({ inputs, stage: decisionStage });
+  // The finding check (#368): what it judges each answer by, and the answers its re-check held with no verdict
+  // (`unjudged`, over this stage). The reviewer re-checks its findings (#815): one session per check, run as the reviewer
+  // runs (its harness, model and effort, the harness env, the checkout on the head, the pass cap and the call's time),
+  // its spend on the stage's meter. The repository's rules: AGENTS.md at the head, the protected paths and the validation
+  // commands. The decisions: the maintainers' this stage read (objectiveDecisions, authors with write access), which can
+  // settle a finding (#474).
+  const findingCheck = openFindingCheck({
+    stage: {
+      harness: inputs.harness,
+      model: inputs.reviewerModel,
+      effort: inputs.reviewerEffort,
+      env: harnessEnv,
+      cwd: checkout,
+      eventsFile,
+      maxUsd: () => (over() || overBudget ? 0 : Math.max(0, passCap() - sumSpend(records).usd)),
+      timeoutMs: () => reviewCallTimeout(remainingMs(deadlineAt)),
+      record: (rec) => {
+        mark(rec, rec);
+        records.push(rec);
+      },
+    },
+  });
   const unjudged = [];
   // What the check found on each finding it left open (a failed test, a no, a test it could not run), for the exit (#516).
   const checkFound = [];
@@ -2119,17 +2136,17 @@ async function main() {
     unjudged.push(...r.unjudged);
     checkFound.push(...(r.found || []));
   };
-  // Answers the last stage's check got no verdict on are judged again first, with no worker pass for them (a gateway
-  // failure costs no answer round); one still without a verdict waits for the exit (session.mjs openFindingsExit).
+  // Answers the last stage's check held with no verdict are judged again first, with no worker pass for them (a re-check
+  // that errored costs no answer round); one still without a verdict waits for the exit (session.mjs openFindingsExit).
   const listedOpen = await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, unlisted, decided });
   // The stage's findings record (#546): each open finding it lists, open until the finding check finds otherwise.
   await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });
-  // A stage started only to judge them (no answer round: checkState judgeOnly) gives the worker none of them, so a gateway
-  // failure never buys an answer pass past the rounds; one read as not resolved waits for the round the exit takes.
+  // A stage started only to judge them (no answer round: checkState judgeOnly) gives the worker none of them, so a re-check
+  // that errored never buys an answer pass past the rounds; one read as not resolved waits for the round the exit takes.
   // The record also says which named tests failed on the findings its last check left open (#677, lastTests): the answer
   // pass hears why each did not prove its fix.
   const roundsRec = listedOpen.some((c) => c.earlier) ? await readAnswerRounds(repo, { issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
-  const lastCheck = findingCheck.judge && roundsRec ? checkState(roundsRec) : { unjudged: [] };
+  const lastCheck = roundsRec ? checkState(roundsRec) : { unjudged: [] };
   const failedTests = lastTests(roundsRec);
   judgeOnly = lastCheck.judgeOnly === true;
   const again = listedOpen.filter((c) => c.earlier && lastCheck.unjudged.some((id) => String(id) === String(c.id)));
@@ -2362,8 +2379,8 @@ async function main() {
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
 
   // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
-  // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the decision model's
-  // verdict on the reply and what the PR changed since the finding was raised; only that test or a yes at the floor
+  // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
+  // re-check of its findings against the replies and the head (#815); only that test or the re-check's fixed or answered
   // resolves its thread, with the evidence posted there (finding-check.mjs). Not after a refused push. After a Question
   // the answer pass raised, it runs once the Question is up (#700): the Question carries the findings still open.
   const checkFindings = async () => {
@@ -2480,7 +2497,7 @@ async function main() {
   // their threads resolved and listed in one comment on the Objective, while the PR goes on to merge.
   let heldFindings = "";
   if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
-    await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, decider: findingCheck.asked?.() ?? null, limit: findingCheck.limited?.() ?? null, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
+    await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
     if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
   }
   // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and

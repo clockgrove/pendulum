@@ -4424,7 +4424,7 @@ export const ANSWER_ROUNDS = 2;
  */
 export const answerRounds = (policy, { late = false } = {}) => (policy === SAFETY_ONLY ? (late ? 1 : 0) : ANSWER_ROUNDS);
 
-/** The most review stages in a row whose finding check got no verdict (the gateway failed) before the stage Blocks. */
+/** The most review stages in a row whose finding check held answers with no verdict (its re-check errored) before the stage Blocks. */
 export const FINDING_CHECK_TRIES = 2;
 
 const ROUNDS_RECORD = (issue) => `<!-- pendulum:${issue}:answer-rounds-record `;
@@ -4526,20 +4526,20 @@ export function answerRound(rec, { check = null, bound = ANSWER_ROUNDS, now = Da
 const placeOf = (t) => `${t.path ?? "the PR"}${Number.isInteger(t.line) ? `:${t.line}` : ""}`;
 const listed = (items) => `${items.slice(0, THREADS_NAMED).join("; ")}${items.length > THREADS_NAMED ? `, and ${items.length - THREADS_NAMED} more` : ""}`;
 
-/** The Block cause of a finding check the decider answered with no verdict, from its code (adapters/decider.mjs). */
+/** The Block cause of a finding check whose re-check gave no verdict, from its code (adapters/decider-harness.mjs runError's, or `no_answer`). */
 export const checkCause = (error) => (error === "auth" ? "setup" : error === "rate_limited" || error === "billing" ? "provider-quota" : "outage");
 
 /**
  * The review stage's exit with findings still open after its answer pass (decideExit's `findingsOpen`; `open`, those
- * findings as unaddressedReviewComments lists them; `unjudged`, checkAnswers' answers the gateway gave no verdict on;
+ * findings as unaddressedReviewComments lists them; `unjudged`, checkAnswers' answers its re-check held with no verdict;
  * `found`, what checkAnswers found on each it left open: a test that failed, an answer judged not fixed, a test that
  * could not be run, each named beside its finding in the reason).
  * - A finding with no answer, or one the finding check read as not resolving it: within the answer rounds
  *   (answerRound), the review label goes back on and the exit is delivered with `rerun`, so the next review stage's
  *   answer pass takes it, with its earlier answer; past the bound the Block stands, naming each one and how to clear it.
  * - An answer with no verdict costs no answer round: the next stage judges it again with no worker pass, up to
- *   FINDING_CHECK_TRIES stages in a row, and then the stage Blocks naming the decider's failure (its cause from the code)
- *   and the decider asked (`decider`, {name, model}: the gateway's model or the stage's harness).
+ *   FINDING_CHECK_TRIES stages in a row, and then the stage Blocks naming the re-check's failure (its cause from the
+ *   code) and the reviewer's model that ran it (`model`).
  * - The stage harness's usage limit stopped the check (`limit`, its refusal): that check is recorded but counts as no try,
  *   and with nothing else judged the exit is `usageLimit` (the refusal), which the caller ends the stage on as a pass
  *   meeting the limit does (session.mjs usageLimitExit: paused or held, never this Block).
@@ -4559,8 +4559,8 @@ export const checkCause = (error) => (error === "auth" ? "setup" : error === "ra
  * so do follow-up findings that cannot be listed or resolved.
  * Returns `decision`, changed.
  */
-export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], decider = null, limit = null, sendBack = false, policy = "all", thirdParty = [] }, opts) {
-  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, decider, limit, sendBack, policy, thirdParty }), (s) =>
+export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, policy = "all", thirdParty = [] }, opts) {
+  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, model, limit, sendBack, policy, thirdParty }), (s) =>
     s.write === "follow-ups"
       ? listFollowUps(repo, { issue, prNumber, findings: s.findings, thirdParty }, opts)
       : s.read === "rounds"
@@ -4577,7 +4577,7 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * readAnswerRounds), `{write: "record", body}` (that record, written whole: answerRecordBody) and `{write: "label"}`
  * (the review label back on). A step that fails Blocks as exitStep does. Returns `decision`, changed.
  */
-export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], decider = null, limit = null, sendBack = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
+export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
   delete decision.findingsOpen;
   if (policy === SAFETY_ONLY) {
     const follow = open.filter((c) => findingClass(c, { thirdParty }) === "follow-up");
@@ -4610,11 +4610,10 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
   const notes = new Map(found.map((x) => [String(x.id), x.note]));
   const where = (list) => listed(list.map((c) => `${placeOf({ path: c.path, line: c.line ?? c.original_line ?? null })}${notes.has(String(c.id)) ? ` (${notes.get(String(c.id))})` : ""}`));
   const tries = pending.length ? checkState({ checks: [...rec.checks, check] }).failed : 0;
-  // Who was asked, as each line names it: the stage's harness or the AI Gateway's model.
-  const who = decider?.name === "harness" ? `the stage's own harness (${decider.model})` : `the AI Gateway's decision model${decider?.model ? ` (${decider.model})` : ""}`;
+  // Who was asked, as each line names it: the reviewer's re-check, on its model.
+  const who = `the reviewer's re-check${model ? ` (${model})` : ""}`;
   if (pending.length && tries >= FINDING_CHECK_TRIES) {
-    const fix = decider?.name === "harness" ? "Check the harness login this stage runs on and its usage" : "Check the AI Gateway key, its budget and the gateway's status";
-    Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. ${fix}, then ${RESUME_OBJECTIVE}` });
+    Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. Check the harness login this stage runs on and its usage, then ${RESUME_OBJECTIVE}` });
     return decision;
   }
   const relabel = (what) => exitSteps(decision, `${what} and the review label could not be re-applied`, { write: "label" });

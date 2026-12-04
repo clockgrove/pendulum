@@ -19,20 +19,21 @@
  *   --fresh                 redo results that exist
  *
  * Steps:
- * - collect: every verdict the decision model gave on a finding in the window, from Pendulum's own records on GitHub
+ * - collect: every verdict the decision model gave on a finding in the window (the check before #815), from Pendulum's own records on GitHub
  *   (read-only gh): the review stages' progress comments on each Objective (the `AI judge verdicts` line: place,
  *   verdict, confidence; the findings record: id and outcome; the log and the ledger), matched to the finding by the
  *   resolved marker's evidence (exact) or by its place among the stage's not-fixed findings. For each, what the check
- *   saw is rebuilt through Pendulum's own code (finding-check.mjs judgeAnswers with a decider that only records the
- *   question): the finding, Pendulum's reply as posted before the check, the PR head then, the file windows and the
+ *   saw is rebuilt through Pendulum's own code (finding-check.mjs judgeAnswers with a check that only records what the
+ *   re-check would be given, findingInput, and runs no session): the finding, Pendulum's reply as posted before the check, the PR head then, the file windows and the
  *   diff since the finding was raised, the issue's entries, AGENTS.md at the head and the maintainers' decisions then.
  *   records/<id>.json each, and manifest.json (counts, what could not be matched or rebuilt).
  * - stratify: every not-fixed verdict, every split one (a finding whose verdicts disagree across checks, or a resolving
  *   verdict under the floor), and a seeded sample of the fixed ones; stratified.json with each record's weight (its
  *   stratum's population over its sample).
- * - a: the finding check as a review stage runs it (openFindingCheck through decider.mjs openDecider, in a stage of its
- *   own per run with its spend metered, judging with finding-check.mjs judgeAnswers on the record's kept reads), --runs
- *   times; plus the recorded verdict.
+ * - a: the finding check as Pendulum ships it (finding-check.mjs openFindingCheck: the reviewer's re-check, #815, on the
+ *   stage's reviewer model and effort, one session per run sandboxed as B's is, its spend metered), judging with
+ *   finding-check.mjs judgeAnswers on the record's kept reads, --runs times; plus the recorded verdict (the decision
+ *   model's, which the check used when the record was made).
  * - b: the pinned reviewer (inputs.mjs MODEL_DEFAULTS.claude.reviewer_model) through runHarness: given the finding
  *   (its own, or a reviewer's when another reviewer raised it), the answer, the diff and the parts the check was given,
  *   is it fixed: yes, no or unsure.
@@ -58,12 +59,11 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
 import { decide, extraSpend, falseHoldCost, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
-import { FINDING_QUESTION, BODY_FINDING_QUESTION, judgeAnswers, openFindingCheck, resolves } from "../plugin/scripts/lib/finding-check.mjs";
+import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
 import { findingAsks, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
 import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../plugin/scripts/lib/proc.mjs";
-import { deciderKind, settleDecisionCosts } from "../plugin/scripts/lib/decider.mjs";
 import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
 import { MODEL_DEFAULTS, resolveInputs } from "../plugin/scripts/lib/inputs.mjs";
 import { MIN_CONFIDENCE } from "../plugin/scripts/lib/triage.mjs";
@@ -191,6 +191,8 @@ function ledgerOf(body) {
 }
 
 const RESOLVED_EVIDENCE = /judged this answer (fixed|rebutted|decided), at confidence (\d\.\d\d)/;
+/** Whether a recorded decision-model verdict settled its finding then: a resolving one at the stage's floor. */
+const settledThen = (v, min) => ["fixed", "rebutted", "decided"].includes(v.verdict) && typeof v.confidence === "number" && v.confidence >= min;
 
 /** One repository's judged findings: the decision records, before their inputs are rebuilt. */
 async function verdictsOf(full) {
@@ -246,7 +248,7 @@ async function verdictsOf(full) {
           continue;
         }
         taken.add(Number(id));
-        const settled = resolves({ verdict: v.verdict, confidence: v.confidence }, floorOf(floor));
+        const settled = settledThen(v, floorOf(floor));
         out.push({ repo: full, issue, pr: rec.pr, stage: c.id, findingId: Number(id), from: rec.items.find((x) => Number(x.id) === Number(id))?.from ?? null, place: v.place, verdict: v.verdict, confidence: v.confidence, floor, settled, matched: how, checkAt: new Date(checkAt).toISOString(), resolvedAt: exact?.created_at ?? null, logShas: before, namedTests: lines.some((l) => l.t <= checkAt + 60_000 && /named test\(s\)/.test(l.text) && /judged by the decision model/.test(l.text)), stageLedger: stage.ledger });
       }
     }
@@ -265,7 +267,7 @@ async function fullSha(full, git, sha) {
   return c.sha;
 }
 
-/** Rebuild what one check saw, through finding-check.mjs judgeAnswers with a decider that records the question only. */
+/** Rebuild what one check saw, through finding-check.mjs judgeAnswers with a check that records its input only. */
 async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   const root = comments.get(j.findingId);
   const tCheck = Date.parse(j.checkAt) + 60_000;
@@ -368,10 +370,11 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   };
   const replay = { repoFull: full, prNumber: j.pr, findings: [finding], repliesText, head, since: root.original_commit_id, issueBody: issueBody ?? issueCache.get(j.issue)?.now ?? "", rules, decisions, handover, inputs: settings, reads };
   const asked = [];
-  const capture = { name: "capture", decide: async (input, question) => (asked.push({ input, question: question === BODY_FINDING_QUESTION ? "body" : question === FINDING_QUESTION ? "finding" : question?.name }), { verdict: null, confidence: null, error: "no_answer" }) };
+  // What the check gives the re-check on this finding (finding-check.mjs findingInput), recorded; no session runs.
+  const capture = { model: "capture", judge: async (items, ctx) => (asked.push(...items.map((it) => ({ input: findingInput({ ...ctx, finding: it, reply: it.reply, diff: it.diff, bodyDiff: it.bodyDiff }), question: it.bodyDiff === undefined ? "finding" : "body" }))), items.map((it) => ({ id: it.id, verdict: null, reason: null, error: "no_answer" }))) };
   await judgeAnswers({
     ...replay,
-    check: openFindingCheck({ decider: capture }),
+    check: capture,
     diffOf: keep(reads.diffs, (from) => String(from), async (from) => (base ? answerDiff(git, { base, from, head }) : null)),
     fileAt: keep(reads.files, (sha, path) => `${sha}\u0000${path}`, (sha, path) => fileAt(git, sha, path)),
     movesOf: keep(reads.moves, (from, path) => `${from}\u0000${path}`, (from, path) => lineMoves(git, { from, head, path })),
@@ -532,29 +535,29 @@ async function pool(items, n, fn) {
 // ---------------------------------------------------------------- arms
 
 async function armA(rows) {
-  // The real path: the finding check (openFindingCheck, so decider.mjs openDecider) on the stage's settings, inside a
-  // stage of its own per run (its harness and model, its spend metered and its gateway record kept, as review.mjs opens
-  // it), judging through finding-check.mjs judgeAnswers on exactly the reads collect kept.
-  const kind = deciderKind({ inputs: {}, env: process.env, home: homedir() });
-  if (kind.name !== "ai-gateway") usage(`arm A: the decision model is not reachable through the AI Gateway (${kind.code}); stopped before any call`);
+  // The shipped path: the finding check's re-check (finding-check.mjs openFindingCheck, #815), the reviewer's model and
+  // effort on the stage's settings (inputs.mjs resolveInputs), one session per run sandboxed as a local review stage's
+  // (judgeEnv: Claude Code in srt, on a tree of its own at the check's head), judging through finding-check.mjs
+  // judgeAnswers on exactly the reads collect kept, --runs times; plus the recorded verdict.
   const stored = (where, key) => async (...a) => {
     const r = where[key(...a)];
     if (!r) throw new Error("not read when the record was collected");
     if (r.error) throw new Error(r.error);
     return r.v;
   };
-  await pool(rows, 4, async ({ id, record }) => {
+  await pool(rows, CONCURRENCY, async ({ id, record }) => {
     const file = join(SET, "results", "A", `${id}.json`);
     if (existsSync(file) && !values.fresh) return;
     const rp = record.replay;
     const inputs = resolveInputs({ env: rp.inputs });
+    const model = inputs.reviewerModel || REVIEWER.model;
     const runs = [];
     for (let i = 0; i < RUNS; i += 1) {
       const t = Date.now();
-      let gateway = null;
+      const job = await jobTree(record, `A${i + 1}`);
+      const recs = [];
       let verdicts = [];
-      const stage = { harness: inputs.harness || "claude", model: inputs.model || null, env: scrubbedEnv(process.env), record: (rec) => (gateway = rec) };
-      const check = openFindingCheck({ inputs, stage });
+      const check = openFindingCheck({ stage: { harness: "claude", model, effort: inputs.reviewerEffort || REVIEWER.effort, env: judgeEnv(job), cwd: job.tree, eventsFile: join(SET, "results", "A", "events", `${id}.${i + 1}.jsonl`), maxUsd: () => 5, timeoutMs: () => 20 * 60_000, record: (rec) => recs.push(rec) } });
       const r = await judgeAnswers({
         ...rp,
         check,
@@ -566,13 +569,12 @@ async function armA(rows) {
           if (Array.isArray(step?.verdicts)) verdicts = step.verdicts;
         },
       }).catch((e) => ({ error: String(e?.message || e).slice(0, 160) }));
-      const ms = Date.now() - t;
-      await settleDecisionCosts();
       const v = verdicts[0] ?? {};
-      runs.push({ verdict: v.verdict ?? null, confidence: v.confidence ?? null, error: r.error ?? (r.unjudged?.[0]?.error || null), settled: r.error ? null : v.verdict ? r.yes.has(String(record.finding.id)) : null, outcome: r.how?.get(String(record.finding.id)) ?? null, asked: check.asked?.() ?? null, usd: typeof gateway?.usd === "number" ? gateway.usd : null, usdUnknown: gateway?.usdUnknown ?? 0, calls: gateway?.calls ?? 0, ms });
+      const usd = recs.map((x) => x.usd).filter(Number.isFinite);
+      runs.push({ verdict: v.verdict ?? null, error: r.error ?? (r.unjudged?.[0]?.error || null), settled: r.error ? null : v.verdict ? r.yes.has(String(record.finding.id)) : null, outcome: r.how?.get(String(record.finding.id)) ?? null, evidence: r.yes?.get(String(record.finding.id)) ?? null, usd: usd.length ? usd.reduce((n, x) => n + x, 0) : null, ms: Date.now() - t, tree: job.tree, tmp: job.tmp });
     }
     const votes = runs.map((x) => x.settled);
-    writeJson(file, { id, model: runs[0]?.asked?.model ?? null, runs, settled: majority(votes).gold, recorded: record.recorded });
+    writeJson(file, { id, model, runs, settled: majority(votes).gold, recorded: record.recorded });
     say(`  A ${id}: ${runs.map((x) => x.verdict ?? x.error).join(", ")} (recorded ${record.recorded.verdict})`);
   });
 }
@@ -808,7 +810,7 @@ function score(rows) {
     "| Arm | False settle | Blocking | Class blocking | False hold | Blocking | n |",
     "| :-- | --: | --: | --: | --: | --: | --: |",
     line("A", "A, as shipped (mean of runs)"),
-    line("A0", "A, recorded verdict"),
+    line("A0", "A0, the decision model's recorded verdict"),
     line("B", "B, reviewer re-check"),
     line("C", "C, answer settles"),
     "",

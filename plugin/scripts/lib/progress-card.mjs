@@ -142,7 +142,7 @@ export function stepOf(step, t, line = "") {
       Object.assign(e, { comments: count(s.comments), thirdParty: count(s.thirdParty), decisions: count(s.decisions), question: s.question === true, queue: s.queue === true, freshAfterFail: s.freshAfterFail === true, counts: s.pass !== false });
       break;
     case "check":
-      Object.assign(e, { tests: tally(s.tests), judged: tally(s.judged), open: Array.isArray(s.open) ? s.open.map((x) => clean(x, 200)).filter(Boolean).slice(0, 5) : [], again: count(s.again), off: s.off === true, decider: modelId(s.model), floor: text(s.floor, 120), verdicts: Array.isArray(s.verdicts) ? s.verdicts.slice(0, 20).map((v) => ({ place: clean(v?.place, 200) ?? "?", verdict: code(String(v?.verdict ?? "").replace(/_/g, "-")), confidence: Number.isFinite(v?.confidence) ? v.confidence : null })) : [] });
+      Object.assign(e, { tests: tally(s.tests), judged: tally(s.judged), open: Array.isArray(s.open) ? s.open.map((x) => clean(x, 200)).filter(Boolean).slice(0, 5) : [], again: count(s.again), verdicts: Array.isArray(s.verdicts) ? s.verdicts.slice(0, 20).map((v) => ({ place: clean(v?.place, 200) ?? "?", verdict: code(String(v?.verdict ?? "").replace(/_/g, "-")) })) : [] });
       break;
     case "comments":
       e.count = count(s.count);
@@ -410,7 +410,6 @@ function rowDetail(r, { at, max, data }) {
       const parts = [];
       if (tests.of) parts.push(`${tests.a} of ${tests.of} ${tests.of === 1 ? "fix" : "fixes"} proven by tests`);
       if (judged.of) parts.push(`${judged.a} of ${judged.of} judged resolved`);
-      if (ev.some((e) => e.off)) parts.push("off: a reply counts as an answer");
       const again = ev.reduce((n, e) => n + e.again, 0);
       if (again) parts.push(`${again} judged again`);
       const open = [...new Set(ev.flatMap((e) => e.open))];
@@ -624,9 +623,7 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   const place = { actions: "on GitHub Actions", sandbox: "in the cloud sandbox", local: "on this machine" }[where] ?? "on this machine";
   const labels = ran?.labels?.length ? ` · chosen by ${ran.labels.map((l) => codeSpan(l)).join(", ")}` : "";
   if (runId) out.push(`- **Run:** ${runUrl ? `[${runId}](${runUrl})` : runId} ${place}${harness ? ` · agent ${AGENTS[harness] ?? harness}` : ""}${account}${labels}`);
-  const judge = d.rows.flatMap((r) => r.events).findLast((e) => e.decider)?.decider;
   const models = ran ? [["worker", ran.worker], ["sub-agents", ran.subagent], ["reviewer", ran.reviewer]].filter(([, id]) => id).map(([k, id]) => `${k} ${modelName(id)}`) : [];
-  if (judge) models.push(`AI judge ${judge}`);
   if (models.length) out.push(`- **Models:** ${models.join(" · ")}`);
   const session = setups.findLast((e) => e.session);
   if (session) out.push(`- **Session:** ${session.resumed ? "resumed" : "new"} (${plainText(session.session.replace(/^fresh \((.*)\)$/, "$1"))})`);
@@ -641,8 +638,8 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
     if (s.tokens) bits.push(`${k(s.tokens.input)} tokens in, ${k(s.tokens.output)} out`);
     if (bits.length) out.push(`- **Right now:** ${plainText(bits.join("; "))}`);
   }
-  const verdicts = explain ? eventsOf(d, "check").flatMap((e) => e.verdicts.map((v) => ({ ...v, floor: e.floor }))) : [];
-  if (verdicts.length) out.push(`- **AI judge verdicts:** ${plainText(verdicts.map((v) => `${codeSpan(v.place)} ${String(v.verdict ?? "no verdict").replace(/-/g, " ")}${typeof v.confidence === "number" ? ` (${v.confidence.toFixed(2)})` : ""}`).join("; "))}${verdicts[0].floor ? ` · floor: ${plainText(verdicts[0].floor)}` : ""}`);
+  const verdicts = explain ? eventsOf(d, "check").flatMap((e) => e.verdicts) : [];
+  if (verdicts.length) out.push(`- **Re-check verdicts:** ${plainText(verdicts.map((v) => `${codeSpan(v.place)} ${String(v.verdict ?? "no verdict").replace(/-/g, " ")}`).join("; "))}`);
   // The unknown cost, one sentence per cause with its count (from the AI runs' own records), else the spend line's causes.
   const counts = [];
   for (const r of d.rows) for (const p of r.passes) if (count(p.usdUnknown) || typeof p.usd !== "number") counts.push([(p.usdUnknownWhy ?? [])[0] ?? (p.decision ? "decision" : "unreported"), count(p.usdUnknown) || 1]);

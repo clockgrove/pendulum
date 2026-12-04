@@ -300,7 +300,7 @@ export function passKind(label) {
   const l = typeof label === "string" ? label : "";
   if (/^work-\d+$/.test(l)) return "work";
   if (l === "conflict") return "conflict";
-  if (/^review(?:-foundation)?(?:-retry|-fallback)?$/.test(l)) return "review";
+  if (/^review(?:-foundation|-recheck)?(?:-retry|-fallback)?$/.test(l)) return "review";
   if (l === "answer" || l === "answer-scope") return "answer";
   if (/^(?:validation|pre-review-validation|review-validation|cross-os-validation)-(?:fix|fresh)-\d+$/.test(l)) return "fix";
   return null;

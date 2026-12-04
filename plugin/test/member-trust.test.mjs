@@ -139,9 +139,9 @@ test("#605: today's spend counts a MEMBER's decision lines only when their permi
 test("#605: a writer's own line comment goes to the finding check as a maintainer's, its body still fenced", () => {
   const tag = "t".repeat(16);
   const input = findingInput({ repo: "acme/app", prNumber: 12, finding: { id: 5, path: "src/a.ts", line: 3, body: "Rename this.", writer: "dev" }, reply: "Renamed.", diff: "" }, tag);
-  assert.match(input, /^Finding by dev, a maintainer \(someone with write access to the repository\), at src\/a\.ts:3:\n<<<BEGIN t{16}>>>\nRename this\.\n<<<END t{16}>>>$/m);
-  assert.doesNotMatch(input, /Pendulum's reviewer/);
-  assert.match(findingInput({ repo: "acme/app", prNumber: 12, finding: { id: 6, path: "src/a.ts", line: 3, body: "x" }, reply: "y", diff: "" }, tag), /^Finding by Pendulum's reviewer, at /m);
+  assert.match(input, /^A maintainer \(someone with write access to the repository\) raised it, at src\/a\.ts:3\.\n\nThe finding:\n<<<BEGIN t{16}>>>\nRename this\.\n<<<END t{16}>>>$/m);
+  assert.doesNotMatch(input, /You raised it/);
+  assert.match(findingInput({ repo: "acme/app", prNumber: 12, finding: { id: 6, path: "src/a.ts", line: 3, body: "x" }, reply: "y", diff: "" }, tag), /^You raised it, at /m);
 });
 
 test("#607: a pinned maintainer is trusted for decisions by id, but the finish card counts their records only on GitHub's answer, as the report does: their permission is read", () =>
