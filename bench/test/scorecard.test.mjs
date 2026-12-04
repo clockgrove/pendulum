@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { summarize } from "../lib/scorecard.mjs";
+import { publicWhy, summarize } from "../lib/scorecard.mjs";
 import { reusable } from "../lib/reuse.mjs";
 
 const FROM = "2031-03-01T00:00:00Z";
@@ -50,4 +50,11 @@ test("a row read before is kept only while its Objective has ended and neither i
 test("a row read under other scoring rules is read again", () => {
   const prev = row(7, { mergedAt: "2031-03-02T10:00:00Z", closedAt: "2031-03-02T10:00:00Z", readAt: "2031-03-02T12:00:00Z", rules: "old" });
   assert.equal(reusable(prev, { issueUpdatedAt: "2031-03-02T10:00:05Z", rules: "new" }), false);
+});
+
+test("the public reason names a person's action by kind and place, never by login", () => {
+  const reason = "first human action: comment on PR #12 by some-login at 2026-12-01T00:00:00Z";
+  const row = { walkAway: { reason, firstHumanAction: { kind: "comment", where: "PR #12", by: "some-login", at: "2026-12-01T00:00:00Z" } } };
+  assert.equal(publicWhy(row, { ok: false, why: reason }), "human action: comment on PR #12");
+  assert.equal(publicWhy(row, { ok: false, why: "not merged (blocked)" }), "not merged (blocked)");
 });

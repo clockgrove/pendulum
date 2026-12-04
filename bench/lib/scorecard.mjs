@@ -72,6 +72,17 @@ export function tally(rows) {
   };
 }
 
+/**
+ * Why a row is no walk-away, as the public page prints it: the scorer's reason, except that a person's action is named
+ * by its kind and place only. The page lists outcomes, never who acted, so no GitHub login is published.
+ */
+export function publicWhy(row, v) {
+  if (!v?.why) return null;
+  const first = row.walkAway?.firstHumanAction;
+  if (first && v.why === row.walkAway.reason) return `human action: ${first.kind} on ${first.where}`;
+  return v.why;
+}
+
 /** A row's line in the Objectives list. */
 function objectiveEntry(row) {
   const end = endedAt(row);
@@ -87,7 +98,7 @@ function objectiveEntry(row) {
     endedAt: end ?? null,
     outcome,
     walkAway,
-    why: v?.why ?? null,
+    why: publicWhy(row, v),
     humanActions: row.walkAway?.humanActions ?? null,
     cost: rowCost(row),
     readAt: row.readAt ?? null,
