@@ -42,7 +42,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
-import { EXIT_KINDS, closesWith, epochIn, exitsOf, settle as settleState, writeExit } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, closesWith, epochIn, exitsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, ownRemaining, reviewsCover, postNote, publishPr } from "./lib/handoff.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
@@ -337,12 +337,12 @@ async function main() {
   let leased = null;
   let stopLease = async () => {};
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
-  const finish = async (exit, reason, outage = null, usageLimit = null) => {
+  const finish = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     watch?.stop();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit);
+    return finishNow(exit, reason, outage, usageLimit, wait);
   };
-  const finishNow = async (exit, reason, outage = null, usageLimit = null) => {
+  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
@@ -413,7 +413,7 @@ async function main() {
     if (leased) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, event: usageLimit ? "usage-limit" : null }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token);
@@ -492,6 +492,9 @@ async function main() {
 
   // The Objective's facts, reconciled: this stage starts only when its work is the next action, and under its lease
   // (act.mjs beginStage), which whoever picked it handed over (the dispatcher's job, a local loop) or it takes now.
+  // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
+  // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
+  if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
   const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel } });
   if (!begun.ok) {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
@@ -1420,7 +1423,7 @@ async function main() {
     if (end.ok) {
       const reason = `${decision.reason}; waiting for ${decision.baseWait.jobs.join(", ")} to pass on ${decision.baseWait.branch}'s head`;
       log(`${reason}; the review starts when the dispatcher puts the review label on`);
-      await finish("waiting", reason);
+      await finish("waiting", reason, null, null, { event: "base", on: `${decision.baseWait.jobs.join(", ")} on ${decision.baseWait.branch}` });
       return;
     }
     log(`${end.why}; Blocking instead`);

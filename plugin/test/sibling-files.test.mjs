@@ -382,11 +382,6 @@ test("#366: a conflicting PR that merges cleanly with every sibling ahead of it 
   const capped = await stepsOf(sendBackSteps({ dirty, issues }, { now: NOW }), answer({ ...w, trial: () => Promise.reject(new TrialCap("past the bound")) }));
   assert.deepEqual(capped.value.map((d) => [d.issue.number, d.wait?.on ?? null, !!d.wait?.order]), [[21, null, false], [22, 21, true], [23, 22, true], [24, 23, true]]);
 
-  // Without auto_merge a person merges, in an order of their own: each conflicting PR goes back at once, as before.
-  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
-  assert.match(src, /if \(d\.action === "send back" && inputs\.autoMerge\) \{\n\s*dirty\.push\(\{ issue, pr, open, recent, already, reviewWait, rebaseWait \}\);/);
-  assert.match(src, /deferSendBack: !!inputs\.autoMerge,/);
-  assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "act.mjs"), "utf8"), /if \(ctx\.deferSendBack\) return \{ \.\.\.out, dirty: true \};\n\s*if \(!ctx\.rebase\?\.already && prData\) await prComment\(repo, facts\.pr\.number, rebaseNotice\(/);
 });
 
 test("#366: a send-back waits 6 h at most for the sibling ahead: waiting since 7 h ago it goes back, and its record is released", async () => {

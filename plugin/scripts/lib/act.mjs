@@ -4,7 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { getPr, prComment, rest, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, LEASE_RENEW_MS } from "./reconcile.mjs";
+import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 
 /** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
@@ -18,7 +18,13 @@ const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["s
  */
 export function startVerdict({ facts, decision, stage }) {
   const { lease } = facts;
-  // This pass's own lease for the stage, live or not (a job that waited long for its runner): the stage is its own.
+  // A pick's lease naming this stage's start is the stage's to take over, whoever picked it and whenever (a launch a
+  // later run named again, a job that waited long for its runner): takeLease adopts it, keeping its `since`.
+  if (lease && !lease.unread && lease.action === `start ${stage}`) return "go";
+  // A stage of this kind lost with its lease on the runners or a sandbox (expired, no exit record since): the stage
+  // starting now is its relaunch, or the launch that was named again.
+  if (decision.lost && lease && !lease.unread && !lease.live && lease.route !== "local" && lease.action === stage) return "go";
+  // This pass's own lease for the stage, live or not: the stage is its own.
   if (lease && !lease.unread && lease.holder === facts.holder && (lease.action === `start ${stage}` || lease.action === stage || (lease.action === "answer pass" && decision.action === "answer pass" && decision.stage === stage))) return "go";
   if (decision.action === "wait" && decision.event === "lease") return { wait: decision.until, holder: lease.holder };
   if (STARTS[stage].has(decision.action) || (decision.action === "answer pass" && decision.stage === stage)) return "go";
@@ -48,7 +54,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     let verdict = startVerdict({ facts, decision, stage });
     let held = facts.lease;
     if (verdict === "go") {
-      const took = await takeLease(repo, issue, { ...who, action: stage }, opts);
+      const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { adopt: (l) => l.action === `start ${stage}` });
       if (took.ok) {
         await project(repo, issue, stage === "review" ? "In review" : "Running", opts, { labels: facts.labels, note: log });
         return { ok: true, facts, decision, who };
@@ -98,7 +104,9 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
 }
 
 /**
- * Do what reconcile named, for the actions that are the same on every route. The caller holds the Objective's lease.
+ * Do what reconcile named, for the actions that are the same on every route. The caller holds the Objective's lease,
+ * or, for a merge, gives `ctx.lease`: an async function that takes it when first called (true once held), which the
+ * merge call asks before its first write and this asks before any write that follows the merge's answer.
  *  - "merge": the one merge call (session.mjs mergeReadyOne, `ctx.merge` its options). Its answer goes back into the
  *    facts and reconcile says what it means: a wait, the review again, a branch update, a send-back, a Block. A merged
  *    PR is read again, and its merge followed (the next part, the finish).
@@ -121,8 +129,11 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
   switch (decision.action) {
     case "merge": {
       const report = {};
-      const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report }, opts);
+      // A pass that does not hold the lease yet (`ctx.lease`) takes it only when the merge call comes to a write: a PR
+      // that waits (on its checks, the queue, a person) is read under no lease, so a waiting PR writes nothing a tick.
+      const how = await mergeReadyOne(repo, { ...ctx.merge, issue, prNumber: facts.pr.number, report, lease: ctx.lease ?? null }, opts);
       if (how === "merged") {
+        if (ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how, report };
         const pr = await getPr(repo, facts.pr.number, opts);
         return again({ ...facts, pr: prFact(pr), merge: null }, { how, report });
       }
@@ -130,6 +141,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       const d = reconcile(next);
       // A merge is asked for once a pass: an answer reconcile reads as "merge" again would loop.
       if (d.action === "merge") return { ...out, action: "wait", how, report };
+      if (writes(d.action) && ctx.lease && !(await ctx.lease())) return { ...out, action: "wait", how: "lease", report };
       return act(repo, issue, next, d, ctx, opts).then((r) => ({ ...r, how, report }));
     }
     case "update branch":
@@ -160,9 +172,9 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       await rest(`repos/${repo.full}/git/refs/heads/${encodeURIComponent(`pendulum/${issue}`).replace(/%2F/g, "/")}`, { ...opts, method: "DELETE" }).catch((e) => {
         if (![404, 422].includes(e.status)) throw e;
       });
-      await writeExit(repo, issue, { kind: "followed", stage, followed: decision.followed, reason: `PR #${decision.followed} merged; the next part starts from the default branch` }, opts);
+      await writeExit(repo, issue, { kind: "followed", stage, followed: decision.followed, reason: decision.reopened ? `PR #${decision.followed} merged and a person reopened the issue; new work starts from the default branch` : `PR #${decision.followed} merged; the next part starts from the default branch` }, opts);
       await project(repo, issue, "Queued", opts, { labels: facts.labels, note: log });
-      log(`  #${issue}: split part PR #${decision.followed} merged; the next part is queued`);
+      log(`  #${issue}: ${decision.reopened ? `reopened after PR #${decision.followed} merged; new work is queued` : `split part PR #${decision.followed} merged; the next part is queued`}`);
       return out;
     case "finish":
       if (facts.issue.open) {

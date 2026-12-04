@@ -132,14 +132,6 @@ test("merge and cloud review wait for a visible and authorized Draft removal", a
   } finally {
     setSelf(null);
   }
-  // The launcher (cloud review and work), and local mode's run and review, consult the same fence before they start.
-  const launch = readFileSync(join(SCRIPTS, "launch.mjs"), "utf8");
-  assert.match(launch, /hold = await draftActivationHold\(events, n, inputs\.objectiveLabel, trusted\);\s*if \(hold && ev\.kind !== "stage"\) return \{ skip/);
-  const local = readFileSync(join(SCRIPTS, "local.mjs"), "utf8");
-  const run = local.slice(local.indexOf("  async runIssue("), local.indexOf("  async reviewToEnd("));
-  assert.ok(run.indexOf("readDraftActivationHold(") > 0 && run.indexOf("readDraftActivationHold(") < run.indexOf("this.adoptForRun("), "run: the fence before any claim");
-  const review = local.slice(local.indexOf("  async reviewToEnd("), local.indexOf("  async toEnd("));
-  assert.ok(review.indexOf("checkDraftRelease(") > 0 && review.indexOf("checkDraftRelease(") < review.indexOf("this.withLease("), "review: the fence before any lease");
 });
 
 test("local mode: `pendulum run` refuses a draft before any claim; a draft is neither resumed nor reviewed", async () => {

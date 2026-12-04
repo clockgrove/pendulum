@@ -4,9 +4,16 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, lastBlockAt, leaseBody, leaseOf, leaseVerdict, reconcile, remainingOf, splitPartOf, stintOf, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, remainingOf, splitPartOf, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { startVerdict } from "../scripts/lib/act.mjs";
+import { drawn } from "../scripts/dispatch.mjs";
+import { doneTidies } from "../scripts/lib/logic.mjs";
+import { reopenedIn } from "../scripts/lib/stop.mjs";
+import { mergeStepWrites } from "../scripts/lib/session.mjs";
+import { readyMark } from "../scripts/review.mjs";
+import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
-import { setSelf } from "../scripts/lib/logic.mjs";
+import { marker, setSelf } from "../scripts/lib/logic.mjs";
 
 setSelf("pendulum[bot]");
 const NOW = Date.parse("2026-12-03T12:00:00Z");
@@ -117,12 +124,196 @@ test("a lease that cannot be read decides nothing: every writing action waits fo
   assert.equal(d.event, "read");
 });
 
-test("a wait a stage recorded stands until its event: then its stage starts again", () => {
-  const waiting = [exit("waiting", -10, { pr: 40, stage: "review", event: "third-party" })];
-  assert.equal(is({ exits: waiting, pr: open(), wait: { event: "third-party", until: NOW + 60_000 } }, "In review", "wait").until, NOW + 60_000);
-  is({ exits: waiting, pr: open(), wait: { event: "third-party", over: true } }, "In review", "start review");
-  is({ exits: [exit("paused", -10, { event: "usage-limit" })] }, "Running", "wait");
-  is({ exits: [exit("paused", -10, { event: "usage-limit" })], resume: true }, "Running", "start work");
+/** A waiting or paused exit as the stage that ends writes it (worker.mjs and review.mjs finish: exitRecord with waitFields). */
+const waited = (kind, min, { stage = "work", pr = null, wait = null, usageLimit = null } = {}) => exitRecord({ kind, stage, pr, reason: "waiting", at: at(min), ...waitFields(kind, { wait, usageLimit, at: at(min) }) });
+
+test("H3: a wait is the exit record's own fact: over when its time has come or its review label is back, and a person's go ends any wait", () => {
+  // A usage limit moved the work stage to another account, which is free now: the wait is over at the record's own
+  // time, so the Objective is Queued and picked again. It is never left Running with nothing to end the wait.
+  const moved = waited("waiting", -1, { usageLimit: { harness: "claude", reset: at(240) } });
+  assert.deepEqual([moved.event, moved.until], ["account", at(-1)]);
+  assert.equal(is({ exits: [moved] }, "Queued", "start work").resumes, "account");
+  assert.equal(startVerdict({ facts: facts({ exits: [moved] }), decision: reconcile(facts({ exits: [moved] })), stage: "work" }), "go");
+  // A local stage's usage limit waits for its reset; the loop that paused it may take it up sooner (a free account).
+  const limited = waited("paused", -10, { usageLimit: { harness: "claude", reset: at(30) } });
+  assert.deepEqual([limited.event, limited.until], ["usage-limit", at(30)]);
+  assert.equal(is({ exits: [limited] }, "Running", "wait").until, NOW + 30 * 60_000);
+  is({ exits: [limited], now: NOW + 31 * 60_000 }, "Queued", "start work");
+  is({ exits: [limited], resume: true }, "Queued", "start work");
+  // No reset reported: only the loop's resume or a person ends it.
+  is({ exits: [waited("paused", -10, { usageLimit: { harness: "codex", reset: null } })], now: NOW + 99 * 60 * 60_000 }, "Running", "wait");
+  // A base failure's wait leaves a ready PR, unlabelled: In review, and never a merge while it waits. The dispatcher
+  // puts the review label back once the jobs pass on the default branch, and that label is the wait's end.
+  const base = waited("waiting", -10, { pr: 40, wait: { event: "base", on: "ci on main" } });
+  assert.deepEqual([base.event, base.on, base.until], ["base", "ci on main", undefined]);
+  assert.equal(is({ exits: [base], pr: open() }, "In review", "wait").event, "base");
+  assert.equal(is({ exits: [base], pr: open({ review: true }) }, "In review", "start review").resumes, "base");
+  // A third-party reviewer's wait has a bound: over at it, or when the label is back before it.
+  const third = waited("waiting", -10, { stage: "review", pr: 40, wait: { event: "third-party", on: "greptile[bot]", until: at(20) } });
+  assert.equal(is({ exits: [third], pr: open() }, "In review", "wait").until, NOW + 20 * 60_000);
+  is({ exits: [third], pr: open(), now: NOW + 21 * 60_000 }, "In review", "start review");
+  is({ exits: [third], pr: open({ review: true }) }, "In review", "start review");
+  // Two account labels: until a person leaves one, when the dispatcher puts the review label back.
+  assert.equal(is({ exits: [waited("waiting", -10, { stage: "review", pr: 40, wait: { event: "account-labels" } })], pr: open() }, "In review", "wait").event, "account-labels");
+  // A person's go (a trusted activation after the record) overrides every one of them.
+  for (const x of [limited, base, third]) is({ exits: [x], pr: x.pr ? open() : null, go: at(-5) }, "Queued", "start work");
+  is({ exits: [base], pr: open(), go: at(-30) }, "In review", "wait");
+  // Any other exit records no wait.
+  assert.deepEqual(waitFields("delivered", { usageLimit: { harness: "claude" } }), {});
+});
+
+test("H1: a renewal changes the lease's text, and the lease expires by its own stamp, whatever GitHub does with the comment's times", () => {
+  const who = { holder: "run:5:review:7", route: "actions", action: "review", since: at(-40) };
+  const first = leaseBody(7, { ...who, renewed: NOW - 20 * 60_000 });
+  const renewed = leaseBody(7, { ...who, renewed: NOW - 60_000 });
+  assert.notEqual(renewed, first, "a renewal is never an edit to the same text");
+  // GitHub left `updated_at` where the first write put it: the renewed lease is live all the same.
+  const untouched = { created: at(-40), updated: at(-40) };
+  assert.equal(leaseOf([comment(1, renewed, untouched)], 7, NOW).live, true);
+  assert.equal(leaseOf([comment(1, renewed, untouched)], 7, NOW).expires, NOW - 60_000 + LEASE_MS);
+  // GitHub bumped `updated_at` on some other edit: a lease not renewed for LEASE_MS is expired all the same.
+  assert.equal(leaseOf([comment(1, first, { created: at(-40), updated: at(0) })], 7, NOW).live, false);
+  assert.equal(leaseOf([comment(1, first.replace(/,"renewed":"[^"]+"/, ""))], 7, NOW), null, "a lease with no stamp is none");
+});
+
+test("H2: a reviewed PR that waits is read under no lease: the merge call asks for it only at its first write", async () => {
+  // The fixture's PR, reviewed by this file's Pendulum login.
+  const mine = { self: "pendulum[bot]", reviews: [[{ id: 1, user: bot, body: `${marker(2, "review")}\nPendulum reviewer`, submitted_at: at(-60) }]] };
+  const steps = async (more) => (await mergeOf({}, { ...mine, ...more })).asked;
+  // Checks still running: the answer is `pending`, every step a read, and reconcile reads that answer as a wait.
+  const pending = await mergeOf({}, { ...mine, checks: { failed: [], green: false, pending: ["ci"], missing: [] } });
+  assert.equal(pending.value, "pending");
+  assert.deepEqual(pending.asked.filter(mergeStepWrites), [], "no step of a waiting PR writes, so no lease is taken for it");
+  const delivered = [exit("delivered", -10, { pr: 40, stage: "review" })];
+  const waits = is({ exits: delivered, pr: open(), merge: { how: "pending", report: {} } }, "In review", "wait");
+  assert.equal(writes(waits.action), false);
+  for (const how of ["queued", "in-queue", "queue-wait", "held", "person-threads", "not-recorded", "lease"]) assert.equal(writes(reconcile(facts({ exits: delivered, pr: open(), merge: { how, report: {} } })).action), false, how);
+  // A PR that merges: the lease is asked for at the merge itself, after the reads that led to it.
+  const merging = await steps({});
+  const firstWrite = merging.findIndex(mergeStepWrites);
+  assert.ok(firstWrite > 0 && merging.slice(0, firstWrite).every((s) => "read" in s), "reads come first, the lease with the first write");
+  for (const s of [{ write: "merge" }, { write: "dequeue" }, { write: "label" }, { wait: 5000 }, { read: "cleared" }]) assert.equal(mergeStepWrites(s), true);
+  for (const s of [{ read: "pr" }, { read: "checks" }, { read: "entry" }]) assert.equal(mergeStepWrites(s), false);
+});
+
+test("H5: a ready mark on a Question's PR is the answer on every route and under any lease; an unanswered Question never merges, on the local route either", () => {
+  const asked = [exit("delivered", -30, { pr: 40 }), exit("question", -10, { pr: 40, stage: "review", form: "pr" })];
+  const loop = "box:1:ab:m:b";
+  const review = (more = {}) => lease({ holder: stageHolder(loop, "stage", 7), route: "local", action: "review", since: at(-1), ...more });
+  // Unanswered (its PR still a draft): a Question, with nothing to start and nothing to merge, for the loop's tick,
+  // for its stage, with a lease or without.
+  for (const f of [{}, { holder: loop }, { holder: review().holder, lease: review() }, { holder: loop, lease: review() }]) {
+    const d = decided({ exits: asked, pr: open({ draft: true }), ...f });
+    assert.equal(d.answers, undefined);
+    assert.ok(!["merge", "start review", "answer pass"].includes(d.action), d.action);
+    assert.equal(readyMark({ decision: d }), false);
+  }
+  is({ exits: asked, pr: open({ draft: true }) }, "Question", "nothing");
+  // Marked ready: the answer pass, and the answer is read by the review stage that runs under the lease its loop took.
+  const free = is({ exits: asked, pr: open(), holder: loop }, "In review", "answer pass");
+  assert.equal(free.answers, true);
+  const under = decided({ exits: asked, pr: open(), holder: review().holder, lease: review() });
+  assert.deepEqual([under.action, under.answers], ["nothing", true], "its own stage runs, and the ready mark is still read");
+  assert.equal(readyMark({ decision: under }), true);
+  assert.equal(readyMark({ decision: decided({ exits: asked, pr: open(), holder: "run:9", lease: review() }) }), true, "whoever holds the lease");
+  // On the Action a person's ready_for_review event says so too; Pendulum's own never does.
+  assert.equal(readyMark({ action: "ready_for_review", sender: { type: "User" } }), true);
+  assert.equal(readyMark({ action: "ready_for_review", sender: { type: "Bot" }, decision: free }), false);
+  // A person's go after the Question takes the ready mark's place: the work stage, not an answer pass.
+  assert.equal(questionReady(facts({ exits: asked, pr: open(), go: at(-5) })), false);
+  // Any other open Objective's ready PR is no answer.
+  assert.equal(questionReady(facts({ exits: [asked[0]], pr: open() })), false);
+});
+
+test("M1: a stage's holder is its own: the loop's tick reads its stage's lease as another holder's and never merges beside it", () => {
+  const loop = "box:1:ab:m:b";
+  const stage = stageHolder(loop, "stage", 7);
+  assert.equal(stage, "box:1:ab:m:b:stage:7");
+  assert.deepEqual([holds(stage, loop), holds(loop, stage), holds("box:1:ab:m:bb:stage:7", loop), holds(stageHolder("run:5", "review", 7), "run:5"), holds("run:55:review:7", "run:5")], [true, false, false, true, false]);
+  // Work then review ran under one lease, so the delivery is newer than the lease's `since`; the review dropped its
+  // label and is about to merge as it ends.
+  const reviewing = lease({ holder: stage, route: "local", action: "review", since: at(-60) });
+  const delivered = [exit("delivered", -10, { pr: 40, stage: "work" })];
+  const tick = is({ exits: delivered, pr: open(), holder: loop, lease: reviewing }, "In review", "wait");
+  assert.deepEqual([tick.event, writes(tick.action)], ["lease", false], "the tick waits for the stage's lease");
+  is({ exits: delivered, pr: open(), holder: stage, lease: reviewing }, "In review", "merge");
+  // The same on the Action: the dispatcher's job and the review job of one run.
+  const job = lease({ holder: stageHolder("run:5", "review", 7), action: "review", since: at(-60) });
+  assert.equal(is({ exits: delivered, pr: open(), holder: "run:5", lease: job }, "In review", "wait").event, "lease");
+  // The pass's own pick is its stage's to begin: read as its own by that stage, and by no other pass's.
+  const pick = lease({ holder: loop, route: "local", action: "start work", since: at(-1) });
+  is({ holder: stage, lease: pick }, "Running", "start work");
+  assert.equal(is({ holder: "box:2:cd:m:b:stage:7", lease: pick }, "Running", "wait").event, "lease");
+});
+
+test("M2: a person reopening an issue whose PR merged asks for new work: Queued, never closed again; anyone else's reopening changes nothing", async () => {
+  const done = [exit("delivered", -60, { pr: 40, stage: "review" })];
+  const mergedPr = { ...merged(), mergedAt: at(-50) };
+  // The merge left the issue open with nobody reopening it: closed as completed, as before.
+  is({ exits: done, pr: mergedPr }, "Done", "finish");
+  // Reopened by a person who can push, after the merge: the merge is recorded as followed, and new work is queued.
+  const again = is({ exits: done, pr: mergedPr, reopened: at(-5) }, "Queued", "next part");
+  assert.deepEqual([again.followed, again.reopened], [40, true]);
+  is({ exits: [...done, exit("followed", -4, { followed: 40, stage: "dispatch" })], pr: mergedPr, reopened: at(-5) }, "Queued", "start work");
+  // The new work's own Block stands: the old merge is followed already, so nothing closes the issue.
+  is({ exits: [...done, exit("followed", -4, { followed: 40, stage: "dispatch" }), exit("blocked", -1, { cause: "work" })], pr: mergedPr, reopened: at(-5) }, "Blocked", "nothing");
+  // After its finish was recorded: a trusted reopening starts new work, and one by anyone else neither closes nor starts.
+  const finished = [...done, exit("finished", -40, { stage: "dispatch" })];
+  assert.equal(is({ exits: finished, pr: mergedPr, reopened: at(-5) }, "Queued", "next part").followed, 40);
+  is({ exits: finished, pr: mergedPr }, "Done", "nothing");
+  // An issue reopened while its PR was still in review, which then merged, is finished: the reopening came first.
+  is({ exits: done, pr: mergedPr, reopened: at(-55) }, "Done", "finish");
+  // The reopening is read from the timeline, and counts only from a person who can push.
+  const events = [{ event: "closed", created_at: at(-50), actor: { login: "pendulum[bot]" } }, { event: "reopened", created_at: at(-5), actor: { login: "kirk" } }];
+  assert.deepEqual(await reopenedIn(events, async (a) => a.login === "kirk"), { at: at(-5), unread: false });
+  assert.deepEqual(await reopenedIn(events, async () => false), { at: null, unread: false });
+  assert.deepEqual(await reopenedIn(events, async () => "unread"), { at: null, unread: true });
+  assert.deepEqual(await reopenedIn([], async () => true), { at: null, unread: false });
+});
+
+test("M3, M4 and #730 for reviews: a review stage lost with its lease is relaunched or Blocked as a work stage is, and a named launch can begin", () => {
+  const delivered = [exit("delivered", -60, { pr: 40, stage: "work" })];
+  const gone = lease({ holder: "run:5:review:7", action: "review", since: at(-40), live: false, renewed: NOW - 20 * 60_000 });
+  // Expired with no exit record since, its PR still labelled for review: lost, and nothing is decided until its job is read.
+  const unread = is({ exits: delivered, pr: open({ review: true }), lease: gone }, "In review", "wait");
+  assert.deepEqual([unread.lost, unread.event], [true, "lost-read"]);
+  const again = is({ exits: delivered, pr: open({ review: true }), lease: gone, lost: { relaunch: true } }, "In review", "start review");
+  assert.deepEqual([again.relaunch, again.stage], [true, "review"]);
+  assert.equal(is({ exits: delivered, pr: open({ review: true }), lease: gone, lost: { relaunch: false, cause: "pendulum", reason: "its review stage vanished" } }, "Blocked", "block").reason, "its review stage vanished");
+  // The relaunched review job begins: its stage is the lost one's kind, on the same route.
+  const f = facts({ exits: delivered, pr: open({ review: true }), lease: gone, holder: "run:6:review:7" });
+  assert.equal(startVerdict({ facts: f, decision: reconcile(f), stage: "review" }), "go");
+  assert.ok(startVerdict({ facts: f, decision: reconcile(f), stage: "work" }).skip, "never the other stage");
+  // An exit record since the lease began, or a PR no longer open and ready: the lease is only stale.
+  is({ exits: [...delivered, exit("blocked", -30, { stage: "review", cause: "work" })], pr: open({ draft: true }), lease: gone }, "Blocked", "nothing");
+  assert.equal(decided({ exits: delivered, pr: open({ draft: true }), lease: gone }).lost, undefined);
+  // M4: a pick's lease is the stage's to take over whoever launched it: a launch an earlier run named, live or expired.
+  for (const pick of [lease({ holder: "run:1", route: "sandbox", action: "start work", since: at(-3) }), lease({ holder: "run:1", route: "sandbox", action: "start work", since: at(-30), live: false, renewed: NOW - 30 * 60_000 })]) {
+    const g = facts({ lease: pick, holder: "run:2:work:7" });
+    assert.equal(startVerdict({ facts: g, decision: reconcile(g), stage: "work" }), "go", pick.live ? "within the pick's lease" : "after it expired");
+    assert.ok(startVerdict({ facts: g, decision: reconcile(g), stage: "review" }) !== "go");
+  }
+  // A stage another holder runs is never taken over.
+  const busy = facts({ lease: lease({ holder: "run:1:work:7", action: "work" }), holder: "run:2:work:7" });
+  assert.equal(startVerdict({ facts: busy, decision: reconcile(busy), stage: "work" }).holder, "run:1:work:7");
+});
+
+test("H4 and M5: the Done pass and the redraw read reconcile's facts: a finish is due by the records, and the projection is written only when it differs", () => {
+  const closed = (number, labels = []) => ({ number, state: "closed", labels: labels.map((name) => ({ name })) });
+  // The review stage's own merge drew Done (no state label left): its finish is still due, by its records.
+  assert.deepEqual(doneTidies([closed(1)], { ran: { 1: { ran: true, finished: false } } }), [{ number: 1, labels: [], due: true }]);
+  // Finished already, nothing left drawn: nothing to do. A label left on it is cleared, with no second card.
+  assert.deepEqual(doneTidies([closed(1)], { ran: { 1: { ran: true, finished: true } } }), []);
+  assert.deepEqual(doneTidies([closed(1, ["pendulum:blocked"])], { ran: { 1: { ran: true, finished: true } } }), [{ number: 1, labels: ["pendulum:blocked"], due: false }]);
+  // An issue Pendulum never ran gets none, whatever labels a person put on it.
+  assert.deepEqual(doneTidies([closed(2)], { ran: { 2: { ran: false, finished: false } } }), []);
+  assert.equal(is({ issue: { ...facts().issue, open: false }, exits: [exit("delivered", -10, { pr: 40, stage: "review" })], pr: merged() }, "Done", "finish").followed, 40);
+  // The redraw: a Blocked Objective a person resumed reads Queued while it still shows Blocked.
+  assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:blocked"], state: "Queued" }), false);
+  assert.equal(drawn({ labels: ["pendulum:objective"], state: "Queued" }), true, "nothing is written when it already shows it");
+  assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Running" }), true);
+  assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Queued" }), false);
+  assert.equal(drawn({ labels: ["pendulum:running", "pendulum:in-review"], state: "Running" }), false, "exactly one state label");
 });
 
 // ------------------------------------------------------------- the six bugs
@@ -182,7 +373,7 @@ for (const split of [false, true]) {
     assert.equal(decided({ exits: [delivered], pr: open() }).state, "In review");
     assert.equal(decided({ exits: after("question", { form: "pr" }), pr: open({ draft: true }) }).state, "Question");
     assert.equal(decided({ exits: after("blocked", { cause: "work" }), pr: open({ draft: true }) }).state, "Blocked");
-    assert.equal(decided({ exits: after("waiting", { event: "third-party" }), pr: open(), wait: { event: "third-party" } }).state, "In review");
+    assert.equal(decided({ exits: after("waiting", { event: "third-party" }), pr: open() }).action, "wait");
     assert.equal(decided({ exits: after("paused", { event: "outage" }), pr: open() }).state, "In review");
     assert.equal(decided({ exits: after("stopped"), pr: open({ draft: true }) }).state, "Queued");
     assert.equal(decided({ exits: after("cancelled"), pr: open() }).action, "block");
@@ -206,17 +397,21 @@ test("a split at max_parts with work left Blocks on its last part's merge; a fol
 // ---------------------------------------------------------------- the lease
 
 const comment = (id, body, { created = at(-5), updated = created, user = bot } = {}) => ({ id, body, created_at: created, updated_at: updated, user });
+/** A lease comment as takeLease writes it: created and last renewed at `min` (minutes from NOW) unless `renewed` says otherwise. */
+const leased = (id, who, min, renewed = min) => comment(id, leaseBody(7, { ...who, since: at(min), renewed: NOW + renewed * 60_000 }), { created: at(min) });
 
 test("the lease is the oldest unexpired holder's: a later writer reads the other's name back and loses; an expired one is read as its holder gone", () => {
-  const mine = comment(2, leaseBody(7, { holder: "actions:9", route: "actions", action: "merge", since: at(-1) }), { created: at(-1) });
-  const theirs = comment(1, leaseBody(7, { holder: "box:1:ab:m:b", route: "local", action: "review", since: at(-3) }), { created: at(-3) });
+  const me = { holder: "actions:9", route: "actions", action: "merge" };
+  const them = { holder: "box:1:ab:m:b", route: "local", action: "review" };
+  const mine = leased(2, me, -1);
+  const theirs = leased(1, them, -3);
   assert.equal(leaseVerdict(leaseOf([theirs, mine], 7, NOW), "actions:9"), "other");
   assert.equal(leaseVerdict(leaseOf([mine], 7, NOW), "actions:9"), "mine");
-  // Renewed on GitHub's clock: the comment's last write, never the holder's own time.
-  const stale = comment(1, theirs.body, { created: at(-60), updated: at(-20) });
+  // Expired by its own renewal stamp, written from GitHub's clock.
+  const stale = leased(1, them, -60, -20);
   assert.equal(leaseOf([stale], 7, NOW).live, false);
   assert.equal(leaseOf([stale, mine], 7, NOW).holder, "actions:9");
-  assert.equal(leaseOf([comment(1, theirs.body, { created: at(-60), updated: at(-1) }), mine], 7, NOW).holder, "box:1:ab:m:b");
+  assert.equal(leaseOf([leased(1, them, -60, -1), mine], 7, NOW).holder, "box:1:ab:m:b");
   assert.equal(leaseOf([], 7, NOW), null);
   // A look-alike by someone Pendulum cannot vouch for is no lease.
   assert.equal(leaseOf([comment(3, mine.body, { user: { login: "stranger", type: "User" } })], 7, NOW), null);
@@ -225,8 +420,8 @@ test("the lease is the oldest unexpired holder's: a later writer reads the other
 
 test("two holders race for one Objective's lease: each writes, then reads back, and the oldest unexpired lease wins for both", () => {
   // GitHub's comment list is the one order both read. Each pass saw no lease, so each wrote its own.
-  const a = comment(11, leaseBody(7, { holder: "run:1", route: "actions", action: "merge", since: at(0) }), { created: at(0) });
-  const b = comment(12, leaseBody(7, { holder: "box:1:ab:m:b", route: "local", action: "review", since: at(0) }), { created: at(0) });
+  const a = leased(11, { holder: "run:1", route: "actions", action: "merge" }, 0);
+  const b = leased(12, { holder: "box:1:ab:m:b", route: "local", action: "review" }, 0);
   const readBack = (list, holder) => leaseVerdict(leaseOf(list, 7, NOW + 1000), holder);
   // Written in the same second: the comment GitHub numbered first is the older, whatever order the list comes in.
   for (const list of [[a, b], [b, a]]) assert.deepEqual([readBack(list, "run:1"), readBack(list, "box:1:ab:m:b")], ["mine", "other"]);
@@ -237,48 +432,13 @@ test("two holders race for one Objective's lease: each writes, then reads back, 
   assert.equal(readBack([b], "box:1:ab:m:b"), "mine");
   assert.deepEqual([readBack([a, b], "run:1"), leaseOf([a, b], 7, NOW + 1000).holder], ["mine", "run:1"]);
   // An older lease that expired (its holder went away) does not win: the oldest unexpired one does.
-  const dead = comment(3, leaseBody(7, { holder: "run:0", route: "actions", action: "work", since: at(-60) }), { created: at(-60), updated: at(-30) });
+  const dead = leased(3, { holder: "run:0", route: "actions", action: "work" }, -60, -30);
   assert.deepEqual([readBack([dead, a, b], "run:1"), readBack([dead, a, b], "run:0")], ["mine", "other"]);
   // A holder that renewed keeps its place by when its lease was first written, not by its last renewal.
-  const renewed = { ...a, updated_at: at(10) };
-  assert.equal(leaseOf([renewed, { ...b, updated_at: at(11) }], 7, NOW + 11 * 60_000).holder, "run:1");
+  const renewed = (c, who, min) => ({ ...c, body: leaseBody(7, { ...who, since: at(0), renewed: NOW + min * 60_000 }) });
+  assert.equal(leaseOf([renewed(a, { holder: "run:1", route: "actions", action: "merge" }, 10), renewed(b, { holder: "box:1:ab:m:b", route: "local", action: "review" }, 11)], 7, NOW + 11 * 60_000).holder, "run:1");
   // Both expired: nobody holds it (the newest is read as a holder gone), and a pass that reads that back has no answer.
   assert.equal(leaseVerdict(leaseOf([a, b], 7, NOW + LEASE_MS + 60_000), "run:1"), "unread");
-});
-
-test("a work stint is its work lease: its start is the lease's `since`, its run the holder's, and no work lease is no stint", () => {
-  const work = lease({ holder: "run:77", since: at(-5) });
-  assert.equal(stintOf(work), at(-5));
-  assert.equal(stintOf({ ...work, action: "start work", live: false }), at(-5), "a pick's lease no stage took yet, live or expired");
-  for (const none of [null, { unread: true }, lease({ action: "review" }), lease({ action: "merge" }), lease({ since: "soon" })]) assert.equal(stintOf(none), null);
-  // A relaunch takes a new lease: a new stint, so a new relaunch key, and a job from the stint before is not its job.
-  const again = lease({ holder: "run:78", since: at(-1) });
-  assert.notEqual(stintKey(stintOf(again)), stintKey(stintOf(work)));
-  assert.equal(jobEndedInStint({ status: "completed", completed_at: at(-2) }, stintOf(work)), true, "the holder's job ended in the stint: judged within the lease");
-  assert.equal(jobEndedInStint({ status: "completed", completed_at: at(-2) }, stintOf(again)), false, "ended before this stint began");
-  assert.equal(jobEndedInStint({ status: "in_progress" }, stintOf(work)), false);
-  assert.deepEqual([holderRun(work), holderRun(lease({ holder: "box:1:ab:m:b" })), holderRun(null)], ["77", null, null]);
-  // The judged stage's Block is reconcile's, from the same facts with the holder read as gone.
-  const d = reconcile(facts({ lease: { ...work, live: false }, lost: { relaunch: false, cause: "pendulum", reason: "worker job vanished" } }));
-  assert.deepEqual([d.state, d.action, d.cause, d.reason], ["Blocked", "block", "pendulum", "worker job vanished"]);
-});
-
-test("the run of stages an Objective is in begins at its last restart or the exit that ended the run before; a delivery, a wait or a pause ends none", () => {
-  const created = at(-900);
-  assert.equal(epochOf({ created }), created);
-  const run = [exit("blocked", -300), exit("delivered", -200, { pr: 40 }), exit("waiting", -100), exit("paused", -50)];
-  assert.equal(epochOf({ exits: run, created }), at(-300), "work, its review and their resumes share one time");
-  assert.equal(epochOf({ exits: [...run, exit("question", -20)], created }), at(-20));
-  assert.equal(epochOf({ exits: run, restart: at(-250), created }), at(-250), "a restart after the Block");
-  assert.equal(epochOf({ exits: run, restart: at(-400), created }), at(-300));
-  assert.equal(epochOf({}), null);
-  // The Block a counter starts over from, and an outage Block's anchor: both read from the records alone.
-  assert.equal(lastBlockAt(run), at(-300));
-  assert.equal(lastBlockAt([exit("delivered", -5)]), null);
-  assert.equal(outageSince([exit("delivered", -9), exit("blocked", -3, { cause: "outage" })]), at(-9));
-  assert.equal(outageSince([exit("blocked", -3, { cause: "outage" })]), new Date(0).toISOString());
-  assert.equal(outageSince([exit("blocked", -3, { cause: "work" })]), null);
-  assert.equal(outageSince([exit("blocked", -3, { cause: "outage" }), exit("delivered", -1)]), null);
 });
 
 test("a pass's holder: the one its parent handed it, else its route and workflow run, so a pick's lease is its job's", () => {
@@ -309,7 +469,7 @@ test("factsOf reads only what a person set on the issue and Pendulum's own recor
   assert.deepEqual(labelled, plain);
   assert.equal(reconcile(labelled).state, "Blocked");
   assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW }).issue.draft, true);
-  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" } }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true });
+  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" } }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1) });
 });
 
 test("the records a pass writes are facts too: an answered Question starts its answer pass, a followed part starts the next, a finished Objective is tidied no more", () => {

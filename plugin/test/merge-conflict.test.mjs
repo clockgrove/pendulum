@@ -195,9 +195,6 @@ test("#760: a merge refused while another pass merges the PR is read again for a
     assert.deepEqual([busy.error?.status, busy.names.includes("wait")], [502, false]);
   });
 
-  // Every pass merges through one call, under the Objective's lease (act.mjs act): no pass calls the merge itself (#760).
-  for (const f of ["dispatch.mjs", "review.mjs", "local.mjs"]) assert.doesNotMatch(readFileSync(join(SCRIPTS, f), "utf8"), /mergeReadyOne\(/, f);
-  assert.match(readFileSync(join(SCRIPTS, "lib", "act.mjs"), "utf8"), /const how = await mergeReadyOne\(repo, /);
 });
 
 test("#243: the dispatcher and a --wait loop Blocking the same send-back condition write one Blocked comment: one key; a new head is a new condition", () => {

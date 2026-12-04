@@ -6,7 +6,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
+import { reconcile } from "../scripts/lib/reconcile.mjs";
 import { join } from "node:path";
 import { RESTART_LABEL, STOP_GRACE_MS, labelVouches, restartMarker, restartRecord, restartSteps, stopCause, stopText } from "../scripts/lib/stop.mjs";
 import { maintainerDecisions, restartedAt, selectReady, setSelf } from "../scripts/lib/logic.mjs";
@@ -99,14 +99,13 @@ test("restartObjective: a PR the merge queue merged before a retry is commented 
   assert.ok(!asked.some((s) => s.write === "close"), asked.map(show).join("\n"));
 });
 
-test("the restart pass: a stage that may run is waited for before anything is discarded; restarted, it is Queued for the same tick's pick", () => {
-  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
-  const pass = src.slice(src.indexOf("const restarts = wanted.filter"), src.indexOf('watch.mark("restart")'));
-  const wait = pass.indexOf("restartWaits(since, Date.now()) && mayRun(issue)");
-  assert.ok(wait > 0 && wait < pass.indexOf("restartObjective("), "the wait comes before the restart");
-  // Its facts are read again once restarted: with its records retired, reconcile says Queued.
-  assert.ok(pass.indexOf("restartObjective(") < pass.indexOf("await reread(issue, { openPr: null });"));
-  assert.ok(src.indexOf('watch.mark("restart")') < src.indexOf("let picked = pick()"), "the pick comes after the restart pass");
+test("the restart pass: a stage that may run is waited for inside the stop's grace; restarted, its records retired, it is Queued for the same tick's pick", () => {
+  const since = "2026-11-01T00:00:00Z";
+  assert.equal(restartWaits(since, Date.parse(since) + STOP_GRACE_MS - 1), true);
+  assert.equal(restartWaits(since, Date.parse(since) + STOP_GRACE_MS), false, "past the grace nothing is waited for");
+  // Its facts are read again once restarted: with its records retired and its PR closed, reconcile says Queued.
+  const d = reconcile({ now: Date.parse(since), issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits: [], pr: null, holder: "run:1", go: null });
+  assert.deepEqual([d.state, d.action], ["Queued", "start work"]);
 });
 
 test("who may restart: a person who can push or a pinned maintainer; anyone else's label comes off with a note", () => {

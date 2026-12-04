@@ -48,7 +48,7 @@ import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
-import { EXIT_KINDS, closesObjective, epochIn, exitsOf, settle, splitPartOf, writeExit } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, closesObjective, epochIn, exitsOf, settle, splitPartOf, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -493,14 +493,14 @@ export function answerScope(comments, protectedList, toolchainPaths = []) {
 }
 
 /**
- * Whether this review was started by a person's ready mark on a Question's PR (#339): its answer. On the Action it is
- * the `ready_for_review` event a person fired (`action`, `sender`). The local route fires no event: there it is what
- * reconcile read from the Objective's records, a Question its PR asks with the PR out of draft (`decision`: the answer
- * pass, reconcile.mjs).
+ * Whether this review answers a Question with a person's ready mark on its PR (#339). On the Action it is the
+ * `ready_for_review` event a person fired (`action`, `sender`). On every route it is also what reconcile read from the
+ * Objective's records and its PR, whoever holds the lease: a Question its PR asks with the PR out of draft (`decision`:
+ * reconcile.mjs questionReady, `answers`).
  */
-export function readyMark({ action = null, sender = null, local = false, decision = null }) {
-  if (action === "ready_for_review") return sender?.type !== "Bot";
-  return !!local && decision?.action === "answer pass" && decision.stage === "review";
+export function readyMark({ action = null, sender = null, decision = null }) {
+  if (action === "ready_for_review" && sender?.type === "Bot") return false;
+  return action === "ready_for_review" || !!decision?.answers;
 }
 
 /**
@@ -1161,13 +1161,13 @@ async function main() {
   let leased = null;
   let stopLease = async () => {};
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
-  const finish = async (exit, reason, outage = null, usageLimit = null) => {
+  const finish = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     watch?.stop();
     stopOverlap?.();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit);
+    return finishNow(exit, reason, outage, usageLimit, wait);
   };
-  const finishNow = async (exit, reason, outage = null, usageLimit = null) => {
+  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
@@ -1210,7 +1210,7 @@ async function main() {
     if (leased) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, event: usageLimit ? "usage-limit" : null }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token);
@@ -1320,6 +1320,9 @@ async function main() {
   // The Objective's facts, reconciled: this stage starts only when the review (or a Question's answer pass on its PR)
   // is the next action, and under its lease (act.mjs beginStage). A person's go beside a ready mark starts the work
   // stage instead, a work stage that still holds the lease is waited out, and two stages never run on one branch.
+  // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
+  // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
+  if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "review", issue));
   const begun = await beginStage(repo, issue, "review", token, { read: { issue: issueNow, pr, label: inputs.objectiveLabel } });
   if (!begun.ok) {
     log(`PR #${pr.number}: ${begun.skip}; no review`);
@@ -1329,7 +1332,7 @@ async function main() {
   leased = begun.who;
   stopLease = keepLease(repo, issue, leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
   // A person's ready mark on a Question (readyMark): its answer, or no answer and the Question again.
-  const humanReady = readyMark({ action: eventAction(), sender: eventSender(), local, decision: begun.decision });
+  const humanReady = readyMark({ action: eventAction(), sender: eventSender(), decision: begun.decision });
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
@@ -1388,7 +1391,7 @@ async function main() {
   const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr, notify: inputs.notify, opts: token, apply: applyExit, before: dropLabel, stage: "review" });
   if (acct.wait) {
     log(acct.wait);
-    await finish("waiting", acct.wait);
+    await finish("waiting", acct.wait, null, null, { event: "account-labels" });
     return;
   }
   if (!acct.ok) {
@@ -1728,7 +1731,7 @@ async function main() {
     }
     const reason = `${d.reason}; waiting for ${d.baseWait.jobs.join(", ")} to pass on ${d.baseWait.branch}'s head`;
     log(`${reason}; this stage ends, and the review goes on when the dispatcher puts the review label back`);
-    await finish("waiting", reason);
+    await finish("waiting", reason, null, null, { event: "base", on: `${d.baseWait.jobs.join(", ")} on ${d.baseWait.branch}` });
     return true;
   };
   // The reviewer runs on a head whose validation is green or under way (PLAN.md): a head the worker job validated
@@ -2069,7 +2072,7 @@ async function main() {
     await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
     const reason = `waiting for ${third.wait.missing.join(", ")} to review ${pr.head.sha.slice(0, 7)}, until ${whenText(third.wait.until)}`;
     log(`${reason}; this stage ends, and the review goes on when the dispatcher puts the review label back`);
-    await finish("waiting", reason);
+    await finish("waiting", reason, null, null, { event: "third-party", on: third.wait.missing.join(", "), until: new Date(third.wait.until).toISOString() });
     return;
   }
   // The reviewers outside Pendulum the answer pass handles: the named ones, and code scanning on every repository (#331).

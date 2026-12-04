@@ -4903,6 +4903,13 @@ export function mergeGate(issueNow, objectiveLabel) {
   return null;
 }
 
+const LEASE_HELD = Symbol("lease held");
+/**
+ * Whether a merge step (mergeSteps) writes to GitHub: every `write`, the pause after a refused merge, and "cleared"
+ * (the comment check's read record). The lease is asked for before the first of them (mergeReadyOne's `lease`).
+ */
+export const mergeStepWrites = (s) => "write" in s || "wait" in s || s.read === "cleared";
+
 /**
  * Merge the PR when, and only when, its head is the one recorded as mergeable (or GitHub's signed update-branch merge
  * of it), its required checks are green on that head, the review is done and no maintainer decision is unread, or the
@@ -4953,11 +4960,17 @@ export function mergeGate(issueNow, objectiveLabel) {
  * who opens a thread on a queued PR and wants it held takes it out, which reads as a person's hold ("held").
  */
 export async function mergeReadyOne(repo, ctx, opts) {
-  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null } = ctx;
+  const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null } = ctx;
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
-  const perform = (s) => {
+  const perform = async (s) => {
+    // The Objective's lease, taken at the first step that writes (mergeStepWrites) when the caller does not hold it
+    // yet (`lease`): a PR that only waits is read under no lease. Another holder's lease ends the call ("lease").
+    if (lease && mergeStepWrites(s) && !(await lease())) throw LEASE_HELD;
+    return step(s);
+  };
+  const step = (s) => {
     if ("wait" in s) return RETRY.sleep(s.wait);
     switch (s.read ?? s.write) {
       case "pr":
@@ -5058,6 +5071,10 @@ export async function mergeReadyOne(repo, ctx, opts) {
   };
   try {
     return await drive(mergeSteps({ ...ctx, checkNames, report, stall, objectiveLabel }), perform);
+  } catch (e) {
+    if (e !== LEASE_HELD) throw e;
+    report.reason = "another pass holds the Objective's lease";
+    return "lease";
   } finally {
     trials?.close();
   }

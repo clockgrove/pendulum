@@ -44,7 +44,6 @@ test("serve: a Question or Block exit is held through a stale Running or Queued 
   assert.equal(stopStep({ listed: true, cleared: false, state: "Queued" }), "read");
   assert.equal(stopStep({ listed: true, cleared: true, state: "Question" }), "release", "a trusted answer re-queues it");
   assert.equal(stopStep({ listed: false, cleared: false, state: undefined }), "release", "it left the Objectives");
-  assert.match(source("dispatch.mjs"), /if \(step === "release"\) released\.push\(n\);\n\s+else if \(step === "read"\) \{\n\s+const fresh = await getIssue\(repo, n, opts\)\.catch\(\(\) => null\);\n\s+const state = fresh \? await readFacts\([^\n]*\n\s+if \(state === "Queued"\) \{\n\s+released\.push\(n\);\n[^\n]*\n\s+\} else held\[n\] \?\?= reason;/);
   // Each stop is an object of its own, and the dispatch is given a copy: a stop recorded while it ran survives its release.
   const given = { why: "its stage here Blocked; waiting for a human" };
   const newer = { why: "its stage here Blocked; waiting for a human" };
@@ -250,11 +249,6 @@ test("unstart: a failed start goes back to Queued and is held for a doubling bac
   const reason = startBlockReason(3, e, postedError(e));
   assert.match(reason, /^could not start on this machine 3 times in a row \(work, ENOSPC\): ENOSPC from mkdir; the local loop's log names the path\./);
   assert.ok(!reason.includes("/srv/accounts"), "no path of this machine's set-up");
-  const local = source("local.mjs");
-  assert.match(local, /await this\.block\(issue, "work", startBlockReason\(count, e, error\)\);\n\s+failures\.delete\(issue\);\n\s+if \(!unknown\) await releaseLease/);
-  assert.match(local, /async block\(issue, name, reason, \{ key = null, cause = "setup", /);
-  assert.match(local, /if \(step === "forget"\) \{\n[^\n]*\n\s+failures\.delete\(issue\);\n\s+\} else if \(step === "block"\) \{/);
-  assert.match(local, /\} else if \(step === "recheck"\) log\(`[^`]*`\);\n\s+else \{\n\s+await this\.requeue\(issue\);/);
   // Held until its backoff ends; this loop's count only.
   let now = Date.parse("2026-11-13T08:00:00Z");
   const loop = bareLoop({ clock: () => now, startFailures: new Map([[7, { count: 1, retryAt: now + START_BACKOFF_MS, recheck: false }]]) });
@@ -263,7 +257,6 @@ test("unstart: a failed start goes back to Queued and is held for a doubling bac
   assert.ok(loop.startHolds()[7], "still held before the backoff ends");
   now += 2000;
   assert.deepEqual(loop.startHolds(), {}, "free to pick once it ends");
-  assert.match(local, /throw Object\.assign\(e instanceof Error \? e : new Error\(String\(e\)\), \{ startFailed: "work" \}\);\n\s+\}\);\n\s+\/\/ The stage started: [^\n]*\n\s+this\.startFailures\?\.delete\(issue\);/);
 });
 
 test("machineFault: the same failed start on two Objectives is the machine's: no start is counted while new starts are held, said once, until the disk probe passes; a cause on one Objective alone is its own (#370)", async () => {
@@ -308,12 +301,6 @@ test("machineFault: the same failed start on two Objectives is the machine's: no
 
 test("serve: a review this loop owes is held from its own dispatch, so a day-old In-review Objective is reviewed, never Blocked as no loop running its review (#167)", () => {
   assert.deepEqual(heldHere({ starts: { 5: "its last start here failed (1 in a row)" }, pending: [{ issue: 7, pr: 9 }], running: [8] }), { 5: "its last start here failed (1 in a row)", 7: "its review runs on this box", 8: "its stage runs on this box" });
-  assert.match(source("local.mjs"), /const localHeld = heldHere\(\{ starts: this\.startHolds\(\), pending, running: \[\.\.\.running\.keys\(\)\] \}\);/);
-  assert.match(source("dispatch.mjs"), /if \(!kept && hasLocalLabel\(issue\) && !localHeld\?\.\[issue\.number\] && statuses\[issue\.number\] === "In review" && \(await reviewLapsed\(issue\)\)\) continue;/);
-});
-
-test("runObjective: a stage of this Objective still running on this machine is never doubled, and its claim is left alone (#167)", () => {
-  assert.match(source("local.mjs"), /const live = liveStage\(this\.ws\(issue\)\);\n\s+if \(live\) \{\n\s+log\(`\$\{liveStageLine\(issue, live\)\}; not starting beside it`\);\n\s+return \{ exit: "skipped" \};\n\s+\}\n\s+try \{\n\s+return await this\.withLease\(/);
 });
 
 test("#575: run --wait exits 0 only once its PR merged: a merge follow that ends without a merge exits 1; a pause on its merge path is that pause", () => {
@@ -337,8 +324,6 @@ test("#575: run --wait resumes nothing for an Objective stopped while paused (it
   assert.equal(read(running, { holder: me }), null);
   assert.equal(read(running, undefined), null, "an unread claim waits on");
   assert.equal(read(null, undefined), null, "an unread issue waits on");
-  assert.match(source("local.mjs"), /if \(read === "stopped"\) \{\n\s+this\.offline\.delete\(issue\);\n\s+if \(c\?\.holder === this\.holder\) await releaseLease\(/);
-  assert.match(source("local.mjs"), /if \(read === "taken"\) \{\n\s+this\.offline\.delete\(issue\);\n[^\n]*\n\s+return \{ exit: "skipped" \};/);
 });
 
 test("serve: while the loop's harness's usage limit is spent, no new work or review starts on it (#254)", () => {

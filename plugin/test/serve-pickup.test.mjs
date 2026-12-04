@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, PIN_DRAIN_MS, PIN_HOLD_MS, deadHereHolder, holderId, machineIdentity, switchNoticeBody } from "../scripts/local.mjs";
+import { Local, deadHereHolder, holderId, machineIdentity } from "../scripts/local.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
@@ -361,51 +361,37 @@ test("restartOn: a checkout that changed after its fetch is not run; serve stays
   assert.equal(r.state, "failed");
 });
 
-test("followPin: stages in flight hold a new pinned release's switch, not other stages past a drain window; the log and one notice name them; with none left serve starts again on it (#739)", async () => {
+test("followPin: a new pinned release holds no stage: once fetched, every stage that starts here starts on it, one in flight ends on the release it began on, and serve itself switches when none is in flight (#739)", async () => {
   const fx = pendulumRepo();
   fx.release("9.9.9");
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const execs = [];
   const loop = Object.assign(Object.create(Local.prototype), { settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, releaseOpts: { home, url: fx.url }, switchedAt: 0, execve: (...args) => execs.push(args) });
-  // #7's long work stage is in flight when the repin lands. The clock moves by shifting when serve saw the pin.
+  const own = loop.stageRoot();
+  // #7's long work stage is in flight (under its lease) when the repin lands.
   const held = [{ issue: 7, stage: "work", since: Date.now() }];
-  const lines = [];
-  const write = process.stdout.write;
-  process.stdout.write = (chunk, ...rest) => (lines.push(String(chunk)), write.call(process.stdout, chunk, ...rest));
-  try {
-    assert.equal(await loop.followPin(held), false);
-    await loop.repin.fetch;
-    assert.equal(await loop.followPin(held), false, "another stage starts, on the release serve runs, while #7 holds the switch");
-    assert.match(loop.pinWait, /^serve switches to clockgrove\/pendulum@v9\.9\.9 \(pinned on origin\/main, seen [^)]+\) at the first tick nothing is in flight here: held by #7's work stage, in flight since /);
-    loop.repin.since -= PIN_HOLD_MS;
-    for (let tick = 0; tick < 3; tick += 1) {
-      assert.equal(await loop.followPin(held), true, "nothing starts in the drain window");
-      assert.match(loop.pinWait, /^no new stage until serve runs on clockgrove\/pendulum@v9\.9\.9 \(pinned [^)]+\): held by #7's work stage, in flight since [^;]+; at most until /);
-    }
-    assert.equal(lines.filter((l) => /a notice goes on #7$/m.test(l)).length, 1, "one notice, not one per tick");
-    loop.repin.since -= PIN_DRAIN_MS;
-    assert.equal(await loop.followPin(held), false, "stages start again once the drain window ends");
-    assert.deepEqual(execs, []);
-    assert.equal(await loop.followPin([]), false, "#7 ended: serve starts again on the release");
-  } finally {
-    process.stdout.write = write;
+  assert.equal(await loop.followPin(held), false);
+  assert.equal(loop.stageRoot(), own, "until the release is fetched, stages start on the one serve runs");
+  await loop.repin.fetch;
+  // Fetched: an Objective no lease holds starts its stage on the new pin now, however long #7 runs; no tick holds a start.
+  const pinned = new RegExp(`^${releasesDir(home)}/v9\\.9\\.9-[0-9a-z]+/plugin$`);
+  for (let tick = 0; tick < 3; tick += 1) {
+    assert.equal(await loop.followPin(held), false, "no stage waits for the switch");
+    assert.match(loop.stageRoot(), pinned);
+    assert.match(loop.pinWait, /^stages start on clockgrove\/pendulum@v9\.9\.9 \(pinned on origin\/main, seen [^)]+\) now; serve's own process switches at the first tick nothing is in flight here; in flight on v0\.9\.30: #7's work stage, in flight since /);
   }
+  assert.deepEqual(execs, [], "serve's own process waits for #7");
+  // #7's stage ended (its lease released): serve starts again on the release, once.
+  await loop.followPin([]);
   assert.equal(execs.length, 1, "started again once");
   const [file, argv, env] = execs[0];
   assert.equal(file, process.execPath);
   assert.match(argv.at(-1 - (process.argv.length - 2)), new RegExp(`^${releasesDir(home)}/v9\\.9\\.9-[0-9a-z]+/plugin/scripts/local\\.mjs$`));
   assert.equal(env.PENDULUM_PLUGIN_ROOT, undefined);
-  // The notice on each holding Objective: it mentions the workflow's notify user, names the stage and how to switch sooner.
-  const body = switchNoticeBody(held[0], held, { notify: "owner", objectiveLabel: "pendulum:objective", pinned: "clockgrove/pendulum@v9.9.9 (pinned on origin/main)", name: "v0.9.30", until: Date.now() });
-  assert.match(body, /^@owner .*clockgrove\/pendulum@v9\.9\.9.*This Objective's work stage, in flight here since .*remove `pendulum:objective`/s);
-  // serve's wiring: the stages in flight here hold the switch; a drain starts nothing (no resume, review or pick); the
-  // notice is one comment per pin and Objective.
-  const src = readFileSync(LOCAL_MJS, "utf8");
-  assert.match(src, /const held = \[\.\.\.running\.keys\(\)\]\.map\(\(n\) => this\.stagesHere\?\.get\(n\) \?\? \{ issue: n, stage: "work", since: Date\.now\(\) \}\);\n\s+const switching = await this\.followPin\(held, \{ once \}\)/);
-  assert.match(src, /const waitLine = switching \? this\.pinWait \|\| /);
-  assert.match(src, /const holdAll = switching \|\| !!machine\.all;/);
-  assert.match(src, /localSlots: waitLine \? 0 : slots\.left\(\)/);
-  assert.match(src, /const body = switchNoticeBody\(h, held, \{ notify: inputs\.notify, objectiveLabel: inputs\.objectiveLabel, pinned, name, until \}\);\n\s+await noticePost\(\{[^\n]*upsertComment\(this\.repo, h\.issue, marker\(h\.issue, "release-switch", r\.ref\), body, o\)/);
+  // A fetched release that changed on disk is never run: stages stay on the release serve runs.
+  writeFileSync(join(loop.repin.checkout.dir, "plugin", "scripts", "local.mjs"), "planted\n");
+  loop.repin = { ...loop.repin, state: "ready", rootOk: undefined };
+  assert.equal(loop.stageRoot(), own);
 });
 
 test("followPin: a pin it does not follow is said once and changes nothing: a branch, or a serve run from a checkout that is not a release (#276)", async () => {

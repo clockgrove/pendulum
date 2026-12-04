@@ -141,6 +141,18 @@ export async function readRecoveryEpoch(repo, n, label, opts, { states = [], eve
 }
 
 /**
+ * When a person last reopened the issue, on its timeline `events`: `{at}` (ISO, null for none) for the newest
+ * `reopened` event when `trusted` (labelTrust) holds for its actor, `{at: null, unread: true}` when that actor could
+ * not be checked. Anyone else's reopening changes nothing.
+ */
+export async function reopenedIn(events, trusted) {
+  const e = (events || []).findLast((x) => x?.event === "reopened");
+  if (!e) return { at: null, unread: false };
+  const ok = await trusted(e.actor ?? null, e);
+  return ok === true ? { at: e.created_at, unread: false } : { at: null, unread: ok === "unread" };
+}
+
+/**
  * Whether a person removed Draft or applied the Objective `label` at or after `since` (ISO: when the Objective's newest
  * exit record was written, its Block, Question or delivery; reconcile.mjs exitsOf), on the issue's timeline `events`:
  * the go that puts it back to its work stage. Every pass reads this one rule (reconcile.mjs readFacts), so a ready mark

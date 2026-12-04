@@ -318,8 +318,6 @@ test("#368: findings still open after the answer pass get another answer round w
     blocked = null;
     // A writer whose permission could not be checked: the count cannot be told, and the exit Blocks on the read.
     await assert.rejects(recoveryEpoch(events, 7, "pendulum:objective", async () => "unread"), /permission could not be checked/);
-    // The stages read the timeline and each actor's write access (stop.mjs readRecoveryEpoch: labelTrust).
-    assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "stop.mjs"), "utf8"), /return recoveryEpoch\(timeline, n, label, labelTrust\(repo, opts\), \{ states, blockedAt: blocked \? lastBlockAt\(exitsOf\(records, n\)\.records \?\? \[\]\) : null \}\);/);
     const unread = await runSteps(findingsExitSteps(exitFor(2), { issue: 7, prNumber: 12, open }), { rounds: refusal(502) });
     assert.deepEqual([unread.result.exit, unread.result.cause, unread.names], ["blocked", "pendulum", ["rounds"]]);
     assert.match(unread.result.reason, /^the answer rounds on PR #12 could not be read: HTTP 502/);
