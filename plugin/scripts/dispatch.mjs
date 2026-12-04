@@ -678,6 +678,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // loop where no Action runs (local.mjs actionState) also takes the Queued ones without pendulum:local, each labelled
   // pendulum:local just before it is marked Running, so every later pass routes it by its label (#455).
   // Before the facts are read every candidate counts; once they are, only a Queued one is adoptable.
+  // Each candidate's state, filled once the facts are read (empty until then: every candidate counts as Queued).
+  const statuses = {};
   const adoptable = (i) => adoptableBy(i, { adopt, named: inputs.issue, state: statuses[i.number] ?? "Queued" });
   let wanted = (inputs.issue ? issues.filter((i) => i.number === inputs.issue) : issues).filter((i) => backend().trigger.routes(i) || adoptable(i));
   if (inputs.issue && drafts.includes(inputs.issue)) {
@@ -719,8 +721,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   });
   watch.mark("relations");
 
-  // The board, for the cards the states are drawn on.
-  const statuses = {};
+  // The board, for the cards the states are drawn on (statuses, declared above with the candidates).
   const project = await findProject(repo, opts).catch((e) => {
     log(`project lookup failed (${e.message.slice(0, 120)}); using labels`);
     return null;
