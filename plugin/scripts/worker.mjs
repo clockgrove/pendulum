@@ -19,7 +19,7 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest, runningSince } from "./lib/github.mjs";
+import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
@@ -42,7 +42,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
-import { EXIT_KINDS, closesWith, exitsOf, settle as settleState, writeExit } from "./lib/reconcile.mjs";
+import { EXIT_KINDS, closesWith, epochIn, exitsOf, settle as settleState, writeExit } from "./lib/reconcile.mjs";
 import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, ownRemaining, reviewsCover, postNote, publishPr } from "./lib/handoff.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
@@ -499,6 +499,12 @@ async function main() {
     return;
   }
   leased = begun.who;
+  // The run of stages this one belongs to (reconcile.mjs epochOf: since the last restart or the exit that ended the run
+  // before), and the newest restart: read from the issue's comments, the guards a pause's continuation checks.
+  const runGuards = async () => {
+    const comments = await listComments(repo, issue, token);
+    return { restart: restartedAt(comments), running: epochIn(issueData, comments) };
+  };
   stopLease = keepLease(repo, issue, leased, "work", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
 
   // The dispatcher's admission can be stale by the time a queued job begins. Use the same fresh timeline for admission
@@ -739,7 +745,7 @@ async function main() {
   await configureGit(checkout, { ...identity, protectedList, credentialHelper: access.readHelper || null, env: childBase });
   await outbox.feed();
   // Local mode, the one decision on the reused clone (lib/continue.mjs enterStage): continue the work pass a usage limit
-  // paused here, on its kept checkout, when the branch on GitHub, the newest restart record, the Running stint and the
+  // paused here, on its kept checkout, when the branch on GitHub, the newest restart record, the run of stages and the
   // Objective's text are all as the pause recorded them; else start fresh, its untracked leftovers cleaned in the clone's
   // sandbox (lib/local.mjs prepareClone).
   // Whatever an earlier stage or run left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
@@ -760,7 +766,7 @@ async function main() {
       ? await enterStage({
           ws: join(usageDir, ".."),
           own: usageDir,
-          now: async () => ({ branch: outbox.expected() || "", restart: restartedAt(await listComments(repo, issue, token)), running: labels.includes("pendulum:running") ? await runningSince(repo, issue, token) : null, text: planText, harness: inputs.harness, login: loginOf(inputs.harness) }),
+          now: async () => ({ branch: outbox.expected() || "", ...(await runGuards()), text: planText, harness: inputs.harness, login: loginOf(inputs.harness) }),
           holds: (pause) => checkoutHolds((args) => outbox.agentGit(args), branch, pause),
           putOn,
           clean,
@@ -905,8 +911,8 @@ async function main() {
   }
 
   // 5. The prompt, the hand-off and the harness.
-  // Codex through the AI Gateway: one session id for the Objective's Running stint, so its resumes keep their credential.
-  const gatewayId = inputs.harness === "codex" && inputs.codexGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runningSince(repo, issue, token).catch(() => null) }) : null;
+  // Codex through the AI Gateway: one session id for the Objective's run of stages, so its resumes keep their credential.
+  const gatewayId = inputs.harness === "codex" && inputs.codexGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBasis = cred.basis;
   credentialBilling = cred.billing;
@@ -1019,7 +1025,7 @@ async function main() {
   };
   // The work pass's pause, while it runs (not a send-back's conflict pass): the four guards as they stand when it ends on
   // its usage limit, which the next work stage here weighs (lib/continue.mjs).
-  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), restart: restartedAt(await listComments(repo, issue, token)), running: await runningSince(repo, issue, token), text: planText, harness: inputs.harness });
+  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
   for (let attempt = 1; attempt <= 2 && !(rebaseMode && !rebaseConflict); attempt += 1) {
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);

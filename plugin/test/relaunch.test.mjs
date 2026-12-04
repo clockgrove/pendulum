@@ -153,8 +153,8 @@ test("daily_usd: a lost stage is not relaunched while today's spend has reached 
 test("a relaunch whose record cannot be written is tried again next tick, never Blocked, however old the loss", () => {
   // The dispatcher's relaunch: the record first, then the new stint; a failed write retries and decides nothing more.
   const source = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
-  const body = /const relaunchLost = async \(issue, d, lost\) => \{([^]*?)\n {2}\};/.exec(source)[1];
-  assert.ok(body.indexOf("writeRelaunchRecord(") < body.indexOf("newStint("), "the count is recorded before the new stint");
+  const body = /const relaunchLost = async \(issue, d, lost, held = recon\[issue\.number\]\?\.facts\.lease\) => \{([^]*?)\n {2}\};/.exec(source)[1];
+  assert.ok(body.indexOf("writeRelaunchRecord(") < body.indexOf("takeLease("), "the count is recorded before the new stint's lease");
   const failed = /catch \(e\) \{([^]*?)\n {6}\}/.exec(body)[1];
   assert.match(failed, /retry\(/);
   assert.match(failed, /return false;/);
@@ -190,5 +190,5 @@ test("the dispatcher's relaunch caps, vanished-stage relaunch, stopped pass and 
   assert.match(pass, /const slot = relaunchSlot\(\{ capped: dayCapped, busy, maxConcurrent: inputs\.maxConcurrent \}\);\s*if \(slot === "cap"\) \{\s*capHold\(n\);\s*continue;\s*\}\s*if \(slot === "full"\) \{[^]*?continue;\s*\}\s*if \(await relaunchLost\(issue, d, "outage"\)\) busy \+= 1;/, "a capped or full slot relaunches nothing, and each relaunch takes a slot");
   assert.match(src, /if \(d\.block\) note = relaunchedNote\(d\.tries\);\s*else if \(capHold\(n\)\) continue;/, "a vanished stage is not relaunched past daily_usd");
   assert.match(src, /const when = stopDue\(label, off, Date\.now\(\)\);\s*if \(when === "retry"\) retry\([^\n]*\);\s*if \(when !== "tidy"\) continue;\s*await applyStop\(/, "a stage still stopping itself is not tidied");
-  assert.equal(wait.match(/\{ \.\.\.opts, (paginate: true, )?cache \}/g)?.length, 2, "both of the wait's reads stay conditional");
+  assert.equal(wait.match(/\{ \.\.\.opts, (paginate: true, )?cache \}/g)?.length, 3, "the wait's reads (events, open Objectives, each one's facts) stay conditional");
 });

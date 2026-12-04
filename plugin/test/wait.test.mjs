@@ -32,6 +32,8 @@ function repoState() {
   };
   const answer = (step) => {
     if (step.read === "events") return [...s.events].sort((a, b) => b.id - a.id).slice((step.page - 1) * 30, step.page * 30).map((e) => ({ ...e, issue: { ...e.issue, labels: [...e.issue.labels] } }));
+    // The Objective's state as its facts give it: here the fixture's labels stand for the facts.
+    if (step.read === "state") return { "pendulum:running": "Running", "pendulum:blocked": "Blocked", "pendulum:question": "Question", "pendulum:in-review": "In review" }[s.issues.get(step.issue).labels.map((l) => l.name).find((l) => l !== OBJ)] ?? "Queued";
     if (step.read === "open") return [...s.issues.values()].filter((i) => i.state === "open" && i.labels.some((l) => l.name === OBJ));
     if (step.read === "pulls") return (s.prs[`pendulum/${step.issue}`] || []).slice(0, 1);
     throw noAnswer(step);
@@ -58,7 +60,7 @@ async function waiting(gh, steps, options = {}) {
   });
   const { value, error, asked } = await stepsOf(run, gh.answer);
   if (error) throw error;
-  return { ...value, lines, slept, asked: asked.map((x) => (x.read === "events" ? `events ${x.page}` : x.read === "pulls" ? `pulls ${x.issue}` : x.read)) };
+  return { ...value, lines, slept, asked: asked.map((x) => (x.read === "events" ? `events ${x.page}` : x.read === "pulls" ? `pulls ${x.issue}` : x.read === "state" ? `state ${x.issue}` : x.read)) };
 }
 
 test("a Block is told on the poll after it, once, with the newest event as the cursor", async () => {
@@ -73,7 +75,7 @@ test("a Block is told on the poll after it, once, with the newest event as the c
   assert.equal(idOf(r.lines[0].cursor), last);
   assert.deepEqual(r.slept, [30_000, 30_000], "a poll every 30 seconds by default");
   // The start reads the newest events (no open read: drained is not watched); a poll reads one page each.
-  assert.deepEqual(r.asked, ["events 1", "events 1", "events 1", "events 1"]);
+  assert.deepEqual(r.asked, ["events 1", "events 1", "events 1", "events 1", "state 5"], "and the Blocked Objective's facts once");
 });
 
 test("--since goes on from a cursor with nothing missed or told twice, paging back past one page; a time works as a cursor too", async () => {
@@ -90,11 +92,11 @@ test("--since goes on from a cursor with nothing missed or told twice, paging ba
   const r = await waiting(gh, [], { since: parseCursor(String(cursor)), kinds: ["blocked", "question"] });
   assert.deepEqual(r.lines.map((l) => [l.event, l.issue]), [["question", 6]], "the Block at the cursor is not told again; the Question two pages back is");
   assert.equal(idOf(r.lines[0].cursor), gh.s.events.at(-1).id);
-  assert.deepEqual(r.asked, ["events 1", "events 2"], "back to the page with the cursor, no further");
+  assert.deepEqual(r.asked, ["events 1", "events 2", "state 6"], "back to the page with the cursor, no further");
   assert.deepEqual(r.slept, [], "told on the first read");
   const byTime = await waiting(gh, [], { since: parseCursor(told), kinds: ["blocked", "question"] });
   assert.deepEqual(byTime.lines.map((l) => [l.event, l.issue]), [["question", 6]]);
-  assert.deepEqual(byTime.asked, ["events 1", "events 2"], "back to the page with the cursor's time, no further");
+  assert.deepEqual(byTime.asked, ["events 1", "events 2", "state 6"], "back to the page with the cursor's time, no further");
   const before = await waiting(gh, [], { since: parseCursor(new Date(T0).toISOString()), kinds: ["blocked", "question"] });
   assert.deepEqual(before.lines.map((l) => [l.event, l.issue]), [["blocked", 5], ["question", 6]]);
 });

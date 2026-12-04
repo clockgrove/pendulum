@@ -4,7 +4,8 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, closesObjective, exitRecord, exitsOf, factsOf, holderOf, leaseBody, leaseOf, leaseVerdict, reconcile, remainingOf, splitPartOf, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, lastBlockAt, leaseBody, leaseOf, leaseVerdict, reconcile, remainingOf, splitPartOf, stintOf, writes } from "../scripts/lib/reconcile.mjs";
+import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 
 setSelf("pendulum[bot]");
@@ -220,6 +221,64 @@ test("the lease is the oldest unexpired holder's: a later writer reads the other
   // A look-alike by someone Pendulum cannot vouch for is no lease.
   assert.equal(leaseOf([comment(3, mine.body, { user: { login: "stranger", type: "User" } })], 7, NOW), null);
   assert.deepEqual(leaseOf([comment(3, mine.body, { user: { login: "stranger", type: "User" } })], 7, NOW, { writersKnown: false }), { unread: true });
+});
+
+test("two holders race for one Objective's lease: each writes, then reads back, and the oldest unexpired lease wins for both", () => {
+  // GitHub's comment list is the one order both read. Each pass saw no lease, so each wrote its own.
+  const a = comment(11, leaseBody(7, { holder: "run:1", route: "actions", action: "merge", since: at(0) }), { created: at(0) });
+  const b = comment(12, leaseBody(7, { holder: "box:1:ab:m:b", route: "local", action: "review", since: at(0) }), { created: at(0) });
+  const readBack = (list, holder) => leaseVerdict(leaseOf(list, 7, NOW + 1000), holder);
+  // Written in the same second: the comment GitHub numbered first is the older, whatever order the list comes in.
+  for (const list of [[a, b], [b, a]]) assert.deepEqual([readBack(list, "run:1"), readBack(list, "box:1:ab:m:b")], ["mine", "other"]);
+  // Exactly one of them holds it, and the loser, having deleted its own, leaves the winner's alone.
+  assert.equal(leaseOf([a], 7, NOW + 1000).holder, "run:1");
+  // The later writer reads back before the earlier one's comment shows: it holds for now, and the earlier writer's own
+  // read then shows both, where it is the older: the later one finds that at its next renewal and stops.
+  assert.equal(readBack([b], "box:1:ab:m:b"), "mine");
+  assert.deepEqual([readBack([a, b], "run:1"), leaseOf([a, b], 7, NOW + 1000).holder], ["mine", "run:1"]);
+  // An older lease that expired (its holder went away) does not win: the oldest unexpired one does.
+  const dead = comment(3, leaseBody(7, { holder: "run:0", route: "actions", action: "work", since: at(-60) }), { created: at(-60), updated: at(-30) });
+  assert.deepEqual([readBack([dead, a, b], "run:1"), readBack([dead, a, b], "run:0")], ["mine", "other"]);
+  // A holder that renewed keeps its place by when its lease was first written, not by its last renewal.
+  const renewed = { ...a, updated_at: at(10) };
+  assert.equal(leaseOf([renewed, { ...b, updated_at: at(11) }], 7, NOW + 11 * 60_000).holder, "run:1");
+  // Both expired: nobody holds it (the newest is read as a holder gone), and a pass that reads that back has no answer.
+  assert.equal(leaseVerdict(leaseOf([a, b], 7, NOW + LEASE_MS + 60_000), "run:1"), "unread");
+});
+
+test("a work stint is its work lease: its start is the lease's `since`, its run the holder's, and no work lease is no stint", () => {
+  const work = lease({ holder: "run:77", since: at(-5) });
+  assert.equal(stintOf(work), at(-5));
+  assert.equal(stintOf({ ...work, action: "start work", live: false }), at(-5), "a pick's lease no stage took yet, live or expired");
+  for (const none of [null, { unread: true }, lease({ action: "review" }), lease({ action: "merge" }), lease({ since: "soon" })]) assert.equal(stintOf(none), null);
+  // A relaunch takes a new lease: a new stint, so a new relaunch key, and a job from the stint before is not its job.
+  const again = lease({ holder: "run:78", since: at(-1) });
+  assert.notEqual(stintKey(stintOf(again)), stintKey(stintOf(work)));
+  assert.equal(jobEndedInStint({ status: "completed", completed_at: at(-2) }, stintOf(work)), true, "the holder's job ended in the stint: judged within the lease");
+  assert.equal(jobEndedInStint({ status: "completed", completed_at: at(-2) }, stintOf(again)), false, "ended before this stint began");
+  assert.equal(jobEndedInStint({ status: "in_progress" }, stintOf(work)), false);
+  assert.deepEqual([holderRun(work), holderRun(lease({ holder: "box:1:ab:m:b" })), holderRun(null)], ["77", null, null]);
+  // The judged stage's Block is reconcile's, from the same facts with the holder read as gone.
+  const d = reconcile(facts({ lease: { ...work, live: false }, lost: { relaunch: false, cause: "pendulum", reason: "worker job vanished" } }));
+  assert.deepEqual([d.state, d.action, d.cause, d.reason], ["Blocked", "block", "pendulum", "worker job vanished"]);
+});
+
+test("the run of stages an Objective is in begins at its last restart or the exit that ended the run before; a delivery, a wait or a pause ends none", () => {
+  const created = at(-900);
+  assert.equal(epochOf({ created }), created);
+  const run = [exit("blocked", -300), exit("delivered", -200, { pr: 40 }), exit("waiting", -100), exit("paused", -50)];
+  assert.equal(epochOf({ exits: run, created }), at(-300), "work, its review and their resumes share one time");
+  assert.equal(epochOf({ exits: [...run, exit("question", -20)], created }), at(-20));
+  assert.equal(epochOf({ exits: run, restart: at(-250), created }), at(-250), "a restart after the Block");
+  assert.equal(epochOf({ exits: run, restart: at(-400), created }), at(-300));
+  assert.equal(epochOf({}), null);
+  // The Block a counter starts over from, and an outage Block's anchor: both read from the records alone.
+  assert.equal(lastBlockAt(run), at(-300));
+  assert.equal(lastBlockAt([exit("delivered", -5)]), null);
+  assert.equal(outageSince([exit("delivered", -9), exit("blocked", -3, { cause: "outage" })]), at(-9));
+  assert.equal(outageSince([exit("blocked", -3, { cause: "outage" })]), new Date(0).toISOString());
+  assert.equal(outageSince([exit("blocked", -3, { cause: "work" })]), null);
+  assert.equal(outageSince([exit("blocked", -3, { cause: "outage" }), exit("delivered", -1)]), null);
 });
 
 test("a pass's holder: the one its parent handed it, else its route and workflow run, so a pick's lease is its job's", () => {

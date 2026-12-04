@@ -22,7 +22,7 @@
 // The vendor SDK runs in this process. GitHub comments carry codes and times only, never a command's or a vendor's words.
 import { LOCAL_LABEL, hasLocalLabel } from "./lib/local.mjs";
 import { githubNow } from "./lib/github.mjs";
-import { exitsOf, factsOf, project as draw, reconcile, releaseLease, self, writeExit } from "./lib/reconcile.mjs";
+import { exitsOf, factsOf, project as draw, reconcile, releaseLease, self, stintOf, writeExit } from "./lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -56,7 +56,7 @@ import { unknownOf } from "./lib/usage.mjs";
 import { sealCollected, sealKey, sealKeyProblem, usageSeal } from "./lib/seal.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, draftActivationHold, goTrust, labelTrust, requeuedIn, stopCause } from "./lib/stop.mjs";
 import { latestDraftEvent } from "./lib/activation.mjs";
-import { lastRunningAt, timelineOf } from "./lib/relaunch.mjs";
+import { timelineOf } from "./lib/relaunch.mjs";
 import { launcherDispatch } from "./lib/cross-os.mjs";
 import { pendulumBuild } from "./lib/release.mjs";
 
@@ -331,7 +331,8 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   if (ev.kind !== "stage" && hasLocalLabel(issueData)) return { skip: `#${n} is a local loop's (${LOCAL_LABEL})` };
   const [{ project, card }, comments, events, review, headSha, at] = await reads;
   // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs): never a label's.
-  const state = reconcile(factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder })).state;
+  const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder });
+  const state = reconcile(facts).state;
   // A stage's own cleanup can still collect usage and stop its sandbox when the Objective is held.
   let hold = null;
   if (!cause && (ev.kind !== "stage" || ev.want === "ended")) {
@@ -354,7 +355,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
     const names = inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []);
     checksDone = head === record.head && names.length > 0 && !!(await checksOn(repo, head, names, opts).catch(() => null))?.done;
   }
-  return { labels, project, state, closed: !!(cause || hold), issueClosed: issueData.state !== "open", record, runningSince: due ? lastRunningAt(events) : null, review, headSha: head, checksDone, eventAt: at, comments };
+  return { labels, project, state, closed: !!(cause || hold), issueClosed: issueData.state !== "open", record, runningSince: due ? stintOf(facts.lease) : null, review, headSha: head, checksDone, eventAt: at, comments };
 }
 
 /**

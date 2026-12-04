@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { watchStep } from "../scripts/dispatch.mjs";
 import { HUNG_CODE, QUEUE_CLEARED_MAX, hungOutcome, queueHangs, queueSince, queueStall, setSelf, setVerified, stepKey } from "../scripts/lib/logic.mjs";
 import { mergeBlockReason, queueRedBody, queueRedKind, queueRedMarker, queueRedRecords, queueRedSteps, queueTryEnd, requeueBody, slowHangSteps } from "../scripts/lib/session.mjs";
+import { lastBlockAt } from "../scripts/lib/reconcile.mjs";
 import { recoveryEpoch } from "../scripts/lib/stop.mjs";
 import { unsureRed } from "../scripts/lib/triage.mjs";
 import { openProgressCheck } from "../scripts/lib/fix-progress.mjs";
@@ -168,11 +169,14 @@ test("queue drops: drops before the issue's last re-entry or Block, or before th
   const comments = [drops.map(read)];
   const labeled = (name, at) => ({ event: "labeled", label: { name }, actor: { login: "kirk" }, created_at: at });
   const trusted = async () => true;
-  const states = { states: ["pendulum:blocked"] };
+  // The drops count from the Objective's last Block, read from its exit record (reconcile.mjs lastBlockAt): a
+  // pendulum:blocked label, which is Pendulum's own projection, starts nothing over.
+  const blockedAt = lastBlockAt([{ kind: "blocked", at: ago(3.4 * 3600_000) }, { kind: "delivered", at: ago(3.3 * 3600_000) }]);
+  const states = { blockedAt };
   const reentry = ago(3 * 3600_000);
-  assert.equal(await recoveryEpoch([labeled("pendulum:blocked", ago(3.4 * 3600_000)), labeled("pendulum:objective", reentry)], ISSUE, "pendulum:objective", trusted, states), reentry, "the re-entry");
-  assert.ok(Math.abs(Date.parse(await recoveryEpoch([labeled("pendulum:blocked", ago(3.4 * 3600_000))], ISSUE, "pendulum:objective", trusted, states)) - Date.parse(ago(3.4 * 3600_000))) < 1000, "the Block alone");
-  assert.equal(await recoveryEpoch([], ISSUE, "pendulum:objective", trusted, states), null);
+  assert.equal(await recoveryEpoch([labeled("pendulum:objective", reentry)], ISSUE, "pendulum:objective", trusted, states), reentry, "the re-entry");
+  assert.ok(Math.abs(Date.parse(await recoveryEpoch([], ISSUE, "pendulum:objective", trusted, states)) - Date.parse(ago(3.4 * 3600_000))) < 1000, "the Block record alone");
+  assert.equal(await recoveryEpoch([labeled("pendulum:blocked", ago(3600_000))], ISSUE, "pendulum:objective", trusted), null, "the state label alone starts nothing over");
   const re = await mergeOf({}, dropped(drops, { comments, epoch: ago(3 * 3600_000) }));
   assert.equal(re.value, "queued", "the re-entry starts the count over");
   assert.deepEqual(writes(re, "requeue-notice"), [], "no drop counted");

@@ -1,5 +1,6 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
+import { stintOf } from "../scripts/lib/reconcile.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +33,21 @@ test("launchEvent: each trigger names its Objective; other events, forks and Pen
   assert.match(pr("labeled", { label: { name: "bug" } }).skip, /labeled/);
   assert.equal(pr("ready_for_review").ready, true);
   assert.match(launchEvent("schedule", {}).skip, /names no Objective/);
+});
+
+test("#803: a sandbox work start is anchored on the work lease's `since`: one launch a stint, a relaunch's new lease is a new stint, no work lease starts nothing", () => {
+  const swept = { kind: "swept", issue: 1 };
+  const lease = (since, action = "start work") => ({ holder: "run:5", route: "sandbox", action, since, live: true });
+  const pick = lease("2026-11-08T10:00:00Z");
+  const launched = { state: "stopped", launches: [{ stage: "work", at: "2026-11-08T10:01:00Z", ok: true }] };
+  assert.deepEqual(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(pick) }), { stage: "work" });
+  assert.match(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(pick), record: launched }).skip, /already started/);
+  // The stage that took the pick's lease over renews it in place: the same stint, so no second launch.
+  assert.match(launchDecision({ ev: swept, state: "Running", runningSince: stintOf({ ...pick, action: "work" }), record: launched }).skip, /already started/);
+  // A relaunch takes a new lease after the lost stage's: the launch before it is another stint's.
+  assert.deepEqual(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(lease("2026-11-08T10:30:00Z")), record: launched }), { stage: "work" });
+  // Running with no work lease (a review's, a merge's, none): nothing starts on a guess.
+  for (const none of [null, lease("2026-11-08T10:00:00Z", "review"), { unread: true }]) assert.match(launchDecision({ ev: swept, state: "Running", runningSince: stintOf(none) }).skip, /unknown time/);
 });
 
 test("launchDecision: the stage each event starts; an answer requeues and never takes a slot", () => {

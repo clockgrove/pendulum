@@ -3886,7 +3886,7 @@ export function dueStage({ state, record, runningSince = null, review = null }) 
  *   state        the Objective's state (lib/reconcile.mjs reconcile)
  *   record       its sandbox record (sandboxRecord), or null
  *   trusted      whether a comment's author is a maintainer (pushAuthor), and not Pendulum itself
- *   runningSince when the Objective last became Running (its label event)
+ *   runningSince when the Objective's work stint began (its work lease's `since`: lib/reconcile.mjs stintOf)
  *   review       {pr, labelled, labelledAt, readyAt, since, draft} for its PR (reviewRequestOf): a sweep's or a stage
  *                end's only when the PR carries pendulum:review, a review event's always; null when unread
  *   headSha      the pendulum/<n> branch's head now (for a finished check)
@@ -4091,7 +4091,7 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  * - `retry`: a read this run could not make, read again soon; never armed by a run a retry wake started;
  * - `third-party`: a review stage's wait for a third-party reviewer reaching its bound (third-party-review.mjs);
  * - `sibling-wait`: a hand-off to review waiting for a sibling on the same files reaching its bound (overlap.mjs);
- * - `job-grace`: the end of a Running stint's grace on the runners (relaunch.mjs JOB_GRACE_MS) with no work job alive:
+ * - `job-grace`: the expiry of a work stint's lease on the runners (reconcile.mjs LEASE_MS) with no work job alive:
  *   a job that never started, or ended with no tick of its own, is judged then.
  * The rest are their owners' (an event's launch, a local loop's serve) and the cron's backstop; the run lists them so
  * its log shows every wait: `launch-grace`, `review-grace`, `checks-grace`, `answer-grace`, `local-pause`.

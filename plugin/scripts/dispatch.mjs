@@ -37,11 +37,11 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, prFact, project as project_, readFacts, reconcile, releaseLease, self, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, holderRun, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
-import { JOB_GRACE_MS, RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, lastRunningAt, newStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, runningStint, stintKey, stintReads, stintRun, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord } from "./lib/relaunch.mjs";
+import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord } from "./lib/relaunch.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -1028,17 +1028,18 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   };
   // The relaunch: its count recorded first (a relaunch the record does not hold could repeat without end), then a new
   // Running stint. False when a write failed: the next tick tries again, never a Block (that would be a write too).
-  const relaunchLost = async (issue, d, lost) => {
+  const relaunchLost = async (issue, d, lost, held = recon[issue.number]?.facts.lease) => {
     const n = issue.number;
     if (!dryRun) {
       try {
         if (d.record) await writeRelaunchRecord(repo, n, d.record, d.tries, opts);
         // The lost stage's lease goes with the decision on it, and the relaunch is leased as a pick is.
-        const gone = recon[n]?.facts.lease;
-        if (gone && !gone.unread && !gone.live) await releaseLease(repo, n, gone.holder, opts);
+        // (`held`: the lease the decision was made on, a live one whose holder's job ended included.)
+        const gone = held;
+        if (gone && !gone.unread && gone.holder !== me.holder) await releaseLease(repo, n, gone.holder, opts);
         const took = await takeLease(repo, n, { ...me, action: "start work" }, opts);
         if (!took.ok) throw new Error(took.other ? `${took.other.holder} holds it for ${took.other.action}` : "its lease is unread");
-        await newStint(repo, n, { project, wasRunning: lost === "vanished" }, opts);
+        await draw(n, "Running");
       } catch (e) {
         log(`  #${n}: its relaunch could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
         retry(`#${n}'s relaunch`);
@@ -1066,7 +1067,11 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         retry(`#${n}'s timeline`);
         continue;
       }
-      const block = outageBlockOf(commentsOf(events), n, lastRunningAt(events));
+      // Its newest exit record is that Block (cause outage), and the notice is newer than the record before it: a
+      // notice from an earlier stint is not taken for a later Block whose own notice never landed.
+      const after = outageSince(recon[n].facts.exits);
+      if (!after) continue;
+      const block = outageBlockOf(commentsOf(events), n, after);
       if (!block) continue;
       if (await draftHeld(n, events)) continue;
       const d = await decideLost(issue, events, { lost: "outage", key: block.key });
@@ -1110,7 +1115,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // A runner job's or a sandbox stage's lease that expired with no exit record since (#730): its stage is lost, and
   // what its job or its sandbox record shows says whether it is relaunched or Blocked (lib/relaunch.mjs).
   // A Running Objective no live lease holds besides: a work stage that ended waiting (the sandbox route's check wait).
-  const runningIssues = issues.filter((i) => statuses[i.number] === "Running" && recon[i.number] && !recon[i.number].facts.lease?.live && recon[i.number].facts.lease?.route !== "local");
+  // One whose lease is still live is read too on the runners: a holder whose work job GitHub shows ended is gone, and
+  // its stage is judged on that tick instead of at the lease's expiry (#528). On the sandbox route a pick's lease no
+  // stage has taken yet is read too: its launch is judged by the sandbox record, within the lease.
+  const runningIssues = issues.filter((i) => statuses[i.number] === "Running" && recon[i.number] && recon[i.number].facts.lease?.route !== "local" && (!recon[i.number].facts.lease?.live || (recon[i.number].facts.lease.holder !== me.holder && (!sandbox || recon[i.number].facts.lease.action === "start work"))));
   if (runningIssues.length) {
     const live = sandbox
       ? { work: new Set(), finishing: new Set() }
@@ -1134,6 +1142,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         let events;
         const timeline = async () => (events === undefined ? (events = await timelineOf(repo, issue.number, opts).catch(() => null)) : events);
         let boxRecord = null;
+        // The stint's lease as this tick read it: its `since` is the stint's start (reconcile.mjs stintOf).
+        let lease = recon[issue.number].facts.lease ?? null;
+        const early = !!lease?.live;
+        if (early && (!relaunches || restarting[issue.number])) continue;
         if (sandbox && backend().trigger.routes(issue)) {
           const read = await recordRead(issue.number);
           if (!read) continue;
@@ -1153,8 +1165,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
             continue;
           }
           // `since` is GitHub's clock, the record's entries the runners': logic.mjs CLOCK_SKEW_MS.
-          const tl = await timeline();
-          const since = tl ? lastRunningAt(tl) : null;
+          const since = stintOf(lease);
           if (since && !launchedSince(record, "work", since)) {
             // A start that failed in this stint is tried again after its pause (the third failure Blocks, in the
             // launcher); one that never ran gets the grace for its own launch first.
@@ -1174,56 +1185,51 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
             continue;
           }
         }
+        // A sandbox launch under a live lease is the record's to judge, above.
+        if (early && sandbox) continue;
         // Only a stage lost with its lease is judged further: one that recorded its end waits for what it waits on.
-        if (!recon[issue.number].decision.lost) continue;
-        // The stint's start, on the issue's timeline: unread is no answer, the next tick reads again.
-        const read = (await timeline()) ? { at: lastRunningAt(events) ?? recon[issue.number].facts.lease.since } : null;
-        if (!read) {
-          log(`  #${issue.number}: Running time unread; left alone this tick`);
+        if (!early && !recon[issue.number].decision.lost) continue;
+        const since = stintOf(lease);
+        if (!since) continue;
+        // The issue's timeline (a person's start, the relaunch record): unread is no answer, the next tick reads again.
+        if (!(await timeline())) {
+          log(`  #${issue.number}: its timeline is unread; left alone this tick`);
           retry(`#${issue.number}'s timeline`);
           continue;
         }
         if (await draftHeld(issue.number, events)) continue;
-        const since = read.at;
         const local = hasLocalLabel(issue);
         // The stint's work job on the runners (relaunch.mjs stintWorkJob), read at most once a tick for this Objective:
-        // by the grace below or by the relaunch decision after it, and only once one of them needs it. Runs and jobs are
-        // read once a tick for all Objectives (stintReads).
+        // by the early judgement below or by the relaunch decision after it, and only once one of them needs it. The
+        // lease's holder names its run (the dispatcher's that picked or relaunched it). Runs and jobs are read once a
+        // tick for all Objectives (stintReads).
         let stintJob;
         const workJob = async () => {
           if (stintJob !== undefined) return stintJob;
-          const record = relaunchRecordOf(commentsOf(events), issue.number);
-          const own = stintRun(record, events, since);
-          stintJob = await stintWorkJob(repo, issue.number, since, readToken, { run: own ?? relaunchRun(record), only: !!own, reads: runReads() }).catch(() => null);
+          const own = holderRun(lease);
+          stintJob = await stintWorkJob(repo, issue.number, since, readToken, { run: own ?? relaunchRun(relaunchRecordOf(commentsOf(events), issue.number)), only: !!own, reads: runReads() }).catch(() => null);
           return stintJob;
         };
-        // A runner job gets JOB_GRACE_MS to show up.
-        if (since && Date.now() - Date.parse(since) < JOB_GRACE_MS) {
-          // The grace is for a job GitHub has not started yet. On the runners, a stint whose work job already ended
-          // (cancelled, or gone with no exit: GitHub's jobs API says completed, after the stint began) is judged now, on
-          // the tick that job's last step fires. A restarting one is its restart's. The timeline, read after the live
-          // jobs, must still show the stint Running (a job that wrote its exit and ended after this tick listed the
-          // issues is not judged on that older listing), and so must a fresh read of the issue: open, labelled
-          // pendulum:running and in no other state. A stint with no such job (not shown yet, queued, running, its read
-          // failed) waits, and the wake at the grace's end judges it then, with no final tick needed.
-          if (!relaunches || sandbox || restarting[issue.number] || !runningStint(events).running) continue;
-          const graceWake = () => due(issue.number, "job-grace", Date.parse(since) + JOB_GRACE_MS + 1000);
+        if (early) {
+          // The lease is live, so its holder may still run. On the runners a holder whose work job already ended
+          // (cancelled, or gone with no exit: GitHub's jobs API says completed, after the stint began) is gone, and is
+          // judged now, on the tick that job's last step fires. The Objective's facts are read again first (a job that
+          // wrote its exit and ended after this tick read them is not judged on the older read): still Running, under
+          // the same lease, with no exit record since. A stint with no such job (not shown yet, queued, running, its
+          // read failed) waits for the lease to expire, and the wake at its expiry judges it then.
           if (!jobEndedInStint(await workJob(), since)) {
-            graceWake();
+            due(issue.number, "job-grace", lease.expires + 1000);
             continue;
           }
-          const fresh = await getIssue(repo, issue.number, opts).catch(() => null);
-          const shown = (fresh?.labels || []).map((l) => (typeof l === "string" ? l : l.name));
-          if (!fresh) {
-            graceWake();
-            retry(`#${issue.number}'s state`);
+          const fresh = await reread(issue);
+          if (!fresh) continue;
+          const now_ = fresh.facts.lease;
+          if (fresh.decision.state !== "Running" || fresh.decision.action !== "wait" || !now_ || now_.unread || now_.holder !== lease.holder || now_.since !== lease.since) {
+            log(`  #${issue.number}: its work job ended, but its facts no longer show that stint Running; left alone this tick`);
             continue;
           }
-          if (fresh.state !== "open" || !shown.includes("pendulum:running") || shown.some((l) => /^pendulum:(blocked|question|in-review)$/.test(l))) {
-            log(`  #${issue.number}: its work job ended, but GitHub no longer shows it Running alone; left alone this tick`);
-            continue;
-          }
-          log(`  #${issue.number}: its work job ended (${String(stintJob.conclusion ?? "no conclusion").slice(0, 40)}) inside its grace with the Objective still Running; judged now`);
+          lease = now_;
+          log(`  #${issue.number}: its work job ended (${String(stintJob.conclusion ?? "no conclusion").slice(0, 40)}) with the Objective still Running under its lease; judged now`);
         }
         // A runner job or sandbox stage gone with no exit (its runner or sandbox could not report): relaunched first,
         // unless it left a sign its network was not what ended it (relaunch.mjs endedNotLost: a cancelled job, a step
@@ -1247,19 +1253,26 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
             const comments = commentsOf(events);
             if (notLost?.by === "setup" && !setupAgain(relaunchRecordOf(comments, n), await personStart(events, comments, inputs.objectiveLabel, goTrust(events, n, mayGo), issue), notLost)) {
               log(`  #${n}: its work job failed in set-up${notLost.step ? ` (step "${notLost.step}")` : " (GitHub never started it)"}, the first time at that step; relaunched once to tell a passing failure from one that fails every time`);
-              await relaunchLost(issue, await decideLost(issue, events, { lost: "vanished", key: stintKey(since), setup: notLost }), "vanished");
+              await relaunchLost(issue, await decideLost(issue, events, { lost: "vanished", key: stintKey(since), setup: notLost }), "vanished", lease);
               continue;
             }
             if (notLost) log(`  #${n}: ${notLost.by === "sandbox" ? "its sandbox stage recorded its end" : notLost.by === "cancelled" ? "its work job was cancelled" : `its work job failed in set-up${notLost.step ? ` (step "${notLost.step}")` : ""}`}; not a network loss, so not relaunched`);
             else {
-              await relaunchLost(issue, d, "vanished");
+              await relaunchLost(issue, d, "vanished", lease);
               continue;
             }
           }
         }
+        // The Block is reconcile's, from the facts with what the job showed: a stage lost with its lease, not relaunched.
+        const end = notLostBlock(notLost, note);
+        const lostNow = reconcile({ ...recon[issue.number].facts, lease: { ...lease, live: false }, lost: { relaunch: false, cause: end.cause, reason: end.reason } });
+        if (lostNow.action !== "block") continue;
         vanished.push(issue.number);
-        statuses[issue.number] = "Blocked";
-        if (!dryRun) await blockWait(issue.number, waitBlock({ what: "Running", pauseText, lostEnd: notLostBlock(notLost, note) }));
+        statuses[issue.number] = lostNow.state;
+        if (dryRun) continue;
+        // A holder whose job ended is gone: its lease goes with the decision on it, so the Block can be written.
+        if (early) await releaseLease(repo, issue.number, lease.holder, opts);
+        await blockWait(issue.number, { reason: lostNow.reason, cause: lostNow.cause });
       }
     }
   }
@@ -1834,6 +1847,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // starting the draft) starts it again. A running stage stops itself (its watch on the issue) and tidies the same way; a
   // Running one is tidied here only STOP_GRACE_MS after its stop (the label's removal, the draft label's application),
   // for a stage that died or never saw the stop. A local loop tidies only the Objectives it routes.
+  // The one read of Pendulum's own state labels a pass decides on (#803): an issue a person stopped is no Objective any
+  // more, so no pass reconciles it, and the state label left on it is how the projection finds what it must clear.
+  // This is the projection cleaning up after itself; the stop is the person's label event, and nothing else is decided
+  // from a state label.
   const stopped = [];
   if (!dryRun) {
     const seen = new Set();

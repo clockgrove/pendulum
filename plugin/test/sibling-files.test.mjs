@@ -175,7 +175,8 @@ const answer = (w) => (s) => {
   if (s.write) return w.onWrite?.(s);
   if (s.check === "stuck") v = of("stuck").includes(s.issue.number);
   else if (s.check === "trial") return of("trial")(s.head, s.theirs);
-  else if (s.read === "issues") v = of("issues", s.label);
+  // The open Objectives with their states from facts: the fixture lists them by the state each one's facts give.
+  else if (s.read === "objectives") v = w.issues instanceof Error ? w.issues : [...(w.issues["pendulum:in-review"] || []).map((issue) => ({ issue, state: "In review" })), ...(w.issues["pendulum:running"] || []).map((issue) => ({ issue, state: "Running" }))];
   else if (s.read === "comments") v = of("comments");
   else if (s.read === "issue") v = of("self");
   else if (s.read === "pr") v = of("prs", s.n);
@@ -199,7 +200,7 @@ test("#340: the work stage's hand-off waits, unlabelled, while a sibling it over
   assert.deepEqual(r.value, { on: 7, files: SHARED3, cause: null, unread: [] });
   assert.equal(waitReason(r.value), "its review waits for #7 to merge: a trial merge of the two heads conflicts in 3 file(s) (`docs/commands.md`, `src/commands/run.ts`, `test/fixtures/env.ts`)");
   // The record on the PR first, then the note on the issue; no review label (the worker labels only what is not held).
-  assert.deepEqual(names(r.asked), ["issues", "issues", "comments", "issue", "stuck", "pr", "trial", "sibling", "record", "note", "note"]);
+  assert.deepEqual(names(r.asked), ["objectives", "comments", "issue", "stuck", "pr", "trial", "sibling", "record", "note", "note"]);
   const [record] = written(r.asked, "record");
   assert.deepEqual([record.n, record.pr, record.kind, record.wait], [8, 13, "review-wait", { on: 7, since: NOW, unread: [] }]);
   assert.equal(recordHead(record.wait), `7-${NOW / 1000} -->`);
@@ -233,9 +234,9 @@ test("#340: the work stage's hand-off waits, unlabelled, while a sibling it over
   // The rebase that follows #8's own wait (its record released) goes to review: it is next. So does the rebase of a PR
   // handed to review before, and a reviewed head Pendulum rebased, with nothing read.
   const next = await hold({ comments: [holdRecord(8, 7, NOW - 60_000, true)] }, { rebaseMode: true });
-  assert.deepEqual([next.value, names(next.asked)], [null, ["issues", "issues", "comments"]]);
+  assert.deepEqual([next.value, names(next.asked)], [null, ["objectives", "comments"]]);
   const handed = { id: 708, user: { login: SELF, type: "Bot" }, body: `${marker(8, "validated", H8)}\nPendulum: validated.` };
-  assert.deepEqual(names((await hold({ comments: [handed] }, { rebaseMode: true })).asked), ["issues", "issues", "comments"]);
+  assert.deepEqual(names((await hold({ comments: [handed] }, { rebaseMode: true })).asked), ["objectives", "comments"]);
   assert.equal((await hold({ comments: [handed] })).value?.on, 7, "a first hand-off with that marker still waits");
   assert.deepEqual((await hold({}, { rebaseMode: true, reviewed: true })).asked, []);
   // Without auto_merge a person merges In-review PRs, as long as they take: nothing waits, nothing is read. Nor with
@@ -243,7 +244,7 @@ test("#340: the work stage's hand-off waits, unlabelled, while a sibling it over
   assert.deepEqual((await hold({}, { autoMerge: false })).asked, []);
   assert.deepEqual((await hold({}, { hold: false })).asked, []);
   // No other Objective In review or Running: nothing more is read.
-  assert.deepEqual(names((await hold({ issues: { "pendulum:in-review": [], "pendulum:running": [objective(8, "Running")] } })).asked), ["issues", "issues"]);
+  assert.deepEqual(names((await hold({ issues: { "pendulum:in-review": [], "pendulum:running": [objective(8, "Running")] } })).asked), ["objectives"]);
   // A sibling that will merge nothing soon (stuck), or whose PR is a draft, is not ahead.
   assert.equal((await hold({ stuck: [7] })).value, null);
   assert.equal((await hold({ prs: { 7: openPr(12, H7, { draft: true }) } })).value, null);

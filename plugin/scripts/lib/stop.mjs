@@ -4,7 +4,7 @@
 // module is the rest of it: the cause read from the issue, the running stage's own stop (its watch on its issue, the
 // abort every harness pass of the stage listens to, its claim on the exit), and the tidy that leaves the Objective
 // stopped (its PR a draft without the review label, its state label off, its card back in Queued).
-import { exitsRetire, project as draw } from "./reconcile.mjs";
+import { exitsOf, exitsRetire, lastBlockAt, project as draw } from "./reconcile.mjs";
 import { collaboratorPermission, dequeuePr, findPr, findProject, getIssue, getPr, labeledAtIn, listComments, listTimeline, mergeQueueEntry, removeLabel, rest, setDraft, upsertComment } from "./github.mjs";
 import { DRAFT_LABEL, activationEvents, latestDraftEvent } from "./activation.mjs";
 import { log } from "./inputs.mjs";
@@ -112,12 +112,14 @@ export async function readDraftActivationHold(repo, n, label, opts, events = und
 }
 
 /**
- * When a counter starts over on issue `n`'s timeline (`events`): its latest legacy Objective `label` or `states` label,
- * or a later Draft removal by an actor `trusted` (labelTrust: a writer; goTrust refuses a go Pendulum's note refused)
- * says can. Throws when that actor's permission could not be checked ("unread").
+ * When a counter starts over on issue `n`'s timeline (`events`): the latest of its Objective `label`'s or a person's
+ * `states` label's application (pendulum:restart) and its last Block (`blockedAt`: the Block's exit record,
+ * reconcile.mjs lastBlockAt; never a state label of Pendulum's own), or a later Draft removal by an actor `trusted`
+ * (labelTrust: a writer; goTrust refuses a go Pendulum's note refused) says can. Throws when that actor's permission
+ * could not be checked ("unread").
  */
-export async function recoveryEpoch(events, n, label, trusted, { states = [] } = {}) {
-  const legacy = labeledAtIn(events, [label, ...states]);
+export async function recoveryEpoch(events, n, label, trusted, { states = [], blockedAt = null } = {}) {
+  const legacy = [labeledAtIn(events, [label, ...states]), blockedAt].filter((x) => Number.isFinite(Date.parse(x))).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? null;
   const go = goTrust(events, n, trusted);
   for (const e of activationEvents(events, label, { assumeObjective: true }).reverse()) {
     if (legacy && Date.parse(e.created_at) <= Date.parse(legacy)) break;
@@ -129,9 +131,13 @@ export async function recoveryEpoch(events, n, label, trusted, { states = [] } =
   return legacy;
 }
 
-/** recoveryEpoch on issue `n` of `repo`, its timeline read unless given (`events`), its actors' write access read (labelTrust). */
-export async function readRecoveryEpoch(repo, n, label, opts, { states = [], events = undefined } = {}) {
-  return recoveryEpoch(events === undefined ? await listTimeline(repo, n, opts) : events, n, label, labelTrust(repo, opts), { states });
+/**
+ * recoveryEpoch on issue `n` of `repo`, its timeline read unless given (`events`), its actors' write access read
+ * (labelTrust). With `blocked`, its last Block counts too, read from its exit records (its `comments`, read unless given).
+ */
+export async function readRecoveryEpoch(repo, n, label, opts, { states = [], events = undefined, blocked = false, comments = undefined } = {}) {
+  const [timeline, records] = await Promise.all([events === undefined ? listTimeline(repo, n, opts) : events, blocked ? (comments ?? listComments(repo, n, opts)) : null]);
+  return recoveryEpoch(timeline, n, label, labelTrust(repo, opts), { states, blockedAt: blocked ? lastBlockAt(exitsOf(records, n).records ?? []) : null });
 }
 
 /**

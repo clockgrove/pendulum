@@ -7,6 +7,7 @@
 // event's type, the label it names, the issue's labels and its PR's merge time.
 import { rest as restCall } from "./github.mjs";
 import { drive } from "./steps.mjs";
+import { readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
 
 /** What `pendulum wait` tells, in this order in its usage. */
@@ -26,7 +27,10 @@ export const WAIT_MAX_PAGES = 10;
 export const WAIT_LOOKBACK_MS = 5 * 60_000;
 export const WAIT_SEEN = 50;
 
-const STATE_KINDS = { "pendulum:blocked": "blocked", "pendulum:question": "question", "pendulum:in-review": "in-review" };
+/** The states a wait tells, by the Objective's state as reconcile reads it from its facts. */
+const STATE_KINDS = { Blocked: "blocked", Question: "question", "In review": "in-review" };
+/** Pendulum's state labels: one going on is only the cue to read the Objective's facts, never the state told. */
+const CUES = new Set(STATE_LABELS);
 const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l.name));
 
 /**
@@ -84,21 +88,24 @@ export function parseKinds(text) {
  */
 export function eventKind(e) {
   if (!e?.issue || e.issue.pull_request) return null;
-  if (e.event === "labeled") return STATE_KINDS[e.label?.name] ?? null;
+  if (e.event === "labeled") return CUES.has(e.label?.name) ? "state" : null;
   if (e.event === "closed") return "closed";
   return null;
 }
 
+/** The open Objectives a wait watches: not a PR, not a draft, and among `watched` (issue numbers; null for the whole queue). */
+export const watchedOf = (open, watched = null) => open.filter((i) => !i.pull_request && !isDraft(i) && (!watched || watched.has(i.number)));
+
 /**
  * Whether the watched Objectives are drained: none of them open, not a draft, and neither Blocked nor a Question (so none
  * Queued, Running or In review). `open` is every open issue with the Objective label; `watched` the named issue numbers,
- * or null for the whole queue (a named one no longer open counts as done). With the Blocked and Question ones left.
+ * or null for the whole queue (a named one no longer open counts as done); `states` each one's state as reconcile reads
+ * it from its facts (a Map by issue number). With the Blocked and Question ones left.
  */
-export function drainedOf(open, watched = null) {
-  const mine = open.filter((i) => !i.pull_request && !isDraft(i) && (!watched || watched.has(i.number)));
-  const has = (i, l) => names(i).includes(l);
-  const blocked = mine.filter((i) => has(i, "pendulum:blocked")).map((i) => i.number);
-  const question = mine.filter((i) => !has(i, "pendulum:blocked") && has(i, "pendulum:question")).map((i) => i.number);
+export function drainedOf(open, watched = null, states = new Map()) {
+  const mine = watchedOf(open, watched);
+  const blocked = mine.filter((i) => states.get(i.number) === "Blocked").map((i) => i.number);
+  const question = mine.filter((i) => states.get(i.number) === "Question").map((i) => i.number);
   return { drained: mine.length === blocked.length + question.length, blocked, question };
 }
 
@@ -146,10 +153,11 @@ export function closedAs(prs) {
  * read carries the same `cursor`, the newest event read: `--since` it to go on with nothing missed or told twice.
  * Without `since` it starts from now. `issues` (numbers) narrows it to those Objectives, drained included; `kinds` to
  * those kinds. Drained is a state, not a replay of events: a read with any new event reads the open Objectives (a
- * conditional read, free while they are unchanged), and drained is told when that finds the queue drained and the read
+ * conditional read, free while they are unchanged) and each watched one's state from its facts, and drained is told when that finds the queue drained and the read
  * before did not (or its state was unknown). A wait that starts from now reads whether it already is, and the cursor
  * carries that state on, so neither a queue already drained nor one still drained after a restart is told again. Every
- * other kind is an event, told once by its id and judged on its own payload: a state label only Pendulum sets, or a close
+ * other kind is an event, told once by its id: a state label of Pendulum's going on is the cue to read the Objective's
+ * facts, and its state as reconcile reads them is what is told (once a read, at its newest cue), or a close
  * of an issue with a PR on pendulum/<issue> or the Objective label.
  *
  * A read moves the cursor only once all its reads (events, PRs, the open Objectives) have answered, so a read cut off
@@ -163,6 +171,7 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
   const cache = new Map();
   return drive(waitSteps(repo.full, { objectiveLabel, ...rest, aborted: () => !!opts?.signal?.aborted }), (step) => {
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
+    if (step.read === "state") return readFacts(repo, step.issue, { ...opts, cache }, { label: objectiveLabel }).then((f) => reconcile(f).state);
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
     return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
   });
@@ -170,15 +179,17 @@ export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objecti
 
 /**
  * waitQueue as steps (steps.mjs) of the repository `repo` (its full name): `{read: "events", page}` (eventsAfterSteps;
- * page 1 alone at the start), `{read: "open"}` (the open issues with the Objective label, every page) and
+ * page 1 alone at the start), `{read: "state", issue}` (the Objective's state from its facts, reconciled), `{read: "open"}` (the open issues with the Objective label, every page) and
  * `{read: "pulls", issue}` (the newest PR on pendulum/<issue>, closedAs); each sleep `{await}`. `aborted()` is whether
  * the command's deadline ended a read that failed.
  */
 export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues = null, kinds = WAIT_KINDS, since = null, follow = false, intervalMs = WAIT_POLL_MS, timeoutMs = null, emit, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), aborted = () => false }) {
   const watched = issues?.length ? new Set(issues) : null;
   const deadline = timeoutMs ? now() + timeoutMs : Infinity;
-  const openRead = function* () {
-    return drainedOf((yield { read: "open" }) || [], watched);
+  const openRead = function* (states = new Map()) {
+    const open = (yield { read: "open" }) || [];
+    for (const i of watchedOf(open, watched)) if (!states.has(i.number)) states.set(i.number, yield { read: "state", issue: i.number });
+    return drainedOf(open, watched, states);
   };
   let cursor = since;
   // Carried on only by a wait that keeps it current: one whose kinds leave drained out never reads it again.
@@ -251,11 +262,24 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     const { events, read, gap } = yield* eventsAfterSteps(repo, cursor, seen);
     const next = events.length ? { id: Math.max(cursor.id ?? 0, events.at(-1).id) } : cursor;
     const lines = gap ? [{ event: "gap", issue: null, at: at() }] : [];
+    const states = new Map();
+    const cued = new Map();
     for (const e of events) {
       if (watched && !watched.has(e.issue?.number)) continue;
       let kind = eventKind(e);
       if (!kind) continue;
       let pr;
+      if (kind === "state") {
+        // A state label went on: the cue. What is told is the Objective's state from its facts, read once a poll, at
+        // its newest cue; a state already left by then is not told.
+        if (cued.has(e.issue.number)) lines.splice(lines.indexOf(cued.get(e.issue.number)), 1);
+        if (!states.has(e.issue.number)) states.set(e.issue.number, yield { read: "state", issue: e.issue.number });
+        kind = STATE_KINDS[states.get(e.issue.number)] ?? null;
+        if (!kind || !kinds.includes(kind)) continue;
+        cued.set(e.issue.number, { event: kind, issue: e.issue.number, title: e.issue.title, url: e.issue.html_url, at: e.created_at });
+        lines.push(cued.get(e.issue.number));
+        continue;
+      }
       if (kind === "closed") {
         if (!kinds.includes("merged") && !kinds.includes("closed")) continue;
         ({ kind, pr } = closedAs(yield { read: "pulls", issue: e.issue.number }));
@@ -267,7 +291,7 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
     }
     let drained = wasDrained;
     if (events.length && kinds.includes("drained")) {
-      const d = yield* openRead();
+      const d = yield* openRead(states);
       if (d.drained && wasDrained !== true) lines.push({ event: "drained", issue: null, at: at(), blocked: d.blocked, question: d.question });
       drained = d.drained;
     }

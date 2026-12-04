@@ -1,5 +1,5 @@
 // #257: a local work stage paused on its harness's usage limit continues where it stopped, on its kept checkout and in
-// its own session, only while the branch on GitHub, the newest restart record, the Running stint and the Objective's
+// its own session, only while the branch on GitHub, the newest restart record, the run of stages and the Objective's
 // text are as the pause recorded them; one decider (the worker's enterStage), which cleans when it starts fresh.
 import "./temp.mjs";
 import assert from "node:assert/strict";

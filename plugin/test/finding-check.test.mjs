@@ -16,6 +16,7 @@ import { classLine, decideExit, findingAsks, findingClass, findingDecision, find
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
+import { lastBlockAt } from "../scripts/lib/reconcile.mjs";
 import { recoveryEpoch } from "../scripts/lib/stop.mjs";
 import { buildReport } from "../scripts/lib/report.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
@@ -303,15 +304,22 @@ test("#368: findings still open after the answer pass get another answer round w
     const toggle = (event, name, login, offset) => ({ event, label: { name }, actor: { login, type: "User" }, created_at: new Date(at + offset).toISOString() });
     const events = [toggle("labeled", "pendulum:objective", "kirk", -60_000), toggle("labeled", "pendulum:draft", "kirk", 1000), toggle("unlabeled", "pendulum:draft", "viewer", 2000)];
     const writer = async (actor) => actor?.login === "kirk";
-    const since = () => recoveryEpoch(events, 7, "pendulum:objective", writer, { states: ["pendulum:blocked", "pendulum:restart"] });
+    // Its last Block, from the exit records (reconcile.mjs lastBlockAt): the count starts over there too.
+    let blocked = null;
+    const since = () => recoveryEpoch(events, 7, "pendulum:objective", writer, { states: ["pendulum:restart"], blockedAt: blocked });
     assert.equal((await exitOn(record, { open }, { since: await since() })).result.exit, "blocked", "an unauthorized Draft removal cannot reset exhausted rounds");
     events.push(toggle("labeled", "pendulum:draft", "kirk", 3000), toggle("unlabeled", "pendulum:draft", "kirk", 4000));
     assert.equal(await since(), events.at(-1).created_at);
     assert.equal((await exitOn(record, { open }, { since: await since() })).result.rerun, true, "trusted Draft removal starts the answer round count over");
+    blocked = new Date(at + 9000).toISOString();
+    assert.equal(await since(), blocked, "a Block recorded after the last go: the rounds count from it");
+    assert.equal(lastBlockAt([{ kind: "blocked", at: "2026-11-01T00:00:00Z" }, { kind: "question", at: "2026-11-02T00:00:00Z" }, { kind: "blocked", at: blocked }, { kind: "delivered", at: "2026-11-09T00:00:00Z" }]), blocked, "the newest Block record's time, whatever followed it");
+    assert.equal(lastBlockAt([{ kind: "delivered", at: blocked }]), null);
+    blocked = null;
     // A writer whose permission could not be checked: the count cannot be told, and the exit Blocks on the read.
     await assert.rejects(recoveryEpoch(events, 7, "pendulum:objective", async () => "unread"), /permission could not be checked/);
     // The stages read the timeline and each actor's write access (stop.mjs readRecoveryEpoch: labelTrust).
-    assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "stop.mjs"), "utf8"), /return recoveryEpoch\(events === undefined \? await listTimeline\(repo, n, opts\) : events, n, label, labelTrust\(repo, opts\), \{ states \}\);/);
+    assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "stop.mjs"), "utf8"), /return recoveryEpoch\(timeline, n, label, labelTrust\(repo, opts\), \{ states, blockedAt: blocked \? lastBlockAt\(exitsOf\(records, n\)\.records \?\? \[\]\) : null \}\);/);
     const unread = await runSteps(findingsExitSteps(exitFor(2), { issue: 7, prNumber: 12, open }), { rounds: refusal(502) });
     assert.deepEqual([unread.result.exit, unread.result.cause, unread.names], ["blocked", "pendulum", ["rounds"]]);
     assert.match(unread.result.reason, /^the answer rounds on PR #12 could not be read: HTTP 502/);

@@ -4134,7 +4134,7 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
       case "red":
         return queueRedOf({ repo, issue, prNumber, base, at: s.at, after: s.after, names: s.names, triage, token, actionsToken });
       case "epoch":
-        return readRecoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart", "pendulum:blocked"] });
+        return readRecoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart"], blocked: true });
       default:
         throw new Error(`no such queue-red step: ${JSON.stringify(s)}`);
     }
@@ -4439,7 +4439,8 @@ const ROUNDS_RECORD = (issue) => `<!-- pendulum:${issue}:answer-rounds-record `;
  * Throws when it cannot be read.
  */
 export async function readAnswerRounds(repo, { issue, prNumber, objectiveLabel }, opts) {
-  const [comments, since] = await Promise.all([listComments(repo, issue, opts), readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked", "pendulum:restart"] })]);
+  const comments = await listComments(repo, issue, opts);
+  const since = await readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:restart"], blocked: true, comments });
   return answerRoundsOf(comments, { issue, prNumber, since });
 }
 
@@ -5010,7 +5011,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "comments":
         return listComments(repo, issue, opts);
       case "epoch":
-        return readRecoveryEpoch(repo, issue, objectiveLabel, opts, { states: ["pendulum:blocked"], events: s.events });
+        return readRecoveryEpoch(repo, issue, objectiveLabel, opts, { blocked: true, events: s.events });
       case "slow":
         return clearSlowHangs(repo, { issue, prNumber, removals: s.removals, since: s.since, names: s.names, actionsToken }, opts);
       case "requeue-wait":

@@ -12,7 +12,7 @@
 // AI Gateway key (screenAnswer), to start no stage for a comment that does not answer; the work stage the answer resumes
 // asks first thing, once its decider exists, before it sets anything up (answerAtStart). This runs in Pendulum's own
 // process, never in a harness: the notice and the comments are data between random-tag markers, never instructions.
-import { project } from "./reconcile.mjs";
+import { exitsOf, project } from "./reconcile.mjs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { RESUME_OBJECTIVE, activationEvents } from "./activation.mjs";
@@ -22,7 +22,7 @@ import { log, redactSecrets } from "./inputs.mjs";
 import { carryDecisionSpend, decisionSpendBooked, flushDecisionSpend } from "./decision-spend.mjs";
 import { isSelf, marker, questionMarker, selfLogin } from "./logic.mjs";
 import { timelineOf } from "./relaunch.mjs";
-import { RESTART_LABEL, goTrust, labelTrust } from "./stop.mjs";
+import { goTrust, labelTrust } from "./stop.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
 /** The one question asked about the comments since a Question. */
@@ -260,21 +260,17 @@ export async function screenAnswer({ check, repo, issue, since, comments, decisi
 }
 
 /**
- * When the Question this stint resumes was asked: the issue's last pendulum:question label, unless a Block, a delivery
- * (a send-back's In review included), a restart, or a trusted activation started the stint after it. A person can
- * explicitly resume work without an answer by removing Draft. Older Objective label applications count too.
- * `events` is the issue's timeline. Null when the stint resumes no Question.
+ * When the Question this stint resumes was asked: the newest Question among the Objective's exit records (`exits`,
+ * reconcile.mjs exitsOf, which a restart retires), unless a Block or a delivery (a send-back's included) was recorded
+ * after it, or a trusted activation on the issue's timeline (`events`) started the stint after it. A person can
+ * explicitly resume work without an answer by removing Draft. Null when the stint resumes no Question.
  */
-export async function questionResumedAt(events, { objectiveLabel, trusted }) {
-  const ends = new Set(["pendulum:blocked", "pendulum:in-review", RESTART_LABEL]);
-  const starts = new Set(activationEvents(events, objectiveLabel, { assumeObjective: true }));
-  const changes = (events || []).filter((e) => starts.has(e) || (e?.event === "labeled" && (e.label?.name === "pendulum:question" || ends.has(e.label?.name))));
-  let asked = null;
-  for (const e of changes.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))) {
-    if (e.label.name === "pendulum:question") asked = e.created_at;
-    else if (ends.has(e.label.name)) asked = null;
-    else if (asked && (await trusted(e.actor ?? null, e)) === true) asked = null;
-  }
+export async function questionResumedAt(events, { objectiveLabel, trusted, exits = [] }) {
+  const i = exits.findLastIndex((x) => x.kind === "question");
+  if (i < 0 || exits.slice(i + 1).some((x) => x.kind === "blocked" || x.kind === "delivered")) return null;
+  const asked = exits[i].at;
+  // GitHub's times have one-second precision: an activation in the record's own second counts as after it.
+  for (const e of activationEvents(events, objectiveLabel, { assumeObjective: true })) if (Date.parse(e.created_at) >= Date.parse(asked) && (await trusted(e.actor ?? null, e)) === true) return null;
   return asked;
 }
 
@@ -290,7 +286,10 @@ export async function questionResumedAt(events, { objectiveLabel, trusted }) {
 export async function answerAtStart({ repo, issue, check, decisions, label, appId = null, opts, prepare = null }) {
   if (!check?.judge) return { open: null };
   const events = await timelineOf(repo, issue, opts).catch(() => []);
-  const since = await questionResumedAt(events, { objectiveLabel: label, trusted: goTrust(events, issue, labelTrust(repo, opts)) });
+  // Pendulum's own login, which its records are known by.
+  if (!selfLogin()) await primeSelf(opts).catch(() => null);
+  const exits = await listComments(repo, issue, opts).then((c) => exitsOf(c, issue).records ?? [], () => []);
+  const since = await questionResumedAt(events, { objectiveLabel: label, trusted: goTrust(events, issue, labelTrust(repo, opts)), exits });
   if (!since) return { open: null };
   // Read only for a stint that resumes a Question: an array, or a function that reads them (objectiveDecisions).
   const writers = await Promise.resolve(typeof decisions === "function" ? decisions() : decisions).catch(() => null);

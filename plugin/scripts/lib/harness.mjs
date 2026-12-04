@@ -266,8 +266,8 @@ export const CODEX_LOGIN_REFUSED = "the Codex credential is a ChatGPT login (an 
 export const GATEWAY_CODEX_URL = "https://ai-gateway.vercel.sh/codex/v1";
 
 /**
- * The gateway session id for one Objective's Running stint (`since`: when it last became Running), so every pass and
- * every resume of the stint sends the same `x-session-id` and the gateway keeps it on the provider credential that
+ * The gateway session id for one Objective's run of stages (`since`: when it began, reconcile.mjs epochOf), so every
+ * pass and every resume of the run sends the same `x-session-id` and the gateway keeps it on the provider credential that
  * wrote the thread. Opaque (a hash: the gateway asks for no personal data in it); a stage that cannot read the stint
  * gets one of its own.
  */

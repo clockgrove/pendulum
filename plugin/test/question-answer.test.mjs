@@ -210,12 +210,17 @@ test("#479 a decisions comment's write: one gone by the write (PATCH 404) is pos
 
 test("work stage judges a new answer once and skips judging after explicit activation, relaunch, or send-back", async () => {
   repo();
-  const asked = [ev("labeled", OBJ, -1200, PERSON), ev("labeled", "pendulum:question", 0, BOT)];
-  const since = (events) => questionResumedAt(events, { objectiveLabel: OBJ, trusted: vouch });
+  // The Question's time is its exit record's (reconcile.mjs exitsOf), never the pendulum:question label's.
+  const asked = [ev("labeled", OBJ, -1200, PERSON)];
+  const question = [{ kind: "delivered", at: at(-600) }, { kind: "question", at: at(0) }];
+  const since = (events, exits = question) => questionResumedAt(events, { objectiveLabel: OBJ, trusted: vouch, exits });
   assert.equal(await since(asked), at(0), "the stint resumes the Question");
-  // A person re-applying the label is a go; a send-back's stage follows an In review; a trusted Draft removal: none resumes a Question.
+  assert.equal(await since([...asked, ev("labeled", "pendulum:question", 0, BOT)], []), null, "the state label alone is no Question asked");
+  // A person re-applying the label is a go; a send-back's stage follows a delivery; a Block ends it; a trusted Draft removal: none resumes a Question.
   assert.equal(await since([...asked, ev("unlabeled", OBJ, 60, PERSON), ev("labeled", OBJ, 61, PERSON)]), null);
-  assert.equal(await since([...asked, ev("labeled", "pendulum:in-review", 60, BOT)]), null);
+  assert.equal(await since(asked, [...question, { kind: "delivered", at: at(60) }]), null);
+  assert.equal(await since(asked, [...question, { kind: "blocked", at: at(60) }]), null);
+  assert.equal(await since(asked, [...question, { kind: "answered", at: at(60) }]), at(0), "an answer taken leaves the Question the stint resumes");
   assert.equal(await since([...asked, ev("labeled", DRAFT_LABEL, 60, PERSON), ev("unlabeled", DRAFT_LABEL, 61, PERSON)]), null, "trusted Draft removal resumes without judging the comment");
   assert.equal(await since([...asked, ev("unlabeled", OBJ, 60, TRIAGER), ev("labeled", OBJ, 61, TRIAGER)]), at(0), "a triager's re-apply is no go");
 

@@ -2322,14 +2322,6 @@ export async function labelRemovedAt(repo, number, label, opts) {
   return last;
 }
 
-/** When the issue last became Running (its `labeled pendulum:running` event), or null. */
-export async function runningSince(repo, number, opts) {
-  const events = (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [];
-  let last = null;
-  for (const e of events) if (e.event === "labeled" && e.label?.name === "pendulum:running") last = e.created_at;
-  return last;
-}
-
 /** Whether an active ruleset puts a merge queue on the default branch. */
 export async function hasMergeQueue(repo, opts) {
   const data = await getRepo(repo, opts);

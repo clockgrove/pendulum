@@ -184,6 +184,17 @@ export async function releaseLease(repo, issue, holder, opts) {
   for (const c of leaseComments(comments || [], issue, githubNow())) if (c.holder === holder) await rest(`repos/${repo.full}/issues/comments/${c.id}`, { ...opts, method: "DELETE" }).catch(() => {});
 }
 
+/**
+ * When the Objective's current work stint began, or null: the `since` of the lease taken for its work (a pick's, a
+ * relaunch's, the stage's own), live or expired. Each pick and each relaunch takes a new lease, so each is a new stint;
+ * an Objective no work lease is on has none, and nothing that counts from a stint's start decides on a guess. The
+ * anchor for a runner job's grace, the relaunch keys, a sandbox launch's cue and a gateway session.
+ */
+export const stintOf = (lease) => (lease && !lease.unread && (lease.action === "work" || lease.action === "start work") && Number.isFinite(Date.parse(lease.since)) ? lease.since : null);
+
+/** The workflow run a lease's holder names (`run:<id>`: its dispatcher's pick and the work job it started), or null. */
+export const holderRun = (lease) => /^run:(\d+)$/.exec(lease?.holder ?? "")?.[1] ?? null;
+
 /** The route a process runs on, from its environment: a local loop's, a cloud sandbox stage's, else the Action's. */
 export const routeOf = (env = process.env) => (env.PENDULUM_LOCAL === "1" || env.PENDULUM_LOCAL_SANDBOX || env.PENDULUM_LOCAL_SRT ? "local" : env.PENDULUM_STAGE_SANDBOX === "1" ? "sandbox" : "actions");
 
@@ -280,7 +291,8 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
 
 /**
  * The Objective's exit records since its last restart, oldest first, from Pendulum's record comment on the issue; the
- * newest one's time is GitHub's (the comment's last write), so it compares with the timeline's events on one clock.
+ * newest one's time is GitHub's (the comment's last write), so it compares with the timeline's events on one clock. The
+ * next record's write stores that time on it (writeExit), so a record's time never changes once read.
  * `{unread: true}` when the record's author cannot be checked.
  */
 export function exitsOf(comments, issue, { writersKnown = true } = {}) {
@@ -316,6 +328,27 @@ export async function writeExit(repo, issue, fields, opts) {
 
 /** The marker a restart renames the exit records' comment to, so the restarted run reads none of them. */
 export const exitsRetire = (issue) => [EXITS(issue), marker(issue, "restarted-exits")];
+
+/** When the Objective was last Blocked, from its exit records (the newest `blocked` one's time), or null. */
+export const lastBlockAt = (exits) => (exits || []).findLast((x) => x.kind === "blocked")?.at ?? null;
+
+/** The exits that end a run of the Objective's stages: what starts after one (a pick, an answer pass, a next part) is a new run. */
+const RUN_ENDS = new Set(["question", "blocked", "stopped", "cancelled", "followed", "answered", "finished"]);
+
+/**
+ * When the Objective's current run of stages began, as one stable time: the newest of its last restart (`restart`,
+ * logic.mjs restartedAt) and the newest exit record that ended a run, else `created` (the
+ * issue's). A delivery, a wait or a pause ends no run, so a work stage, its review and every resume of either read the
+ * same time: the key of a gateway session, and the guard a paused work stage's continuation checks.
+ */
+export function epochOf({ exits = [], restart = null, created = null }) {
+  const end = exits.findLast((x) => RUN_ENDS.has(x.kind));
+  const times = [restart, end?.at ?? null].filter((x) => Number.isFinite(Date.parse(x)));
+  return times.sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1) ?? created ?? null;
+}
+
+/** epochOf from the issue and its comments as GitHub returned them. */
+export const epochIn = (issue, comments, { writersKnown = true } = {}) => epochOf({ exits: exitsOf(comments, issue.number, { writersKnown }).records ?? [], restart: restartedAt(comments || []), created: issue.created_at ?? null });
 
 /** How many items PR `pr`'s part leaves for the next: its newest exit record that names a part; 0 with none (the last part, or no split). */
 export const remainingOf = (exits, pr) => exits.findLast((x) => x.pr === pr && Number.isInteger(x.remaining))?.remaining ?? 0;

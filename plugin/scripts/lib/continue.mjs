@@ -1,7 +1,7 @@
 // A local work stage that paused on its harness's usage limit continues where it stopped (#257): on the clone it left,
 // kept in place (nothing is snapshotted), and in the same harness session where the harness can carry it. It continues
 // only when nothing it was built on has changed since the pause: the branch on GitHub (its head, or its absence), the
-// newest restart record, the Objective's Running stint and its text. The paused stage records all four in its
+// newest restart record, the Objective's run of stages and its text. The paused stage records all four in its
 // result.json (`usageLimit.continue`); the next work stage on this machine (worker.mjs) is the one decider between
 // continuing and starting fresh, and when it starts fresh it cleans the abandoned pass's untracked files itself. Review
 // stages, fix passes and rebase send-backs never record a pause to continue: they start fresh, as every stage did.
@@ -15,7 +15,7 @@ import { decisionsShown } from "./logic.mjs";
 export const CLEAN_REFUSED = "local mode: the untracked files an earlier stage left in the Objective's clone could not be removed, so the work stage does not run on them; the local loop's log has the error. Fix it on that machine, then resume through Draft.";
 
 /** What a continued stage needs unchanged since its pause, by the key its record and the decision use. */
-export const CONTINUE_GUARDS = { branch: "the branch on GitHub", restart: "the newest restart record", running: "the Objective's Running stint", text: "the Objective's text" };
+export const CONTINUE_GUARDS = { branch: "the branch on GitHub", restart: "the newest restart record", running: "the Objective's run of stages", text: "the Objective's text" };
 
 /**
  * The login a harness runs on here, as a short hash of its state folder's real path (Claude Code's config folder, the
@@ -37,7 +37,8 @@ export function loginOf(harness, env = process.env, home = homedir()) {
  * The pause's record (result.json `usageLimit.continue`), written only by a local work stage whose work pass met the
  * limit: the four guards as they stood at the pause, and the harness and login the session ran on. `branch` is the head
  * on GitHub the kept checkout builds on ("" when the branch did not exist), `restart` the newest restart record's time,
- * `running` when the Objective's Running stint began, `text` the Objective's text (objective-trust.mjs objectiveSha).
+ * `running` when the Objective's run of stages began (reconcile.mjs epochOf: its last restart, or the exit record
+ * that ended the run before), `text` the Objective's text (objective-trust.mjs objectiveSha).
  */
 export function pauseRecord({ branch, restart, running, text, harness, env = process.env }) {
   return { stage: "work", branch: branch || "", restart: restart ?? null, running: running ?? null, text: text ?? null, harness, login: loginOf(harness, env) };
