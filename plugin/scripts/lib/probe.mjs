@@ -4,10 +4,10 @@
 // Local.sandboxProbe (scripts/local.mjs), and serve's hold on new starts is probeHold.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { INSTALLS } from "./checkout.mjs";
-import { isSandboxHost } from "./local.mjs";
+import { isSandboxHost, pendulumDir } from "./local.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { redactSecrets } from "./inputs.mjs";
 
@@ -152,8 +152,8 @@ export function readProbe(dev) {
 
 /** Keeps `record` as the clone's probe record, replaced whole. */
 export function writeProbe(dev, record) {
+  pendulumDir(dev);
   const f = probeFile(dev);
-  mkdirSync(dirname(f), { recursive: true });
   const tmp = `${f}.${process.pid}`;
   // The commands ran with the worker's shell secrets: every held one is redacted before anything is written.
   writeFileSync(tmp, `${JSON.stringify(redactSecrets(record), null, 2)}\n`);

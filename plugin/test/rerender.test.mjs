@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
-import { keptArgs, keptNotify, pickRunner, settingsReport, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
+import { keptArgs, keptNotify, pickRunner, settingsReport, tagCommit, usesOf, workflowSettings, workflowText } from "../scripts/setup.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const PLUGIN = join(import.meta.dirname, "..");
@@ -14,13 +14,13 @@ const template = readFileSync(join(PLUGIN, "workflow-template.yml"), "utf8");
 const LATEST = "v0.7.121";
 
 /** setup --apply workflow's render with the network answers given: `explicit` the command line, `text` the existing file. */
-function render(explicit, { text = null, notify = null, defaultBranch = "main" } = {}) {
+function render(explicit, { text = null, notify = null, defaultBranch = "main", actionPin = null } = {}) {
   const before = text ? workflowSettings(text) : null;
   const args = { ...keptArgs(before, explicit, template), ...explicit };
   const inputs = resolveInputs({ args, env: {} });
   const sandbox = String(args.sandbox || "");
   const runsOn = sandbox ? null : pickRunner(args.runs_on, {}, {}).runsOn;
-  const out = workflowText({ template, inputs, args, explicit, before, latest: LATEST, notify: keptNotify(before, explicit) || notify || "", runsOn, ciWorkflow: args.ci_workflow || "CI", defaultBranch });
+  const out = workflowText({ template, inputs, args, explicit, before, latest: LATEST, notify: keptNotify(before, explicit) || notify || "", runsOn, ciWorkflow: args.ci_workflow || "CI", defaultBranch, actionPin });
   return { text: out, before, after: workflowSettings(out), report: settingsReport(before, workflowSettings(out), explicit) };
 }
 
@@ -74,6 +74,49 @@ test("the real case: the scratch repository's workflow at 96ce800 keeps its vali
     // A setting the template gained shows on a re-render at its default: the transcripts' choice (#490) among them.
     'new in this template PENDULUM_MAX_OBJECTIVE_USD="", PENDULUM_PUBLISH_TRANSCRIPTS="false", PENDULUM_REGENERATE="", PENDULUM_TIME_ZONE="", PENDULUM_IMAGE_MAX_AGE_DAYS="7"',
   ]);
+});
+
+/** The scratch repository's workflow at 96ce800, with `edit` applied to its text. */
+const scratch = (edit = (t) => t) => edit(readFileSync(join(PLUGIN, "test/fixtures/scratch-96ce800.yml"), "utf8"));
+/** The env block's lines of a workflow's text. */
+const envBlock = (text) => {
+  const lines = text.split("\n");
+  const start = lines.indexOf("env:") + 1;
+  return lines.slice(start, start + lines.slice(start).findIndex((l) => /^\S/.test(l)));
+};
+
+test("#821: a re-render keeps each env line the file states, its inline comment and its place; a key the template gained comes in beside its neighbour", () => {
+  const text = scratch((t) =>
+    t
+      .replace("  PENDULUM_MAX_CONCURRENT: 2\n", "  PENDULUM_MAX_CONCURRENT: 2 # two at a time: the runner's memory\n")
+      .replace('  PENDULUM_AUTO_MERGE: "true"\n', '  PENDULUM_AUTO_MERGE: "true"\n  PENDULUM_REVIEW_POLICY: safety-only # the owner\'s call\n'),
+  );
+  const was = envBlock(text);
+  const now = envBlock(render({}, { text }).text);
+  const key = (l) => /^ {2}(\w+):/.exec(l)?.[1];
+  const had = new Set(was.map(key));
+  assert.deepEqual(now.filter((l) => had.has(key(l))), was);
+  assert.equal(now[now.indexOf('  PENDULUM_AUTO_MERGE: "true"') + 1], "  PENDULUM_PUBLISH_TRANSCRIPTS: \"false\" # true: on a public repository the usage artifacts carry the agent's event stream and sessions readable by anyone signed in to GitHub; false seals them (docs/PRIVACY.md)");
+});
+
+test("#821: a file pinned to a commit stays pinned: --action's tag is written as its commit with the tag beside it on every uses: line, and the file's other workflow_run entries stay", () => {
+  const sha = "a".repeat(40);
+  const text = scratch((t) => t.replaceAll("clockgrove/pendulum@v0.7.106", `clockgrove/pendulum@${"b".repeat(40)} # v0.7.106`).replace("      - Quality\n", "      - Quality\n      - Browser\n      - Live\n"));
+  // git ls-remote's answer for an annotated tag, a plain value: the peeled commit is the pin.
+  assert.equal(tagCommit(`${"c".repeat(40)}\trefs/tags/v0.7.121\n${sha}\trefs/tags/v0.7.121^{}\n`, "v0.7.121"), sha);
+  assert.equal(tagCommit("", "v0.7.121"), null);
+  assert.throws(() => render({ action: "clockgrove/pendulum@v0.7.121" }, { text }), /has not been resolved/);
+  const out = render({ action: "clockgrove/pendulum@v0.7.121" }, { text, actionPin: { sha, tag: "v0.7.121" } }).text;
+  const pins = out.split("\n").filter((l) => /uses: clockgrove\/pendulum@/.test(l));
+  assert.ok(pins.length > 5 && pins.every((l) => l.endsWith(`uses: clockgrove/pendulum@${sha} # v0.7.121`)), pins.join("\n"));
+  assert.match(out, /\n {4}workflows:\n {6}- Quality\n {6}- Browser\n {6}- Live\n/);
+});
+
+test("#821: the issue_comment trigger admits owners, members and collaborators (and the pinned ids), never a past contributor", () => {
+  for (const [job, route] of [["dispatch", {}], ["launch-gate", { sandbox: "vercel" }]]) {
+    const lists = [...String(parseYaml(render({ maintainers: "dave#55", ...route }).text).jobs[job].if).matchAll(/fromJSON\('(\[[^']*\])'\)/g)].map((m) => JSON.parse(m[1])).filter((l) => l.some((x) => typeof x === "string"));
+    assert.deepEqual(lists, [["OWNER", "MEMBER", "COLLABORATOR"]], job);
+  }
 });
 
 test("--maintainers replaces or clears the file's PENDULUM_MAINTAINERS, and the gate and the env agree", () => {

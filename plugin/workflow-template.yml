@@ -120,7 +120,7 @@ jobs:
       || (github.event_name == 'check_suite' && startsWith(github.event.check_suite.head_branch, 'pendulum/')) ||
       (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'pendulum/') && github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' &&
-       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR"]'), github.event.comment.author_association) || contains(fromJSON('[{{maintainer_ids}}]'), github.event.comment.user.id)) &&
+       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) || contains(fromJSON('[{{maintainer_ids}}]'), github.event.comment.user.id)) &&
        !startsWith(github.event.comment.body, '<!-- pendulum:') && contains(join(github.event.issue.labels.*.name, ','), 'pendulum:objective'))
       # {{/sandbox}}
     concurrency: { group: pendulum-dispatch, cancel-in-progress: false } # ticks run one at a time
@@ -329,7 +329,7 @@ jobs:
     name: launch gate (${{ github.event_name }})
     if: >-
       (github.event_name == 'issue_comment' && !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' &&
-       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR","CONTRIBUTOR"]'), github.event.comment.author_association) || contains(fromJSON('[{{maintainer_ids}}]'), github.event.comment.user.id)) &&
+       (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) || contains(fromJSON('[{{maintainer_ids}}]'), github.event.comment.user.id)) &&
        !startsWith(github.event.comment.body, '<!-- pendulum:') && contains(join(github.event.issue.labels.*.name, ','), 'pendulum:objective')) ||
       (github.event_name == 'check_suite' && startsWith(github.event.check_suite.head_branch, 'pendulum/')) ||
       (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'pendulum/') && github.event.workflow_run.head_repository.full_name == github.repository) ||

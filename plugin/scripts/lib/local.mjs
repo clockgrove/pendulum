@@ -4,7 +4,7 @@
 // local configuration. GitHub stays the only state.
 import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { homedir, platform as osPlatform, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -197,6 +197,24 @@ export function localApp(env = process.env, home = homedir(), harness = null) {
   if (st.nlink > 1) return { problem: `PENDULUM_LOCAL_APP_KEY: ${key} has ${st.nlink} hard links, so it is reachable outside ${literal}; keep one copy (move it, don't link it)` };
   if (st.mode & 0o077) return { problem: `PENDULUM_LOCAL_APP_KEY: ${key} is readable or writable by others (mode ${(st.mode & 0o777).toString(8)}); chmod 600 ${key}` };
   return { app: { id, key: readFileSync(key, "utf8") } };
+}
+
+/**
+ * `<dev>/.pendulum/`, Pendulum's own directory in the clone `dev` (local serve's Objectives, the sandbox probe's runs and
+ * record), made when absent and listed in the clone's `info/exclude` (git rev-parse --git-path, so a worktree's clone
+ * names its repository's), so it never shows in git status nor goes in with `git add -A`. Every writer under it comes
+ * through here. Returns the directory.
+ */
+export function pendulumDir(dev) {
+  const dir = join(dev, ".pendulum");
+  mkdirSync(dir, { recursive: true });
+  const file = resolve(dev, execFileSync("git", ["-C", dev, "rev-parse", "--git-path", "info/exclude"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  if (!current.split("\n").includes("/.pendulum/")) {
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}/.pendulum/\n`);
+  }
+  return dir;
 }
 
 /**

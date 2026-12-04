@@ -53,7 +53,7 @@ import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
 import { cloneRepo } from "./lib/local.mjs";
 import { probeRows } from "./lib/probe.mjs";
-import { whichSync } from "./lib/proc.mjs";
+import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { DEFAULTS, PENDULUM_VERSION, SECRET_INPUTS, VARIABLE_SETTINGS, mask, parseArgs, resolveInputs, validationRun } from "./lib/inputs.mjs";
@@ -391,10 +391,25 @@ export function workflowSettings(text) {
     ids: gateIds(jobs["launch-gate"]?.if),
     runsOn: Array.isArray(runsOn) ? JSON.stringify(runsOn.map(String)) : runsOn == null ? null : String(runsOn),
     action: typeof step?.uses === "string" ? step.uses : null,
+    actionTag: typeof step?.uses === "string" ? usesTag(text, step.uses) : null,
     ciWorkflow: Array.isArray(ci) && ci.length ? String(ci[0]) : null,
+    ciWorkflows: Array.isArray(ci) ? ci.map(String) : [],
     actions: thirdPartyActions(doc, text),
   };
 }
+
+/** A full commit SHA, as a `uses:` line pins one. */
+const COMMIT = /^[0-9a-f]{40}$/;
+
+/** The tag a `uses: OWNER/REPO@SHA # TAG` line of `text` names beside `uses` when it pins a commit SHA, else null. */
+const usesTag = (text, uses) => {
+  if (!COMMIT.test(uses.slice(uses.lastIndexOf("@") + 1))) return null;
+  for (const line of String(text).split("\n")) {
+    const m = /^\s*(?:-\s+)?uses:\s*(\S+)\s+#\s*(\S+)\s*$/.exec(line);
+    if (m && m[1] === uses) return m[2];
+  }
+  return null;
+};
 
 /** Every `uses:` value in a parsed workflow, wherever it sits (a step's, a reusable workflow job's). */
 export const usesOf = (node) => (Array.isArray(node) ? node.flatMap(usesOf) : node && typeof node === "object" ? Object.entries(node).flatMap(([k, v]) => (k === "uses" && typeof v === "string" ? [v.trim()] : usesOf(v))) : []);
@@ -491,7 +506,8 @@ const olderRelease = (a, b) => {
 /**
  * The Action the file calls: --action, else --version, else the existing file's own pin, except a Pendulum release older
  * than the newest, a floating vX.Y or vX of an older line included (the template is the newest release's: its jobs call
- * modes an older Action lacks), else the newest release.
+ * modes an older Action lacks), else the newest release. A file pinned to a commit SHA is compared by the tag its line
+ * names beside it (`@SHA # vX.Y.Z`).
  */
 export function workflowAction({ explicit, before, latest }) {
   if (explicit.action) return explicit.action;
@@ -499,8 +515,55 @@ export function workflowAction({ explicit, before, latest }) {
   const newest = `clockgrove/pendulum@${latest}`;
   const had = before?.action;
   if (!had) return newest;
-  const [a, b] = [releaseOf(had), releaseOf(newest)];
+  const [a, b] = [releaseOf(before.actionTag ? `${had.slice(0, had.lastIndexOf("@"))}@${before.actionTag}` : had), releaseOf(newest)];
   return a && b && olderRelease(a, b) ? newest : had;
+}
+
+/**
+ * The tag `action` (workflowAction's) is to be written as a commit SHA for, or null: when --action names a tag, or the
+ * existing file pins a commit SHA (a SHA stays a SHA), and `action` names a tag rather than a commit.
+ */
+export function actionPinTag({ action, explicit, before }) {
+  const ref = action.slice(action.lastIndexOf("@") + 1);
+  if (COMMIT.test(ref)) return null;
+  const hadCommit = !!before?.action && COMMIT.test(before.action.slice(before.action.lastIndexOf("@") + 1));
+  return explicit.action || hadCommit ? ref : null;
+}
+
+/** The commit `git ls-remote` output names for `tag`: the peeled `refs/tags/TAG^{}` of an annotated tag, else `refs/tags/TAG`; else null. */
+export function tagCommit(out, tag) {
+  const refs = new Map(String(out).split("\n").map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 2 && COMMIT.test(f[0])).map(([sha, ref]) => [ref, sha]));
+  return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
+}
+
+/**
+ * `{sha, tag}` for the Action line to pin (actionPinTag), resolved with `git ls-remote` on the action's repository on
+ * GitHub; null when none is to be pinned. A tag that does not resolve throws: the line is never written with the bare tag.
+ */
+export async function actionPin({ explicit, before, latest }) {
+  const action = workflowAction({ explicit, before, latest });
+  const tag = actionPinTag({ action, explicit, before });
+  if (!tag) return null;
+  const repo = action.slice(0, action.lastIndexOf("@")).split("/").slice(0, 2).join("/");
+  // Only GitHub's own name shapes reach git: OWNER/NAME and a tag that cannot read as an option or a path escape.
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo) || !/^[A-Za-z0-9][A-Za-z0-9._\/+-]*$/.test(tag) || tag.includes("..")) throw new Error(`${action}: not an OWNER/NAME@TAG this setup can pin`);
+  const r = await exec("git", ["ls-remote", "--", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], { env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
+  const sha = r.code === 0 ? tagCommit(r.stdout, tag) : null;
+  if (!sha) throw new Error(`${action}: git ls-remote https://github.com/${repo}.git found no tag ${tag}${r.code === 0 ? "" : ` (exit ${r.code}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ""})`}; the workflow pins a commit SHA, so name a tag that exists in --action, or a full commit SHA`);
+  return { sha, tag };
+}
+
+/**
+ * The `uses:` text for the Action (workflowAction's `action`): `@SHA # TAG` for a resolved pin (`pin`, actionPin's,
+ * which actionPinTag asks for: without it this throws), the file's own `@SHA # TAG` when the Action is the file's, else
+ * the Action as it is.
+ */
+export function actionUses({ action, explicit, before, pin = null }) {
+  const tag = actionPinTag({ action, explicit, before });
+  if (tag && pin?.tag !== tag) throw new Error(`${action}: the workflow pins the Action to a commit SHA, and ${tag} has not been resolved to one`);
+  if (tag) return `${action.slice(0, action.lastIndexOf("@"))}@${pin.sha} # ${tag}`;
+  if (before?.actionTag && action === before.action) return `${action} # ${before.actionTag}`;
+  return yamlScalar(action);
 }
 
 /** The values of a comma-separated, repeatable flag's (`--add-account a --add-account b,c`), trimmed, empty ones dropped. */
@@ -603,7 +666,7 @@ export function accountsNote({ inputs, before, acc, oldText = "", newText = "" }
  * gate keeps the existing file's maintainer ids beside the pinned ones unless --maintainers names others (a new --notify
  * drops the old notify id). Env keys the existing file has and the template does not are kept at the env block's end.
  */
-export function workflowText({ template, inputs, args, explicit = args, before = null, latest, notify, runsOn = null, ciWorkflow, defaultBranch = "", protectedPaths: protectedList = inputs.protectedAdditions }) {
+export function workflowText({ template, inputs, args, explicit = args, before = null, latest, notify, runsOn = null, ciWorkflow, defaultBranch = "", protectedPaths: protectedList = inputs.protectedAdditions, actionPin: pin = null }) {
   const sandbox = String(args.sandbox || "").trim().toLowerCase();
   // The accounts the file declares (PENDULUM_ACCOUNTS, only the file sets it), as an accounts option changes them: the
   // jobs name their secrets.
@@ -640,10 +703,13 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     node_version: args.node_version || "24",
     time_zone: inputs.timeZone,
     project: String(args.project || "").trim(),
-    action: workflowAction({ explicit, before, latest }),
+    // `@SHA # TAG` when the Action is pinned to a commit (actionUses); a YAML comment, so written as it is.
+    action: { raw: actionUses({ action: workflowAction({ explicit, before, latest }), explicit, before, pin }) },
     sandbox,
     sandbox_vcpus: String(args.sandbox_vcpus || "").trim() || "2",
-    ci_workflow: ciWorkflow,
+    // workflow_run's list: the CI workflow first (workflowSettings reads it as the first entry), then every other
+    // workflow the existing file lists (a Browser or Live suite beside CI), in the file's order.
+    ci_workflow: { raw: [ciWorkflow, ...(before?.ciWorkflows ?? []).slice(1).filter((w) => w !== ciWorkflow)].map((w) => yamlScalar(String(w))).join("\n      - ") },
     // The pinned maintainers' numeric ids (login#id), so the launch gate lets their comments through whatever
     // association GitHub shows for them; digits and commas only, inside the gate's fromJSON('[...]').
     maintainer_ids: { raw: ids.join(",") },
@@ -673,15 +739,35 @@ export function accountCredentials(text, declared) {
   return text.replace(line, (m, indent, input, secret) => (secret === ROUTE_CREDENTIAL_INPUTS[input].secret ? `${indent}${input}: ${routeCredentialRef(input, declared)}` : m));
 }
 
-/**
- * The rendered text with what the existing file's env block holds beyond the template: the comment lines directly above
- * each key, and the keys the template does not write (at the env block's end, as the file spells them). A flag for such
- * a key's input wins (`--maintainers=` drops PENDULUM_MAINTAINERS), --maintainers writes PENDULUM_MAINTAINERS when the
- * file has none (the runtime trusts maintainers from it), and a new --harness drops the file's efforts.
- */
 /** Inputs a re-render never writes into the workflow env from a flag: credentials and setup-only inputs. */
 const NOT_ENV_INPUTS = new Set([...SECRET_INPUTS, "repo", "app_id", "mode", "issue", "pr", "action"]);
 
+/** The value one env line (`KEY: value # note`, trimmed) gives `k`, as workflowSettings reads it; undefined if it gives none. */
+const lineValue = (k, line) => {
+  try {
+    const read = parseYaml(line)?.[k];
+    return read === undefined ? undefined : read === null ? "" : typeof read === "object" ? JSON.stringify(read) : String(read);
+  } catch {
+    return undefined;
+  }
+};
+
+/** An env line's trailing comment (`# note`): what follows the first ` #` before which the line still gives its whole value. */
+const lineComment = (k, line) => {
+  const v = lineValue(k, line);
+  if (v === undefined) return "";
+  for (let i = line.indexOf(" #"); i >= 0; i = line.indexOf(" #", i + 1)) if (lineValue(k, line.slice(0, i)) === v) return line.slice(i + 1).trim();
+  return "";
+};
+
+/**
+ * The rendered text with the existing file's env block kept as the owner wrote it: each key the file states keeps its
+ * own line (its quoting and inline comment; a value a flag changed is written new with the file's inline comment), the
+ * comment lines directly above it, and its place in the file's order. A key the template gained goes after the key the
+ * template writes before it; keys the template does not write stay as the file spells them. A flag for such a key's
+ * input wins (`--maintainers=` drops PENDULUM_MAINTAINERS), --maintainers writes PENDULUM_MAINTAINERS when the file has
+ * none (the runtime trusts maintainers from it), and a new --harness drops the file's efforts.
+ */
 function withFileEnv(text, { template, before, explicit, set = {} }) {
   const known = templateEnvKeys(template);
   const moved = harnessMoved(before, explicit);
@@ -700,7 +786,7 @@ function withFileEnv(text, { template, before, explicit, set = {} }) {
     // the command line (an App key, the repo) is never written into pendulum.yml; the file's own line stays.
     if (Object.hasOwn(DEFAULTS, name) && explicit[name] !== undefined && !NOT_ENV_INPUTS.has(name)) {
       const given = String(explicit[name]).trim();
-      if (given) extra.push({ k, v: given, comments: lines[k]?.comments || [] });
+      if (given) extra.push({ k, v: given, comments: lines[k]?.comments || [], line: lines[k]?.line });
     } else if (!(moved && MODEL_INPUTS.has(name))) extra.push({ k, v, comments: lines[k]?.comments || [], line: lines[k]?.line });
   }
   for (const k of Object.keys(set)) if (set[k] && !Object.hasOwn(before?.env || {}, k)) extra.push(setLine(k));
@@ -711,26 +797,40 @@ function withFileEnv(text, { template, before, explicit, set = {} }) {
   if (start < 0) return text;
   let end = start;
   for (let i = start + 1; i < out.length && (out[i].startsWith(" ") || !out[i].trim()); i += 1) if (/^ {2}\S/.test(out[i])) end = i;
-  // The file's own line when it reads back as the same value on one line (its quoting and trailing comment kept).
-  const lineOf = ({ k, v, line }) => {
+  // The file's own line when it reads back as the same value on one line; else the value written new, with the file's
+  // inline comment if it has one, or `rendered` (the template's line) when it has none.
+  const lineOf = ({ k, v, line, rendered = null }) => {
     const own = line?.trim();
-    if (own && !/:\s*[|>]/.test(own)) {
-      try {
-        const read = parseYaml(own)?.[k];
-        if (read !== undefined && (read === null ? "" : typeof read === "object" ? JSON.stringify(read) : String(read)) === v) return `  ${own}`;
-      } catch {
-        // not one line of YAML on its own: written from the value below
-      }
-    }
-    return `  ${k}: ${yamlScalar(v)}`;
+    const single = !!own && !/:\s*[|>]/.test(own);
+    if (single && lineValue(k, own) === v) return `  ${own}`;
+    const note = single ? lineComment(k, own) : "";
+    if (!note && rendered) return rendered;
+    return `  ${k}: ${yamlScalar(v)}${note ? ` ${note}` : ""}`;
   };
-  out.splice(end + 1, 0, ...extra.flatMap((e) => [...e.comments.map((c) => `  ${c.trim()}`), lineOf(e)]));
-  // Hand-written comments above a key the template writes go back above that key (not twice).
-  for (let i = end; i > start; i -= 1) {
-    const key = /^ {2}([A-Za-z_][A-Za-z0-9_]*):/.exec(out[i])?.[1];
-    const comments = key && known.has(key) ? (lines[key]?.comments || []).map((c) => `  ${c.trim()}`) : [];
-    if (comments.length && out.slice(i - comments.length, i).join("\n") !== comments.join("\n")) out.splice(i, 0, ...comments);
+  const above = (k) => (lines[k]?.comments || []).map((c) => `  ${c.trim()}`);
+  // Each key's lines, the template's in its order (with what the template puts above each), then the file's extras.
+  const entries = new Map();
+  const order = [];
+  let pending = [];
+  for (const l of out.slice(start + 1, end + 1)) {
+    const k = /^ {2}([A-Za-z_][A-Za-z0-9_]*):/.exec(l)?.[1];
+    if (!k) {
+      pending.push(l);
+      continue;
+    }
+    order.push(k);
+    const v = lineValue(k, l.trim());
+    entries.set(k, lines[k] && v !== undefined ? [...above(k), lineOf({ k, v, line: lines[k].line, rendered: l })] : [...pending, l]);
+    pending = [];
   }
+  for (const e of extra) entries.set(e.k, [...e.comments.map((c) => `  ${c.trim()}`), lineOf(e)]);
+  // The file's order; a key the template gained after the template's key before it; a new extra at the end.
+  const placed = Object.keys(lines).filter((k) => entries.has(k));
+  order.forEach((k, i) => {
+    if (!placed.includes(k)) placed.splice(i ? placed.indexOf(order[i - 1]) + 1 : 0, 0, k);
+  });
+  for (const k of entries.keys()) if (!placed.includes(k)) placed.push(k);
+  out.splice(start + 1, end - start, ...placed.flatMap((k) => entries.get(k)));
   return out.join("\n");
 }
 
@@ -841,7 +941,7 @@ async function applyWorkflow({ inputs, args, explicit, before, template, checkou
   const { scripts, unresolved, adding, protectedList } = await protectSetup(inputs, checkout);
   const defaultBranch = sandbox ? (await getRepo(repo, opts)).default_branch : "";
   const out = resolve(args.out || join(checkout, ".github", "workflows", "pendulum.yml"));
-  const text = workflowText({ template, inputs, args, explicit, before, latest, notify, runsOn: runner?.runsOn, ciWorkflow, defaultBranch, protectedPaths: protectedList });
+  const text = workflowText({ template, inputs, args, explicit, before, latest, notify, runsOn: runner?.runsOn, ciWorkflow, defaultBranch, protectedPaths: protectedList, actionPin: await actionPin({ explicit, before, latest }) });
   const accounts = accountsNote({ inputs, before, acc: accountSettings({ before, explicit, harness: inputs.harness }), oldText: existsSync(out) ? readFileSync(out, "utf8") : "", newText: text });
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, text);
@@ -1231,8 +1331,8 @@ async function main() {
   // The secrets the jobs would name do not hang on the repository's answers (the runner, notify, the release): a render
   // with stand-ins for those names them.
   const dryAcc = steps.includes("workflow") ? accountSettings({ before, explicit, harness: inputs.harness }) : null;
-  const dryText = () => workflowText({ template, inputs, args, explicit, before, latest: `v${PENDULUM_VERSION}`, notify: "", ciWorkflow: args.ci_workflow || "CI", defaultBranch: "main" });
-  const accountsLine = dryAcc?.given ? accountsNote({ inputs, before, acc: dryAcc, oldText: existsSync(outPath) ? readFileSync(outPath, "utf8") : "", newText: dryText() }) : "";
+  const dryText = async () => workflowText({ template, inputs, args, explicit, before, latest: `v${PENDULUM_VERSION}`, notify: "", ciWorkflow: args.ci_workflow || "CI", defaultBranch: "main", actionPin: await actionPin({ explicit, before, latest: `v${PENDULUM_VERSION}` }) });
+  const accountsLine = dryAcc?.given ? accountsNote({ inputs, before, acc: dryAcc, oldText: existsSync(outPath) ? readFileSync(outPath, "utf8") : "", newText: await dryText() }) : "";
   const plan = {
     app: repoData && appPlan(repoData, secretScope),
     labels: `create the labels ${LABELS.map(([n]) => n).join(", ")} when absent`,

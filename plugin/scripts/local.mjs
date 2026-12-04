@@ -54,7 +54,7 @@ import { GATEWAY_ORIGIN, RELAYED_NAME } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
-import { LOCAL_DOMAINS, LOCAL_LABEL, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
+import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker } from "./lib/logic.mjs";
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, ownRemaining, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost } from "./lib/handoff.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
@@ -1314,7 +1314,8 @@ export class Local {
     this.children = new Set();
     // Where the machine's stage budget, its slots and its load are read (lib/machine.mjs): shared by every loop here.
     this.machine = { home: homedir(), proc: "/proc" };
-    this.excludeWorkspaces();
+    // <clone>/.pendulum/ never shows up in the developer's git status.
+    pendulumDir(this.dev);
   }
 
   /** The repository's settings this loop starts with: the workflow's, the repository's variables over them (`variables`, readVariables's). */
@@ -1699,13 +1700,6 @@ export class Local {
     }
     if (!problems.length) this.ready.add(key(account));
     return problems;
-  }
-
-  /** <clone>/.pendulum/ never shows up in the developer's git status. */
-  excludeWorkspaces() {
-    const file = resolve(this.dev, sh("git", ["-C", this.dev, "rev-parse", "--git-path", "info/exclude"]));
-    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
-    if (!current.split("\n").includes("/.pendulum/")) appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}/.pendulum/\n`);
   }
 
   ws(issue) {
@@ -4350,8 +4344,7 @@ export class Local {
    */
   async sandboxProbe() {
     const now = this.probeInputsNow();
-    const root = join(this.dev, ".pendulum");
-    mkdirSync(root, { recursive: true });
+    const root = pendulumDir(this.dev);
     const ws = await mkdtemp(join(root, "probe-"));
     const issue = basename(ws);
     writeFileSync(join(ws, PROBE_OWNER), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
