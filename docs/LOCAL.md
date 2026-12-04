@@ -947,7 +947,7 @@ Every held secret is redacted from the tails and fixes before `probe.json` is wr
 A folder a crashed run left (its process gone, or older than a stage's wall clock) is removed by the next run.
 On Linux srt's seccomp filter refuses a Unix socket (`AF_UNIX`) without recording it, so the probe names such a failure only as a failed command with its tail.
 On Actions the install and validation run as the agent's user with no proxy in front of them, so there is nothing of this kind to probe.
-Setup runs the probe once at its end, from a clone of the repository with srt installed, and prints the gaps with their fixes; they do not fail setup.
+A whole setup (no `--apply`, or `--apply all`) runs the probe once at its end, from a clone of the repository with srt installed, and prints the gaps with their fixes; they do not fail setup. A named step alone, such as a repin's `--apply workflow`, skips it.
 `serve` keeps the result in `.pendulum/probe.json` with a key of its inputs: the default branch's lockfiles, the install, validation, local setup, hosts and worker-secrets settings, the hosts the sandbox allows, and whether each declared worker secret has a value in serve's shell (so exporting one and restarting `serve` probes again).
 When the key changes (or no probe ran yet), `serve` runs the probe again in the background and starts no new Objective until it ends.
 A sandbox gap (a refused host or socket, a missing worker secret) then holds new starts until the inputs change, said once in the log; a command that failed on its own (a red default branch, a flaky install) or a probe that could not run is only logged and recorded, since a stage applies the base-failure rule itself.

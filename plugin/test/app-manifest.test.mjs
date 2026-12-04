@@ -8,7 +8,7 @@ import { request } from "node:http";
 import { test } from "node:test";
 import { APP_OPTIONAL_PERMISSIONS, APP_PERMISSIONS, permissionGaps } from "../scripts/lib/app-token.mjs";
 import { appManifest, appMismatch, appsSettingsUrl, browserCommands, createAppFromManifest, manifestPermissions, preflightProblems, scrub, secretSetCommand, webOrigin } from "../scripts/lib/app-manifest.mjs";
-import { SETUP_STEPS, setupSteps } from "../scripts/setup.mjs";
+import { SETUP_STEPS, probeAfter, setupSteps } from "../scripts/setup.mjs";
 
 const PEM = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
 const PEM_LINES = PEM.split("\n").filter((l) => l.length >= 16 && !l.startsWith("-----"));
@@ -216,3 +216,10 @@ test("the listener: only GET with its own Host, the start page's headers, and on
   }
 });
 
+
+test("setup ends with the sandbox probe only on a whole setup, never on a named step such as a repin's workflow", () => {
+  assert.equal(probeAfter([]), true);
+  assert.equal(probeAfter(["--yes", "--apply", "all"]), true);
+  assert.equal(probeAfter(["--yes", "--apply", "workflow", "--action", "clockgrove/pendulum@v0.10.40"]), false);
+  assert.equal(probeAfter(["--apply", "labels,protection"]), false);
+});

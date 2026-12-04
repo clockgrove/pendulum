@@ -1152,6 +1152,16 @@ export function setupSteps(argv) {
   return STEP_ORDER.filter((n) => names.includes(n) || (all && SETUP_STEPS.includes(n)));
 }
 
+/**
+ * Whether setup ends with the sandbox probe (#805): only a whole setup (no --apply, or --apply all), the one before a
+ * first Objective. A named step alone, such as a repin's `--apply workflow`, changes nothing the probe reads, so it
+ * never waits on the repository's own setup, install and validation commands; `pendulum doctor --probe` runs them on demand.
+ */
+export function probeAfter(argv) {
+  const names = listOf(flagValues(argv, "apply"));
+  return !names.length || names.includes("all");
+}
+
 async function main() {
   // A preset's settings count as flags given: a re-render takes them over the file's, and a flag beside it wins.
   const explicit = withPreset(parseArgs(process.argv.slice(2)));
@@ -1257,7 +1267,7 @@ async function main() {
       return false;
     }
   };
-  if (steps.length && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
+  if (steps.length && probeAfter(process.argv.slice(2)) && existsSync(join(checkout, ".git")) && whichSync("srt") && ownClone()) {
     process.stdout.write("probe: the repository's setup, install and validation once in the local worker's sandbox (the default branch's workflow settings)\n");
     try {
       const { probeHere } = await import("./local.mjs");
