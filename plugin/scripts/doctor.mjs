@@ -3,6 +3,8 @@
 // with the fix. Changes nothing.
 //   node scripts/doctor.mjs [--repo OWNER/NAME] [--checkout CLONE] [--json] [--probe] [--run-setup] [--local] [--verbose]
 //   (`pendulum doctor` runs it with --local; without --repo, the repository is the clone's origin remote)
+// --probe in local mode also runs the repository's setup, install and validation once in the worker's sandbox and
+// names each refused host, socket and missing secret with its fix (lib/probe.mjs).
 // Runs from the plugin (`/pendulum doctor`) and, through jobChecks(), as the first
 // step of every worker job, where a FAIL Blocks the Objective with that line.
 import { homedir, platform } from "node:os";
@@ -49,6 +51,7 @@ import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
 import { limitsLine, loopCap, machineBudget, machineLimits, pressureLine, readPressure, saturation, slotHolders, slotsDir } from "./lib/machine.mjs";
+import { probeRows } from "./lib/probe.mjs";
 import { REFUSAL_TEXT, nameLabel, parseWorkerSecrets, refusedEntry, secretLabel, parseSecretValues, workerSecrets } from "./lib/worker-secrets.mjs";
 
 const check = (name, status, detail = "", fix = "") => ({ name, status, detail, fix });
@@ -2660,8 +2663,20 @@ async function main() {
   results.push(...(await repositoryChecks({ inputs, checkout, runSetup: !!args["run-setup"], local, wf })));
   results.push(...(await runnerChecks({ inputs, srt: local })));
   if (!local) results.push(...(await harnessVersionChecks({ inputs })));
+  // The sandbox probe (#805): the repository's own commands once in the local worker's sandbox, each gap with its fix.
+  // A runner's install and validation run as the agent uid with no proxy in front, so only local mode has one to probe.
+  let probe = null;
+  if (args.probe && local && !process.env.GITHUB_ACTIONS) {
+    try {
+      const { probeHere } = await import("./local.mjs");
+      probe = await probeHere({ checkout, repo: repo.full });
+      results.push(...probeRows(probe));
+    } catch (e) {
+      results.push(FAIL("probe", `the sandbox probe could not run: ${String(e?.message || e).slice(0, 300)}`, "fix what it names (the sandbox rows above say whether srt starts here), then run doctor --probe again"));
+    }
+  }
   const fails = results.filter((r) => r.status === "FAIL").length;
-  if (args.json) process.stdout.write(`${JSON.stringify({ ready: fails === 0, failures: fails, checks: results }, null, 2)}\n`);
+  if (args.json) process.stdout.write(`${JSON.stringify({ ready: fails === 0, failures: fails, checks: results, ...(probe ? { probe } : {}) }, null, 2)}\n`);
   else {
     for (const r of results) process.stdout.write(`${r.status.padEnd(4)} ${r.name}: ${r.detail}${r.fix && r.status !== "PASS" ? `\n     fix: ${r.fix}` : ""}\n`);
     process.stdout.write(doctorFooter(results, repo));

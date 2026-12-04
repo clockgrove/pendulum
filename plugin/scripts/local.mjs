@@ -36,7 +36,10 @@ import { githubStatus } from "./lib/adapters/github-status.mjs";
 /** A paused stage's failed request as serve tells its 5xx pauses apart: the request (`endpoint`) and its host. */
 const requestKey = (o) => `${o.origin ?? o.host ?? ""} ${o.endpoint ?? ""}`;
 const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
-import { PLUGIN_ROOT, installCommand } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { triageKey } from "./lib/triage.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
@@ -45,15 +48,16 @@ import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, closesWith, exitsOf, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
-import { localSecretValues, parseSecretValues, parseWorkerSecrets } from "./lib/worker-secrets.mjs";
-import { RELAY_SOCKET_DIR_ENV, dropSocketDir, handSocketDir, localRelayDir, readSocketDirRecord } from "./lib/worker-relay.mjs";
-import { RELAYED_NAME } from "./lib/gateway-relay.mjs";
+import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
+import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
+import { GATEWAY_ORIGIN, RELAYED_NAME } from "./lib/gateway-relay.mjs";
+import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, REVIEW_LABEL, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker } from "./lib/logic.mjs";
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, ownRemaining, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost } from "./lib/handoff.mjs";
-import { applyExit, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
@@ -1161,6 +1165,19 @@ export function actionStateOf(list) {
 }
 
 /** The start's line when this plugin, which runs every stage here, is older than the release the committed workflow pins; else null. */
+/** A probe run's usage directory, in its own folder. */
+const usageDirOf = (ws) => join(ws, "usage-probe");
+
+/**
+ * `pendulum doctor --probe` and setup's last step (#805): the sandbox probe for the clone `checkout` (Local.sandboxProbe),
+ * with the loop's harness as serve would take it. Returns the probe record.
+ */
+export async function probeHere({ checkout, repo = null }) {
+  const l = new Local({ checkout, repo });
+  l.harness = (process.env.PENDULUM_HARNESS || l.wf.PENDULUM_HARNESS || "claude").toLowerCase();
+  return l.sandboxProbe();
+}
+
 export function pluginLine(committed) {
   const c = committed?.text ? pluginVersionCheck(committed.text) : null;
   return c?.status === "WARN" ? `${c.detail}; ${c.fix}` : null;
@@ -4333,6 +4350,152 @@ export class Local {
    * The dispatcher's own rules (caps, order, blocking, send-backs, Done), every interval; picks run here, as many as the
    * machine's room allows (machineBox), each holding one slot of the machine's budget while it runs.
    */
+  /**
+   * The probe's inputs now (lib/probe.mjs probeInputs): the default branch's lockfiles in this clone, the install,
+   * validation, setup, hosts and worker-secrets settings as a stage gets them, and the hosts its sandbox allows.
+   */
+  probeInputsNow() {
+    const env = this.baseEnv();
+    const branch = this.settingsBranch ? `refs/remotes/origin/${this.settingsBranch}` : "HEAD";
+    const read = (ref) => String(spawnSync("git", ["-C", this.dev, "rev-parse", "-q", "--verify", `${ref}^{commit}`], { encoding: "utf8", timeout: 30_000 }).stdout || "").trim();
+    const rev = read(branch) || read("HEAD");
+    if (!rev) throw new Error(`no commit of ${this.dev} to probe`);
+    return { rev, ...probeInputs({ lockfiles: branchLockfiles(this.dev, rev), settings: env, hosts: this.domains(), secrets: secretPresence(input("worker_secrets", { env }) || "", process.env) }) };
+  }
+
+  /**
+   * The sandbox probe (#805): the repository's setup (local mode's), install and validation commands, each run once on a
+   * fresh clone of the default branch in the sandbox a work stage gets, with what the work stage runs them with: its
+   * settings (stageEnv, prepareClone), the worker's shell secrets (openWorkerSecrets, packShellSecrets, as the harness's
+   * own runs of the commands hold them), setup through the outage wait with what it wrote to GITHUB_PATH and GITHUB_ENV
+   * after it (runnerFileEnv), install through installDeps (its repair and outage wait), and the stage's wall clock as the
+   * only bound. Each command runs through srt's library so the hosts its proxy refused are read (lib/probe-srt.mjs).
+   * Every run has a directory of its own under .pendulum (doctor's and serve's never touch each other's). Each gap gets
+   * the setting that fixes it (lib/probe.mjs gapFixes); `hold` says whether one is a sandbox gap. A launcher that cannot
+   * run is the probe's own error (`error`), never a gap. The result is kept as this clone's probe record, which serve's
+   * hold reads (probeGate), and returned.
+   */
+  async sandboxProbe() {
+    const now = this.probeInputsNow();
+    const root = join(this.dev, ".pendulum");
+    mkdirSync(root, { recursive: true });
+    const ws = await mkdtemp(join(root, "probe-"));
+    const issue = basename(ws);
+    writeFileSync(join(ws, PROBE_OWNER), JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+    // Folders a crashed run left (its process gone, or older than a stage's wall clock), never another live run's.
+    const maxAgeMs = Math.max(5, Number(resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }).timeoutMinutes) || 300) * 60_000;
+    for (const n of staleProbeDirs(root, { current: issue, maxAgeMs })) await rm(join(root, n), { recursive: true, force: true });
+    const clone = join(ws, "repo");
+    const stageTmp = stageTemp("probe-");
+    const commands = [];
+    let relay = null;
+    try {
+      // A copy of the default branch's commit from this clone (no network, no token): no object shared with it.
+      const gitEnv0 = localBaseEnv(process.env);
+      const cloned = await exec("git", ["clone", "-q", "--no-hardlinks", "--no-checkout", this.dev, clone], { env: gitEnv0 });
+      if (cloned.code !== 0) throw new Error(`the probe's clone of ${this.dev} failed: ${String(cloned.stderr).trim().slice(0, 200)}`);
+      const co = await exec("git", ["-C", clone, "checkout", "-q", "--detach", now.rev], { env: gitEnv0 });
+      if (co.code !== 0) throw new Error(`the probe's checkout of ${now.rev} failed: ${String(co.stderr).trim().slice(0, 200)}`);
+      pinGitDir(clone, gitPinFile(ws));
+      const usageDir = usageDirOf(ws);
+      mkdirSync(usageDir, { recursive: true });
+      // As a work stage's: its gateway relay socket directory is handed to it here too (relaysGatewayKey).
+      const env = this.stageEnv(issue, usageDir, clone, stageTmp, "worker.mjs", this.harness, [], null);
+      const gitEnv = scrubbedEnv(env);
+      await prepareClone(clone, [env.pnpm_config_store_dir, env.BUN_INSTALL_CACHE_DIR], (inner) => exec(...BACKENDS.local.sandbox.git(inner, gitEnv), { env: gitEnv }), { fresh: true });
+      // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
+      const values = localSecretValues(input("worker_secrets", { env }), process.env);
+      holdSecrets([...parseSecretValues(values).values()]);
+      const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
+      // An opted-in AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
+      // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
+      const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passMaxUsd(inputs.maxUsd) }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir, env });
+      relay = opened.relay;
+      holdSecrets(opened.masked);
+      if (opened.blocked) throw Object.assign(new Error(opened.blocked), { probeTool: true });
+      const shell = takeShellSecrets(packShellSecrets(opened.shell)).shell;
+      // The worker's own children's env (worker.mjs childBase): CI set, the stage's temp directory; the shell's secrets.
+      const base = { ...env, CI: "true" };
+      const deadlineAt = stageDeadline(Date.now(), inputs.timeoutMinutes);
+      let step = 0;
+      const run = async (kind, command, go) => {
+        const file = join(usageDir, `violations-${step++}.txt`);
+        log(`probe: ${kind}: ${command}`);
+        const r = await go(file);
+        if (existsSync(`${file}.error`)) throw Object.assign(new Error(readFileSync(`${file}.error`, "utf8").trim()), { probeTool: true });
+        const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+        const own = violationGaps(lines);
+        log(`probe: ${kind}: ${commandStatus(r)}${own.hosts.length ? `; refused ${own.hosts.join(", ")}` : ""}`);
+        commands.push({ step: kind, command, ok: r.ok, code: r.code ?? null, timedOut: !!r.timedOut, tail: String(r.output ?? r.reason ?? "").split("\n").slice(-40).join("\n").slice(-4000), lines, refused: own.hosts.length + own.sockets.length > 0 });
+        return r;
+      };
+      if (env.PENDULUM_SETUP) {
+        const s = await run("setup", env.PENDULUM_SETUP, (probe) => throughOutages("setup", () => sandboxSh(clone, env.PENDULUM_SETUP, { env: base, extraEnv: shell, timeoutMs: remainingMs(deadlineAt), echo: false, probe }), { deadlineAt }));
+        if (s.ok) Object.assign(base, runnerFileEnv(base));
+      }
+      const install = installCommand(clone, inputs.install);
+      if (install) await run("install", install, (probe) => installDeps(clone, install, { env: { ...base, ...shell }, timeoutMs: remainingMs(deadlineAt), tools: installTools(clone, inputs.install), probe }));
+      for (const c of inputs.validation.map(commandText)) await run("validation", c, (probe) => throughOutages("validation", () => sandboxSh(clone, c, { env: base, extraEnv: { ...shell, PENDULUM_DB_WRAP: "1", GITHUB_SHA: now.rev }, timeoutMs: remainingMs(deadlineAt), echo: false, probe }), { deadlineAt }));
+      const found = violationGaps(commands.flatMap((c) => c.lines));
+      const spec = input("worker_secrets", { env }) || "";
+      // With the relay, the gateway is reached through it alone: its host refused to a command is no gap.
+      const gaps = gapFixes({ ...found, secrets: missingWorkerSecrets(spec, process.env), commands }, { route: "local", spec, relayed: relay ? [new URL(GATEWAY_ORIGIN).hostname] : [] });
+      const record = { key: now.key, inputs: { lockfiles: now.lockfiles, settings: now.settings, hosts: now.hosts, secrets: now.secrets }, rev: now.rev, at: new Date().toISOString(), passed: gaps.length === 0, hold: holdsStarts(gaps), gaps: gaps.length, rows: gaps, commands: commands.map(({ lines: _l, ...c }) => c) };
+      writeProbe(this.dev, record);
+      return record;
+    } catch (e) {
+      if (!e?.probeTool) throw e;
+      // The launcher, not the repository: no gap, no hold.
+      const record = { key: now.key, rev: now.rev, at: new Date().toISOString(), passed: false, hold: false, gaps: 0, rows: [], commands: commands.map(({ lines: _l, ...c }) => c), error: `the probe's launcher (lib/probe-srt.mjs) could not run: ${e.message.slice(0, 300)}` };
+      writeProbe(this.dev, record);
+      return record;
+    } finally {
+      await closeWorkerRelay(relay);
+      dropSocketDir(usageDirOf(ws));
+      dropOwned(stageTmp);
+      await rm(ws, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Serve's hold on NEW starts (#805, lib/probe.mjs probeHold): the probe runs again, in the background, when its inputs
+   * changed since the last one (or none ran for this clone), and no new Objective starts until a probe of these inputs
+   * found no sandbox gap. A failed command alone, or a probe that could not run, holds nothing (said in the log). The
+   * hold's line, said when it changes; null when starts go on. Resumes, reviews and running stages are never held by it.
+   */
+  probeGate() {
+    let current;
+    try {
+      current = this.probeInputsNow().key;
+    } catch (e) {
+      log(`probe: its inputs could not be read (${String(e?.message || e).slice(0, 160)}); new starts go on`);
+      return null;
+    }
+    const d = probeHold({ recorded: readProbe(this.dev), current, running: !!this.probeRun });
+    if (d.rerun) {
+      this.probeRun = Promise.resolve()
+        .then(() => this.sandboxProbe())
+        .then((r) => {
+          if (r.error) log(`probe: ${r.error}; new starts are not held for it`);
+          else if (r.passed) log("probe: passed");
+          else log(`probe: ${r.gaps} gap(s)${r.hold ? "" : ", none of them the sandbox's (new starts are not held)"}: ${r.rows.map((g) => `${g.subject.split("\n")[0]}: ${g.fix.split("\n")[0]}`).join("; ")}`);
+        })
+        .catch((e) => {
+          // A probe that could not run holds nothing: serve's own checks still guard each start.
+          writeProbe(this.dev, { key: current, passed: false, hold: false, gaps: 0, rows: [], error: String(e?.message || e).slice(0, 300), at: new Date().toISOString() });
+          log(`probe: could not run (${String(e?.message || e).slice(0, 200)}); new starts are not held for it`);
+        })
+        .finally(() => {
+          this.probeRun = null;
+        });
+    }
+    if (d.line !== this.probeSaid) {
+      this.probeSaid = d.line;
+      if (d.line) log(d.line);
+    }
+    return d.start ? null : d.line;
+  }
+
   async serve({ once = false, intervalMs = RESUME_POLL_MS } = {}) {
     // A review that ends waiting for a third-party reviewer is resumed by this loop's dispatcher ticks, not in its slot.
     this.serving = true;
@@ -4437,7 +4600,9 @@ export class Local {
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
-      const waitLine = switching ? this.pinWait || `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work;
+      // The sandbox probe's hold (#805): no NEW Objective until a probe of the current lockfile and settings passed.
+      const probeLine = switching || machine.work ? null : this.probeGate();
+      const waitLine = switching ? this.pinWait || `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work || probeLine;
       // A switch the stages in flight hold while new ones still start: each tick's line names them (#739).
       const pinLine = !switching && this.pinWait ? `; ${this.pinWait}` : "";
       // Resumes and reviews too, unless the hold is a clone's (they run in the clone their work made).
