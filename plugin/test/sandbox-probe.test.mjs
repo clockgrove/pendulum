@@ -3,6 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +96,7 @@ test("probe: only a refused host or socket or a missing secret holds starts; a c
 
 test("serve: probeGate holds on a sandbox gap, not on a failed command or a probe that could not run, and reruns when the key changes", async () => {
   const dev = mkdtempSync(join(tmpdir(), "probe-gate-"));
+  execFileSync("git", ["init", "-q", dev]);
   let key = "k1";
   let next = null;
   let runs = 0;
@@ -141,6 +143,7 @@ test("probe: doctor's rows are one per command, then one FAIL per gap", () => {
 
 test("probe: a held secret in a command's output never reaches probe.json, doctor's rows or a fix", () => {
   const dev = mkdtempSync(join(tmpdir(), "probe-redact-"));
+  execFileSync("git", ["init", "-q", dev]);
   const secret = "sk-probe-0123456789abcdef";
   holdSecrets([secret]);
   try {
@@ -154,6 +157,19 @@ test("probe: a held secret in a command's output never reaches probe.json, docto
   } finally {
     dropHeldSecrets();
   }
+});
+
+test("#821: probe.json in a worktree's clone is in its repository's info/exclude, once, so git add -A never takes it", () => {
+  const root = mkdtempSync(join(tmpdir(), "probe-exclude-"));
+  const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+  git("init", "-q", join(root, "main"));
+  git("-C", join(root, "main"), "commit", "-q", "--allow-empty", "-m", "base");
+  git("-C", join(root, "main"), "worktree", "add", "-q", join(root, "wt"));
+  const dev = join(root, "wt");
+  writeProbe(dev, { key: "a" });
+  writeProbe(dev, { key: "b" });
+  assert.equal(git("-C", dev, "status", "--porcelain"), "");
+  assert.equal(readFileSync(join(root, "main", ".git", "info", "exclude"), "utf8").split("\n").filter((l) => l === "/.pendulum/").length, 1);
 });
 
 test("probe: a worker secret exported since the last probe changes its key (presence only, never the value)", () => {
