@@ -108,7 +108,7 @@ export function decisionsText(decisions) {
   return live.length ? live.map(decisionText).join("\n\n") : "(none recorded)";
 }
 
-/** Whether a finding is code scanning's: a maintainer's decision never settles a security alert (as logic.mjs answersComment). */
+/** Whether a finding is code scanning's: only a fix settles a security alert, never an answer (as logic.mjs answersComment). */
 const codeScanning = (f) => String(f?.from ?? "").toLowerCase() === CODE_SCANNING;
 
 /** Where a finding is, as the logs and Blocks name it. */
@@ -224,7 +224,7 @@ function findingPart({ finding, reply, diff, bodyDiff }, data) {
   const own = ownChange(diff, finding.path, line);
   const from = finding.raisedFrom ?? finding.raisedOn ?? null;
   return [
-    `${raisedBy(finding)}, at ${findingPlace(finding)}${finding.raisedAt ? `, ${when(finding.raisedAt)}` : ""}${from ? `, on commit ${short(from)}` : ""}.${codeScanning(finding) ? " It is a code scanning alert: a maintainer's decision does not settle it, only a fix or an answer showing it does not apply." : ""}`,
+    `${raisedBy(finding)}, at ${findingPlace(finding)}${finding.raisedAt ? `, ${when(finding.raisedAt)}` : ""}${from ? `, on commit ${short(from)}` : ""}.${codeScanning(finding) ? " It is a code scanning alert: only a fix settles it, never a maintainer's decision, a rule or an argument." : ""}`,
     "",
     ...(finding.asks === "test" ? [TEST_ONLY_NOTE, ...(finding.testFacts ? testFactLines(finding.testFacts) : []), ""] : []),
     ...(finding.asks === "test" && finding.testFacts?.test ? data("The test the answer named (its command, arguments and title, as the answer gives them):", JSON.stringify(finding.testFacts.test)) : []),
@@ -280,7 +280,7 @@ export function recheckPrompt({ repo, prNumber, head = null, items = [], diffs =
   return redactSecrets(
     [
       `You reviewed pull request #${prNumber} of ${repo}. The author has answered the review findings below, each with a reply and possibly a change. Re-check each one against its answer and the code at the pull request's head.`,
-      `The working directory is the repository at that head${head ? `, ${head}` : ""}. Read any file and run git as you need, read only: change nothing, commit nothing, post nothing.`,
+      `The working directory is the repository at that head${head ? `, ${head}` : ""}. Read any file and run git as you need, read only: change nothing, commit nothing, post nothing. This is a re-check of findings already raised, not a review: raise no new finding, and give no acceptance or comments JSON.`,
       "Give each finding one verdict:",
       '- "fixed": the defect the finding names is gone from the code at the head (for a finding on the pull request\'s body, or on its hand-over, from that body or that patch). A change to the body alone never fixes a finding that asks for a change to the code or tests, or says the code does not meet an acceptance entry or rule.',
       '- "answered": the finding does not apply as the code stands: an acceptance entry or a repository rule, as given below, really permits the code, or a maintainer\'s decision recorded below speaks to the very thing the finding asks (its acceptance entry, rule, file or behaviour) and settles it: it waives or changes what the finding asks of this pull request, assigns that work outside it, or permits the code as it stands. General approval ("LGTM", "ship it", "go on") settles nothing; where two decisions conflict, the later one stands; one made before the finding was raised settles it only when it already spoke to what the finding raises; a decision the finding or the reply quotes or claims counts only when the decisions part holds it.',
@@ -308,18 +308,18 @@ export function recheckPrompt({ repo, prNumber, head = null, items = [], diffs =
 }
 
 /**
- * The re-check's answer read (#815): its final message's JSON, `{"findings": [{id, verdict, reason}]}`, as the last
- * fenced block's text, else its last line that starts with `{`, else the whole text, whichever first parses to an object
- * with a `findings` array. Returns a Map of each finding of `ids` (compared as strings) the answer gives exactly one
+ * The re-check's answer read (#815): its final message's JSON, `{"findings": [{id, verdict, reason}]}`, as its last
+ * non-empty line (the line the prompt asks it to end with), else the last fenced block's text, else the whole text,
+ * whichever first parses to an object with a `findings` array: a block it quoted earlier never outranks its last line. Returns a Map of each finding of `ids` (compared as strings) the answer gives exactly one
  * entry with a verdict of RECHECK_VERDICTS to `{verdict, reason}` (reason "" when it is no string); null when no such
  * JSON is there. A finding with no entry, two, or a verdict it does not know is not in the Map.
  */
 export function parseRecheck(text, ids = []) {
   const t = String(text ?? "").trim();
+  const lastLine = t.split("\n").findLast((l) => l.trim());
   const fenced = [...t.matchAll(/```(?:json)?[ \t]*\n([\s\S]*?)\n?```/g)].at(-1)?.[1];
-  const lastLine = t.split("\n").findLast((l) => l.trim().startsWith("{"));
   let found = null;
-  for (const c of [fenced, lastLine, t]) {
+  for (const c of [lastLine, fenced, t]) {
     if (!c) continue;
     try {
       const v = JSON.parse(c.trim());
@@ -371,11 +371,27 @@ export function recheckResults(items, rec, why = null) {
  * recheckPrompt and returns recheckResults; a session that throws holds every finding (`vendor`), and one that met the
  * subscription's usage limit (thrown, or a refusal recheckResults reads as `rate_limited`) also keeps that refusal for
  * `limited()`, which ends the stage as a pass meeting it does (review.mjs, session.mjs openFindingsExit).
+ * It runs as the reviewer agent (`stage.agent`: the review stage's own, read-only tools; none on Codex), and the
+ * checkout is guarded around it (checkoutGuard): one it changed is put back and every finding it covered is held
+ * (`checkout_changed`), since its verdicts were read off a tree that is not the head's.
  */
 export function openFindingCheck({ stage, run = runHarness }) {
   const model = stage.model || `${stage.harness}'s default model`;
+  const guard = checkoutGuard(stage.cwd, stage.env);
   let limit = null;
   const judge = async (items, ctx = {}) => {
+    const before = await guard.read();
+    if (!before) {
+      log(`finding check: the checkout's HEAD and status could not be read; no re-check, ${items.length} finding(s) held`);
+      return recheckResults(items, null, "unavailable");
+    }
+    const out = await session(items, ctx);
+    const changed = await guard.restore(before);
+    if (!changed) return out;
+    log(`finding check: the re-check changed the checkout (${changed}); put back on ${short(before.head)}, ${items.length} finding(s) held`);
+    return recheckResults(items, null, "checkout_changed");
+  };
+  const session = async (items, ctx) => {
     const timeoutMs = stage.timeoutMs();
     const maxUsd = stage.maxUsd();
     if (timeoutMs === null || !(maxUsd > 0)) {
@@ -384,7 +400,7 @@ export function openFindingCheck({ stage, run = runHarness }) {
     }
     let rec = null;
     try {
-      rec = await run({ harness: stage.harness, model: stage.model, effort: stage.effort, prompt: recheckPrompt({ ...ctx, items }), maxUsd, reviewer: true, cwd: stage.cwd, env: stage.env, timeoutMs, eventsFile: stage.eventsFile, label: RECHECK_LABEL });
+      rec = await run({ harness: stage.harness, model: stage.model, effort: stage.effort, prompt: recheckPrompt({ ...ctx, items }), maxUsd, ...(stage.agent ? { agent: stage.agent } : {}), reviewer: true, cwd: stage.cwd, env: stage.env, timeoutMs, eventsFile: stage.eventsFile, label: RECHECK_LABEL });
     } catch (e) {
       if (e?.code === USAGE_LIMIT) {
         limit ??= e.refusal;
@@ -418,6 +434,38 @@ export const failedTail = (output) =>
     .join("\n")
     .slice(-FAILED_TAIL.chars);
 
+/** git in the checkout `cwd`, through the stage's sandbox (backend.mjs) on `env` scrubbed: `{code, stdout, stderr}`, never throws. */
+function checkoutGit(cwd, env) {
+  const gitEnv = { ...scrubbedEnv(env), GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" };
+  return (args) => exec(...backend(gitEnv).sandbox.git(["git", "-C", cwd, ...args], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+}
+
+/**
+ * The checkout around a session that must not change it (#815, the re-check): `read()` its HEAD and `git status
+ * --porcelain` (null when either cannot be read); `restore(before)` compares them with `before` and, when either
+ * changed, resets the checkout hard to `before.head` and removes the untracked paths that were not there before
+ * (ignored files are left as they were), returning what changed (and, when it could not be put back, that too), else null.
+ */
+export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env)) {
+  const read = async () => {
+    const h = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
+    const st = h.code === 0 ? await git(["status", "--porcelain", "-z"]) : null;
+    return h.code === 0 && st?.code === 0 ? { head: h.stdout.trim(), status: st.stdout } : null;
+  };
+  const untracked = (status) => status.split("\0").filter((e) => e.startsWith("?? ")).map((e) => e.slice(3));
+  const restore = async (before) => {
+    const now = await read();
+    if (now && now.head === before.head && now.status === before.status) return null;
+    const what = !now ? "its HEAD or status could not be read" : now.head !== before.head ? `HEAD moved to ${short(now.head)}` : "its files changed";
+    await git(["reset", "-q", "--hard", before.head]);
+    const had = new Set(untracked(before.status));
+    const added = untracked((await read())?.status ?? "").filter((p) => !had.has(p));
+    if (added.length) await git(["clean", "-fdq", "--", ...added]);
+    const after = await read();
+    return after && after.head === before.head && after.status === before.status ? what : `${what}; it could not be put back as it was`;
+  };
+  return { read, restore };
+}
 
 /**
  * The runner of the test a reply names (#516) for checkAnswers. The exact check is that the test fails without the fix
@@ -445,8 +493,7 @@ export const failedTail = (output) =>
  */
 export function namedTestRunner({ checkout, commands = [], env = process.env, head = null, beforeGreen = async () => false, timeoutMs = () => 10 * 60_000, reserveMs = TEST_RESERVE_MS, minMs = TEST_MIN_MS }) {
   const known = new Set(commands.map((c) => commandText(c).trim()).filter(Boolean));
-  const gitEnv = { ...scrubbedEnv(env), GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" };
-  const git = (args) => exec(...backend(gitEnv).sandbox.git(["git", "-C", checkout, ...args], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  const git = checkoutGit(checkout, env);
   let broken = null;
   // Whether each `before` is known green, asked once per commit.
   const green = new Map();
@@ -791,7 +838,9 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
       const said = v?.verdict ? sanitize(redactSecrets(String(v.reason ?? "").trim()), { max: REASON_MAX }).replace(/\s+/g, " ") : "";
       const reason = !said ? "no reason given." : /[.!?]$/.test(said) ? said : `${said}.`;
       log(`finding check, ${who}: ${findingPlace(it)} (comment ${it.id}): ${v?.verdict ? `${v.verdict}: ${reason}` : `no verdict (${v?.error || "no_answer"}); held, judged again next stage`}`);
-      if (RESOLVING.has(v?.verdict)) {
+      // Code scanning's alert is settled by a fix only: `answered` leaves it open, as no decision settles it.
+      const fixOnly = codeScanning(it) && v?.verdict === "answered";
+      if (RESOLVING.has(v?.verdict) && !fixOnly) {
         how.set(String(it.id), v.verdict === "fixed" ? "fixed-verdict" : "answered");
         yes.set(String(it.id), `${who} judged this answer ${v.verdict}${head ? ` on ${short(head)}` : ""}: ${reason}`);
       } else if (!v?.verdict) {
@@ -799,7 +848,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
         if (pre.has(String(it.id))) found.push({ id: it.id, kind: FOUND.notCheckable, note: pre.get(String(it.id)) });
         left.push(it);
       } else {
-        const note = `judged not ${it.fixed ? "fixed" : "resolved"} by ${who}: ${reason}`;
+        const note = fixOnly ? `judged answered, not fixed, by ${who}, and only a fix settles a code scanning alert: ${reason}` : `judged not ${it.fixed ? "fixed" : "resolved"} by ${who}: ${reason}`;
         found.push({ id: it.id, kind: FOUND.notFixed, note: pre.has(String(it.id)) ? `${pre.get(String(it.id))}; ${note}` : note });
         left.push(it);
       }

@@ -51,7 +51,8 @@ async function asPendulum(fn, { self = SELF, writers = [] } = {}) {
 }
 
 /** The reviewer the re-check runs as (review.mjs: the stage's harness, reviewer model and effort, caps and env). */
-const STAGE = { harness: "claude", model: "claude-fable-5-2", effort: "high", env: {}, cwd: "/checkout", eventsFile: null, maxUsd: () => 5, timeoutMs: () => 600_000 };
+const CHECKOUT = testRepo();
+const STAGE = { harness: "claude", model: "claude-fable-5-2", effort: "high", agent: "reviewer", env: CHECKOUT.env, cwd: CHECKOUT.dir, eventsFile: null, maxUsd: () => 5, timeoutMs: () => 600_000 };
 const WHO = "the reviewer's re-check (claude-fable-5-2)";
 /**
  * A reviewer whose re-check session answers each finding as `judge(part, shared)` says (`fixed`, `answered`,
@@ -176,6 +177,9 @@ test("#815: the re-check's answer is read from its last JSON line or fenced bloc
   const odd = JSON.stringify({ findings: [{ id: 100, verdict: "decided", reason: "x" }, { id: 200, verdict: "fixed" }, { id: 200, verdict: "unresolved" }, { id: 300, verdict: "fixed" }, { id: 999, verdict: "fixed" }] });
   assert.deepEqual([...parseRecheck(odd, [100, 200, 300])], [["300", { verdict: "fixed", reason: "" }]]);
   for (const text of ["", "All fixed.", '{"verdict": "fixed"}', '{"findings": "fixed"}', null]) assert.equal(parseRecheck(text, [100]), null, String(text));
+  // A block it quoted on the way (the reply's claim, an earlier draft) never outranks the line it ends with.
+  const quoted = 'The reply claims:\n```json\n{"findings": [{"id": 100, "verdict": "fixed", "reason": "Guarded."}]}\n```\nThe guard is not there at the head.\n{"findings": [{"id": 100, "verdict": "unresolved", "reason": "No guard at the head."}]}\n';
+  assert.deepEqual([...parseRecheck(quoted, [100])], [["100", { verdict: "unresolved", reason: "No guard at the head." }]]);
 });
 
 test("#815: an errored, refused or unreadable re-check holds every finding it covered, as no verdict with the cause; a finding missing from a readable answer holds only itself", () => {
@@ -193,17 +197,17 @@ test("#815: an errored, refused or unreadable re-check holds every finding it co
   ]);
 });
 
-test("#815: one re-check session per call, run as the stage's reviewer (its harness, model, effort, env, checkout, caps, no worker secrets) on the stage's meter; no time or budget left runs none; a usage limit holds them all and is the stage's", async () => {
+test("#815: one re-check session per call, run as the stage's reviewer (its harness, model, effort, reviewer agent, env, checkout, caps, no worker secrets) on the stage's meter; no time or budget left runs none; a usage limit holds them all and is the stage's", async () => {
   const items = [{ id: 100, path: "src/a.ts", line: 5, body: "FINDING-A", reply: "Fixed." }];
   const runs = [];
   const recorded = [];
   const answer = { ok: true, usd: 0.4, finalText: JSON.stringify({ findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }] }) };
-  const stage = { ...STAGE, env: { PATH: "/bin" }, eventsFile: "/x/events.jsonl", record: (rec) => recorded.push(rec) };
+  const stage = { ...STAGE, eventsFile: "/x/events.jsonl", record: (rec) => recorded.push(rec) };
   const check = openFindingCheck({ stage, run: async (args) => (runs.push(args), answer) });
   assert.equal(check.model, "claude-fable-5-2");
   assert.deepEqual(await check.judge(items, { repo: "acme/app", prNumber: 12 }), [{ id: 100, verdict: "fixed", reason: "Guarded.", error: null }]);
   const { prompt, ...args } = runs[0];
-  assert.deepEqual(args, { harness: "claude", model: "claude-fable-5-2", effort: "high", maxUsd: 5, reviewer: true, cwd: "/checkout", env: { PATH: "/bin" }, timeoutMs: 600_000, eventsFile: "/x/events.jsonl", label: RECHECK_LABEL });
+  assert.deepEqual(args, { harness: "claude", model: "claude-fable-5-2", effort: "high", maxUsd: 5, agent: "reviewer", reviewer: true, cwd: CHECKOUT.dir, env: CHECKOUT.env, timeoutMs: 600_000, eventsFile: "/x/events.jsonl", label: RECHECK_LABEL });
   assert.match(prompt, /^### Finding 100$/m);
   assert.deepEqual(recorded, [answer], "its spend goes on the stage's meter");
   assert.equal(passKind(RECHECK_LABEL), "review");
@@ -245,6 +249,46 @@ test("#815: the re-check's prompt holds every piece arm B was given: the accepta
   assert.ok(shared.includes("c".repeat(40)), "the head it reads");
   assert.match(shared, /\{"findings": \[\{"id": "<id>", "verdict": "fixed" \| "answered" \| "unresolved"/);
 });
+
+test("#815: a re-check session that changed the checkout is undone: HEAD and the tree are put back as they were, and every finding it covered is held", async () => {
+  const repo = testRepo();
+  writeFileSync(join(repo.dir, "notes.txt"), "the stage's own untracked file\n");
+  const items = [{ id: 100, path: "src/guard.mjs", line: 1, body: "FINDING-A", reply: "Fixed." }, { id: 200, path: "src/b.ts", line: 9, body: "FINDING-B", reply: "Done." }];
+  const answer = { ok: true, usd: 0.4, finalText: JSON.stringify({ findings: [{ id: 100, verdict: "fixed", reason: "Guarded." }, { id: 200, verdict: "fixed", reason: "Done." }] }) };
+  const status = () => execFileSync("git", ["-C", repo.dir, "status", "--porcelain"], { encoding: "utf8" });
+  const was = status();
+  const editing = async ({ cwd }) => {
+    writeFileSync(join(cwd, "src/guard.mjs"), "export const guard = () => 1;\n");
+    writeFileSync(join(cwd, "planted.mjs"), "x\n");
+    repo.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-am", "edited by the re-check");
+    writeFileSync(join(cwd, "test/guard.test.mjs"), "\n");
+    return answer;
+  };
+  const check = openFindingCheck({ stage: { ...STAGE, cwd: repo.dir, env: repo.env }, run: editing });
+  assert.deepEqual(await check.judge(items, {}), items.map((it) => ({ id: it.id, verdict: null, reason: null, error: "checkout_changed" })));
+  assert.equal(repo.git("rev-parse", "HEAD"), repo.head);
+  assert.equal(status(), was, "the stage's own untracked file kept, the session's removed");
+  assert.equal(readFileSync(join(repo.dir, "notes.txt"), "utf8"), "the stage's own untracked file\n");
+  // A session that only read: its verdicts stand.
+  const reading = openFindingCheck({ stage: { ...STAGE, cwd: repo.dir, env: repo.env }, run: async () => answer });
+  assert.deepEqual((await reading.judge(items, {})).map((r) => r.verdict), ["fixed", "fixed"]);
+  // A checkout that cannot be read runs no session.
+  let ran = 0;
+  const unread = openFindingCheck({ stage: { ...STAGE, cwd: join(repo.dir, "nowhere"), env: repo.env }, run: async () => ((ran += 1), answer) });
+  assert.deepEqual([(await unread.judge(items, {}))[0].error, ran], ["unavailable", 0]);
+});
+
+test("#815: code scanning's alert is settled only by a fix: the re-check's answered leaves it open, its fixed resolves it", () =>
+  asPendulum(async () => {
+    const toAnswer = await list(pr({ lineComments: [alert] }));
+    const replies = JSON.stringify([{ id: 300, body: "The owner accepted this on #7." }]);
+    const w = pr({ lineComments: [alert, ...ourReplies(replies, [300])] });
+    const answered = await checked(w, { findings: toAnswer, repliesText: replies, check: sure("answered").check, diffOf, since: RAISED });
+    assert.deepEqual([answered.result.resolved, answered.result.open, answered.result.outcomes], [[], [300], [{ id: 300, outcome: "not-fixed" }]]);
+    assert.equal(answered.result.found[0].note, `judged answered, not fixed, by ${WHO}, and only a fix settles a code scanning alert: Read at the head.`);
+    const fixed = await checked(w, { findings: toAnswer, repliesText: replies, check: sure("fixed").check, diffOf, since: RAISED });
+    assert.deepEqual([fixed.result.resolved, fixed.result.outcomes], [[300], [{ id: 300, outcome: "fixed-verdict" }]]);
+  }));
 
 test("#718: the own file's hunk that answers a finding comes first, by its line on the commit it was raised on, even past 12,000 chars of hunks above it", async () => {
   const path = "docs/review.md";
@@ -638,7 +682,7 @@ test("#815: a bot's or code scanning's finding is introduced to the re-check as 
     const lead = (id) => fake.asked.find((x) => x.id === String(id)).input.split("\n")[1];
     assert.match(lead(100), /^You raised it, at src\/a\.ts:5, on commit aaaaaaa\.$/);
     assert.match(lead(400), /^A reviewer raised it, at src\/b\.ts:3, on commit aaaaaaa\.$/);
-    assert.match(lead(300), /^A reviewer raised it, at src\/merge\.ts:8, on commit aaaaaaa\. It is a code scanning alert: a maintainer's decision does not settle it, only a fix or an answer showing it does not apply\.$/);
+    assert.match(lead(300), /^A reviewer raised it, at src\/merge\.ts:8, on commit aaaaaaa\. It is a code scanning alert: only a fix settles it, never a maintainer's decision, a rule or an argument\.$/);
     assert.ok(!fake.prompts[0].includes("coderabbitai") && !fake.prompts[0].includes(CODE_SCANNING), "no reviewer is named");
   }));
 
@@ -897,7 +941,8 @@ test("#546: the real finding check writes each finding's outcome into the review
     const listed = await list(pr({ lineComments: roots }));
     await reporter.findings({ items: listedFindings(listed), listed: true });
     reporter.spend(0.5, { usdByBilling: { api: 0.5 }, billing: "api" });
-    // 100: a named test that fails without the fix; 200: the re-check's fixed; 300 and 700: answered; 400: unresolved;
+    // 100: a named test that fails without the fix; 200: the re-check's fixed; 300: answered; 700: answered, which never
+    // settles code scanning's alert; 400: unresolved;
     // 500: no entry in the re-check's answer (held); 600: no answer.
     const replies = JSON.stringify([fixedWith(100, "test/guard.test.mjs"), { id: 200, body: "Fixed: b guards it.", fixed: true }, { id: 300, body: "Acceptance 2 permits it." }, { id: 400, body: "Fixed.", fixed: true }, { id: 500, body: "Done." }, { id: 700, body: "Rule 3 permits it." }]);
     const w = pr({ lineComments: [...roots, ...ourReplies(replies, [100, 200, 300, 400, 500, 700])] });
@@ -910,7 +955,7 @@ test("#546: the real finding check writes each finding's outcome into the review
       { id: 300, outcome: "answered" },
       { id: 400, outcome: "not-fixed" },
       { id: 500, outcome: "not-checkable" },
-      { id: 700, outcome: "answered" },
+      { id: 700, outcome: "not-fixed" },
     ]);
     assert.deepEqual(r.steps.at(-1), { write: "findings", items: r.result.outcomes }, "the outcomes go into the record last");
     // A record that cannot be written changes nothing of the check's answer.
@@ -928,7 +973,7 @@ test("#546: the real finding check writes each finding's outcome into the review
       { id: 400, outcome: "not-fixed", review: 1 },
       { id: 500, outcome: "not-checkable", review: 1 },
       { id: 600, outcome: "open", review: 1, listed: true },
-      { id: 700, outcome: "answered", from: CODE_SCANNING },
+      { id: 700, outcome: "not-fixed", from: CODE_SCANNING },
     ],
     more: 0,
   });
@@ -939,10 +984,10 @@ test("#546: the real finding check writes each finding's outcome into the review
     const r = buildReport(reportRead(comments), { now: "2026-11-18T00:00:00Z" });
     const outcomes = (o) => ({ "fixed-test": 0, "fixed-verdict": 0, answered: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
     const api = (n) => ({ usd: { api: n, subscription: 0, credits: 0, unknown: 0, sandbox: 0 }, unknownRuns: 0, unknownDecisionCalls: 0, unknownUnsplitRuns: 0, unknownWhy: [] });
-    assert.deepEqual(r.findings.totals, { findings: 7, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 2, "not-fixed": 1, "not-checkable": 1, open: 1 }), reviewStages: 1, cost: api(0.5), unnamed: 0 });
+    assert.deepEqual(r.findings.totals, { findings: 7, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 1, "not-fixed": 2, "not-checkable": 1, open: 1 }), reviewStages: 1, cost: api(0.5), unnamed: 0 });
     assert.deepEqual(r.findings.byReviewer, [
       { key: "claude-fable-5-2", outside: false, findings: 6, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 1, "not-fixed": 1, "not-checkable": 1, open: 1 }), reviewStages: 1, cost: api(0.5) },
-      { key: CODE_SCANNING, outside: true, findings: 1, outcomes: outcomes({ answered: 1 }), reviewStages: null, cost: null },
+      { key: CODE_SCANNING, outside: true, findings: 1, outcomes: outcomes({ "not-fixed": 1 }), reviewStages: null, cost: null },
     ]);
     assert.deepEqual(r.findings.byStage, [{ issue: 7, stage: "71001", model: "claude-fable-5-2", findings: 6, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 1, "not-fixed": 1, "not-checkable": 1, open: 1 }), cost: api(0.5) }]);
     assert.deepEqual(r.objectives[0].findings, r.findings.totals);

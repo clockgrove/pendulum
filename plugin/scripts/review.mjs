@@ -2089,7 +2089,8 @@ async function main() {
   // comments too.
   // The finding check (#368): what it judges each answer by, and the answers its re-check held with no verdict
   // (`unjudged`, over this stage). The reviewer re-checks its findings (#815): one session per check, run as the reviewer
-  // runs (its harness, model and effort, the harness env, the checkout on the head, the pass cap and the call's time),
+  // runs (its harness, model and effort, the reviewer agent, the harness env, the checkout on the head, the pass cap and
+  // the call's time; the checkout put back and the findings held if the session changed it),
   // its spend on the stage's meter. The repository's rules: AGENTS.md at the head, the protected paths and the validation
   // commands. The decisions: the maintainers' this stage read (objectiveDecisions, authors with write access), which can
   // settle a finding (#474).
@@ -2098,6 +2099,7 @@ async function main() {
       harness: inputs.harness,
       model: inputs.reviewerModel,
       effort: inputs.reviewerEffort,
+      agent: inputs.harness === "codex" ? undefined : "reviewer",
       env: harnessEnv,
       cwd: checkout,
       eventsFile,
