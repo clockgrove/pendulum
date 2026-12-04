@@ -1113,7 +1113,7 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
   const alone = labels.length ? `a person who can push applies ${labels.map(tick).join(", ")} to this issue${short}, which opens ${labels.length === 1 ? "it" : "them"} to this Objective alone, then resumes through Draft. To open ${them} to every Objective, ` : "";
   // On Actions and in a cloud sandbox, each harness's sandbox: the workflow's `allowed_domains` input (harness.mjs
   // claudeRunner, codexRunner, copilotRunner).
-  const setting = route === "runner" ? "the Pendulum workflow's `allowed_domains` input (or `PENDULUM_ALLOWED_DOMAINS` in its env block)" : "`PENDULUM_LOCAL_DOMAINS` (a running `serve` reads it when it restarts)";
+  const setting = route === "runner" ? "the Pendulum workflow's `allowed_domains` input (or `PENDULUM_ALLOWED_DOMAINS` in its env block)" : "`PENDULUM_LOCAL_DOMAINS` (a running `serve` takes the workflow's at its next settings read, your shell's when it restarts)";
   return `${route === "runner" ? "The harness's sandbox" : "The local sandbox"} denied ${left.map(tick).join(", ")}. If the Objective needs ${them}, ${alone}add ${them} to ${setting}, then resume through Draft.`;
 }
 

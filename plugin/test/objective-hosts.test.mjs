@@ -191,3 +191,42 @@ test("PENDULUM_LOCAL_DOMAINS: this shell's hosts add to the workflow's, never hi
     rmSync(dev, { recursive: true, force: true });
   }
 });
+
+test("PENDULUM_LOCAL_DOMAINS: a running serve gives the committed list to each stage set up after its next settings read; a stage already set up keeps its own (#846)", async () => {
+  const dev = mkdtempSync(join(tmpdir(), "hosts-hot-"));
+  const stageTmp = mkdtempSync(join(tmpdir(), "stage-"));
+  const local = await loopFor(dev);
+  const before = process.env.PENDULUM_LOCAL_DOMAINS;
+  process.env.PENDULUM_LOCAL_DOMAINS = "media.example";
+  const env = (n) => {
+    const usage = join(local.ws(n), `usage-work-${n}`);
+    mkdirSync(usage, { recursive: true });
+    return local.stageEnv(n, usage, join(local.ws(n), "repo"), stageTmp, "worker.mjs", "claude", []);
+  };
+  const write = process.stdout.write;
+  const lines = [];
+  process.stdout.write = (s) => (lines.push(String(s)), true);
+  try {
+    const old = env(8);
+    // The default branch now lists huggingface.co in place of pypi.org (read a moment ago: no fetch).
+    Object.assign(local, { settingsBranch: "main", settingsReadAt: Date.now(), variables: {}, settingsRead: { wf: { PENDULUM_LOCAL_DOMAINS: "huggingface.co" }, pins: [] } });
+    local.settingUp = 1;
+    await local.refreshSettings();
+    assert.deepEqual(local.domains(), [...LOCAL_DOMAINS, "pypi.org", "media.example"], "a stage being set up holds the change");
+    local.settingUp = 0;
+    await local.refreshSettings();
+    const fresh = env(9);
+    assert.deepEqual(JSON.parse(fresh.PENDULUM_LOCAL_SANDBOX).domains, [...LOCAL_DOMAINS, "huggingface.co", "media.example"], "the new list, this shell's still added, pypi.org gone");
+    assert.deepEqual(JSON.parse(readFileSync(fresh.PENDULUM_LOCAL_SRT, "utf8")).network.allowedDomains, [...LOCAL_DOMAINS, "huggingface.co", "media.example"]);
+    assert.equal(fresh.PENDULUM_LOCAL_DOMAINS, "huggingface.co media.example");
+    assert.deepEqual(JSON.parse(old.PENDULUM_LOCAL_SANDBOX).domains, [...LOCAL_DOMAINS, "pypi.org", "media.example"], "the stage set up before keeps its own");
+    assert.deepEqual(JSON.parse(readFileSync(old.PENDULUM_LOCAL_SRT, "utf8")).network.allowedDomains, [...LOCAL_DOMAINS, "pypi.org", "media.example"]);
+    assert.ok(lines.some((l) => l.includes('each stage that starts from now on runs with them') && l.includes('PENDULUM_LOCAL_DOMAINS: "pypi.org" → "huggingface.co"')), "said as the other hot settings are");
+  } finally {
+    process.stdout.write = write;
+    if (before === undefined) delete process.env.PENDULUM_LOCAL_DOMAINS;
+    else process.env.PENDULUM_LOCAL_DOMAINS = before;
+    rmSync(dev, { recursive: true, force: true });
+    rmSync(stageTmp, { recursive: true, force: true });
+  }
+});

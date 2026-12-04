@@ -397,6 +397,8 @@ export const SETTINGS_EVERY_MS = 3 * 60_000;
 
 /** The harnesses this process has said run without the outer sandbox. */
 const OUTER_SAID = new Set();
+/** Each harness's PENDULUM_LOCAL_DOMAINS entries already said to be left out of its sandbox (stageEnv): once per distinct list. */
+const DROPPED_SAID = new Set();
 /** The repository's command words already named as not visible to the harness's commands (stageEnv, #371): once per loop. */
 const TOOLS_SAID = new Set();
 /** After a failed start, this loop holds the Objective this long, doubling per failure up to the cap (Local.unstart). */
@@ -760,11 +762,13 @@ export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Objec
  * The repository's settings (the default branch's workflow and the repository's variables) a running serve takes at its
  * next tick (refreshSettings): how many run, on which models and effort (held with the harness when it changes), what
  * validation runs, how a session resumes and its cache, whether hand-offs wait for siblings, how many rebases a PR
- * gets, how long a usage limit with no reset passes its account over and the zone visible times are written in. One this shell sets (inputs.mjs
- * machineSettings) keeps the shell's value whatever the repository says. What a stage may reach or receive, spend, protect or be set up with, and
- * the harness, are taken only when serve starts.
+ * gets, how long a usage limit with no reset passes its account over, the zone visible times are written in, and the
+ * hosts every stage's sandboxes allow (PENDULUM_LOCAL_DOMAINS, #846: read through domains() and baseEnv() as each stage
+ * is set up, with this shell's own list still added to it). One this shell sets (inputs.mjs machineSettings) keeps the
+ * shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend, protect or
+ * be set up with, and the harness, are taken only when serve starts.
  */
-export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_SIBLING_HOLD", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE"];
+export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_SIBLING_HOLD", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS"];
 
 // The zone this shell set when serve started (inputs.mjs MACHINE_FALLBACK_SETTINGS), before takeZone wrote the repository's.
 const SHELL_ZONE = process.env.PENDULUM_TIME_ZONE;
@@ -1876,7 +1880,10 @@ export class Local {
     // Entries Codex's and Copilot's sandboxes cannot enforce as written (a loopback name, an IP address, host:port) are left
     // out of their policies (lib/local.mjs sandboxHosts: #106, #108).
     const dropped = ["codex", "copilot"].includes(harness) ? sandboxDroppedHosts(domains) : [];
-    if (dropped.length) log(`PENDULUM_LOCAL_DOMAINS: ${dropped.map((d) => JSON.stringify(d)).join(", ")} left out of ${harness === "codex" ? "Codex's" : "Copilot's"} sandbox: not host names (a port or an address it cannot enforce as written)`);
+    if (dropped.length && !DROPPED_SAID.has(`${harness} ${dropped.join(" ")}`)) {
+      DROPPED_SAID.add(`${harness} ${dropped.join(" ")}`);
+      log(`PENDULUM_LOCAL_DOMAINS: ${dropped.map((d) => JSON.stringify(d)).join(", ")} left out of ${harness === "codex" ? "Codex's" : "Copilot's"} sandbox: not host names (a port or an address it cannot enforce as written)`);
+    }
     // Copilot never runs without it (preflight refuses such a host): here it stopped starting after serve began, for
     // example a new Copilot, bubblewrap or slirp4netns version probed again. The stage refuses; stage() Blocks.
     if (!outerOn && harness === "copilot") throw Object.assign(new Error(`${COPILOT_OUTER_OFF}: ${outer.why}${outer.cacheFile ? ` (probe cache: ${outer.cacheFile})` : ""}`), { code: "outer-sandbox" });
@@ -3999,10 +4006,10 @@ export class Local {
   /**
    * The repository's settings as they are now, read at each serve tick (#276, #284): the default branch's workflow and
    * the repository's variables over it (readVariables). Only HOT_SETTINGS (caps, models and effort, validation, resume
-   * policy, cache TTL) apply while serve runs: from that tick, to this loop's limit, the dispatcher's caps and every stage
-   * that starts from then on, never to a stage in flight or being set up, and said once, by name, with the layer each
-   * comes from when a variable is involved. Every other setting (what a stage may reach or receive, budgets, maintainers,
-   * protected paths, the harness, setup) keeps its value from serve's start until serve starts again, said once. The
+   * policy, cache TTL, the sandboxes' hosts) apply while serve runs: from that tick, to this loop's limit, the dispatcher's
+   * caps and every stage that starts from then on, never to a stage in flight or being set up, and said once, by name,
+   * with the layer each comes from when a variable is involved. Every other setting (what a stage may receive, budgets,
+   * maintainers, protected paths, the harness, setup) keeps its value from serve's start until serve starts again, said once. The
    * read also brings the workflow's Pendulum pin (followPin).
    */
   /**
