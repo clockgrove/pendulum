@@ -36,9 +36,10 @@ export const REVIEW_ARTIFACT = (issue) => `pendulum-usage-${issue}-review`;
  * With `since`, also every issue whose label was removed at or after it (a
  * parked Objective, waiting on other work) and that Pendulum picked up then (a
  * state label applied at or after `since`): it ran and cost money, whatever its
- * labels are now, after the labelled ones.
+ * labels are now, after the labelled ones. `updated`, a Map when given, gets each listed issue's `updated_at`
+ * (score.mjs --reuse compares it with when a row was read).
  */
-export async function listObjectives(api, repoFull, { since, label = OBJECTIVE_LABEL, state = "all", app = null } = {}) {
+export async function listObjectives(api, repoFull, { since, label = OBJECTIVE_LABEL, state = "all", app = null, updated = null } = {}) {
   const query = [`labels=${encodeURIComponent(label)}`, `state=${state}`, since ? `since=${encodeURIComponent(since)}` : null, "sort=updated", "direction=desc", PER_PAGE].filter(Boolean).join("&");
   const from = since ? Date.parse(since) : -Infinity;
   const issues = await api(`repos/${repoFull}/issues?${query}`, { paginate: true });
@@ -56,7 +57,8 @@ export async function listObjectives(api, repoFull, { since, label = OBJECTIVE_L
       if (worked || (closed && labelTime(issue, events, label, null, { mine: (c) => bySelf(c, self) }))) numbers.add(issue.number);
     }
   }
-  if (since) for (const n of await parkedSince(api, repoFull, { since, label, skip: new Set(issues.map((i) => i.number)) })) numbers.add(n);
+  if (since) for (const n of await parkedSince(api, repoFull, { since, label, skip: new Set(issues.map((i) => i.number)), updated })) numbers.add(n);
+  if (updated) for (const i of issues) if (numbers.has(i.number)) updated.set(i.number, i.updated_at);
   return [...numbers];
 }
 
@@ -66,7 +68,7 @@ export async function listObjectives(api, repoFull, { since, label = OBJECTIVE_L
  * only each candidate's own events are read. The reads scale with the issues touched in the window, never with the
  * repository's PR and event traffic, and no ceiling cuts the list short.
  */
-export async function parkedSince(api, repoFull, { since, label = OBJECTIVE_LABEL, skip = new Set() }) {
+export async function parkedSince(api, repoFull, { since, label = OBJECTIVE_LABEL, skip = new Set(), updated = null }) {
   const from = Date.parse(since);
   const touched = await api(`repos/${repoFull}/issues?state=all&since=${encodeURIComponent(since)}&${PER_PAGE}`, { paginate: true });
   const candidates = touched.filter((i) => !i.pull_request && !skip.has(i.number) && !labelNames(i).includes(label)).map((i) => i.number);
@@ -75,7 +77,10 @@ export async function parkedSince(api, repoFull, { since, label = OBJECTIVE_LABE
     const events = (await api(`repos/${repoFull}/issues/${n}/events?${PER_PAGE}`, { paginate: true })).filter((e) => Date.parse(e.created_at) >= from);
     const removed = events.some((e) => e.event === "unlabeled" && e.label?.name === label);
     const started = events.some((e) => e.event === "labeled" && STATE_LABELS.includes(e.label?.name));
-    if (removed && started) out.push(n);
+    if (removed && started) {
+      out.push(n);
+      updated?.set(n, touched.find((i) => i.number === n).updated_at);
+    }
   }
   return out;
 }
@@ -189,7 +194,18 @@ async function usageFromArtifacts(artifacts, repoFull, download) {
   const records = [];
   for (const a of artifacts) {
     if (a.expired) continue;
-    const dir = await download(repoFull, a);
+    // The workflow run that uploaded it: an artifact from before `progressRun` is matched to its stage's progress
+    // comment by that run (cost-join.mjs withLines).
+    const run = Number.isInteger(a.workflow_run) ? { workflowRun: a.workflow_run } : {};
+    let dir;
+    try {
+      dir = await download(repoFull, a);
+    } catch {
+      // Not downloadable with this token (another repository's artifacts need actions: read there): a run of unknown
+      // cost, which gives way to its stage's spend line when the progress comment has one (withLines).
+      records.push({ ...noResult(a.name), usdUnknownWhy: ["no-record"], basis: `unknown: ${a.name} could not be downloaded with this token`, ...run });
+      continue;
+    }
     try {
       // Only the stage's own result.json prices it: a raw stream is never priced (a resumed pass's total would count twice
       // and a killed pass not at all). An artifact without one is a run of unknown cost (usage.mjs UNKNOWN_WHY).
@@ -197,9 +213,6 @@ async function usageFromArtifacts(artifacts, repoFull, download) {
       const rec = file ? parseUsageText(readFileSync(file, "utf8")) : null;
       const events = findFile(dir, "events.jsonl");
       if (rec && events) rec.sessions = sessionsOf(readFileSync(events, "utf8"));
-      // The workflow run that uploaded it: an artifact from before `progressRun` is matched to its stage's progress
-      // comment by that run (cost-join.mjs withLines).
-      const run = Number.isInteger(a.workflow_run) ? { workflowRun: a.workflow_run } : {};
       records.push(rec ? { ...rec, artifact: a.name, ...run } : { ...noResult(a.name), ...run });
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -80,6 +80,11 @@ export function findFile(dir, name) {
 
 export const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 
+/** The REST requests the token has left this hour (`rate_limit`, which itself counts against nothing). */
+export async function restQuotaLeft({ token } = {}) {
+  return (await ghApi("rate_limit", { token }))?.resources?.core?.remaining ?? null;
+}
+
 /** One GraphQL query through `gh api graphql`; throws where GraphQL is blocked (Claude's cloud). */
 export async function ghGraphql(query, variables = {}, { token } = {}) {
   const args = ["api", "graphql", "-f", `query=${query}`];

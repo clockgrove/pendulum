@@ -236,3 +236,7 @@ A grader command (such as `node bench/grade-auto.mjs --evidence DIR`) runs in th
 - **C:** trusting the worker's answer.
 
 Steps: `collect` rebuilds each record as the check saw it; `stratify` samples at a fixed seed; the arms and the gold panel judge blind on a tree that stops at the check's head; `bench/finding-replay-scan.mjs` voids any record whose judge made a network call or read outside its tree; `bench/lib/finding-score.mjs` applies decision rules 1 to 3 in order, then rule 4 only when none holds. Spot-check verdicts in `<set>/spotcheck.json` override the gold panel.
+
+## Public scorecard
+
+`.github/workflows/scorecard.yml` builds the public scorecard page every hour, on each release and by hand, and deploys it to GitHub Pages: `bench/score.mjs --streak --since v0.10.0 --reuse` scores the adopters the workflow lists, keeping each earlier row whose Objective has not changed since it was read (`bench/lib/reuse.mjs`), and `bench/scorecard-page.mjs` writes `index.html` and `scorecard.json` from its JSON: per adopter and harness the walk-aways, merged share, input share and cost per merged Objective, the pooled streak against the 1.0 bar, and one row per Objective.
