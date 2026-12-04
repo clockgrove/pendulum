@@ -37,11 +37,11 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_MS, LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
-import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord } from "./lib/relaunch.mjs";
+import { RELAUNCH_MAX, commentsOf, endedNotLost, jobEndedInStint, needsWorkStep, notLostBlock, outageBlockOf, outageRelaunchable, outageSince, personStart, relaunchCapped, relaunchDecision, relaunchSlot, relaunchUsedBlock, relaunchedNote, setupAgain, relaunchRecordOf, relaunchRun, stintKey, stintReads, stintWorkJob, stintWorkStep, timelineOf, writeRelaunchRecord, reviewLost } from "./lib/relaunch.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -124,12 +124,14 @@ export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named &
  * fresh read agrees, else held); null in any other state, which keeps it.
  */
 /**
- * Whether a review that is owed never began (#730): reconcile says start review, the PR is open and ready, the
- * Objective is not a local loop's, nothing holds its lease, and its cue (`anchor`, ISO: the review label as last put
- * on, or the record of the wait that ended) is older than a lease would have lived (LEASE_MS).
+ * Whether a review is owed with nothing holding it (#730): reconcile says start review, the PR is open and ready, the
+ * Objective is not a local loop's and it has no lease. With no live review job it never began, judged from its cue
+ * (relaunch.mjs reviewLost).
  */
-export const reviewUnbegun = ({ facts, decision, anchor, now }) =>
-  !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review" && Number.isFinite(Date.parse(anchor)) && now - Date.parse(anchor) >= LEASE_MS;
+export const reviewUnbegun = ({ facts, decision }) => !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review";
+
+/** Whether a review holds the Objective under a live lease on the runners or a sandbox: its job's state says at once whether it is lost. */
+export const reviewLeased = ({ facts }) => !!facts.lease && !facts.lease.unread && facts.lease.live && facts.lease.route !== "local" && ["review", "start review"].includes(facts.lease.action) && facts.pr?.state === "open" && !facts.pr.draft;
 
 /** The closed Objectives whose `finished` record this process has read or written, by repository, issue and close: the Done pass reads those no more. */
 const finishedSeen = new Set();
@@ -1334,22 +1336,26 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // Objective, the day's cap), then Blocked. The relaunch is the review's own cue again: its label taken off and put
   // back on the PR (the event that starts a review job), or the launch named again on the sandbox route.
   const lostReviews = relaunches ? wanted.filter((i) => recon[i.number]?.decision.lost && ["review", "start review"].includes(recon[i.number].facts.lease.action) && recon[i.number].facts.lease.route !== "local" && !restarting[i.number]) : [];
+  // On the runners a job's state is a fact read at once: a review under a live lease whose job GitHub shows ended
+  // with no exit record is judged on this tick, never at the lease's expiry (relaunch.mjs reviewLost).
   // A review job that never took a lease (#730: it died before its start, or never started) leaves none to expire. Its
-  // anchor is its cue: the PR's review label as last put on, or the record of the wait that ended. By the lease's own
-  // expiry rule from there (reviewUnbegun), with no review job of it alive, it is lost the same way.
+  // anchor is its cue: the PR's review label as last put on, or the record of the wait that ended.
   const unbegunAt = {};
   if (relaunches && !sandbox) {
     for (const i of wanted) {
       const r = recon[i.number];
-      if (!r || restarting[i.number] || !reviewUnbegun({ facts: r.facts, decision: r.decision, anchor: new Date(0).toISOString(), now: Date.now() })) continue;
+      if (!r || restarting[i.number] || relaunched.includes(i.number) || lostReviews.includes(i)) continue;
+      if (reviewLeased(r)) {
+        lostReviews.push(i);
+        continue;
+      }
+      if (!reviewUnbegun(r)) continue;
       const labelled = r.facts.pr.review ? await objectiveLabeledAt(repo, r.facts.pr.number, REVIEW_LABEL, opts).catch(() => undefined) : null;
       if (labelled === undefined) {
         retry(`PR #${r.facts.pr.number}'s review label`);
         continue;
       }
-      const anchor = [labelled, r.decision.resumes ? r.facts.exits.at(-1)?.at : null].filter(Boolean).sort().at(-1) ?? r.facts.exits.at(-1)?.at;
-      if (!reviewUnbegun({ facts: r.facts, decision: r.decision, anchor, now: Date.now() })) continue;
-      unbegunAt[i.number] = anchor;
+      unbegunAt[i.number] = [labelled, r.decision.resumes ? r.facts.exits.at(-1)?.at : null].filter(Boolean).sort().at(-1) ?? r.facts.exits.at(-1)?.at;
       lostReviews.push(i);
     }
   }
@@ -1361,10 +1367,30 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
           retry("live jobs");
           return null;
         });
+    const reviewReads = stintReads(repo, readToken);
     for (const issue of live ? lostReviews : []) {
       const n = issue.number;
-      const { facts } = recon[n];
+      let { facts } = recon[n];
       if (live.review.has(n)) continue;
+      if (!sandbox) {
+        const held = facts.lease;
+        const run = held?.live && held.action === "review" ? holderRun(held) : null;
+        const job = run ? await reviewReads.jobsOf(run).then((jobs) => jobs.find((j) => j.name === `review (pendulum/${n})`) ?? null, () => null) : null;
+        const verdict = reviewLost({ lease: held, job, anchor: unbegunAt[n], now: Date.now() });
+        if (verdict !== "lost") {
+          due(n, "job-grace", verdict.wait);
+          continue;
+        }
+        if (held?.live) {
+          // Read again first: a job that wrote its exit and ended after this tick's read is not judged on the older one.
+          const fresh = await reread(issue);
+          const now_ = fresh?.facts.lease;
+          if (!fresh || !now_ || now_.unread || now_.holder !== held.holder || now_.since !== held.since || fresh.facts.exits.length !== facts.exits.length) continue;
+          // Its holder is gone, whatever its lease's last renewal says.
+          facts = { ...fresh.facts, lease: { ...now_, live: false } };
+          log(`  #${n}: its review job ended${job ? ` (${String(job.conclusion ?? "no conclusion").slice(0, 40)})` : " (it never showed)"} with no exit record; judged now`);
+        }
+      }
       if (sandbox) {
         const read = await recordRead(n);
         if (!read) continue;

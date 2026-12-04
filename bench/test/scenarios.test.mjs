@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobsSince, rulesetBody, runsFrom } from "../lib/scenarios.mjs";
+import { jobsSince, rulesetBody, runsFrom, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -53,4 +53,18 @@ test("a scenario counts the jobs that started since it began, in runs created up
   // `work (182)` started at 05:27:20 in a run created at 05:26:05, before the start.
   const jobs = [{ name: "work (182)", started_at: "2026-12-04T05:27:20Z" }, { name: "work (170)", started_at: "2026-12-04T05:20:00Z" }, { name: "review (pendulum/182)", started_at: null }];
   assert.deepEqual(jobsSince(jobs, start).map((j) => j.name), ["work (182)", "review (pendulum/182)"]);
+});
+
+test("base-red: the test is green on its setup PR's own runs and red on every other from the merge on, with no lead; the cap ends it", async () => {
+  const until = Date.parse("2026-12-04T07:00:00Z");
+  const src = windowTest("scenario/base-red-1", until);
+  const body = /export const red = ([^\n]+);/.exec(src)[1];
+  const red = new Function(`return ${body}`)();
+  const now = until - 60_000;
+  assert.equal(red({ GITHUB_HEAD_REF: "scenario/base-red-1", GITHUB_EVENT_NAME: "pull_request" }, now), false, "the setup PR's check");
+  assert.equal(red({ GITHUB_EVENT_NAME: "merge_group" }, now), false, "its merge-group run");
+  assert.equal(red({ GITHUB_HEAD_REF: "pendulum/7", GITHUB_EVENT_NAME: "pull_request" }, now), true, "the Objective's PR");
+  assert.equal(red({ GITHUB_EVENT_NAME: "workflow_dispatch" }, now), true, "the base probe's rerun on main");
+  assert.equal(red({}, now), true, "a worker's own run of the suite");
+  assert.equal(red({ GITHUB_HEAD_REF: "pendulum/7" }, until), false, "past the cap");
 });

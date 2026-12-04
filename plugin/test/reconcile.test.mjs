@@ -6,7 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, remainingOf, splitPartOf, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
-import { drawn, reviewUnbegun } from "../scripts/dispatch.mjs";
+import { drawn, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
+import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { mergeStepWrites } from "../scripts/lib/session.mjs";
@@ -329,18 +330,33 @@ test("N1: a ready PR that conflicts goes back to a worker whatever exit came bef
   is({ exits: [moved], pr: open() }, "In review", "start review");
 });
 
-test("#730: a review that never took a lease is lost by the lease's own expiry from its cue; a stage held out to its deadline records a wait that is over at once", () => {
+test("#730: on the runners a review is judged lost from its job's state at once, a lease's expiry only where no job can be read; a stage held out to its deadline records a wait that is over at once", () => {
   const delivered = [exit("delivered", -60, { pr: 40, stage: "work" })];
   const f = facts({ exits: delivered, pr: open({ review: true }) });
   const d = reconcile(f);
   assert.equal(d.action, "start review");
-  const lost = (more, anchorMin, ff = f) => reviewUnbegun({ facts: { ...ff, ...more }, decision: reconcile({ ...ff, ...more }), anchor: at(anchorMin), now: NOW });
-  assert.equal(lost({}, -16), true, "labelled longer ago than a lease lives, and nothing holds it");
-  assert.equal(lost({}, -14), false, "its job may still begin");
-  assert.equal(lost({ lease: lease({ holder: "run:5", action: "start review" }) }, -60), false, "a lease is its own anchor");
-  assert.equal(lost({ issue: { ...f.issue, local: true } }, -60), false, "a local loop's review is that loop's");
-  assert.equal(lost({ pr: open({ review: true, draft: true }) }, -60), false);
-  assert.equal(lost({ exits: [...delivered, exit("blocked", -5, { stage: "review", cause: "work" })] }, -60), false, "no review is owed");
+  // Owed with nothing holding it: a candidate, whose live jobs are then read.
+  const unbegun = (more) => reviewUnbegun({ facts: { ...f, ...more }, decision: reconcile({ ...f, ...more }) });
+  assert.equal(unbegun({}), true);
+  assert.equal(unbegun({ lease: lease({ holder: "run:5", action: "start review" }) }), false, "a lease is read by its own rule");
+  assert.equal(unbegun({ issue: { ...f.issue, local: true } }), false, "a local loop's review is that loop's");
+  assert.equal(unbegun({ pr: open({ review: true, draft: true }) }), false);
+  assert.equal(unbegun({ exits: [...delivered, exit("blocked", -5, { stage: "review", cause: "work" })] }), false, "no review is owed");
+  // No live job of it (the caller read them). Its cue a minute old (the time GitHub takes to show a run): lost now.
+  assert.equal(reviewLost({ anchor: at(-2), now: NOW }), "lost");
+  assert.deepEqual(reviewLost({ anchor: new Date(NOW - 20_000).toISOString(), now: NOW }), { wait: NOW - 20_000 + RUN_SHOWS_MS });
+  // A relaunch's pick: the same rule from the lease's start, with no wait for its expiry.
+  assert.equal(reviewLost({ lease: lease({ holder: "run:6", action: "start review", since: at(-2) }), now: NOW }), "lost");
+  // A running review under a live lease: its own run's job completed (cancelled, failed, or done with no exit record) in
+  // the stint is lost on that tick; a job still running, or one that cannot be read, is not.
+  const running = lease({ holder: "run:5:review:7", action: "review", since: at(-10) });
+  assert.equal(reviewLeased({ facts: { ...f, lease: running } }), true);
+  assert.equal(reviewLeased({ facts: { ...f, lease: lease({ holder: "box:1:ab:m:b:stage:7", route: "local", action: "review" }) } }), false, "a local stage is its loop's to read (a dead pid)");
+  for (const conclusion of ["cancelled", "failure", "success"]) assert.equal(reviewLost({ lease: running, job: { status: "completed", conclusion, completed_at: at(-1) }, now: NOW }), "lost", conclusion);
+  assert.deepEqual(reviewLost({ lease: running, job: { status: "in_progress" }, now: NOW }), { wait: running.expires + 1000 });
+  assert.deepEqual(reviewLost({ lease: running, job: null, now: NOW }), { wait: running.expires + 1000 }, "unread: the lease's expiry is the bound");
+  assert.deepEqual(reviewLost({ lease: running, job: { status: "completed", completed_at: at(-30) }, now: NOW }), { wait: running.expires + 1000 }, "an earlier stint's job");
+  assert.equal(reviewLost({ lease: { ...running, live: false }, now: NOW }), "lost", "expired");
   // The relaunch's own lease (a pick's): expired with no stage begun, it is read as lost again.
   const pick = lease({ holder: "run:6", action: "start review", since: at(-30), live: false, renewed: NOW - 30 * 60_000 });
   assert.deepEqual([reconcile({ ...f, lease: pick }).lost, reconcile({ ...f, lease: pick }).event], [true, "lost-read"]);
@@ -352,7 +368,7 @@ test("#730: a review that never took a lease is lost by the lease's own expiry f
   const review = waited("waiting", -20, { stage: "review", pr: 40, wait: { event: "lease", on: "run:1", until: at(-20) } });
   const g = facts({ exits: [...delivered, review], pr: open() });
   assert.equal(reconcile(g).action, "start review");
-  assert.equal(reviewUnbegun({ facts: g, decision: reconcile(g), anchor: review.at, now: NOW }), true, "no label and no job: the dispatcher starts it again");
+  assert.equal(reviewUnbegun({ facts: g, decision: reconcile(g) }), true, "no label and no job: the dispatcher starts it again");
 });
 
 // ------------------------------------------------------------- the six bugs

@@ -244,6 +244,31 @@ export const JOB_GRACE_MS = 15 * 60_000;
 export const jobEndedInStint = (job, since) => job?.status === "completed" && Date.parse(job.completed_at) > Date.parse(since);
 
 /**
+ * How long after its cue (the review label's event, a pick's lease) a review job may not show among the live jobs yet:
+ * GitHub makes the run from the event within seconds, and its listing can trail that. Eventual consistency, nothing else.
+ */
+export const RUN_SHOWS_MS = 60_000;
+
+/**
+ * Whether a review stage with no live job (the caller read the live jobs: none of this Objective's) is lost, from what
+ * can be read at once on the runners: "lost", or `{wait}` (ms: when it is read again).
+ *  - Its lease names a running review (`review`): the holder's own run's review `job` ended in the stint
+ *    (jobEndedInStint: completed, cancelled or failed, with no exit record since) is lost now; an expired lease is too;
+ *    a job not readable waits for the lease's expiry.
+ *  - A pick's lease (`start review`) or none at all (`anchor`, ISO: the review label's event or the ended wait's
+ *    record): no job RUN_SHOWS_MS after its cue is lost.
+ */
+export function reviewLost({ lease = null, job = null, anchor = null, now }) {
+  if (lease?.action === "review") {
+    if (!lease.live || jobEndedInStint(job, lease.since)) return "lost";
+    return { wait: lease.expires + 1000 };
+  }
+  const cue = Date.parse(lease?.since ?? anchor);
+  if (!Number.isFinite(cue)) return { wait: now + RUN_SHOWS_MS };
+  return now - cue >= RUN_SHOWS_MS ? "lost" : { wait: cue + RUN_SHOWS_MS };
+}
+
+/**
  * One tick's reads of the workflow's runs and jobs, shared by every Objective's stintWorkJob: each run's jobs read once,
  * and one runs listing serving every window it covers. A listing is made from `pad` before the window asked for to now,
  * up to 100 runs, newest first, so the windows of stints that began within `pad` of one another share it; one it cannot

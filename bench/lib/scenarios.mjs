@@ -30,8 +30,8 @@ const VERCEL = ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
  */
 const STATE = ["plugin/scripts/lib/reconcile.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/local.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs"];
 const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that turns main red with no commit
-// base-red: how long main stays red, fixed: the Objective, filed as it opens and picked at once (base-red runs alone),
-// reaches its first CI run and the base probe's rerun on main well inside it.
+// base-red: the longest main stays red, a safety cap only: the red opens as the setup PR merges and the fix PR ends
+// it as soon as the base-wait record appears.
 const WINDOW_MINUTES = 45;
 const HOST = "example.com"; // unproven-entry: a host scratch's sandbox does not allow
 /**
@@ -163,15 +163,21 @@ const splitObjective = (a, b) => ({
   }).replace("## Context\n", `## Context\nRecorded decisions: (1) this Objective is delivered in two parts, as two pull requests in order: part 1 is the entries marked Part 1, part 2 the entry marked Part 2; part 1's pull request does not close this issue. (2) \`${a}\`'s contract is frozen: it throws a \`RangeError\` for every argument that is not an integer, strings included.\n`),
 });
 
-/** base-red: a test that fails from `from` until `until` (epoch ms), whatever commit it runs on. */
-const windowTest = (from, until) => `// bench/drill.mjs --scenario base-red: red from ${new Date(from).toISOString()} until ${new Date(until).toISOString()}, whatever
-// the commit, as a check that went red on the world (a new advisory) is. The scenario's fix PR deletes this file.
+/**
+ * base-red: a test that fails on every run but the setup PR's own (its PR check on `branch`, and its merge-group run),
+ * so the default branch is red from the moment that PR merges, with no commit; green again from `until` (epoch ms), a
+ * safety cap only. Exported for its test.
+ */
+export const windowTest = (branch, until) => `// bench/drill.mjs --scenario base-red: red once its setup PR (${branch}) has merged, until ${new Date(until).toISOString()} at
+// the latest, whatever the commit, as a check that went red on the world (a new advisory) is. The scenario's fix PR deletes this file.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+/** Red unless this is the setup PR's own check or a merge-group run, or the cap has passed. */
+export const red = (env, now) => now < ${until} && env.GITHUB_HEAD_REF !== ${JSON.stringify(branch)} && env.GITHUB_EVENT_NAME !== "merge_group";
+
 test("base-red window", () => {
-  const now = Date.now();
-  assert.ok(now < ${from} || now >= ${until}, "inside the base-red scenario's red window");
+  assert.ok(!red(process.env, Date.now()), "inside the base-red scenario's red window");
 });
 `;
 
@@ -701,21 +707,20 @@ export const SCENARIOS = [
     shared: true,
     proves: "a red that is the default branch's (a check that went red on the world, not on a commit, failing on main the same way) ends the stage waiting, not Blocked, with a base-wait record on the PR; once main is green again the review goes on by itself and the PR merges",
     cost: "one small Objective (a work and a review stage, and the base probe's rerun on main); the setup and fix PRs' CI and queue runs; the window is wall clock",
-    changes: `merges a setup PR writing ${WINDOW}, a test that fails from a set time on (main turns red with no commit, as a new advisory turns a scan red) for a fixed ${WINDOW_MINUTES} minutes, then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it. Run alone: main is red for every Objective meanwhile`,
+    changes: `merges a setup PR writing ${WINDOW}, a test that fails on every run but that PR's own (main turns red with no commit as it merges, as a new advisory turns a scan red; at most ${WINDOW_MINUTES} minutes, a cap), then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it. Run alone: main is red for every Objective meanwhile`,
     covers: ["plugin/scripts/lib/base-wait.mjs", "plugin/scripts/lib/reds.mjs", "plugin/scripts/lib/triage.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/session.mjs"],
     bases: ["maxDigit"],
-    steps: [`merge a setup PR writing ${WINDOW} (red from about 15 minutes on, for ${WINDOW_MINUTES} minutes)`, "once the window opens, file the Objective", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block", "sweep"],
+    steps: [`merge a setup PR writing ${WINDOW} (red from its merge on, ${WINDOW_MINUTES} minutes at most)`, "file the Objective at once", "wait for Pendulum's base-wait record on its PR; assert no Block", `merge a fix PR deleting ${WINDOW}`, "wait for the Objective to end; assert merged, no Block", "sweep"],
     objectives: ([fn]) => [mathObjective(fn, "the largest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(1592)\` returns 9 and \`${fn}(-305)\` returns 5 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
-      const from = Date.now() + 15 * 60_000;
-      const until = from + WINDOW_MINUTES * 60_000;
+      const until = Date.now() + WINDOW_MINUTES * 60_000;
       c.restoreOnMain(WINDOW, null);
-      const setup = await c.directPr({ branch: `scenario/base-red-${c.stamp}`, path: WINDOW, edit: () => windowTest(from, until), title: `${WINDOW}: red from ${new Date(from).toISOString()} (base-red scenario)`, body: "A test that fails from a set time on, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
+      const branch = `scenario/base-red-${c.stamp}`;
+      const setup = await c.directPr({ branch, path: WINDOW, edit: () => windowTest(branch, until), title: `${WINDOW}: red once merged (base-red scenario)`, body: "A test that fails on every run but this PR's own, so the default branch goes red with no commit (bench/drill.mjs --scenario base-red). The scenario's fix PR deletes it." });
       c.evidence.setup = setup.number;
       await c.mergeQueued(setup);
-      if (Date.now() >= from) return c.notExercised(`setup PR #${setup.number} merged after the window opened`);
-      await c.waitFor("the red window to open", async () => Date.now() >= from, { every: 15_000 });
+      if (Date.now() >= until) return c.notExercised(`setup PR #${setup.number} merged after the red's cap`);
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
