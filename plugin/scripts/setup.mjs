@@ -51,7 +51,7 @@ import { appPermissionsText, mintInstallationToken } from "./lib/app-token.mjs";
 import { APP_SECRETS, appName, appPreflight, createAppFromManifest, manifestPermissions, saveAppIdVariable, webOrigin } from "./lib/app-manifest.mjs";
 import { saveLocalAppId } from "./lib/app-id.mjs";
 import { PLUGIN_ROOT } from "./lib/checkout.mjs";
-import { cloneRepo } from "./lib/local.mjs";
+import { cloneRepo, pendulumDir } from "./lib/local.mjs";
 import { probeRows } from "./lib/probe.mjs";
 import { exec, whichSync } from "./lib/proc.mjs";
 import { COLUMNS, createProject, ensureLabel, ensureRuleset, findProjectSteps, getRepo, graphql, listRulesets, projectRead, projectTitle, repoOf, requiredChecks, rest } from "./lib/github.mjs";
@@ -1361,6 +1361,15 @@ async function main() {
     process.stdout.write(`${s}: ${note}\n`);
   }
   process.stdout.write(`done; run node ${join(PLUGIN_ROOT, "scripts/doctor.mjs")} --repo ${repo.full} to confirm\n`);
+  // A .pendulum/ an earlier version left in this clone, before Pendulum listed it in info/exclude: listed now, so it
+  // never goes in with `git add -A` (pendulumDir).
+  if (existsSync(join(checkout, ".pendulum")) && existsSync(join(checkout, ".git"))) {
+    try {
+      pendulumDir(checkout);
+    } catch {
+      // Not a git clone git can read: nothing to exclude it from.
+    }
+  }
   // Last, before the first Objective (#805): the sandbox probe, where this is a clone a local loop could serve from.
   const ownClone = () => {
     try {
