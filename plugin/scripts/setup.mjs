@@ -545,7 +545,9 @@ export async function actionPin({ explicit, before, latest }) {
   const tag = actionPinTag({ action, explicit, before });
   if (!tag) return null;
   const repo = action.slice(0, action.lastIndexOf("@")).split("/").slice(0, 2).join("/");
-  const r = await exec("git", ["ls-remote", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], { env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
+  // Only GitHub's own name shapes reach git: OWNER/NAME and a tag that cannot read as an option or a path escape.
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo) || !/^[A-Za-z0-9][A-Za-z0-9._\/+-]*$/.test(tag) || tag.includes("..")) throw new Error(`${action}: not an OWNER/NAME@TAG this setup can pin`);
+  const r = await exec("git", ["ls-remote", "--", `https://github.com/${repo}.git`, `refs/tags/${tag}`, `refs/tags/${tag}^{}`], { env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
   const sha = r.code === 0 ? tagCommit(r.stdout, tag) : null;
   if (!sha) throw new Error(`${action}: git ls-remote https://github.com/${repo}.git found no tag ${tag}${r.code === 0 ? "" : ` (exit ${r.code}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ""})`}; the workflow pins a commit SHA, so name a tag that exists in --action, or a full commit SHA`);
   return { sha, tag };
