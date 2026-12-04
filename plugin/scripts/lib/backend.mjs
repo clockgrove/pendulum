@@ -9,6 +9,10 @@ import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input } from "./inputs.mjs";
 import { openedStageHosts, runnerDomains } from "./local.mjs";
+import { fileURLToPath } from "node:url";
+
+/** The sandbox probe's launcher (lib/probe-srt.mjs): srt's library with its violations read. */
+const PROBE_SRT = fileURLToPath(new URL("./probe-srt.mjs", import.meta.url));
 
 /**
  * A local loop holds the Objective while its claim's heartbeat is fresh. A claim that cannot be read or checked
@@ -186,12 +190,15 @@ const LOCAL = {
      * with PENDULUM_LOCAL_DB=1 validation gets a fresh Postgres inside it (plugin/bin/pendulum-db). `--` ends srt's own
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
-    command: (inner, env) => {
+    command: (inner, env, { probe = null } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
       localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
       const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
-      return ["srt", ["-s", env.PENDULUM_LOCAL_SRT, "--", ...tmp, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner]];
+      const rest = [...tmp, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
+      // The sandbox probe (lib/probe.mjs): the same settings through srt's library, its violations written to `probe`.
+      if (probe) return [process.execPath, [PROBE_SRT, env.PENDULUM_LOCAL_SRT, probe, "--", ...rest]];
+      return ["srt", ["-s", env.PENDULUM_LOCAL_SRT, "--", ...rest]];
     },
     /**
      * Pendulum's git work on the agent's checkout (branch prep, Git LFS setup, the default branch handed over as a bundle,

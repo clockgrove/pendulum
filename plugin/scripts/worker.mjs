@@ -1287,6 +1287,7 @@ async function main() {
     lfsQuota: outbox.errorKind === "lfs-quota",
     planNeeds,
     sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
+    ciChecks: inputs.ciChecks,
     handoverRefused: handover.refused(),
     handoverOnly: !pr && !delta.count && !!handoverLeft,
   });
