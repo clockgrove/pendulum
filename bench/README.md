@@ -168,3 +168,21 @@ node bench/grade-auto.mjs --repo widgets --commit pendulum/811 --base main~3 --o
 ```
 
 `judge.mjs` runs the judge blind (which ref is A comes from a hash of the two names) and unblinds the answer to refs. `judge.mjs` and `grade-auto.mjs` take the flags in their headers. Tests: `node --test 'bench/test/*.test.mjs'`.
+
+## Finding-check replay
+
+`node bench/finding-replay.mjs` replays settled review findings from adopter repositories. It compares three arms against a blind gold panel:
+
+- **A:** the finding check's decision model, through `openFindingCheck`.
+- **B:** the reviewer re-checking its own finding, in a sandbox like a local review stage's.
+- **C:** trusting the worker's answer.
+
+Its steps:
+
+1. `collect` rebuilds each record as the check saw it, from the issue's edit history and the workflow at the check's head.
+2. `stratify` samples a set at a fixed seed.
+3. The arms and the gold panel run, each judge blind on a tree that stops at the check's head.
+4. `bench/finding-replay-scan.mjs` voids any record whose judge made a network call or read outside its tree.
+5. The scorer (`bench/lib/finding-score.mjs`) applies the decision rules in order, rules 1 to 3, with rule 4 only when none holds. The rules were registered in clockgrove/pendulum#802 before the run.
+
+Spot-check verdicts in `<set>/spotcheck.json` override the gold panel.
