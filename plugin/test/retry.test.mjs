@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { REFUSED_PROBE, after401, tokenMiss, tokenStep } from "../scripts/local.mjs";
 import { RETRY, againFor, answerError, commentCreate, createAgain, goneOnRetry, graphqlError, isMutation, landedComment, repeatable, transientError, transportError, withRetry } from "../scripts/lib/github.mjs";
-import { gitTransport, openOutbox, refusedPushLog, serverRefusal } from "../scripts/lib/outbox.mjs";
+import { gitTransport, openOutbox, pushOutage, refusedPushLog } from "../scripts/lib/outbox.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 
 // #168: a transient GitHub or git transport failure is retried within a bound; a create is never duplicated; a
@@ -216,7 +216,7 @@ test("outbox: a push that landed though its answer was lost is not sent again", 
   }
 });
 
-test("outbox: a refused push (a hook's rejection, a rejected ref) is never retried", async () => {
+test("outbox: a refused push (a hook's rejection, a rejected ref) goes again within GIT_RETRY, then stands", async () => {
   const r = repos();
   const clock = fakeClock();
   try {
@@ -224,7 +224,7 @@ test("outbox: a refused push (a hook's rejection, a rejected ref) is never retri
     writeFileSync(join(r.origin, "hooks", "pre-receive"), "#!/bin/sh\necho declined >&2\nexit 1\n", { mode: 0o755 });
     assert.equal(await box.push(), false);
     assert.match(box.error, /^push rejected: .*remote rejected/);
-    assert.deepEqual(clock.waits, [], "no retry of a refusal");
+    assert.deepEqual(clock.waits, [2000, 4000, 8000], "retried, then refused: a path's remote has no host to probe");
     box.close();
   } finally {
     clock.restore();
@@ -245,7 +245,7 @@ test("#670: a refused push logs GitHub's message (the ref's reason and its remot
   } finally {
     dropHeldSecrets();
   }
-  // On the outbox's own path, a real refusal (a hook's) is logged so, secrets redacted, and never retried.
+  // On the outbox's own path, a refusal that outlasts its retries (a hook's) is logged so, secrets redacted.
   const r = repos();
   const clock = fakeClock();
   holdSecrets(["s3cret-value-670"]);
@@ -257,7 +257,7 @@ test("#670: a refused push logs GitHub's message (the ref's reason and its remot
     assert.match(log, /git push of refs\/heads\/pendulum\/1 refused \(exit 1\): .*refs\/heads\/pendulum\/1\t\[remote rejected\] \(pre-receive hook declined\)/);
     assert.match(log, /remote: declined \(\*\*\*\)/);
     assert.ok(!log.includes("s3cret-value-670"));
-    assert.deepEqual(clock.waits, []);
+    assert.deepEqual(clock.waits, [2000, 4000, 8000]);
     box.close();
   } finally {
     dropHeldSecrets();
@@ -265,21 +265,16 @@ test("#670: a refused push logs GitHub's message (the ref's reason and its remot
   }
 });
 
-test("#670: a push GitHub rejects with a server error (remote rejected, Internal Server Error) is retried as an outage", () => {
+test("#820: GitHub's refusal on the ref goes again whatever its reason; past the tries a probe decides outage or refusal", () => {
   // The ref's porcelain line as git prints GitHub's answer, a plain value.
   const ref = "refs/heads/pendulum/1";
-  const rejected = (why, to = ref) => ({ code: 1, stdout: `To https://github.com/o/r.git\n!\trefs/heads/incoming:${to}\t[remote rejected] (${why})\nDone\n`, stderr: "" });
-  assert.equal(serverRefusal(rejected("Internal Server Error"), ref), "HTTP 500");
-  assert.equal(serverRefusal(rejected("Service Unavailable"), ref), "HTTP 503");
-  assert.equal(serverRefusal(rejected("HTTP 502"), ref), "HTTP 502");
-  assert.equal(serverRefusal(rejected("500 Internal Server Error"), ref), "HTTP 500");
-  // Any other reason is GitHub's answer: a rule, a hook, a 4xx, or a phrase that only contains a 5xx's words.
-  for (const why of ["pre-receive hook declined", "push declined due to repository rule violations", "HTTP 404", "Internal Server Error, then a rule"]) assert.equal(serverRefusal(rejected(why), ref), null, why);
-  assert.equal(serverRefusal(rejected("Internal Server Error", "refs/heads/other"), ref), null, "another ref's line");
-  assert.equal(serverRefusal({ code: 1, stdout: `!\trefs/heads/incoming:${ref}\t[rejected] (stale info)\n`, stderr: "" }, ref), null, "git's own refusal");
-  // So the push goes again, as on no answer at all; GitHub's refusal does not.
-  assert.equal(gitTransport(rejected("Internal Server Error"), ref), true);
-  assert.equal(gitTransport(rejected("push declined due to repository rule violations"), ref), false);
+  const rejected = (why) => ({ code: 1, stdout: `To https://github.com/o/r.git\n!\trefs/heads/incoming:${ref}\t[remote rejected] (${why})\nDone\n`, stderr: "" });
+  const rule = rejected("push declined due to repository rule violations");
+  for (const r of [rejected("failed"), rejected("Internal Server Error"), rule]) assert.equal(gitTransport(r, ref), true, r.stdout);
+  // The tries spent: GitHub not answering the probe is an outage; GitHub answering lets the refusal stand (a Block).
+  const down = { origin: "https://github.com", code: "ECONNREFUSED" };
+  assert.equal(pushOutage(rejected("failed"), ref, down), down);
+  assert.equal(pushOutage(rule, ref, null), null);
 });
 
 test("#420 gitTransport: a failure goes again unless the remote answered: the ref's porcelain line or an HTTP 4xx refusal", () => {
@@ -294,7 +289,7 @@ test("#420 gitTransport: a failure goes again unless the remote answered: the re
   // The remote's answer: an HTTP 4xx, or the push's porcelain line for the ref.
   assert.equal(gitTransport(fail("fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403")), false);
   assert.equal(gitTransport(fail("error: RPC failed; HTTP 413 curl 22\nfatal: the remote end hung up unexpectedly")), false);
-  assert.equal(gitTransport(fail("fatal: the remote end hung up unexpectedly", "To o\n!\trefs/heads/incoming:refs/heads/f\t[remote rejected] (pre-receive hook declined)\nDone\n"), "refs/heads/f"), false);
+  assert.equal(gitTransport(fail("fatal: the remote end hung up unexpectedly", "To o\n!\trefs/heads/incoming:refs/heads/f\t[rejected] (stale info)\nDone\n"), "refs/heads/f"), false);
   // git's own porcelain status for a remote that never reported the ref's outcome: no answer.
   assert.equal(gitTransport(fail("fatal: the remote end hung up unexpectedly", "To o\n!\trefs/heads/incoming:refs/heads/f\t[remote failure] (remote failed to report status)\nDone\n"), "refs/heads/f"), true);
   assert.equal(gitTransport({ code: 0, stdout: "", stderr: "" }), false);
