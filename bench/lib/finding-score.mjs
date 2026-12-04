@@ -83,35 +83,37 @@ export function stability(rows) {
 }
 
 /**
- * What an arm's false holds cost, weighted: extra answer rounds, dollars and held wall-clock hours. A hold the real run
- * paid for costs what it paid (`row.hold`); one it never paid (the real run settled the finding, so no hold record) or
- * of unknown cost costs `follow` ({usd, hours}: one follow-up stage, the median answer pass), counted in `imputed`. With
- * no `follow`, such a hold is `unknown` and the dollars are null: decide then holds rule 1 unproven.
+ * What an arm's false holds cost, weighted: extra answer rounds, dollars and held wall-clock hours. Every false hold
+ * costs at least `follow` ({usd, hours}: one follow-up stage, the median answer pass, one round): a hold the real run
+ * paid for costs what it paid (`row.hold`) where that is more, and one it never paid (the real run settled the finding,
+ * or held it with no later round) costs `follow`, counted in `floored`. With no `follow`, a hold the real run did not
+ * pay is `unknown` and the dollars are null: decide then holds rule 1 unproven.
  */
 export function falseHoldCost(rows, arm = "A", follow = null) {
-  const out = { holds: 0, imputed: 0, unknown: 0, rounds: 0, usd: 0, hours: 0 };
+  const out = { holds: 0, floored: 0, unknown: 0, rounds: 0, usd: 0, hours: 0 };
+  const floor = follow && Number.isFinite(follow.usd) ? { rounds: 1, usd: follow.usd, hours: follow.hours ?? 0 } : null;
   for (const row of rows) {
     if (row.gold !== true || row.arms?.[arm] !== false) continue;
     const w = weightOf(row);
     out.holds += 1;
-    const paid = row.hold && Number.isFinite(row.hold.usd) ? row.hold : null;
-    const cost = paid ?? (follow && Number.isFinite(follow.usd) ? { rounds: 1, usd: follow.usd, hours: follow.hours ?? 0 } : null);
-    if (!paid && cost) out.imputed += 1;
-    if (!cost) {
+    const paid = row.hold && Number.isFinite(row.hold.usd) && (row.hold.rounds || 0) > 0 ? row.hold : null;
+    if (!paid && !floor) {
       out.unknown += 1;
       continue;
     }
-    out.rounds += w * (cost.rounds || 0);
+    const cost = { rounds: Math.max(paid?.rounds || 0, floor?.rounds || 0), usd: Math.max(paid?.usd ?? 0, floor?.usd ?? 0), hours: Math.max(paid?.hours || 0, floor?.hours || 0) };
+    if (floor && (!paid || paid.usd < floor.usd || (paid.hours || 0) < floor.hours)) out.floored += 1;
+    out.rounds += w * cost.rounds;
     out.usd += w * cost.usd;
-    out.hours += w * (cost.hours || 0);
+    out.hours += w * cost.hours;
   }
-  return { holds: out.holds, imputed: out.imputed, unknown: out.unknown, rounds: r4(out.rounds), usd: out.unknown ? null : r4(out.usd), hours: out.unknown ? null : r4(out.hours) };
+  return { holds: out.holds, floored: out.floored, unknown: out.unknown, rounds: r4(out.rounds), usd: out.unknown ? null : r4(out.usd), hours: out.unknown ? null : r4(out.hours) };
 }
 
 /** The mean of several falseHoldCost results (one per run of an arm): null dollars when any run's are unknown. */
 export function meanHoldCost(list) {
   const mean = (k) => (list.length && list.every((x) => typeof x[k] === "number") ? r4(list.reduce((s, x) => s + x[k], 0) / list.length) : null);
-  return { holds: mean("holds"), imputed: mean("imputed"), unknown: Math.max(0, ...list.map((x) => x.unknown)), rounds: mean("rounds"), usd: mean("usd"), hours: mean("hours") };
+  return { holds: mean("holds"), floored: mean("floored"), unknown: Math.max(0, ...list.map((x) => x.unknown)), rounds: mean("rounds"), usd: mean("usd"), hours: mean("hours") };
 }
 
 /** B's extra spend over A's on every decision of the population (weighted): what replacing A with B would cost. */

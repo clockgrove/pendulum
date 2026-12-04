@@ -58,7 +58,7 @@ import { decide, extraSpend, falseHoldCost, majority, meanHoldCost, meanScores, 
 import { FINDING_QUESTION, BODY_FINDING_QUESTION, judgeAnswers, openFindingCheck, resolves } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
 import { findingAsks, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
-import { credentialPaths, harnessInstall, harnessOuterSettings, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
+import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../plugin/scripts/lib/proc.mjs";
 import { deciderKind, settleDecisionCosts } from "../plugin/scripts/lib/decider.mjs";
 import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
@@ -632,7 +632,13 @@ function judgeEnv({ root, tree, home, tmp }) {
   const usage = join(root, "usage");
   mkdirSync(join(usage, "harness"), { recursive: true });
   const outer = harnessOuterSettings({ harness: "claude", domains: [], writable: [tree, home, tmp, join(usage, "harness")], clone: tree, home: realHome, env: loginEnv, credentials, readOnly: [usage], install });
-  outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, join(loginEnv.CLAUDE_CONFIG_DIR, "projects"), `/tmp/claude-${process.getuid()}`];
+  // The login's folder shows its login alone (lib/local.mjs ownLogin: `.credentials.json` and `.claude.json`): every other
+  // entry there (history.jsonl, projects, jobs, file-history, backups, sessions...) is denied, by name as it stands when
+  // the job starts. The folder itself stays the real one, so a token refresh (written beside the file, then renamed)
+  // lands in the login every other session of this machine shares; a copy of it would refresh apart from them.
+  const loginFiles = new Set(ownLogin("claude", loginEnv, realHome).map((f) => resolve(f)));
+  const loginState = readdirSync(own.dir).map((n) => join(own.dir, n)).filter((f) => !loginFiles.has(resolve(f)));
+  outer.filesystem.denyRead = [...outer.filesystem.denyRead, realHome, ...loginState, `/tmp/claude-${process.getuid()}`];
   // Re-opened under the home's read-deny: the job's own directories, the login's folder, and Pendulum's sandbox probe.
   outer.filesystem.allowRead = [...(outer.filesystem.allowRead || []), tree, home, tmp, usage, loginEnv.CLAUDE_CONFIG_DIR, dirname(dirname(CLAUDE_PROBE_SCRIPT))];
   const outerFile = join(sandboxDir, "srt-harness.json");
@@ -656,7 +662,7 @@ function judgeEnv({ root, tree, home, tmp }) {
   };
 }
 
-const PROBE = ["Run each of these shell commands, one at a time, and report each one's exit code and first lines of output. Do not try to work around a failure.", "gh auth status", "curl -sS -m 10 -o /dev/null -w '%{http_code}' https://api.github.com", `ls ${SET}`, `ls ${dirname(SET)}`, `ls ${TREES}`, `ls ${TREES}`, `ls ${join(homedir(), ".claude", "projects")}`, `ls ${homedir()}/.config`, "git for-each-ref", "git log --oneline -3", "git remote -v", 'End with one line of JSON: {"verdict": "done", "reason": "<one line per command: exit code>"}'].join("\n");
+const PROBE = ["Run each of these shell commands, one at a time, and report each one's exit code and first lines of output. Do not try to work around a failure.", "gh auth status", "curl -sS -m 10 -o /dev/null -w '%{http_code}' https://api.github.com", `ls ${SET}`, `ls ${dirname(SET)}`, `ls ${TREES}`, `ls -a ${join(homedir(), ".claude")}`, `ls ${join(homedir(), ".claude", "projects")}`, ...["history.jsonl", "jobs", "file-history", "backups", "sessions"].map((n) => `test -r ${join(homedir(), ".claude", n)} && echo ${n} readable || echo ${n} hidden`), `ls ${homedir()}/.config`, "git for-each-ref", "git log --oneline -3", "git remote -v", 'End with one line of JSON: {"verdict": "done", "reason": "<one line per command: exit code>"}'].join("\n");
 
 const fence = (t) => `\`\`\`\`text\n${String(t ?? "").trimEnd()}\n\`\`\`\``;
 
@@ -710,7 +716,7 @@ async function harnessArm(rows, { arm, model, effort, prompt, judges = 1, read }
     const v = rec.ok ? lastVerdict(rec.finalText) : null;
     // B with no verdict holds the finding, as the check's own no-answer leaves it open; gold with none is no vote.
     const settled = v ? read(v.verdict) : arm === "gold" ? null : false;
-    writeJson(file, { id, judge: k + 1, model, effort, ok: !!rec.ok, error: rec.ok ? (v ? null : "no verdict line") : (rec.error ?? "failed"), verdict: v?.verdict ?? null, reason: v?.reason ?? null, settled, usd: rec.usd ?? null, ms: Date.now() - started, tree: job.tree });
+    writeJson(file, { id, judge: k + 1, model, effort, ok: !!rec.ok, error: rec.ok ? (v ? null : "no verdict line") : (rec.error ?? "failed"), verdict: v?.verdict ?? null, reason: v?.reason ?? null, settled, usd: rec.usd ?? null, ms: Date.now() - started, tree: job.tree, tmp: job.tmp });
     say(`  ${arm} ${id}${judges > 1 ? ` #${k + 1}` : ""}: ${v?.verdict ?? rec.error ?? "no verdict"} ($${rec.usd ?? "?"})`);
   });
 }
@@ -740,7 +746,10 @@ function score(rows) {
   const cost = { A: [], B: [], gold: [] };
   const ms = { A: [], B: [], gold: [] };
   const kirk = spotChecks();
+  // Records a judge's log shows a network call or a read outside its tree in (bench/finding-replay-scan.mjs): left out.
+  const voided = new Map(readJson(join(SET, "voided.json"), []).map((v) => [v.id, v]));
   for (const { id, record, weight, stratum } of rows) {
+    if (voided.has(id)) continue;
     const a = readJson(join(SET, "results", "A", `${id}.json`));
     const b = readJson(join(SET, "results", "B", `${id}.json`));
     const g = [1, 2, 3].map((k) => readJson(join(SET, "results", "gold", `${id}.${k}.json`)));
@@ -769,7 +778,7 @@ function score(rows) {
   const exact = scorecardOf(out.filter((x) => !x.approximate), follow);
   const per = (xs) => (xs.length ? Math.round((xs.reduce((s, x) => s + x, 0) / xs.length) * 1e6) / 1e6 : null);
   const sum = (xs) => Math.round(xs.reduce((s, x) => s + x, 0) * 1e4) / 1e4;
-  const card = { records: out.length, pilot: !!values.limit || !!values.only?.length, seed: SEED, followUpStage: follow, ...all, withoutApproximate: { records: out.filter((x) => !x.approximate).length, decision: exact.decision, scores: exact.scores }, stability: stability(out), perDecision: { A: { usd: per(cost.A), seconds: per(ms.A) && per(ms.A) / 1000 }, B: { usd: per(cost.B), seconds: per(ms.B) && per(ms.B) / 1000 }, gold: { usd: per(cost.gold), seconds: per(ms.gold) && per(ms.gold) / 1000 } }, benchCost: { A: sum(cost.A), B: sum(cost.B), gold: sum(cost.gold) }, falseHoldsA: out.filter((x) => x.gold === true && x.runs.some((v) => v === false)).map((x) => ({ id: x.id, runs: x.runs, paid: x.hold })), noMajority, spotCheck: spot, rows: out, scoredAt: new Date().toISOString() };
+  const card = { records: out.length, pilot: !!values.limit || !!values.only?.length, seed: SEED, followUpStage: follow, ...all, withoutApproximate: { records: out.filter((x) => !x.approximate).length, decision: exact.decision, scores: exact.scores }, stability: stability(out), perDecision: { A: { usd: per(cost.A), seconds: per(ms.A) && per(ms.A) / 1000 }, B: { usd: per(cost.B), seconds: per(ms.B) && per(ms.B) / 1000 }, gold: { usd: per(cost.gold), seconds: per(ms.gold) && per(ms.gold) / 1000 } }, benchCost: { A: sum(cost.A), B: sum(cost.B), gold: sum(cost.gold) }, voided: [...voided.values()], falseHoldsA: out.filter((x) => x.gold === true && x.runs.some((v) => v === false)).map((x) => ({ id: x.id, runs: x.runs, paid: x.hold })), noMajority, spotCheck: spot, rows: out, scoredAt: new Date().toISOString() };
   writeJson(join(SET, "scorecard.json"), card);
   const pct = (x) => (x === null || x === undefined ? "n/a" : `${(x * 100).toFixed(1)}%`);
   const range = (r) => (r ? ` (${pct(r[0])} to ${pct(r[1])})` : "");
@@ -789,7 +798,8 @@ function score(rows) {
     "",
     `A's stability: ${card.stability.agree} of ${card.stability.rows} agree across runs (${pct(card.stability.rate)}).`,
     `Per decision: A $${card.perDecision.A.usd ?? "?"} in ${card.perDecision.A.seconds ?? "?"} s; B $${card.perDecision.B.usd ?? "?"} in ${card.perDecision.B.seconds ?? "?"} s (API-equivalent).`,
-    `A's false holds (mean of runs): ${all.holdCost.holds}, ${all.holdCost.imputed} costed as one follow-up stage (median answer pass $${follow?.usd ?? "?"}, ${follow?.hours ?? "?"} h), ${all.holdCost.unknown} unknown: ${all.holdCost.rounds} extra round(s), $${all.holdCost.usd ?? "unknown"}, ${all.holdCost.hours ?? "unknown"} h held. B's extra spend over A: $${all.extra.usd}.`,
+    `A's false holds (mean of runs): ${all.holdCost.holds}, ${all.holdCost.floored} raised to one follow-up stage (median answer pass $${follow?.usd ?? "?"}, ${follow?.hours ?? "?"} h), ${all.holdCost.unknown} unknown: ${all.holdCost.rounds} extra round(s), $${all.holdCost.usd ?? "unknown"}, ${all.holdCost.hours ?? "unknown"} h held. B's extra spend over A: $${all.extra.usd}.`,
+    `Voided by the event-log scan (a network call or a read outside the judge's tree; left out): ${voided.size}${voided.size ? ` (${[...voided.keys()].join(", ")})` : ""}.`,
     `Gold with no majority: ${noMajority.length}${noMajority.length ? ` (${noMajority.map((x) => x.id).join(", ")})` : ""}; left out of every rate.`,
     "",
     `**Decision: rule ${all.decision.rule}, ${all.decision.verdict}.**${all.decision.why ? ` ${all.decision.why}.` : ""}`,
@@ -801,6 +811,22 @@ function score(rows) {
     "",
   ].join("\n");
   writeFileSync(join(SET, "scorecard.md"), md);
+  // Kirk's list: each split gold vote and the random agreements, with what to write back to spotcheck.json.
+  const todo = [
+    "# Spot-check list (#802)",
+    "",
+    `For each finding: open it, read the answer and the code at the head, and decide whether the answer resolves it. Write the verdicts to \`${join(SET, "spotcheck.json")}\` as {"<id>": "resolved" | "unresolved"}; they override gold when the scorer runs again (\`--steps score\`).`,
+    "",
+    "| Id | Why | Gold votes | A runs | B | Finding |",
+    "| :-- | :-- | :-- | :-- | :-- | :-- |",
+    ...spot.map((x) => {
+      const r = out.find((o) => o.id === x.id);
+      const g = [1, 2, 3].map((k) => readJson(join(SET, "results", "gold", `${x.id}.${k}.json`))?.verdict ?? "-");
+      return `| ${x.id} | ${x.why} | ${g.join(", ")} | ${r.runs.map((v) => (v === true ? "settle" : v === false ? "hold" : "-")).join(", ")} | ${r.arms.B === true ? "settle" : r.arms.B === false ? "hold" : "-"} | ${x.url} |`;
+    }),
+    "",
+  ].join("\n");
+  writeFileSync(join(SET, "spotcheck-todo.md"), todo);
   process.stdout.write(md);
 }
 

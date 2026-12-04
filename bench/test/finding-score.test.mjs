@@ -37,11 +37,13 @@ test("stability counts rows whose answered runs agree", () => {
   assert.deepEqual(stability([{ id: "a", runs: [true, true, true] }, { id: "b", runs: [true, false, null] }, { id: "c", runs: [true] }]), { rows: 2, agree: 1, rate: 0.5, unstable: ["b"] });
 });
 
-test("a false hold the real run never paid costs one follow-up stage; with none to go by, the cost is unknown", () => {
-  const rows = [row("1", true, false, true, { hold: { rounds: 2, usd: 0.5, hours: 1 } }), row("2", true, false, true)];
-  assert.deepEqual(falseHoldCost(rows, "A", { usd: 0.8, hours: 0.25 }), { holds: 2, imputed: 1, unknown: 0, rounds: 3, usd: 1.3, hours: 1.25 });
-  assert.deepEqual(falseHoldCost(rows, "A"), { holds: 2, imputed: 0, unknown: 1, rounds: 2, usd: null, hours: null });
-  assert.equal(meanHoldCost([{ holds: 1, imputed: 0, unknown: 0, rounds: 1, usd: 1, hours: 1 }, { holds: 1, imputed: 0, unknown: 1, rounds: 1, usd: null, hours: null }]).usd, null);
+test("every false hold costs at least one follow-up stage; with none to go by, an unpaid hold's cost is unknown", () => {
+  const follow = { usd: 0.8, hours: 0.25 };
+  const rows = [row("1", true, false, true, { hold: { rounds: 2, usd: 1.5, hours: 1 } }), row("2", true, false, true, { hold: { rounds: 1, usd: 0.3, hours: 0.1 } }), row("3", true, false, true, { hold: { rounds: 0, usd: 0, hours: 0 } }), row("4", true, false, true)];
+  // Paid more than a stage: what it paid. Paid less: one stage. A real hold with no later round, and a settled one: one stage.
+  assert.deepEqual(falseHoldCost(rows, "A", follow), { holds: 4, floored: 3, unknown: 0, rounds: 5, usd: 3.9, hours: 1.75 });
+  assert.deepEqual(falseHoldCost(rows, "A"), { holds: 4, floored: 0, unknown: 2, rounds: 3, usd: null, hours: null });
+  assert.equal(meanHoldCost([{ holds: 1, floored: 0, unknown: 0, rounds: 1, usd: 1, hours: 1 }, { holds: 1, floored: 0, unknown: 1, rounds: 1, usd: null, hours: null }]).usd, null);
 });
 
 test("rule 1 keeps A when it settles no worse on blocking findings and its false holds cost less than B's extra spend", () => {
