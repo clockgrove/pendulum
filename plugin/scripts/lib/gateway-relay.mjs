@@ -14,6 +14,15 @@
 //   read-only model list (GET) on ROUTES, only to GATEWAY_ORIGIN, with the key in place of the token and an allowlist of
 //   request and response headers. Never another path or method, a method override, a redirect it follows, an absolute
 //   URL, CONNECT or an upgrade. The key is cut out of every response in each form a text can carry it.
+// - A video job (the AI SDK's start and status calls, #843): its cost is known only when it ends, so the relay follows
+//   it. Its start is checked against the cap as any call, and the job it names (its `operation`) is in flight and
+//   unbooked until a status answer says it ended (completed, error or cancelled), which books its cost as any answer's.
+//   A status call is relayed only for a job this relay started in this pass, and is no billable call of its own. With a
+//   cap, no new billable call is relayed while a job is unbooked, so spend cannot stack past the cap on a cost not yet
+//   known. At the pass's end the relay polls each job still unbooked itself, until a status answer ends it. A job whose
+//   status answers 404 or 410, or still unended UPSTREAM_TIMEOUT_MS after its start, is of unknown cost (the start's
+//   reported cost, if it gave one), so no job holds a pass for ever. A start with a webhook (`callbackUrl`), or with a
+//   body that is no JSON object, is refused: its end would never pass the relay, or the relay cannot tell.
 // - Pricing, from what the caller cannot write: the gateway's own fields at fixed top-level places (an AI SDK protocol
 //   response's or an image edit's `providerMetadata.gateway`, a stream's last event's), and the generation's cost looked up with the same key
 //   (`/v1/generation?id=` by the answer's top-level generation id, or its x-generation-id header on a stream); the larger
@@ -30,7 +39,8 @@
 //   comes its cost is booked and the call is no longer unknown; with a cap, one such call at a time waits for its record
 //   (HOLD_MAX_MS). A complete answer that cannot be priced is a call of unknown cost too. No count of such calls stops
 //   the relay or the stage: the stage goes on, and only the gateway key's own budget bounds what they really cost.
-// - The call log: one line per call in the stage's usage directory (CALL_LOG), no body and no key.
+// - The call log: one line per call in the stage's usage directory (CALL_LOG), no body and no key; a video job's status
+//   polls only on the line of the one that books it.
 // - The cap: calls are relayed only while a harness pass runs, one billable call at a time, each only once the calls
 //   before it are priced (or known to be of unknown cost), and only while the pass's spend through the key is under the
 //   pass's budget (what max_usd left when the pass started). The check counts the dollars the gateway reported, so key
@@ -89,7 +99,11 @@ export const LOOKUP_RETRY_AFTER_MAX_MS = 60_000;
  * call.
  */
 export const RELAY_RETRY_AFTER_S = { waiting: 10 };
-/** How long a call may take upstream, sending to the last byte of its answer (a long image generation). */
+/**
+ * How long a call may take upstream, sending to the last byte of its answer (a long image generation, a video's one-call
+ * stream): the relay's only time limit on a sent call, with no first-byte or idle limit beside it. A video takes minutes,
+ * and the AI SDK's own wait for a polled one is ten (generateVideo's poll timeoutMs default), well inside it.
+ */
 export const UPSTREAM_TIMEOUT_MS = 20 * 60_000;
 /**
  * The TCP keepalive on each upstream call's socket (#145). Node's global agent probes after 1 s idle and then every
@@ -110,14 +124,19 @@ export const EDITS_MAX_BYTES = 128 * 1024 * 1024;
 
 /**
  * What the relay forwards: method, path (no query) and the request's size cap. `family` says where its cost is read:
- * `sdk` (the AI SDK's gateway protocol: `providerMetadata.gateway` at the top level, or in a stream's last event),
+ * `sdk` (the AI SDK's gateway protocol: `providerMetadata.gateway` at the top level, or in a stream's `costEvent`: a
+ * language model's `finish`, a video's one `result` event, as @ai-sdk/gateway's gatewayVideoEventSchema has it),
  * `openai` (an OpenAI- or Anthropic-compatible answer: its top-level generation id, looked up), `image` (an OpenAI-compatible
  * image edit: the gateway's `providerMetadata.gateway` at the top level if it adds one, else as `openai`), `free` (the
  * model list). An image edit's body is multipart form data (the AI SDK's OpenAI provider, fetch with FormData) or JSON
- * with data URLs; either passes as sent, its content-type and boundary untouched, up to a few reference images.
+ * with data URLs; either passes as sent, its content-type and boundary untouched, up to a few reference images. `job`: a
+ * video job's `start` or `status` call (the header's video-job bullet), each answer one JSON body.
  */
 export const ROUTES = [
   { method: "POST", path: /^\/v[1-9]\/ai\/(language-model|image-model|embedding-model|decision-model|reranking-model)$/, family: "sdk", maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/video-model$/, family: "sdk", costEvent: "result", maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/video-model\/start$/, family: "sdk", job: "start", maxBytes: 64 * 1024 * 1024 },
+  { method: "POST", path: /^\/v[1-9]\/ai\/video-model\/status$/, family: "sdk", job: "status", maxBytes: 64 * 1024 * 1024 },
   { method: "POST", path: /^\/v1\/(chat\/completions|responses|embeddings|messages|images\/generations)$/, family: "openai", maxBytes: 64 * 1024 * 1024 },
   { method: "POST", path: /^\/v1\/images\/edits$/, family: "image", maxBytes: EDITS_MAX_BYTES },
   { method: "GET", path: /^\/v[1-9]\/ai\/config$|^\/v1\/models$/, family: "free", maxBytes: 0 },
@@ -127,8 +146,9 @@ export const ROUTES = [
  * recorded in plugin/test/fixtures/ai-sdk-7.0.165-requests.json): ai-gateway-protocol-version, ai-gateway-auth-method,
  * the model in ai-model-id or, for a language model, ai-language-model-id, ai-<kind>-model-specification-version,
  * ai-language-model-streaming, and ai-o11y-* on Vercel. The gateway refuses a call without its model header (400).
+ * idempotency-key: the AI SDK sends one with a video job's start, so a start it retries is not a second job.
  */
-export const REQUEST_HEADERS = /^(content-type|accept|accept-language|user-agent|anthropic-version|anthropic-beta|ai-(gateway-protocol-version|gateway-auth-method|model-id|[a-z]+-model-(id|specification-version|streaming)|o11y-[a-z-]+))$/;
+export const REQUEST_HEADERS = /^(content-type|accept|accept-language|user-agent|idempotency-key|anthropic-version|anthropic-beta|ai-(gateway-protocol-version|gateway-auth-method|model-id|[a-z]+-model-(id|specification-version|streaming)|o11y-[a-z-]+))$/;
 /** The response headers passed back; every other one is dropped. */
 const RESPONSE_HEADERS = /^(content-type|retry-after|x-vercel-id|x-request-id|request-id|x-ratelimit-[a-z-]+)$/;
 
@@ -280,6 +300,10 @@ export function stageBlockCause(cause, totals) {
 }
 /** What a call after the gateway's budget or credits refusal is told, after the refusal itself. */
 const GATEWAY_REFUSED_MORE = "Pendulum's gateway relay refuses further calls in this stage: this is the AI Gateway's own budget or credits, not Pendulum's max_usd. Stop and report it";
+/** A video job's status answers that say it ended (@ai-sdk/gateway's gatewayVideoStatusResponseSchema): its cost is booked then. */
+export const JOB_ENDS = new Set(["completed", "error", "cancelled"]);
+/** How often the relay polls an unbooked video job's status at a pass's end: the AI SDK's own interval (generateVideo's poll intervalMs default). */
+export const JOB_POLL_MS = 5000;
 /** The most billable calls waiting behind the one in flight while a cap is on; more get 429. */
 export const MAX_WAITING = 8;
 
@@ -428,12 +452,13 @@ const refusal = (res, status, message, { type = "pendulum_relay", gateway = null
 };
 
 /**
- * A server-sent event stream read as it passes: its first event, its last `finish` event (which carries the gateway's
- * cost and generation id) and how many it carried (`finishes`), and whether it carried an `error` event (the AI SDK
- * protocol's and Anthropic's `type: "error"`: the provider failed after the answer's status was sent), never the whole
- * stream. A stream of several `finish` events names no one cost: the relay prices it from its generation's record.
+ * A server-sent event stream read as it passes: its first event, its last `costEvent` event (`finish`, or a video's
+ * `result`: the one that carries the gateway's cost and generation id) and how many it carried (`finishes`), and whether
+ * it carried an `error` event (the AI SDK protocol's and Anthropic's `type: "error"`: the provider failed after the
+ * answer's status was sent), never the whole stream. A stream of several such events names no one cost: the relay
+ * prices it from its generation's record.
  */
-function eventReader() {
+function eventReader(costEvent = "finish") {
   let pending = "";
   let first = null;
   let finish = null;
@@ -450,8 +475,8 @@ function eventReader() {
     }
     if (!e || typeof e !== "object") return;
     first ??= e;
-    // The gateway's cost rides on its `finish` event; no other event's metadata is read.
-    if (e.type === "finish") {
+    // The gateway's cost rides on its `finish` (or `result`) event; no other event's metadata is read.
+    if (e.type === costEvent) {
       finish = e;
       finishes += 1;
     }
@@ -459,7 +484,14 @@ function eventReader() {
   };
   return {
     push(text) {
+      // Only the new text, with the end of what came before, is searched for an event's end: one long event (a video's
+      // base64 data) is not split again with each chunk.
+      const seam = pending.slice(-3) + text;
       pending += text;
+      if (!/\r?\n\r?\n/.test(seam)) {
+        if (pending.length > MAX_PRICED_BYTES) pending = "";
+        return;
+      }
       const blocks = pending.split(/\r?\n\r?\n/);
       pending = blocks.pop();
       for (const b of blocks) take(b);
@@ -482,7 +514,7 @@ function eventReader() {
  * cap (EDITS_MAX_BYTES; a test sets it small, as it sets the other limits and delays). Returns the relay: {url, port,
  * tcpPort, socketPath, dir, socketDir, token, probeId, beginPass(budget), endPass(), totals(), close()}.
  */
-export async function openRelay({ key, dir, socketDir = null, group = null, chgrp = null, tcp = false, maxUsd = 0, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, lookupOutageMs = LOOKUP_OUTAGE_MS, lookupRetryMs = LOOKUP_RETRY_MS, endPassLookupMs = ENDPASS_LOOKUP_MS, holdMaxMs = HOLD_MAX_MS, upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS, bodyTimeoutMs = BODY_TIMEOUT_MS, editsMaxBytes = EDITS_MAX_BYTES, maxPricedBytes = MAX_PRICED_BYTES, callLog = null, callLogMaxLines = CALL_LOG_MAX_LINES, log = () => {} }) {
+export async function openRelay({ key, dir, socketDir = null, group = null, chgrp = null, tcp = false, maxUsd = 0, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, lookupOutageMs = LOOKUP_OUTAGE_MS, lookupRetryMs = LOOKUP_RETRY_MS, endPassLookupMs = ENDPASS_LOOKUP_MS, holdMaxMs = HOLD_MAX_MS, upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS, bodyTimeoutMs = BODY_TIMEOUT_MS, editsMaxBytes = EDITS_MAX_BYTES, jobPollMs = JOB_POLL_MS, maxPricedBytes = MAX_PRICED_BYTES, callLog = null, callLogMaxLines = CALL_LOG_MAX_LINES, log = () => {} }) {
   if (typeof key !== "string" || !key) throw new Error("the relay needs the key");
   const token = `pendulum-relay-${randomBytes(32).toString("base64url")}`;
   const probeId = randomBytes(12).toString("hex");
@@ -491,7 +523,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     const c = keyCutter(key);
     return Buffer.concat([c.push(Buffer.from(String(t), "utf8")), c.end()]).toString("utf8");
   };
-  const s = { pings: 0, spent: 0, late: 0, calls: 0, failed: 0, refused: { cap: 0, token: 0, pass: 0, route: 0, gateway: 0, gone: 0 }, gatewayRefused: null, lookupsEndBy: null, lookupsEnd: new AbortController(), lookupDown: false, unknown: 0, lateUnknown: 0, logged: 0, unlogged: 0, busy: false, waiters: [], capped: false, pass: null, inflight: new Set(), pending: new Set(), checks: new Set(), reconciles: new Set(), said: new Set() };
+  const s = { pings: 0, spent: 0, late: 0, calls: 0, failed: 0, refused: { cap: 0, token: 0, pass: 0, route: 0, gateway: 0, gone: 0, job: 0 }, jobs: 0, gatewayRefused: null, lookupsEndBy: null, lookupsEnd: new AbortController(), lookupDown: false, unknown: 0, lateUnknown: 0, logged: 0, unlogged: 0, busy: false, waiters: [], capped: false, pass: null, inflight: new Set(), pending: new Set(), checks: new Set(), reconciles: new Set(), said: new Set() };
   const once = (what, line) => {
     if (s.said.has(what)) return;
     s.said.add(what);
@@ -654,6 +686,116 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     );
     return { usd: null, basis: "unknown", id, unpriced: `${why}; generation ${id} is looked up` };
   };
+  // A video job's start answered whole: the job its `operation` names is in flight and unbooked in the pass (its status
+  // answer books it, settle below), with the generation and cost its start names, if any, and what the relay needs to
+  // poll it itself at the pass's end (`poll`: the status URL, the start's forwarded headers but its idempotency key, the
+  // body {operation}). A start answer that names no operation starts no job the relay can follow: a call of unknown
+  // cost. The same operation again (a start the SDK retried with its idempotency key) is the one job.
+  const startJob = (o, headerId, call, statusUrl, sent) => {
+    const d = o.doc && typeof o.doc === "object" && !Array.isArray(o.doc) ? o.doc : null;
+    const pass = s.pass;
+    if (!pass || o.overflow || o.stream || !d || d.operation === undefined) return unknown("the video job's start answer named no operation, so its end could not be followed");
+    const key = JSON.stringify(d.operation);
+    const { id, usd } = costOf(d, "sdk", null, headerId);
+    let job = pass.jobs.get(key);
+    if (!job) {
+      s.jobs += 1;
+      const { "idempotency-key": _idem, ...headers } = sent;
+      job = { n: s.jobs, key, id, usd, call, started: Date.now(), settling: false, poll: { url: statusUrl, headers, body: Buffer.from(JSON.stringify({ operation: d.operation })) } };
+      pass.jobs.set(key, job);
+    }
+    return { usd: null, basis: "started", job: job.n, ...(id ? { id } : {}) };
+  };
+  // A video job ended without a status answer that prices it (its status answered 404 or 410, it was in flight longer
+  // than upstreamTimeoutMs, or the pass's end polled it that long): booked at its start's reported cost if it gave one,
+  // else a call of unknown cost (#483: never $0, and relaying goes on). Never priced from a lookup: a running video's
+  // record may say 0 or a part.
+  const endJob = (pass, job, why, status = null) => {
+    if (job.settling) return;
+    job.settling = true;
+    job.settled = Promise.resolve();
+    pass.jobs.delete(job.key);
+    if (job.usd !== null) book(job.usd);
+    record({ ...job.call, status, job: job.n, ...(job.usd !== null ? { usd: job.usd, basis: "reported", why } : unknown(`video job ${job.n} ${why}`)), ...(job.id ? { id: job.id } : {}) });
+  };
+  // Jobs past their bound end of unknown cost, so none holds the pass for ever.
+  const expireJobs = (pass) => {
+    for (const job of [...pass.jobs.values()]) if (!job.settling && Date.now() - job.started >= upstreamTimeoutMs) endJob(pass, job, `was in flight longer than ${Math.round(upstreamTimeoutMs / 60_000)} minutes`);
+  };
+  // One status poll of the relay's own: {status, doc, headerId}, or {sentError} when it got no answer.
+  const pollJob = async (job) => {
+    try {
+      const up = await upstreamRequest(job.poll.url, { method: "POST", headers: job.poll.headers, body: job.poll.body, timeoutMs: upstreamTimeoutMs });
+      const parts = [];
+      let size = 0;
+      for await (const c of up.body ?? []) {
+        size += c.length;
+        if (size <= maxPricedBytes) parts.push(Buffer.from(c));
+      }
+      let doc = null;
+      try {
+        doc = size <= maxPricedBytes ? JSON.parse(Buffer.concat(parts).toString("utf8")) : null;
+      } catch {
+        doc = null;
+      }
+      return { status: up.status, doc, overflow: size > maxPricedBytes, headerId: up.headers.get("x-generation-id") };
+    } catch (e) {
+      return { sentError: true, error: String(e?.code || e?.name || "error").slice(0, 40) };
+    }
+  };
+  // At a pass's end, each video job still unbooked is polled by the relay every jobPollMs until a status answer ends it
+  // (settle), its status answers 404 or 410, or its bound passes (endJob).
+  const pollJobs = async (pass) => {
+    while (pass.jobs.size) {
+      expireJobs(pass);
+      for (const job of [...pass.jobs.values()]) {
+        if (job.settling) {
+          await job.settled;
+          continue;
+        }
+        await settle(pass, job, await pollJob(job));
+      }
+      if (pass.jobs.size) await sleep(jobPollMs);
+    }
+  };
+  // A video job's status answer: one saying the job ended (completed, error or cancelled) books its cost as any answer's
+  // (the gateway's reported cost, else its generation's record, else a call of unknown cost), on one line of the call
+  // log, and the job is in flight no more. Any other answer (pending, a failed poll) books nothing: the job stays in
+  // flight and is polled again. Only the first poll that says it ended books it; `settled` says when it is booked.
+  const settle = async (pass, job, o) => {
+    if (!o.sentError && !o.broken && (o.status === 404 || o.status === 410)) return endJob(pass, job, `ended unpriced: its status answered ${o.status}`, o.status);
+    const d = !o.sentError && !o.broken && !o.overflow && !o.stream && o.status >= 200 && o.status < 300 && o.doc && typeof o.doc === "object" && !Array.isArray(o.doc) ? o.doc : null;
+    if (!JOB_ENDS.has(d?.status) || job.settling) return;
+    let booked;
+    job.settling = true;
+    job.settled = new Promise((r) => (booked = r));
+    const headerId = typeof o.headerId === "string" && GEN_ID.test(o.headerId) ? o.headerId : null;
+    const named = costOf(d, "sdk", null, headerId);
+    const id = named.id ?? job.id;
+    const usd = named.usd ?? job.usd;
+    const entry = { ...job.call, status: o.status, job: job.n, ended: d.status, ms: Date.now() - job.started };
+    try {
+      if (usd !== null) {
+        book(usd);
+        if (id) reconcileUp(id, usd, job.call);
+        Object.assign(entry, { usd, basis: "reported", ...(id ? { id } : {}) });
+        return;
+      }
+      const looked = id ? await lookup(id, { wait: true }) : null;
+      if (looked && looked.usd !== null) {
+        book(looked.usd);
+        Object.assign(entry, { usd: looked.usd, basis: "lookup", id });
+        return;
+      }
+      Object.assign(entry, unknown(!id ? "the video job ended naming no cost and no generation" : looked.cut ? "the video job ended with no cost reported and its generation's record had not come when the pass ended" : "the video job ended with no cost reported and its generation's record never came"), id ? { id } : {});
+    } catch (e) {
+      Object.assign(entry, unknown(`the relay could not price the video job (${String(e?.code || e?.name || "error").slice(0, 40)})`));
+    } finally {
+      pass.jobs.delete(job.key);
+      record(entry);
+      booked();
+    }
+  };
   // One billable call at a time while a cap is on: the next starts once the one before it is priced.
   const acquire = () =>
     new Promise((resolve) => {
@@ -697,7 +839,10 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       s.refused.pass += 1;
       return refusal(res, 403, "calls are relayed only while a Pendulum pass runs");
     }
-    const billable = route.family !== "free";
+    // A video job's status poll is no billable call of its own: never queued, capped or refused for the gateway's
+    // refusal (the job it polls is billed whatever happens), and it books the job when its answer says the job ended.
+    const poll = route.job === "status";
+    const billable = route.family !== "free" && !poll;
     // The gateway refused an earlier call for its own budget or credits: every later billable call gets that refusal.
     const gatewayRefused = () => {
       s.refused.gateway += 1;
@@ -748,9 +893,40 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     // Read whole: the deadline is done (a body refused over its cap keeps it while the rest is drained).
     clearTimeout(bodyTimer);
-    const model = billable ? modelOf(req.headers, chunks.length ? Buffer.concat(chunks) : null, String(req.headers["content-type"] || "")) : null;
+    // A video job's start or status body, read for the job alone: a start's webhook, a poll's operation.
+    let job = null;
+    let jobPass = null;
+    if (route.job) {
+      let j = null;
+      try {
+        j = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        j = null;
+      }
+      const d = j && typeof j === "object" && !Array.isArray(j) ? j : null;
+      // Fail closed: a body that is no JSON object may carry a webhook the relay cannot see.
+      if (route.job === "start" && (!d || Object.hasOwn(d, "callbackUrl"))) {
+        free();
+        s.refused.route += 1;
+        record({ method: req.method, path: req.url, status: 403, refused: "webhook" });
+        return refusal(res, 403, "a video job's start is relayed only with a body that is a JSON object and no webhook (callbackUrl): a webhook's end would never pass the relay, and a body the relay cannot read may carry one, so its cost could not be booked. Send JSON and use generateVideo's poll option");
+      }
+      if (poll) {
+        jobPass = s.pass && !s.pass.ended ? s.pass : null;
+        job = jobPass && d && d.operation !== undefined ? (jobPass.jobs.get(JSON.stringify(d.operation)) ?? null) : null;
+        if (!job) {
+          s.refused.job += 1;
+          record({ method: req.method, path: req.url, status: 403, refused: "job" });
+          return refusal(res, 403, "a video job's status is relayed only for a job this relay started in this pass (its operation, as the start answered it)");
+        }
+      }
+    }
+    const model = billable || poll ? modelOf(req.headers, chunks.length ? Buffer.concat(chunks) : null, String(req.headers["content-type"] || "")) : null;
     const started = Date.now();
     if (billable) {
+      // A video job a poll just said ended is being booked (its record may be looked up): the call waits for that, then
+      // is checked against what it cost, never refused for a job about to be booked.
+      for (let j; capOn && (j = [...(s.pass?.jobs.values() ?? [])].find((x) => x.settling)); ) await j.settled;
       const running = s.pass && !s.pass.ended ? s.pass : null;
       // Checked once the calls before it are priced or known to be of unknown cost: the cap counts reported dollars only,
       // so it can be passed by this call's cost and by spend the gateway never reports. And checked after the wait above:
@@ -775,6 +951,16 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         record({ method: req.method, path: req.url, model, status: 403, refused: "pass" });
         return refusal(res, 403, "calls are relayed only while a Pendulum pass runs");
       }
+      // With a cap, a video job still unbooked holds every new billable call: its cost is known only when it ends, and
+      // the cap is checked against booked dollars. One past its bound ends of unknown cost first.
+      if (capOn) expireJobs(p);
+      const unbooked = capOn ? p.jobs.values().next().value : null;
+      if (unbooked) {
+        free();
+        s.refused.job += 1;
+        record({ method: req.method, path: req.url, model, status: 402, refused: "video-job", job: unbooked.n });
+        return refusal(res, 402, `Pendulum's dollar cap holds every new call while video job ${unbooked.n} (${unbooked.call.model ?? "its model unnamed"}, started in this pass) is unbooked: its cost is known only when it ends. Poll its status (POST video-model/status with its operation) until it is completed, error or cancelled, which books its cost, then call again`, { type: "pendulum_max_usd" });
+      }
     }
     // The client may have hung up while the call waited its turn: one nobody waits for is never sent,
     // so never billed.
@@ -786,7 +972,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     if (billable) s.calls += 1;
     const headers = {};
-    for (const [k, v] of Object.entries(req.headers)) if (REQUEST_HEADERS.test(k.toLowerCase())) headers[k] = v;
+    for (const [k, v] of Object.entries(req.headers)) if (REQUEST_HEADERS.test(k.toLowerCase()) && (k.toLowerCase() !== "idempotency-key" || route.job === "start")) headers[k] = v;
     headers.authorization = `Bearer ${key}`;
     headers["accept-encoding"] = "identity";
     // Sent: from here the call may be billed whatever the client does, so it runs to its end (never aborted on a client's
@@ -807,7 +993,9 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       if (!res.destroyed) res.writeHead(upstream.status, outHeaders);
       const cutter = keyCutter(key);
       const sse = /event-stream/i.test(upstream.headers.get("content-type") || "");
-      const events = billable && sse ? eventReader() : null;
+      // Read to price it: a billable call's answer, and a video job's status answer, which may book the job.
+      const read = billable || poll;
+      const events = read && sse ? eventReader(route.costEvent) : null;
       const decoder = new TextDecoder();
       const kept = [];
       let keptBytes = 0;
@@ -817,7 +1005,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         if (upstream.body) {
           for await (const chunk of upstream.body) {
             if (events) events.push(decoder.decode(chunk, { stream: true }));
-            else if (billable && !overflow) {
+            else if (read && !overflow) {
               keptBytes += chunk.length;
               if (keptBytes > maxPricedBytes) {
                 overflow = true;
@@ -836,7 +1024,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         broken = String(upstream.timedOut() ? "timeout" : e?.code || e?.cause?.code || e?.name || "error").slice(0, 40);
         if (!res.destroyed) res.destroy();
       }
-      if (!billable) return { free: true };
+      if (!read) return { free: true };
       let parsed = { doc: null, first: null, errored: false };
       if (events) parsed = events.end();
       else if (!overflow) {
@@ -851,6 +1039,13 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     // In flight until its answer ends (endPass waits for these first, then gives the lookups ENDPASS_LOOKUP_MS).
     s.inflight.add(done);
     done.finally(() => s.inflight.delete(done));
+    if (poll) {
+      // endPass waits for it, so a job that ends in a poll answered before the pass's end is booked into the pass.
+      const settling = done.then((o) => settle(jobPass, job, o)).catch((e) => once("settle", `gateway relay: a video job's status could not be read in the relay (${String(e?.code || e?.name || "error").slice(0, 40)})`));
+      s.pending.add(settling);
+      settling.finally(() => s.pending.delete(settling));
+      return;
+    }
     if (!billable) return;
     // The lock passes to the next call once this one is priced (finally), whatever happened to it. Each call's outcome is
     // one line of the call log.
@@ -907,6 +1102,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       // was sent. A failed call, which the caller did not shape.
       const streamFailed = ok && !o.broken && o.stream && o.errored && !o.doc;
       const complete = ok && (!o.broken || finished) && !streamFailed;
+      if (complete && route.job === "start") return startJob(o, headerId, call, `${origin}${req.url.replace(/\/start$/, "/status")}`, headers);
       // A complete answer too large to read its cost: priced by its header's generation when it names one; else the
       // caller can ask for such an answer, so it never passes as an unknown cost.
       if (complete && o.overflow) {
@@ -1039,7 +1235,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     beginPass(budget) {
       s.lookupsEndBy = null;
       s.lookupsEnd = new AbortController();
-      s.pass = { budget: capOn ? Math.max(0, Number(budget) || 0) : null, usd: 0, calls: 0, unknown: 0, capped: false, pings: 0 };
+      s.pass = { budget: capOn ? Math.max(0, Number(budget) || 0) : null, usd: 0, calls: 0, unknown: 0, capped: false, pings: 0, jobs: new Map() };
     },
     /**
      * The pass ended: its spend through the key once every call in it is priced (or known to be of unknown cost), with
@@ -1060,6 +1256,18 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       const ending = s.lookupsEnd;
       setTimeout(() => ending.abort(), endPassLookupMs).unref();
       while (s.pending.size || s.reconciles.size) await Promise.allSettled([...s.pending, ...s.reconciles]);
+      // A video job still unbooked (its status not polled to its end in the pass): the relay polls it itself until it
+      // ends (pollJobs), its status is never relayed after the pass. The lookups are open again meanwhile (an ended job
+      // with no reported cost is looked up), and their own lookup time starts once every job is booked.
+      if (s.pass?.jobs.size) {
+        s.lookupsEndBy = null;
+        s.lookupsEnd = new AbortController();
+        await pollJobs(s.pass);
+        s.lookupsEndBy = Date.now() + endPassLookupMs;
+        const jobsEnding = s.lookupsEnd;
+        setTimeout(() => jobsEnding.abort(), endPassLookupMs).unref();
+        while (s.pending.size || s.reconciles.size) await Promise.allSettled([...s.pending, ...s.reconciles]);
+      }
       // The reported costs' lookups: waited for a while (the gateway records a generation within seconds); one still
       // running books its difference into the next pass.
       await Promise.race([Promise.allSettled([...s.checks]), new Promise((r) => setTimeout(r, 15_000).unref())]);

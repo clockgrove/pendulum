@@ -149,8 +149,8 @@ test("the relay's guards: the token, an allowlist of method and path, no method 
   assert.equal(tokenMatches("Bearer abc", "abc"), true);
   assert.equal(tokenMatches("Bearer abd", "abc"), false);
   assert.equal(tokenMatches("abc", "abc"), false);
-  for (const [m, t] of [["POST", "/v4/ai/language-model"], ["POST", "/v3/ai/image-model"], ["POST", "/v1/chat/completions"], ["POST", "/v1/messages"], ["GET", "/v1/models"], ["GET", "/v4/ai/config"]]) assert.ok(routeOf(m, t), `${m} ${t}`);
-  for (const [m, t] of [["GET", "/v1/credits"], ["GET", "/v1/generation"], ["POST", "/v1/generation"], ["GET", "/v4/ai/image-model"], ["PUT", "/v4/ai/image-model"], ["TRACE", "/v1/models"], ["POST", "/v4/ai/image-model?x=1"], ["POST", "/v4/ai/video-model"], ["POST", "//evil.example/v4/ai/image-model"], ["POST", "http://evil.example/v4/ai/image-model"], ["POST", "/v4/ai/../../v1/credits"], ["GET", "/v1/report"]]) assert.equal(routeOf(m, t), null, `${m} ${t}`);
+  for (const [m, t] of [["POST", "/v4/ai/language-model"], ["POST", "/v3/ai/image-model"], ["POST", "/v1/chat/completions"], ["POST", "/v1/messages"], ["GET", "/v1/models"], ["GET", "/v4/ai/config"], ["POST", "/v4/ai/video-model"], ["POST", "/v4/ai/video-model/start"], ["POST", "/v4/ai/video-model/status"]]) assert.ok(routeOf(m, t), `${m} ${t}`);
+  for (const [m, t] of [["GET", "/v1/credits"], ["GET", "/v1/generation"], ["POST", "/v1/generation"], ["GET", "/v4/ai/image-model"], ["PUT", "/v4/ai/image-model"], ["TRACE", "/v1/models"], ["POST", "/v4/ai/image-model?x=1"], ["POST", "/v4/ai/video-model/cancel"], ["GET", "/v4/ai/video-model/status"], ["POST", "/v4/ai/video-model/start/x"], ["POST", "//evil.example/v4/ai/image-model"], ["POST", "http://evil.example/v4/ai/image-model"], ["POST", "/v4/ai/../../v1/credits"], ["GET", "/v1/report"]]) assert.equal(routeOf(m, t), null, `${m} ${t}`);
   const c = keyCutter(KEY);
   const b64 = Buffer.from(`x${KEY}y`).toString("base64");
   const out = Buffer.concat([c.push(`one ${KEY.slice(0, 9)}`), c.push(`${KEY.slice(9)} two ${encodeURIComponent(KEY)} ${b64}`), c.end()]).toString();
@@ -650,7 +650,7 @@ test("the AI SDK's real requests (ai@7.0.165, fixture) pass through the relay wi
   const F = JSON.parse(readFileSync(new URL("./fixtures/ai-sdk-7.0.165-requests.json", import.meta.url), "utf8"));
   const got = [];
   const answer = { body: { providerMetadata: { gateway: { cost: "0.001" } } } };
-  const gw = await fakeGateway({ "/v4/ai/language-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/image-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/embedding-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/decision-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/reranking-model": (_b, req) => (got.push(req.headers), answer) });
+  const gw = await fakeGateway({ "/v4/ai/language-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/image-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/embedding-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/decision-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/reranking-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/video-model": (_b, req) => (got.push(req.headers), answer) });
   const dir = mkdtempSync(join(tmpdir(), "relay-sdk-"));
   try {
     const relay = await openRelay({ key: KEY, dir: join(dir, "a"), maxUsd: 0, origin: gw.origin, lookupDelaysMs: [1] });
@@ -668,9 +668,9 @@ test("the AI SDK's real requests (ai@7.0.165, fixture) pass through the relay wi
       });
       statuses[kind] = res;
     }
-    assert.deepEqual(statuses, { generateText: 200, streamText: 200, generateImage: 200, embed: 200, decide: 200, rerank: 200, video: 403 }, "every model call reaches the gateway with its model header; video is not relayed (its cost comes later)");
+    assert.deepEqual(statuses, { generateText: 200, streamText: 200, generateImage: 200, embed: 200, decide: 200, rerank: 200, video: 200 }, "every model call reaches the gateway with its model header");
     // Every ai-* header the SDK sent reached the gateway.
-    for (const [i, kind] of ["generateText", "streamText", "generateImage", "embed", "decide", "rerank"].entries()) {
+    for (const [i, kind] of ["generateText", "streamText", "generateImage", "embed", "decide", "rerank", "video"].entries()) {
       const sent = Object.keys(F.requests[kind].headers).filter((h) => h.startsWith("ai-"));
       assert.deepEqual(sent.filter((h) => got[i][h] !== F.requests[kind].headers[h]), [], `${kind}: an ai-* header was dropped`);
     }
@@ -1627,6 +1627,80 @@ test("#483 review: a stream of several finish events is priced from its generati
     assert.deepEqual([pass.usd, pass.unknown, pass.calls], [0.05, 1, 2], "the record's $0.05, never the dearest event's $0.90; with no generation, unknown");
   } finally {
     await r.close();
+    await gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A stand-in gateway's video routes (#843): the stream, the start (`operation`, its generation named) and the status. */
+async function videoGateway(status) {
+  const video = [{ type: "url", url: "https://example.invalid/v.mp4", mediaType: "video/mp4" }];
+  return fakeGateway({
+    "/v4/ai/video-model": { type: "text/event-stream", body: sse([{ type: "result", videos: video, providerMetadata: { gateway: { cost: "0.5", generationId: "gen_VIDEOSTREAM1" } } }]) },
+    "/v4/ai/video-model/start": { body: { operation: { id: "op_video_1" }, providerMetadata: { gateway: { generationId: "gen_VIDEOJOB0001" } } } },
+    "/v4/ai/video-model/status": () => ({ body: { videos: video, ...status() } }),
+    [IMAGE]: priced(0.1),
+    // No record for any generation: every figure below comes from an answer.
+    "/v1/generation": { status: 404, body: {} },
+  });
+}
+const VIDEO = JSON.parse(readFileSync(new URL("./fixtures/ai-sdk-7.0.165-requests.json", import.meta.url), "utf8")).requests.video;
+// What the SDK's doStart and doStatus send: the video call's headers with no `accept`.
+const { accept: _accept, ...VIDEO_JOB_HEADERS } = VIDEO.headers;
+const videoCall = (relay, path, body, headers = VIDEO_JOB_HEADERS) => send(relay.socketPath, { path, headers: { ...headers, authorization: `Bearer ${relay.token}` }, body });
+
+test("video (#843): the stream is priced from its result event; with a cap a started job holds every new billable call until a status answer that it ended books it", async () => {
+  const gw = await videoGateway(() => ({ status: "completed", providerMetadata: { gateway: { cost: "1.2" } } }));
+  const dir = mkdtempSync(join(tmpdir(), "relay-video-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: gw.origin, lookupDelaysMs: [1] });
+  try {
+    relay.beginPass(5);
+    assert.equal((await videoCall(relay, VIDEO.path, VIDEO.body, VIDEO.headers)).status, 200, "the SDK's recorded video call");
+    assert.equal((await videoCall(relay, "/v4/ai/video-model/start", VIDEO.body)).status, 200);
+    const held = JSON.parse((await call(relay.socketPath, { token: relay.token })).text).error;
+    assert.deepEqual([held.type, /video job 1/.test(held.message)], ["pendulum_max_usd", true]);
+    assert.equal((await videoCall(relay, "/v4/ai/video-model/status", JSON.stringify({ operation: { id: "op_other" } }))).status, 403, "only an operation this relay started");
+    assert.equal((await videoCall(relay, "/v4/ai/video-model/status", JSON.stringify({ operation: { id: "op_video_1" } }))).status, 200);
+    assert.equal((await call(relay.socketPath, { token: relay.token })).status, 200, "booked: calls go on");
+    const pass = await relay.endPass();
+    assert.deepEqual([pass.usd, pass.calls, pass.unknown], [1.8, 3, 0], "0.5 from the stream's result event, 1.2 from the job's completed status, 0.1 for the image");
+  } finally {
+    await relay.close();
+    await gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("video (#843): a job unbooked at the pass's end is polled by the relay itself until its status ends it, and booked from that answer", async () => {
+  let polls = 0;
+  const gw = await videoGateway(() => ((polls += 1) < 2 ? { status: "pending" } : { status: "completed", providerMetadata: { gateway: { cost: "0.9" } } }));
+  const dir = mkdtempSync(join(tmpdir(), "relay-video-end-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: gw.origin, lookupDelaysMs: [1], jobPollMs: 1 });
+  try {
+    relay.beginPass(5);
+    assert.equal((await videoCall(relay, "/v4/ai/video-model/start", VIDEO.body, { ...VIDEO_JOB_HEADERS, "idempotency-key": "aisdk_vid_x" })).status, 200);
+    const pass = await relay.endPass();
+    assert.deepEqual([pass.usd, pass.calls, pass.unknown], [0.9, 1, 0]);
+    const polled = gw.seen.filter((r) => r.url === "/v4/ai/video-model/status");
+    assert.deepEqual([polled.length, polled[0].auth, polled[0].headers["idempotency-key"], polled[0].body], [2, `Bearer ${KEY}`, undefined, '{"operation":{"id":"op_video_1"}}']);
+  } finally {
+    await relay.close();
+    await gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("video (#843): a start whose body is no JSON object is refused, as one with a webhook: either may end where the relay never sees it", async () => {
+  const gw = await videoGateway(() => ({ status: "pending" }));
+  const dir = mkdtempSync(join(tmpdir(), "relay-video-bom-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: gw.origin, lookupDelaysMs: [1] });
+  try {
+    relay.beginPass(5);
+    assert.equal((await videoCall(relay, "/v4/ai/video-model/start", `﻿${JSON.stringify({ ...JSON.parse(VIDEO.body), callbackUrl: "https://example.invalid/hook" })}`)).status, 403);
+    assert.equal(gw.seen.length, 0, "never sent");
+    await relay.endPass();
+  } finally {
+    await relay.close();
     await gw.close();
     rmSync(dir, { recursive: true, force: true });
   }
