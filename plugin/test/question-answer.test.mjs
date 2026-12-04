@@ -17,7 +17,7 @@ import { localSpendOf } from "../scripts/lib/github.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { decisionSpendEntries, launchDecision, launchEvent, maintainerDecisions, questionMarker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { startsOf } from "../scripts/lib/objective-trust.mjs";
-import { decisionWriter } from "../scripts/lib/session.mjs";
+import { decisionWriter, partPrs } from "../scripts/lib/session.mjs";
 import { DRAFT_REMOVAL_UNREAD, STOP_GRACE_MS, goNoted, goTrust, labelVouches, refusedMarker, requeuedIn as requeuedSince } from "../scripts/lib/stop.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -58,6 +58,21 @@ const repo = () => {
 /** The answered pass on Question #7 (asked at 0 s): `pr` its PR (null: none), `comments` its issue's. */
 const answerOf = (comments, { pr = null, sandbox = false, held = false, state = "Question" } = {}) =>
   stepsOf(answerSteps({ issue: 7, state, held, sandbox, now: T0 + 3600_000 }), inOrder({ asked: at(0), pr, comments: [comments], decisions: [decisionsOf(comments)] }, (s) => s.read));
+
+test("a split: an answer a maintainer gave on part 1's PR is a decision for part 2's stages, as one given on the issue is", () => {
+  repo();
+  // Part 1 asked its Question on PR #70, was answered there and merged; part 2 has no PR yet, then PR #71.
+  const records = [{ kind: "question", stage: "work", pr: 70, form: "pr" }, { kind: "delivered", stage: "review", pr: 70 }, { kind: "followed", stage: "dispatch", pr: null, followed: 70 }];
+  assert.deepEqual(partPrs(records, null), [70], "part 2's work stage reads part 1's PR before it has one of its own");
+  assert.deepEqual(partPrs([...records, { kind: "delivered", stage: "work", pr: 71 }], 71), [70, 71]);
+  assert.deepEqual(partPrs([], 70), [70]);
+  assert.deepEqual(partPrs([], null), []);
+  // What those reads give (objectiveDecisions): the answer on part 1's PR is kept, by the same rule as one on the issue.
+  const onIssue = { ...comment(PERSON, "Use two PRs.", 10), on: "issue" };
+  const onPart1 = { ...comment(PERSON, "Follow the acceptance entry: strings of digits are accepted.", 60), on: "pr" };
+  const stranger = { ...comment(STRANGER, "Throw instead.", 70), on: "pr" };
+  assert.deepEqual(decisionsOf([onIssue, onPart1, stranger, notice(7, 0, "pr")]).map((d) => [d.on, d.body]), [["issue", "Use two PRs."], ["pr", "Follow the acceptance entry: strings of digits are accepted."]]);
+});
 
 test("Actions without a sandbox: a maintainer's comment after an issue Question requeues it at the next tick; Pendulum's own, a stranger's or an earlier one does not", async () => {
   repo();

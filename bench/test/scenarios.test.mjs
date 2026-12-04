@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rulesetBody } from "../lib/scenarios.mjs";
+import { jobsSince, rulesetBody, runsFrom } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -45,4 +45,12 @@ test("the drill's own scenarios: the happy path is selected for any diff, cross-
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/base-wait.mjs"]).map((s) => s.name), ["happy-path", "base-red"]);
   // The reconcile module (lib/reconcile.mjs): every scenario that proves an Objective's state moves selects on it.
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "behind-no-queue", "merge-race", "person-thread", "conflict-pass", "split-question"]);
+});
+
+test("a scenario counts the jobs that started since it began, in runs created up to an hour before: a job that waited on its group in an earlier run is its own", () => {
+  const start = "2026-12-04T05:26:21Z";
+  assert.equal(runsFrom(start), "2026-12-04T04:26:21Z");
+  // `work (182)` started at 05:27:20 in a run created at 05:26:05, before the start.
+  const jobs = [{ name: "work (182)", started_at: "2026-12-04T05:27:20Z" }, { name: "work (170)", started_at: "2026-12-04T05:20:00Z" }, { name: "review (pendulum/182)", started_at: null }];
+  assert.deepEqual(jobsSince(jobs, start).map((j) => j.name), ["work (182)", "review (pendulum/182)"]);
 });
