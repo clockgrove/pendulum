@@ -4,7 +4,8 @@
 // each hunk alone, which names the one not kept. The decision model sits behind the decider adapter
 // (adapters/decider.mjs, docs/ADAPTERS.md), with the key, the model setting and the confidence floor of red-check triage
 // (triage.mjs). Only the typed label and its confidence reach code: `kept` at the confidence floor (triage.mjs
-// confidenceFloor) or more keeps the hunks asked about; anything else does not. A hunk judged surely `lost` whose changed
+// confidenceFloor) or more keeps the hunks asked about; anything else does not, and a verdict under the floor goes back to
+// the worker once before it can Block (outbox.mjs keptLeft, box.rebaseLost). A hunk judged surely `lost` whose changed
 // lines the default branch changed or removed too (outbox.mjs keptLeft, on git's -U0 diff ranges) is asked once more,
 // with the default branch's change to those lines: `moot` at the floor or more keeps it. This runs in Pendulum's own process,
 // never in a harness. The hunks and the file are the worker's and the repository's text: they go in delimited, as data
@@ -133,6 +134,19 @@ export function linesHeld(added, after, head) {
   return want.every((l) => (h.get(l) || 0) >= (a.get(l) || 0));
 }
 
+/**
+ * #830: `before` with only `hunk` of the diff from `before` to `after` applied (hunksOf, either side's text whole): its
+ * old lines replaced by its new ones, every other line as `before` has it.
+ */
+export function withHunk(before, after, hunk) {
+  const lines = (text) => String(text ?? "").match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const [b, a] = [lines(before), lines(after)];
+  // A side with no line (git's `-N,0`, `+N,0`) sits after line N.
+  const at = hunk.count ? hunk.from - 1 : hunk.from;
+  const to = hunk.toCount ? hunk.to - 1 : hunk.to;
+  return [...b.slice(0, at), ...a.slice(to, to + hunk.toCount), ...b.slice(at + hunk.count)].join("");
+}
+
 /** #740: whether `moves` (hunksOf a diff of the same old file) remove or replace every one of `lines`; false for none. */
 export const allChanged = (lines, moves) => lines.length > 0 && lines.every((n) => moves.some((m) => m.count > 0 && n >= m.from && n < m.from + m.count));
 
@@ -161,8 +175,8 @@ export function keptInput({ path, moved = null, renames = [], hunks = [], of = h
 /**
  * The judge rebaseLeft asks, or null when there is no decider (decider.mjs openDecider: no AI Gateway key and no
  * `stage`, or `decision_route` off; rebaseLeft then matches commits instead). judge(item) resolves {kept, why} for a
- * path's hunks, all or one (keptInput's fields), and `lost` for a `lost` at the floor or more: `why` says, when not kept,
- * what the model answered; it never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and
+ * path's hunks, all or one (keptInput's fields), `lost` for a `lost` at the floor or more, and `unsure` for a `kept` or
+ * `lost` under it: `why` says, when not kept, what the model answered; it never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and
  * resolves {moot, why}: `moot` only for a `moot` at the floor or more.
  */
 export function openKeptCheck({ inputs, env = process.env, stage = null, decider = null, min = null }) {
@@ -188,10 +202,14 @@ export function openKeptCheck({ inputs, env = process.env, stage = null, decider
       if (a.verdict === "moot" && sure && a.confidence >= floor) return { moot: true, why: "" };
       return { moot: false, why: a.verdict ? `it said ${a.verdict} at ${conf || "no stated confidence"}${a.verdict === "moot" ? `, under ${floor}` : ""}` : `it gave no answer (${a.error || "no_answer"})` };
     }
-    // `lost`: a sure `lost` (at the floor or more), which stands whatever a narrower question says after it.
+    // `lost`: a sure `lost` (at the floor or more), which stands whatever a narrower question says after it. `unsure`
+    // (#830): a verdict under the floor, which the worker is asked about before anything Blocks on it.
     if (a.verdict === "kept" && sure && a.confidence >= floor) return { kept: true, lost: false, why: "" };
-    if (a.verdict === "kept") return { kept: false, lost: false, why: `the decision model (${model}) said kept at ${conf || "no stated confidence"}, under ${floor}` };
-    if (a.verdict === "lost") return { kept: false, lost: sure && a.confidence >= floor, why: `the decision model (${model}) judged it lost${conf ? ` at ${conf}` : ""}` };
+    if (a.verdict === "kept") return { kept: false, lost: false, unsure: true, why: `the decision model (${model}) said kept at ${conf || "no stated confidence"}, under ${floor}` };
+    if (a.verdict === "lost") {
+      const lost = sure && a.confidence >= floor;
+      return { kept: false, lost, ...(lost ? {} : { unsure: true }), why: `the decision model (${model}) judged it lost${conf ? ` at ${conf}` : ""}${lost ? "" : `, under ${floor}`}` };
+    }
     return { kept: false, lost: false, why: `the decision model gave no answer (${a.error || "no_answer"})` };
   };
   // `limited()`: the stage harness's usage limit that stopped its questions (decider.mjs); the send-back then ends as a
