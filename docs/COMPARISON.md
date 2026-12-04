@@ -1,8 +1,15 @@
 # How Pendulum differs: sources
 
-The README's "How it differs" table compares Pendulum with GitHub Copilot coding agent and Agent Merge, anthropics/claude-code-action, and OpenHands' GitHub integration on its coding agent, review, where it runs and how the PR lands; this page also covers what starts the work. Each claim about another tool is quoted below from that tool's own documentation, as the pages read on 2026-11-16. A comparison that no page settled is left out of the table, and listed at the end.
+The table compares Pendulum with GitHub Copilot coding agent and Agent Merge, anthropics/claude-code-action, and OpenHands' GitHub integration on its coding agent, review, where it runs and how the PR lands; the sections below it also cover what starts the work. Each claim about another tool is quoted below from that tool's own documentation, as the pages read on 2026-11-16. A comparison that no page settled is left out of the table, and listed at the end.
 
 GitHub's documentation now calls Copilot coding agent "Copilot cloud agent"; the pages below use either name.
+
+| | Pendulum | Copilot coding agent and Agent Merge | claude-code-action | OpenHands on GitHub |
+| --- | --- | --- | --- | --- |
+| **Coding agent** | Claude Code, Codex or Copilot CLI | Copilot, or the Claude and Codex agents GitHub runs | Claude Code | OpenHands' own agent, with any LLM |
+| **Review** | A separate reviewer run on every PR; the worker answers each comment | Copilot code review of its own changes, before it opens the PR | A separate review workflow you add | A separate review workflow you add |
+| **Where it runs** | GitHub Actions or your own machine; state in GitHub, no server | GitHub's cloud | Your GitHub Actions runner | OpenHands Cloud |
+| **How the PR lands** | Pendulum merges on your required checks, or leaves it for you | GitHub auto-merge; Agent Merge fixes failing checks and conflicts | It pushes a branch and links a pre-filled PR form | It opens a PR |
 
 ## What starts the work
 
@@ -31,7 +38,7 @@ GitHub's documentation now calls Copilot coding agent "Copilot cloud agent"; the
 - **Copilot coding agent:** "either in a cloud sandbox or an GitHub Actions-based environment" ([About cloud agent](https://docs.github.com/en/copilot/concepts/agents/cloud-agent/about-cloud-agent)). Agent Merge: "Copilot starts working in a cloud development environment to fix it." ([changelog, 2026-10-28](https://github.blog/changelog/2026-10-28-agent-merge-watches-and-fixes-pull-requests-in-the-cloud/))
 - **claude-code-action:** "The action executes entirely on your own GitHub runner" ([README](https://github.com/anthropics/claude-code-action)).
 - **OpenHands:** the issue comment links the run, and "You can click on the link to track the progress on OpenHands Cloud." ([GitHub installation](https://docs.openhands.dev/openhands/usage/cloud/github-installation))
-- **Pendulum:** GitHub Actions, your own machine (local mode), or an opt-in cloud sandbox, with every Objective's state in GitHub and no server ([Where it runs](../README.md#where-it-runs)).
+- **Pendulum:** GitHub Actions, your own machine (local mode), or an opt-in cloud sandbox, with every Objective's state in GitHub and no server ([Where Pendulum runs](INSTALL.md#where-pendulum-runs)).
 
 ## How the PR lands
 

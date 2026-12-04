@@ -9,6 +9,7 @@ What Pendulum adds to a repository, how to set it up and check it, the inputs th
 - The `gh` CLI, logged in, and Node 22.19 or newer where you run setup.
 - A model credential for Claude Code, Codex or Copilot CLI ([Install footprint](#install-footprint)).
 - A merge queue is used where GitHub offers one: organization-owned repositories that are public or on Enterprise Cloud. Elsewhere Pendulum runs on strict required checks.
+- On a private repository, every Pendulum job on Actions uses your Actions minutes, including the ten-minute scheduled tick.
 
 ## Where Pendulum runs
 
@@ -29,6 +30,7 @@ The rest of this page is the Actions route.
 | A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
 | `merge_group:` in your CI workflow | Add it under `on:` if missing. |
+| Pendulum's skills (optional) | Setup offers to commit them; the agents' cloud sessions need them. [Uninstall](#uninstall) lists their paths. |
 
 What each credential can do:
 
@@ -63,7 +65,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
    - If the browser cannot reach `127.0.0.1` (SSH, WSL without localhost forwarding), paste the address from its error page into setup's terminal and press Enter; setup waits 30 minutes for it.
    - The step needs github.com. On GitHub Enterprise Server, create the App by hand.
 
-   By hand: create an App at `https://github.com/settings/apps/new` (or `/organizations/<org>/settings/apps/new`) with webhooks off and the permissions above. Install it on this repository only, then run `gh secret set PENDULUM_APP_ID`, `gh secret set PENDULUM_APP_PRIVATE_KEY < key.pem` and `gh variable set PENDULUM_APP_ID --body <id>`.
+   By hand: create an App at `https://github.com/settings/apps/new` (or `/organizations/<org>/settings/apps/new`) with webhooks off and the permissions above. Projects is an Organization permission in the App's settings; the rest are Repository permissions. Install it on this repository only, then run `gh secret set PENDULUM_APP_ID`, `gh secret set PENDULUM_APP_PRIVATE_KEY < key.pem` and `gh variable set PENDULUM_APP_ID --body <id>`.
 3. **The model credential.** Save it with `gh secret set`.
 4. **Land the workflow file.** Merge it to the default branch through a PR.
 
@@ -109,7 +111,7 @@ Every Claude call then uses only this token; an `ANTHROPIC_API_KEY` beside it go
 - Codex: `codex plugin marketplace add clockgrove/pendulum`, then `codex plugin add pendulum@clockgrove`
 - Copilot CLI: `copilot plugin marketplace add clockgrove/pendulum`, then `copilot plugin install pendulum@clockgrove`
 
-Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, not your Action's tag, and stays at its version until you update it ([Upgrade](#upgrade)). Doctor and `pendulum serve` warn when it is older than the workflow's pin.
+Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, not your Action's tag, and stays at its version until you update it ([Upgrade](#upgrade)). Doctor and `pendulum serve` warn when it is older than the workflow's pin. The plugin cannot be installed at a release tag; to run setup at exactly a release, use the scripts from a clone at that tag ([Set it up](#set-it-up)).
 
 ## Check and run
 
@@ -118,6 +120,8 @@ Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`,
 node <pendulum clone>/plugin/scripts/doctor.mjs --repo OWNER/NAME --checkout .   # PASS/WARN/FAIL per check with the fix; changes nothing
 gh workflow run pendulum.yml -f issue=811                                         # one Objective now
 ```
+
+Until the setup PR merges, doctor warns that the workflow file is not on the default branch; that warning is expected.
 
 Each job uploads `pendulum-usage-<issue>` (`-review` for a review job):
 
@@ -289,6 +293,8 @@ Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accou
 The progress comment, `ran.account` and the scorecard name each stage's account.
 
 ## Upgrade
+
+Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publishes no floating tag such as `v0` or `v1`, and release tags cannot be moved or deleted, so what runs changes only when you upgrade.
 
 1. Read the release notes between your tag and the new one.
 2. Re-render the workflow with the new release's setup: `node <pendulum clone at vX.Y.Z>/plugin/scripts/setup.mjs --repo OWNER/NAME --apply workflow --action clockgrove/pendulum@vX.Y.Z --yes`. It keeps your env lines as written and moves the pin. A commit-pinned file gets `@<sha> # <tag>` on every `uses:` line. Re-render on every upgrade, because an older file lacks jobs the new Action expects.

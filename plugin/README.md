@@ -31,7 +31,7 @@ In a session in your repository, say: **"Set up Pendulum for this repository."**
 
 ## Documentation
 
-- [README](https://github.com/clockgrove/pendulum#readme): what Pendulum does, whether it will work for you, and what it costs
+- [README](https://github.com/clockgrove/pendulum#readme): what Pendulum does, how it works, what it costs, and the quick start
 - [Install, tune, upgrade, uninstall](https://github.com/clockgrove/pendulum/blob/main/docs/INSTALL.md)
 - [Using Pendulum](https://github.com/clockgrove/pendulum/blob/main/docs/USAGE.md): writing an Objective and following a run
 - [Local mode](https://github.com/clockgrove/pendulum/blob/main/docs/LOCAL.md)
