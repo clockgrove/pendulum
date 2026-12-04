@@ -149,8 +149,8 @@ test("the relay's guards: the token, an allowlist of method and path, no method 
   assert.equal(tokenMatches("Bearer abc", "abc"), true);
   assert.equal(tokenMatches("Bearer abd", "abc"), false);
   assert.equal(tokenMatches("abc", "abc"), false);
-  for (const [m, t] of [["POST", "/v4/ai/language-model"], ["POST", "/v3/ai/image-model"], ["POST", "/v1/chat/completions"], ["POST", "/v1/messages"], ["GET", "/v1/models"], ["GET", "/v4/ai/config"]]) assert.ok(routeOf(m, t), `${m} ${t}`);
-  for (const [m, t] of [["GET", "/v1/credits"], ["GET", "/v1/generation"], ["POST", "/v1/generation"], ["GET", "/v4/ai/image-model"], ["PUT", "/v4/ai/image-model"], ["TRACE", "/v1/models"], ["POST", "/v4/ai/image-model?x=1"], ["POST", "/v4/ai/video-model"], ["POST", "//evil.example/v4/ai/image-model"], ["POST", "http://evil.example/v4/ai/image-model"], ["POST", "/v4/ai/../../v1/credits"], ["GET", "/v1/report"]]) assert.equal(routeOf(m, t), null, `${m} ${t}`);
+  for (const [m, t] of [["POST", "/v4/ai/language-model"], ["POST", "/v3/ai/image-model"], ["POST", "/v1/chat/completions"], ["POST", "/v1/messages"], ["GET", "/v1/models"], ["GET", "/v4/ai/config"], ["POST", "/v4/ai/video-model"], ["POST", "/v4/ai/video-model/start"], ["POST", "/v4/ai/video-model/status"]]) assert.ok(routeOf(m, t), `${m} ${t}`);
+  for (const [m, t] of [["GET", "/v1/credits"], ["GET", "/v1/generation"], ["POST", "/v1/generation"], ["GET", "/v4/ai/image-model"], ["PUT", "/v4/ai/image-model"], ["TRACE", "/v1/models"], ["POST", "/v4/ai/image-model?x=1"], ["POST", "/v4/ai/video-model/cancel"], ["GET", "/v4/ai/video-model/status"], ["POST", "/v4/ai/video-model/start/x"], ["POST", "//evil.example/v4/ai/image-model"], ["POST", "http://evil.example/v4/ai/image-model"], ["POST", "/v4/ai/../../v1/credits"], ["GET", "/v1/report"]]) assert.equal(routeOf(m, t), null, `${m} ${t}`);
   const c = keyCutter(KEY);
   const b64 = Buffer.from(`x${KEY}y`).toString("base64");
   const out = Buffer.concat([c.push(`one ${KEY.slice(0, 9)}`), c.push(`${KEY.slice(9)} two ${encodeURIComponent(KEY)} ${b64}`), c.end()]).toString();
@@ -650,7 +650,7 @@ test("the AI SDK's real requests (ai@7.0.165, fixture) pass through the relay wi
   const F = JSON.parse(readFileSync(new URL("./fixtures/ai-sdk-7.0.165-requests.json", import.meta.url), "utf8"));
   const got = [];
   const answer = { body: { providerMetadata: { gateway: { cost: "0.001" } } } };
-  const gw = await fakeGateway({ "/v4/ai/language-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/image-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/embedding-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/decision-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/reranking-model": (_b, req) => (got.push(req.headers), answer) });
+  const gw = await fakeGateway({ "/v4/ai/language-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/image-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/embedding-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/decision-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/reranking-model": (_b, req) => (got.push(req.headers), answer), "/v4/ai/video-model": (_b, req) => (got.push(req.headers), answer) });
   const dir = mkdtempSync(join(tmpdir(), "relay-sdk-"));
   try {
     const relay = await openRelay({ key: KEY, dir: join(dir, "a"), maxUsd: 0, origin: gw.origin, lookupDelaysMs: [1] });
@@ -668,9 +668,9 @@ test("the AI SDK's real requests (ai@7.0.165, fixture) pass through the relay wi
       });
       statuses[kind] = res;
     }
-    assert.deepEqual(statuses, { generateText: 200, streamText: 200, generateImage: 200, embed: 200, decide: 200, rerank: 200, video: 403 }, "every model call reaches the gateway with its model header; video is not relayed (its cost comes later)");
+    assert.deepEqual(statuses, { generateText: 200, streamText: 200, generateImage: 200, embed: 200, decide: 200, rerank: 200, video: 200 }, "every model call reaches the gateway with its model header");
     // Every ai-* header the SDK sent reached the gateway.
-    for (const [i, kind] of ["generateText", "streamText", "generateImage", "embed", "decide", "rerank"].entries()) {
+    for (const [i, kind] of ["generateText", "streamText", "generateImage", "embed", "decide", "rerank", "video"].entries()) {
       const sent = Object.keys(F.requests[kind].headers).filter((h) => h.startsWith("ai-"));
       assert.deepEqual(sent.filter((h) => got[i][h] !== F.requests[kind].headers[h]), [], `${kind}: an ai-* header was dropped`);
     }
@@ -1627,6 +1627,59 @@ test("#483 review: a stream of several finish events is priced from its generati
     assert.deepEqual([pass.usd, pass.unknown, pass.calls], [0.05, 1, 2], "the record's $0.05, never the dearest event's $0.90; with no generation, unknown");
   } finally {
     await r.close();
+    await gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("video (#843): the one-call stream is priced from its result event; with a cap a started job holds every new billable call until a status answer that it ended books it; a webhook start, another operation and a job of an earlier pass are refused", async () => {
+  const v = JSON.parse(readFileSync(new URL("./fixtures/ai-sdk-7.0.165-requests.json", import.meta.url), "utf8")).requests.video;
+  // What the SDK's doStart and doStatus send: the video call's headers with no `accept`, and doStart's idempotency key.
+  const { accept: _accept, ...jobHeaders } = v.headers;
+  const operation = { id: "op_video_1", model: "google/veo-3" };
+  const video = [{ type: "url", url: "https://example.invalid/v.mp4", mediaType: "video/mp4" }];
+  let polls = 0;
+  const gw = await fakeGateway({
+    "/v4/ai/video-model": { type: "text/event-stream", body: sse([{ type: "result", videos: video, providerMetadata: { gateway: { cost: "0.5", generationId: "gen_VIDEOSTREAM1" } } }]) },
+    "/v4/ai/video-model/start": { body: { operation, providerMetadata: { gateway: { generationId: "gen_VIDEOJOB0001" } } } },
+    // Pending once, then completed with no cost reported: the start's generation's record prices it.
+    "/v4/ai/video-model/status": () => ((polls += 1) < 2 ? { body: { status: "pending" } } : { body: { status: "completed", videos: video } }),
+    [IMAGE]: priced(0.1),
+    "/v1/generation": (_b, req) => (req.url.includes("VIDEOJOB") ? { body: { data: { total_cost: 1.2 } } } : req.url.includes("VIDEOSTREAM") ? { body: { data: { total_cost: 0.5 } } } : { status: 404, body: {} }),
+  });
+  const dir = mkdtempSync(join(tmpdir(), "relay-video-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: gw.origin, lookupDelaysMs: [1] });
+  const go = (path, body, headers = jobHeaders) => send(relay.socketPath, { path, headers: { ...headers, authorization: `Bearer ${relay.token}` }, body });
+  const status = (op = operation) => go("/v4/ai/video-model/status", JSON.stringify({ operation: op }));
+  const start = (extra = {}) => go("/v4/ai/video-model/start", JSON.stringify({ ...JSON.parse(v.body), ...extra }), { ...jobHeaders, "idempotency-key": "aisdk_vid_x" });
+  try {
+    relay.beginPass(5);
+    assert.equal((await go(v.path, v.body, v.headers)).status, 200, "the SDK's recorded video call");
+    assert.equal((await start({ callbackUrl: "https://example.invalid/hook" })).status, 403, "a webhook start: its end would never pass the relay");
+    assert.equal((await status()).status, 403, "no job started yet");
+    assert.equal((await start()).status, 200);
+    assert.equal(gw.seen.filter((r) => r.url.endsWith("/start")).length, 1, "the webhook start was never sent");
+    assert.equal(gw.seen.find((r) => r.url.endsWith("/start")).headers["idempotency-key"], "aisdk_vid_x");
+    const held = await call(relay.socketPath, { token: relay.token });
+    assert.deepEqual([held.status, JSON.parse(held.text).error.type], [402, "pendulum_max_usd"]);
+    assert.match(JSON.parse(held.text).error.message, /video job 1 \(google\/veo-3/);
+    assert.equal((await status({ id: "op_other" })).status, 403, "only an operation this relay started");
+    assert.equal((await status()).status, 200, "pending");
+    assert.equal((await call(relay.socketPath, { token: relay.token })).status, 402, "still unbooked");
+    assert.equal((await status()).status, 200, "completed");
+    assert.equal((await call(relay.socketPath, { token: relay.token })).status, 200, "booked: calls go on");
+    let pass = await relay.endPass();
+    assert.deepEqual([pass.usd, pass.calls, pass.unknown], [1.8, 3, 0], "0.5 from the stream's result event, 1.2 for the job from its record, 0.1 for the image");
+    // A job never polled to its end: of unknown cost until its start's generation's record comes at the pass's end.
+    relay.beginPass(5);
+    assert.equal((await start()).status, 200);
+    pass = await relay.endPass();
+    assert.deepEqual([pass.usd, pass.calls, pass.unknown], [1.2, 1, 0]);
+    relay.beginPass(5);
+    assert.equal((await status()).status, 403, "a job of an earlier pass");
+    await relay.endPass();
+  } finally {
+    await relay.close();
     await gw.close();
     rmSync(dir, { recursive: true, force: true });
   }
