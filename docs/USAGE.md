@@ -78,7 +78,7 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 - **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
 - **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
 - **It costs one more reviewer call,** within `max_usd`. Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
-- **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage. A PR already waiting to merge merges on its earlier review.
+- **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review` to start one now). A PR already waiting to merge merges on its earlier review.
 
 ## Open a network host for one Objective
 
@@ -106,7 +106,7 @@ While a stage runs, its progress comment is edited in place.
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (API-equivalent, not billed; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
-- **Step table:** each step (Set up, Built the change, Waited for CI, Fixed CI, Reviewed the change, and so on) with its time and cost. Repeated steps of one kind fold into one row (×N); `—` means no AI ran. The last row shows the step in progress, with live status from the harness's event stream.
+- **Step table:** each step (Set up, Built the change, Waited for CI, Fixed CI, Reviewed the change, and so on) with its time and cost. Consecutive steps of one kind fold into one row (×N), so a CI loop shows a row per wait and a row per fix; `—` means no AI ran. The last row shows the step in progress, with live status from the harness's event stream.
 - **At the end:** a Total row and a collapsed timeline chart.
 - **Run details** (collapsed): models, session, the reviewer's re-check verdicts, the unknown-cost runs, and the **Full log**.
 - **Times** are in the Objective's zone ([INSTALL.md](INSTALL.md#time-zone)).
@@ -180,7 +180,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable, because it gates a merge.
 
 - **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`. The comment's first line reads `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`; a follow-up asking only for a test adds `· asks: test`.
-- **An unclassed finding,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
+- **A finding of Pendulum's reviewer with no class line,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
 - **After the answer round,** an open `blocking` finding Blocks. Each open `follow-up` gets a reply, its thread is resolved, and the PR merges. One comment on the Objective lists them.
 - **The answer pass's commits get no second review** unless they touch a file a `blocking` finding was raised on.
 

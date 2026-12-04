@@ -82,7 +82,8 @@ Each `objectives` row holds:
 - `outcome`: `blocked` or `question` by state label; `open` while the issue is open; `merged` when the newest PR on `pendulum/<n>` from the repository itself merged; else `closed-unmerged`; null when not read.
 - `stages` (`work`, `rebase`, `review` counts) and `reviewRounds` (review stages that ran a pass).
 - `passes` (`total`, `answer`, `fix`) and `decisionRecords`, null unless every stage has a ledger.
-- `cost`, `tokens`, and `modelMinutes`: null unless every harness pass is known and timed.
+- `cost` and `tokens`.
+- `modelMinutes`: to a hundredth; null unless every stage has its ledger, none is unattributed, and every harness pass has its start and end.
 - `usdPerModelMinute`: per billing kind, `{usd, pricedMinutes, pricedPasses, usdPerModelMinute}` over timed passes whose dollars were all reported. `unpricedPasses` counts the timed passes left.
 - `legacyStages`: its unread stages from before the rename (0 for none).
 - `findings`: its review findings; null with no findings record.
