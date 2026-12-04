@@ -55,16 +55,16 @@ test("a scenario counts the jobs that started since it began, in runs created up
   assert.deepEqual(jobsSince(jobs, start).map((j) => j.name), ["work (182)", "review (pendulum/182)"]);
 });
 
-test("base-red: the test is green on its setup PR's own runs and red on every other from the merge on, with no lead; the cap ends it", async () => {
+test("base-red: the test is red on every run once the default branch has it, main's own rerun included whatever its event, and green before; the cap ends it", async () => {
   const until = Date.parse("2026-12-04T07:00:00Z");
   const src = windowTest("scenario/base-red-1", until);
   const body = /export const red = ([^\n]+);/.exec(src)[1];
   const red = new Function(`return ${body}`)();
   const now = until - 60_000;
-  assert.equal(red({ GITHUB_HEAD_REF: "scenario/base-red-1", GITHUB_EVENT_NAME: "pull_request" }, now), false, "the setup PR's check");
-  assert.equal(red({ GITHUB_EVENT_NAME: "merge_group" }, now), false, "its merge-group run");
-  assert.equal(red({ GITHUB_HEAD_REF: "pendulum/7", GITHUB_EVENT_NAME: "pull_request" }, now), true, "the Objective's PR");
-  assert.equal(red({ GITHUB_EVENT_NAME: "workflow_dispatch" }, now), true, "the base probe's rerun on main");
-  assert.equal(red({}, now), true, "a worker's own run of the suite");
-  assert.equal(red({ GITHUB_HEAD_REF: "pendulum/7" }, until), false, "past the cap");
+  const yes = () => true, no = () => false;
+  assert.equal(red(no, now), false, "the setup PR's own runs, before main has the file");
+  assert.equal(red(yes, now), true, "any run once main has it: the Objective's PR, a rerun of main's merge-group run, a worker's own run");
+  assert.throws(() => red(() => { throw new Error("offline"); }, now), /offline/, "an unreadable default branch fails the test");
+  assert.equal(red(yes, until), false, "past the cap");
+  assert.match(src, /cat-file", "-e", "FETCH_HEAD:test\/base-red-window\.test\.mjs"/, "checks the default branch for this very file");
 });
