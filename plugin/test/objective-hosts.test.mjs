@@ -212,7 +212,7 @@ test("PENDULUM_LOCAL_DOMAINS: a running serve gives the committed list to each s
     Object.assign(local, { settingsBranch: "main", settingsReadAt: Date.now(), variables: {}, settingsRead: { wf: { PENDULUM_LOCAL_DOMAINS: "huggingface.co" }, pins: [] } });
     local.settingUp = 1;
     await local.refreshSettings();
-    assert.ok(local.domains().includes("pypi.org"), "a stage being set up holds the change");
+    assert.deepEqual(local.domains(), [...LOCAL_DOMAINS, "pypi.org", "media.example"], "a stage being set up holds the change");
     local.settingUp = 0;
     await local.refreshSettings();
     const fresh = env(9);
