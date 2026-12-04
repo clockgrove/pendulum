@@ -72,7 +72,7 @@ export function renderPage(s) {
   const st = s.streak;
   const streakText = `${st.current} of ${st.bar} now; best ${st.best}; ${st.walkAways} walk-aways in ${st.finished} counted. ${st.met ? "The 1.0 bar has been met." : "The 1.0 bar is not met yet."}${st.complete ? "" : " Not every Objective could be read this run, so this may change."}`;
   const unscored = s.unscored.length ? `<p class="warn">Not read this run: ${s.unscored.map((u) => (u.issue ? `<a href="https://github.com/${esc(u.repository)}/issues/${u.issue}">${esc(u.repository)}#${u.issue}</a>` : esc(u.repository))).join(", ")} (${esc(s.unscored[0].why)}${s.unscored.length > 1 ? " and others" : ""}). They are read again on the next run.</p>` : "";
-  const stale = s.stale ? `<p class="warn">${s.stale} row${s.stale === 1 ? " shows its" : "s show their"} last reading (marked *): ${s.stale === 1 ? "it" : "they"} changed since and could not be read again this run.</p>` : "";
+  const stale = s.stale ? `<p class="warn">${s.stale} row${s.stale === 1 ? " shows its" : "s show their"} last reading (marked *): ${s.stale === 1 ? "it" : "they"} or the scorer's rules changed since, and ${s.stale === 1 ? "it" : "they"} could not be read again this run.</p>` : "";
   const objectives = s.objectives
     .map((o) => `<tr><td><a href="${esc(o.url)}">${esc(o.repository.split("/")[1])}#${o.issue}</a>${o.stale ? " *" : ""}</td><td>${esc(o.title)}</td><td>${esc(NAMES[o.harness] ?? o.harness)}</td><td>${esc(o.endedAt ? o.endedAt.slice(0, 16).replace("T", " ") : "")}</td><td>${esc(o.outcome)}</td><td title="${esc(o.why)}">${esc(o.walkAway)}${o.walkAway === "no" || o.walkAway === "skipped" ? `: ${esc(o.why)}` : ""}</td><td>${esc(costCell(o.cost))}</td></tr>`)
     .join("\n");

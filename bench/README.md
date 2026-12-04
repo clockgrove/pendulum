@@ -239,4 +239,6 @@ Steps: `collect` rebuilds each record as the check saw it; `stratify` samples at
 
 ## Public scorecard
 
-`.github/workflows/scorecard.yml` builds the public scorecard page every hour, on each release and by hand, and deploys it to GitHub Pages: `bench/score.mjs --streak --since v0.10.0 --reuse` scores the adopters the workflow lists, keeping each earlier row whose Objective has not changed since it was read (`bench/lib/reuse.mjs`), and `bench/scorecard-page.mjs` writes `index.html` and `scorecard.json` from its JSON: per adopter and harness the walk-aways, merged share, input share and cost per merged Objective, the pooled streak against the 1.0 bar, and one row per Objective.
+`.github/workflows/scorecard.yml` builds the public scorecard page every hour and by hand, and deploys it to GitHub Pages: `bench/score.mjs --streak --since v0.10.0 --reuse --reuse-rules` scores the adopters the workflow lists, keeping each earlier row whose Objective has not changed since it was read under the same scorer code (`bench/lib/reuse.mjs`), and `bench/scorecard-page.mjs` writes `index.html` and `scorecard.json` from its JSON: per adopter and harness the walk-aways, merged share, input share and cost per merged Objective, the pooled streak against the 1.0 bar, and one row per Objective.
+
+The repository's Pages must deploy from GitHub Actions (Settings > Pages > Source: GitHub Actions); until it does, every run fails at `configure-pages`. The workflow runs on the default branch only, since the `github-pages` environment lets only that branch deploy.

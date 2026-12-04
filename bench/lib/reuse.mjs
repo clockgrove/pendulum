@@ -1,9 +1,10 @@
 // `score.mjs --reuse FILE`: keep a row of an earlier run when nothing it was scored from can have changed since, so a
 // scorer on a small API quota (the scorecard workflow's GITHUB_TOKEN: 1,000 REST requests an hour, where one Objective
 // takes about 20 to 35 reads and the adopters have hundreds) reads only what moved. Each row records `readAt`, when its
-// reading began.
+// reading began, and `rules`, the scorer's rules it was read under (`--reuse-rules`, the workflow's hash of the scorer's
+// code); a row of other rules is read again, and kept marked stale while the quota leaves it unread.
 //
-// A row is kept when its Objective ended with a merge or a close (its window of input is shut: lib/collect.mjs
+// A row is kept when it was read under the same rules, its Objective ended with a merge or a close (its window of input is shut: lib/collect.mjs
 // humanWorkflowRuns reads runs up to the merge or the close), every input source was read (walkAway.unseen empty), and
 // neither its issue nor any `pendulum/<issue>` PR has been updated since `readAt`: a comment, label, edit, review,
 // push, merge, close or reopen updates them. A cross-reference does not, so a P1 escape filed later (lib/objective.mjs
@@ -16,9 +17,10 @@ const PER_PAGE = "per_page=100";
 const ms = (at) => (at ? Date.parse(at) : NaN);
 
 /** Whether `prev` (a row of an earlier run) stands as read: see the header. `pullsUpdatedAt`: its branch PRs' updated_at. */
-export function reusable(prev, { issueUpdatedAt, pullsUpdatedAt = [] }) {
+export function reusable(prev, { issueUpdatedAt, pullsUpdatedAt = [], rules = null }) {
   const read = ms(prev?.readAt);
   if (!Number.isFinite(read)) return false;
+  if ((prev.rules ?? null) !== rules) return false; // read under other scoring rules
   if (!prev.mergedAt && !prev.closedAt) return false; // in flight, or Blocked while open: input may still come
   if (!Array.isArray(prev.walkAway?.unseen) || prev.walkAway.unseen.length) return false;
   if (!(ms(issueUpdatedAt) < read)) return false;

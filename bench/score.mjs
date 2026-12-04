@@ -51,6 +51,8 @@
  *   --reuse FILE           an earlier run's --out: keep its row of an Objective that ended and has not changed since it
  *                          was read (lib/reuse.mjs), reading only the rest; a read that fails then keeps the earlier row,
  *                          marked stale, or lists the Objective as unscored, and the run still writes its JSON (exit 0)
+ *   --reuse-rules ID       with --reuse: the scorer's rules (such as a hash of its code), stamped on each row read; an
+ *                          earlier row stamped otherwise is read again, and kept marked stale while it cannot be
  *   --keep-quota N         with --reuse: read nothing more once the token has fewer than N REST requests left this hour
  *                          (other work shares the quota); what is left unread is stale or unscored, as on a failed read
  *   --md FILE              write the Markdown table to FILE (default: printed)
@@ -128,6 +130,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       "no-jobs": { type: "boolean" },
       out: { type: "string" },
       reuse: { type: "string" },
+      "reuse-rules": { type: "string" },
       "keep-quota": { type: "string" },
       md: { type: "string" },
       append: { type: "string" },
@@ -230,6 +233,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   }
   const failed = (error) => `GitHub read failed (HTTP ${error.status || "?"})`;
+  const rules = values["reuse-rules"] ?? null;
+  if (rules !== null && !(rules && earlier)) usage("--reuse-rules takes a non-empty ID, with --reuse");
   const keepQuota = values["keep-quota"] === undefined ? null : Number(values["keep-quota"]);
   if (keepQuota !== null && !(Number.isInteger(keepQuota) && keepQuota >= 0 && earlier)) usage("--keep-quota takes a number of requests, with --reuse");
   // Why nothing more is read (the quota kept for other work), or null while reading goes on.
@@ -280,7 +285,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       for (const issue of numbers) {
         const prev = earlier?.find((r) => r.repository === repo && r.issue === issue) ?? null;
         const readAt = new Date().toISOString();
-        if (prev && reusable(prev, { issueUpdatedAt: updated.get(issue), pullsUpdatedAt: pullsUpdated.get(issue) ?? [] })) {
+        if (prev && reusable(prev, { issueUpdatedAt: updated.get(issue), pullsUpdatedAt: pullsUpdated.get(issue) ?? [], rules })) {
           let row = { ...prev, stale: undefined };
           try {
             if (p1 === null || escapesStale(prev, p1)) row = await withFreshEscapes(api, row, readAt);
@@ -309,7 +314,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         if (usageDir && snapshot) collected.usage = usageFor(issue, numbers.length) ?? [];
         collected.harness = collected.usage.find((r) => r.harness)?.harness ?? collected.harness ?? null;
         if (values.snapshot) (calls.__collected ??= {})[issue] = collected;
-        const row = { ...scoreObjective(collected, { prices, minutes: minutes[issue], ownerMinutes: ownerMinutes[issue], handover, read: reads[issue], baseline: values.baseline ?? null, bots, label, clockAfter, checks: values.check ?? [], skills, app: values.app ?? null, stallMinutes }), readAt };
+        const row = { ...scoreObjective(collected, { prices, minutes: minutes[issue], ownerMinutes: ownerMinutes[issue], handover, read: reads[issue], baseline: values.baseline ?? null, bots, label, clockAfter, checks: values.check ?? [], skills, app: values.app ?? null, stallMinutes }), readAt, ...(rules ? { rules } : {}) };
         rows.push(row);
         byRepo[repo].push(row);
       }

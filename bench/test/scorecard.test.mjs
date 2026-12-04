@@ -46,3 +46,8 @@ test("a row read before is kept only while its Objective has ended and neither i
   assert.equal(reusable(prev, { issueUpdatedAt: "2031-03-02T10:00:05Z", pullsUpdatedAt: ["2031-03-02T13:00:00Z"] }), false);
   assert.equal(reusable({ ...prev, mergedAt: null, closedAt: null }, { issueUpdatedAt: "2031-03-02T10:00:05Z" }), false);
 });
+
+test("a row read under other scoring rules is read again", () => {
+  const prev = row(7, { mergedAt: "2031-03-02T10:00:00Z", closedAt: "2031-03-02T10:00:00Z", readAt: "2031-03-02T12:00:00Z", rules: "old" });
+  assert.equal(reusable(prev, { issueUpdatedAt: "2031-03-02T10:00:05Z", rules: "new" }), false);
+});

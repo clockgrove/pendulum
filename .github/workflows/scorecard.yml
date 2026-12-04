@@ -1,11 +1,10 @@
 name: Scorecard
 # The public scorecard page (bench/scorecard-page.mjs): the adopters' Objectives since v0.10.0, read from their GitHub
-# records by bench/score.mjs, deployed to Pages. Hourly, on a release and by hand; never on a pull request.
+# records by bench/score.mjs, deployed to Pages (Settings > Pages > Source: GitHub Actions). Hourly and by hand; never on
+# a pull request or a tag, since the github-pages environment deploys only from the default branch.
 on:
   schedule:
     - cron: "23 * * * *"
-  release:
-    types: [published]
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -31,16 +30,19 @@ jobs:
         with:
           node-version: 24
       # The last run's rows: the scorer keeps a row whose Objective has not changed since (bench/lib/reuse.mjs), since
-      # the job's token reads 1,000 REST requests an hour and a full read of the adopters takes several thousand. Keyed
-      # by the scorer's code, so a change to its rules reads everything again.
+      # the job's token reads 1,000 REST requests an hour and a full read of the adopters takes several thousand. The
+      # newest run's rows are always restored; each row carries the hash of the scorer's code it was read under
+      # (--reuse-rules), so after a change to the rules every row is read again, and one the quota leaves unread stays on
+      # the page marked stale until it is.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .scorecard
-          key: scorecard-${{ hashFiles('bench/score.mjs', 'bench/lib/**', 'plugin/scripts/lib/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: scorecard-${{ hashFiles('bench/score.mjs', 'bench/lib/**', 'plugin/scripts/lib/**') }}-
+          key: scorecard-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: scorecard-
       - name: Score the adopters and write the page
         env:
           GH_TOKEN: ${{ github.token }}
+          RULES: ${{ hashFiles('bench/score.mjs', 'bench/lib/**', 'plugin/scripts/lib/**') }}
         run: |
           set -o pipefail
           args=()
@@ -48,12 +50,12 @@ jobs:
           mkdir -p .scorecard
           # --keep-quota: the repository's other workflows share this token's hourly quota; what is left unread is read
           # on a later run, and the page says which rows wait.
-          node bench/score.mjs --streak --since v0.10.0 "${args[@]}" --no-jobs --reuse .scorecard/score.json --keep-quota 200 --out .scorecard/score.json
+          node bench/score.mjs --streak --since v0.10.0 "${args[@]}" --no-jobs --reuse .scorecard/score.json --reuse-rules "$RULES" --keep-quota 200 --out .scorecard/score.json
           node bench/scorecard-page.mjs --in .scorecard/score.json --out site
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .scorecard
-          key: scorecard-${{ hashFiles('bench/score.mjs', 'bench/lib/**', 'plugin/scripts/lib/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: scorecard-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
