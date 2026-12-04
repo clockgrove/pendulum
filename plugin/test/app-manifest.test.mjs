@@ -217,9 +217,11 @@ test("the listener: only GET with its own Host, the start page's headers, and on
 });
 
 
-test("setup ends with the sandbox probe only on a whole setup, never on a named step such as a repin's workflow", () => {
+test("setup ends with the sandbox probe on a first setup (whole, or the step writing a new workflow), never on a re-render", () => {
   assert.equal(probeAfter([]), true);
   assert.equal(probeAfter(["--yes", "--apply", "all"]), true);
   assert.equal(probeAfter(["--yes", "--apply", "workflow", "--action", "clockgrove/pendulum@v0.10.40"]), false);
   assert.equal(probeAfter(["--apply", "labels,protection"]), false);
+  // The setup skill's first setup, one step at a time: the workflow step that writes a new file probes.
+  assert.equal(probeAfter(["--yes", "--apply", "workflow"], { firstWorkflow: true }), true);
 });
