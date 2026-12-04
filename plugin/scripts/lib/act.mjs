@@ -33,14 +33,19 @@ export function startVerdict({ facts, decision, stage }) {
 
 /** How often a stage's start reads a lease it waits on. */
 const LEASE_POLL_MS = 10_000;
+/** How often it reads one it has already found held once. */
+const LEASE_WAIT_MS = 60_000;
 
 /**
  * A stage's start: the Objective's facts read, reconciled, and, when the stage is the one to start (startVerdict), its
- * lease taken for the stage and its state drawn. Another holder's lease is waited out to its expiry as first read: a
- * holder that renews it meanwhile runs a stage of its own, and this one steps aside. Returns `{ok, facts, decision,
- * who}` or `{skip}` (why the stage does nothing). `read`: what the stage has read already (readFacts).
+ * lease taken for the stage and its state drawn. Another holder's lease is waited out, the facts read again at each
+ * look, for as long as the stage has (`left()`: the milliseconds to its deadline): once the holder is done the facts
+ * say whether this stage starts or has nothing to do. At the deadline with the lease still held it ends `waiting`
+ * (`{skip, waiting}`: the wait its exit record carries, over at once), so reconcile starts the stage again when the
+ * lease is free and the Objective is never left with no stage and no record. Returns `{ok, facts, decision, who}` or
+ * `{skip}` (why the stage does nothing). `read`: what the stage has read already (readFacts).
  */
-export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = githubNow } = {}) {
+export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = githubNow, left = () => Infinity } = {}) {
   const who = self();
   let seen = null;
   let given = read;
@@ -64,10 +69,11 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
       verdict = { wait: held.expires, holder: held.holder };
     }
     if (verdict.skip) return { skip: verdict.skip };
-    if (seen && (held.holder !== seen.holder || held.renewed > seen.renewed)) return { skip: `${held.holder} holds it for ${held.action}` };
-    seen ??= held;
-    log(`#${issue}: ${held.holder} holds it for ${held.action}; waiting for its release`);
-    await sleep(Math.min(LEASE_POLL_MS, Math.max(1000, seen.expires - now() + 1000)));
+    if (left() <= 0) return { skip: `${held.holder} held it for ${held.action} to this stage's deadline`, waiting: { event: "lease", on: held.holder, until: new Date(now()).toISOString() } };
+    if (seen?.holder !== held.holder || seen.action !== held.action) log(`#${issue}: ${held.holder} holds it for ${held.action}; waiting for its release`);
+    // The first looks come quickly (a pass's short lease), later ones once a minute (a stage's long one).
+    await sleep(Math.max(1000, Math.min(seen ? LEASE_WAIT_MS : LEASE_POLL_MS, held.expires - now() + 1000, left())));
+    seen = held;
   }
 }
 

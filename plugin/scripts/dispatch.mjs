@@ -37,7 +37,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_MS, LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -123,6 +123,18 @@ export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named &
  * (`cleared`); "read" when the listing shows it `Queued` (a listing older than the stop's labels: released only when a
  * fresh read agrees, else held); null in any other state, which keeps it.
  */
+/**
+ * Whether a review that is owed never began (#730): reconcile says start review, the PR is open and ready, the
+ * Objective is not a local loop's, nothing holds its lease, and its cue (`anchor`, ISO: the review label as last put
+ * on, or the record of the wait that ended) is older than a lease would have lived (LEASE_MS).
+ */
+export const reviewUnbegun = ({ facts, decision, anchor, now }) =>
+  !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review" && Number.isFinite(Date.parse(anchor)) && now - Date.parse(anchor) >= LEASE_MS;
+
+/** The closed Objectives whose `finished` record this process has read or written, by repository, issue and close: the Done pass reads those no more. */
+const finishedSeen = new Set();
+const closeKey = (repo, c) => `${repo.full}#${c.number}@${c.closed_at}`;
+
 export const stopStep = ({ listed, cleared, state }) => (!listed || cleared ? "release" : state === "Queued" ? "read" : null);
 
 /**
@@ -1321,7 +1333,26 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // by the rule a lost work stage has (relaunch.mjs relaunchDecision: RELAUNCH_MAX since a person last started the
   // Objective, the day's cap), then Blocked. The relaunch is the review's own cue again: its label taken off and put
   // back on the PR (the event that starts a review job), or the launch named again on the sandbox route.
-  const lostReviews = relaunches ? wanted.filter((i) => recon[i.number]?.decision.lost && recon[i.number].facts.lease.action === "review" && recon[i.number].facts.lease.route !== "local" && !restarting[i.number]) : [];
+  const lostReviews = relaunches ? wanted.filter((i) => recon[i.number]?.decision.lost && ["review", "start review"].includes(recon[i.number].facts.lease.action) && recon[i.number].facts.lease.route !== "local" && !restarting[i.number]) : [];
+  // A review job that never took a lease (#730: it died before its start, or never started) leaves none to expire. Its
+  // anchor is its cue: the PR's review label as last put on, or the record of the wait that ended. By the lease's own
+  // expiry rule from there (reviewUnbegun), with no review job of it alive, it is lost the same way.
+  const unbegunAt = {};
+  if (relaunches && !sandbox) {
+    for (const i of wanted) {
+      const r = recon[i.number];
+      if (!r || restarting[i.number] || !reviewUnbegun({ facts: r.facts, decision: r.decision, anchor: new Date(0).toISOString(), now: Date.now() })) continue;
+      const labelled = r.facts.pr.review ? await objectiveLabeledAt(repo, r.facts.pr.number, REVIEW_LABEL, opts).catch(() => undefined) : null;
+      if (labelled === undefined) {
+        retry(`PR #${r.facts.pr.number}'s review label`);
+        continue;
+      }
+      const anchor = [labelled, r.decision.resumes ? r.facts.exits.at(-1)?.at : null].filter(Boolean).sort().at(-1) ?? r.facts.exits.at(-1)?.at;
+      if (!reviewUnbegun({ facts: r.facts, decision: r.decision, anchor, now: Date.now() })) continue;
+      unbegunAt[i.number] = anchor;
+      lostReviews.push(i);
+    }
+  }
   if (lostReviews.length) {
     const live = sandbox
       ? { review: new Set() }
@@ -1349,13 +1380,16 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         continue;
       }
       if (await draftHeld(n, events)) continue;
-      const d = await decideLost(issue, events, { lost: "vanished", key: stintKey(facts.lease.since) });
+      const d = await decideLost(issue, events, { lost: "vanished", key: stintKey(facts.lease?.since ?? unbegunAt[n]) });
       if (!d.block) {
         if (capHold(n)) continue;
         if (!dryRun) {
           try {
             if (d.record) await writeRelaunchRecord(repo, n, d.record, d.tries, opts);
-            await releaseLease(repo, n, facts.lease.holder, opts);
+            if (facts.lease) await releaseLease(repo, n, facts.lease.holder, opts);
+            // The relaunch is leased as a pick is: a job that never begins lets this lease expire, and is read as lost again.
+            const took = await takeLease(repo, n, { ...me, action: "start review" }, opts);
+            if (!took.ok) throw new Error(took.other ? `${took.other.holder} holds it for ${took.other.action}` : "its lease is unread");
             if (!sandbox) {
               await removeLabel(repo, facts.pr.number, REVIEW_LABEL, opts);
               await addLabels(repo, facts.pr.number, [REVIEW_LABEL], opts);
@@ -1374,7 +1408,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         log(`  #${n}: its review stage was lost (it vanished with no exit); relaunched, ${d.tries} of ${RELAUNCH_MAX}`);
         continue;
       }
-      const lostNow = reconcile({ ...facts, lost: { relaunch: false, cause: "pendulum", reason: `its review stage vanished with no exit record${relaunchedNote(d.tries)}` } });
+      const reason = `its review stage ${facts.lease ? "vanished with no exit record" : "never began"}${relaunchedNote(d.tries)}`;
+      const lostNow = facts.lease ? reconcile({ ...facts, lost: { relaunch: false, cause: "pendulum", reason } }) : { state: "Blocked", action: "block", cause: "pendulum", reason };
       if (lostNow.action !== "block") continue;
       vanished.push(n);
       statuses[n] = lostNow.state;
@@ -1900,12 +1935,20 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
     // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
     // newest is not `finished`), one conditional read each; one that cannot be read waits for the next tick.
+    // One whose `finished` record this process has read or written (finishedSeen, by this close) is read no more.
     const ran = {};
     for (const c of recent) {
       if (!backend().trigger.tends(c)) continue;
+      if (finishedSeen.has(closeKey(repo, c))) {
+        ran[c.number] = { ran: true, finished: true };
+        continue;
+      }
       const exits = await listComments(repo, c.number, cached).then((list) => exitsOf(list, c.number), () => null);
       if (!exits || exits.unread) retry(`#${c.number}'s records`);
-      else ran[c.number] = { ran: exits.records.length > 0, finished: exits.records.at(-1)?.kind === "finished" };
+      else {
+        ran[c.number] = { ran: exits.records.length > 0, finished: exits.records.at(-1)?.kind === "finished" };
+        if (ran[c.number].finished) finishedSeen.add(closeKey(repo, c));
+      }
     }
     for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends: (i) => backend().trigger.tends(i), ran })) {
       // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
@@ -1935,7 +1978,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
       if (r.finished) finished.push(number);
       // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
-      if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
+      if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
       if (r.done) done.push(number);
     }
   }

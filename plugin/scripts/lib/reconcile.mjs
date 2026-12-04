@@ -326,7 +326,7 @@ const EXITS = (issue) => marker(issue, "exits");
  * network). A wait with a ready PR is over when its review label is back on (the pass that read the event puts it
  * there, or a person does), a work stage's when its time has come; a person's go ends any of them.
  */
-export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage"]);
+export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease"]);
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
 const REASON_MAX = 300;
@@ -710,6 +710,12 @@ function decide(f) {
       const due = Number.isFinite(Date.parse(last.until)) && f.now >= Date.parse(last.until);
       const event = last.event || (last.kind === "paused" ? "pause" : "wait");
       if (ready) {
+        // A conflicting PR goes back to a worker whatever exit came before (a send-back's stage that moved accounts
+        // on a usage limit leaves one): a review of it would start nothing.
+        if (pr.mergeableState === "dirty" || pr.base === "conflicting") {
+          const stale = inReview({ ...f, merge: null }, last);
+          if (stale.action === "send back" || stale.action === "block") return stale;
+        }
         if (pr.review || due) return { state: "In review", action: "start review", stage: "review", resumes: event, why: `its wait (${event}) is over` };
         if (f.resume && last.stage === "review") return { state: "In review", action: "start review", stage: "review", resumes: event, why: "the local loop that paused its review takes it up again" };
         return { state: "In review", action: "wait", event, until: Number.isFinite(Date.parse(last.until)) ? Date.parse(last.until) : null, why: last.reason || `waiting for ${event}` };

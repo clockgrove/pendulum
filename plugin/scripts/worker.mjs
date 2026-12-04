@@ -495,10 +495,12 @@ async function main() {
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
   // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
   if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
-  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel } });
+  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel }, left: () => remainingMs(deadlineAt) });
   if (!begun.ok) {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
-    await finish("skipped", begun.skip);
+    // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
+    if (begun.waiting) await finish("waiting", begun.skip, null, null, begun.waiting);
+    else await finish("skipped", begun.skip);
     return;
   }
   leased = begun.who;

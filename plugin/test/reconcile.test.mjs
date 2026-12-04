@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, remainingOf, splitPartOf, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
-import { drawn } from "../scripts/dispatch.mjs";
+import { drawn, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { mergeStepWrites } from "../scripts/lib/session.mjs";
@@ -314,6 +314,45 @@ test("H4 and M5: the Done pass and the redraw read reconcile's facts: a finish i
   assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Running" }), true);
   assert.equal(drawn({ labels: ["pendulum:objective", "pendulum:running"], state: "Running", card: "Queued" }), false);
   assert.equal(drawn({ labels: ["pendulum:running", "pendulum:in-review"], state: "Running" }), false, "exactly one state label");
+});
+
+test("N1: a ready PR that conflicts goes back to a worker whatever exit came before: a send-back's stage that moved accounts never starts a review", () => {
+  // The send-back's work stage met a usage limit and moved accounts: a waiting record, over at once, its PR ready and conflicting.
+  const moved = waited("waiting", -1, { pr: 40, usageLimit: { harness: "claude", reset: at(240) } });
+  const dirty = (more = {}) => open({ mergeableState: "dirty", base: "conflicting", ...more });
+  assert.equal(is({ exits: [moved], pr: dirty() }, "In review", "send back").stage, "work");
+  is({ exits: [moved], pr: dirty({ review: true }) }, "In review", "send back");
+  for (const wait of [{ event: "base", on: "ci on main" }, { event: "third-party", on: "x[bot]", until: at(20) }]) is({ exits: [waited("waiting", -10, { stage: "review", pr: 40, wait })], pr: dirty() }, "In review", "send back");
+  // At the rebase bound it Blocks, as a delivered PR does.
+  is({ exits: [moved], pr: dirty(), rebase: { rebases: 9, limit: 3 } }, "Blocked", "block");
+  // Not conflicting: the wait's own rule, as before.
+  is({ exits: [moved], pr: open() }, "In review", "start review");
+});
+
+test("#730: a review that never took a lease is lost by the lease's own expiry from its cue; a stage held out to its deadline records a wait that is over at once", () => {
+  const delivered = [exit("delivered", -60, { pr: 40, stage: "work" })];
+  const f = facts({ exits: delivered, pr: open({ review: true }) });
+  const d = reconcile(f);
+  assert.equal(d.action, "start review");
+  const lost = (more, anchorMin, ff = f) => reviewUnbegun({ facts: { ...ff, ...more }, decision: reconcile({ ...ff, ...more }), anchor: at(anchorMin), now: NOW });
+  assert.equal(lost({}, -16), true, "labelled longer ago than a lease lives, and nothing holds it");
+  assert.equal(lost({}, -14), false, "its job may still begin");
+  assert.equal(lost({ lease: lease({ holder: "run:5", action: "start review" }) }, -60), false, "a lease is its own anchor");
+  assert.equal(lost({ issue: { ...f.issue, local: true } }, -60), false, "a local loop's review is that loop's");
+  assert.equal(lost({ pr: open({ review: true, draft: true }) }, -60), false);
+  assert.equal(lost({ exits: [...delivered, exit("blocked", -5, { stage: "review", cause: "work" })] }, -60), false, "no review is owed");
+  // The relaunch's own lease (a pick's): expired with no stage begun, it is read as lost again.
+  const pick = lease({ holder: "run:6", action: "start review", since: at(-30), live: false, renewed: NOW - 30 * 60_000 });
+  assert.deepEqual([reconcile({ ...f, lease: pick }).lost, reconcile({ ...f, lease: pick }).event], [true, "lost-read"]);
+  // A stage another holder held out to its deadline (act.mjs beginStage) ends `waiting` on the lease, over at once:
+  // the holder's live lease still makes every pass wait, and once it is free the stage starts again.
+  const work = waited("waiting", -1, { wait: { event: "lease", on: "run:1", until: at(-1) } });
+  assert.equal(is({ exits: [work] }, "Queued", "start work").resumes, "lease");
+  assert.equal(is({ exits: [work], lease: lease({ holder: "run:1", action: "merge" }) }, "Queued", "wait").event, "lease");
+  const review = waited("waiting", -20, { stage: "review", pr: 40, wait: { event: "lease", on: "run:1", until: at(-20) } });
+  const g = facts({ exits: [...delivered, review], pr: open() });
+  assert.equal(reconcile(g).action, "start review");
+  assert.equal(reviewUnbegun({ facts: g, decision: reconcile(g), anchor: review.at, now: NOW }), true, "no label and no job: the dispatcher starts it again");
 });
 
 // ------------------------------------------------------------- the six bugs
