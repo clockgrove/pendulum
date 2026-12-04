@@ -31,21 +31,21 @@ Pendulum uses an existing SDK or library before writing its own (AGENTS.md). The
 - **Installed on first use.** The Vercel sandbox adapter's `@vercel/sandbox` is pinned in `plugin/scripts/lib/adapters/vercel/package-lock.json`, outside the plugin root, which holds no `package.json` because Claude Code's plugin installer refuses one with npm `overrides`. The adapter's first open (`lib/adapters/vercel-sdk.mjs`) runs `npm ci --ignore-scripts --omit=dev` into `~/.cache/pendulum/adapters/vercel/<lockfile SHA-256>/`; a changed lockfile installs again. A failed install is the adapter's `unavailable` error naming `node plugin/scripts/lib/adapters/vercel-sdk.mjs`, which runs it by hand. The folder's `package.json` overrides `@vercel/cli-config`'s `zod` for GHSA-mrhx-c7xc-m3w5; remove it once `@vercel/sandbox` pins `@vercel/oidc` 4.0.9 or later.
 - **CI only.** The Quality workflow validates every skill with the Agent Skills reference validator, `skills-ref`, installed with hashes from `tools/deps/requirements-skills.txt` through `tools/deps/skills-validate.py`. That script also accepts Claude Code's `user-invocable: false` on the internal stage skills. ESLint lints plugin/, bench/ and tools/ for correctness only (`tools/deps/eslint.config.mjs`), from the `tools/deps` devDependencies, which `sync.mjs` never vendors.
 
-**Harness versions.** Every stage installs its harness CLI on a machine that holds credentials, so each install is an exact version: the `harness_version` pin, else the newest stable `x.y.z` published at least `harness_min_age_days` (3) before the install, by the npm registry's `time` map (`lib/choice.mjs` `resolveHarnessVersion`). A registry Pendulum cannot read Blocks the stage and leaves the image unbuilt, naming the fix (pin a version). The age and the pin are workflow-file-only settings (`WORKFLOW_ONLY_SETTINGS`): no label, variable, Objective or PR can lower or bypass them.
+**Harness versions.** Every stage installs its harness CLI on a machine that holds credentials, so each install is an exact version: the `harness_version` pin, else the newest stable `x.y.z` published at least `harness_min_age_days` (3) before the install, by the npm registry's `time` map (`lib/choice.mjs` `resolveHarnessVersion`). A registry Pendulum cannot read Blocks the stage and leaves the image unbuilt, naming the fix (pin a version). The age and the pin are workflow-file-only settings (`WORKFLOW_ONLY_SETTINGS`): no label, variable, Objective or PR can lower or bypass them. The registry read is one `fetch` of plain `x.y.z` versions, so no semver library is added.
 
 Pendulum's own code where no library fits:
 
 - **`lib/untar.mjs`:** runs inside the agent's confinement, where no package is readable and GNU tar fails (Security).
 - **`lib/app-token.mjs`:** `node:crypto` signs the App's token.
-- **`lib/seal.mjs`:** seals a public repository's event stream and sessions in the usage artifact (PRIVACY.md, What goes to GitHub). HKDF-SHA256 derives the key from the App's private key, and AES-256-GCM seals a gzipped tar. The file is an 8-byte tag, the 12-byte nonce, the ciphertext and the GCM tag. The associated data binds it to its Objective, stage and session.
+- **`lib/seal.mjs`:** seals a public repository's event stream and sessions in the usage artifact (PRIVACY.md, What goes to GitHub). HKDF-SHA256 derives the key from the App's private key, and AES-256-GCM seals a gzipped tar. The file is an 8-byte tag, the 12-byte nonce, the ciphertext and the GCM tag. The associated data binds it to its Objective, stage and session. An `age` or JWE (`jose`) library would be a new runtime library for one AEAD stream.
 - **`lib/github.mjs`:** GitHub calls go through `gh api`.
-- **`lib/handover.mjs`:** only appends closers (a fence, `</details>`) after a line scan by CommonMark's fence rule.
+- **`lib/handover.mjs`:** only appends closers (a fence, `</details>`) after a line scan by CommonMark's fence rule. A markdown parser (`micromark`) would be a new runtime library for that.
 - **Diff reading in `lib/logic.mjs`:** `parse-diff` misreads the quoted names `git diff` prints, and the review needs the new-side line map GitHub's review API takes.
 - **Glob matching in `lib/logic.mjs` and `doctor.mjs`:** the patterns come from files a worker can edit, so the matcher runs in linear time. A brace or character-class pattern matches nothing.
-- **Harness runners, decision calls and usage parsing:** Pendulum drives each vendor's CLI in its headless mode and owns the launch (sandbox, agent uid, process group, event file).
-- **Stage slots in `lib/machine.mjs`:** a counting budget shared by processes and freed when a holder dies, which a file lock library does not give. Each slot is a numbered file of its holder's process record, taken by hard-linking its next generation's file.
+- **Harness runners, decision calls and usage parsing:** Pendulum drives each vendor's CLI in its headless mode and owns the launch (sandbox, agent uid, process group, event file). The Claude Agent, Codex and Copilot SDKs start the same CLIs and price nothing Pendulum does not.
+- **Stage slots in `lib/machine.mjs`:** a counting budget shared by processes and freed when a holder dies, which a file lock library does not give: `proper-lockfile` judges a stale lock by its age, so a dead holder's slot stays taken, and Node has no `flock`. Each slot is a numbered file of its holder's process record, taken by hard-linking its next generation's file.
 - **`lib/adapters/decider-ai-gateway.mjs`:** the AI SDK's decision model is experimental.
-- **`lib/app-manifest.mjs`:** GitHub's App Manifest flow is a form post, one redirect to a 127.0.0.1 listener and one REST call; `gh` saves the secrets, and the key never goes to a file.
+- **`lib/app-manifest.mjs`:** GitHub's App Manifest flow is a form post, one redirect to a 127.0.0.1 listener and one REST call; `gh` saves the secrets, and the key never goes to a file. Probot carries the flow only inside its server framework and writes the key to `.env`. The browser opens with the platform's opener, because the `open` package would be a new runtime library for one spawn.
 - **`lib/adapters/github-status.mjs`:** githubstatus.com has no SDK; the read is one `fetch` of `summary.json`.
 
 ## Job one and how it is measured
@@ -334,7 +334,7 @@ In a repository whose `.gitattributes` uses LFS, every worker and review job fet
 
 ## Review and merge
 
-Pendulum merges on its own (`auto_merge`, on by default). The gate is CI green on the integrated head, the reviewer's one pass and the merge queue's re-run. The owner reads merged diffs when they choose, and the bench's judge samples them. A finding the worker rebutted stays visible on the merged PR; a repeated class becomes a reviewer-skill change scored on the replay set.
+The merge gate is in Design rules. The owner reads merged diffs when they choose, and the bench's judge samples them. A finding the worker rebutted stays visible on the merged PR; a repeated class becomes a reviewer-skill change scored on the replay set.
 
 ### The reviewer
 
