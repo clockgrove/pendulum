@@ -366,7 +366,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
   - `same_again` at triage's confidence floor (0.7 by default) Blocks at once.
   - `transient` resumes it; the `PENDULUM_LOCAL_LAPSE_MAX`-th lapse in a row (3) Blocks.
   - With no verdict, or no AI Gateway key, it resumes once, and a second such end in a row Blocks.
-  - The Block (cause `pendulum`) names the stage, its exit code or signal and its log on the machine, never a machine path.
+  - The Block (cause `pendulum`) names the stage, its exit code or signal, the check's verdict and the path of its log on this machine (home shown as `~`).
 - **The loop is away:** a `pendulum:local` Objective whose lease expired waits `claim_pause_hours` (a day) for `serve` on that machine, then Blocks with cause `setup`.
   An owed review counts its day from the later of its delivery and its last `pendulum:review` label.
 - **A reviewed PR** waiting on checks or the merge queue has no local deadline.
@@ -413,6 +413,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
   The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move the `.pem` there rather than copy it.
   Only the `run` or `serve` process reads it, and gives each stage an issues-only token over IPC.
   The App must be installed on the repository.
+  The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only on the repositories you run locally, keeps that reach narrower.
 - **`PENDULUM_LOCAL_AUTO_ACCOUNT=1`:** an unlabelled stage starts on a free account the machine picks ([Accounts](#accounts)).
   Off by default; only your shell sets it, per `serve`.
 - **`PENDULUM_LOCAL_WAIT_MINUTES`:** how long a stage waits in place for the network or a usage-limit reset; 15, above 0, at most 60.
