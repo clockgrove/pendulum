@@ -178,7 +178,7 @@ import { test } from "node:test";
 
 /** Whether the default branch has this file yet, read from the remote; throws (red) when it cannot be read. */
 export const merged = () => {
-  execFileSync("git", ["fetch", "-q", "--depth=1", "origin", "HEAD"], { stdio: "ignore" });
+  execFileSync("git", ["fetch", "-q", "origin", "HEAD"], { stdio: "ignore" });
   try { execFileSync("git", ["cat-file", "-e", "FETCH_HEAD:${WINDOW}"], { stdio: "ignore" }); return true; } catch { return false; }
 };
 
