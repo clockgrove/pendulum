@@ -15,7 +15,7 @@ Pendulum is a GitHub Action, a harness plugin and a bench that share one set of 
 - **No adopter has a code path.** Runner and toolchain are the `runs-on` and `setup` lines in the adopter's file. A need those cannot express is a Pendulum bug.
 - **Pendulum never builds itself.** Objectives and drills run on scratch adopter repositories; the `pendulum-run` skill refuses this one.
 - **The App and the Project board are required.** The App is the only identity that both triggers the adopter's CI on Pendulum's PRs and gets a merge-queue run (Security). The board is the dashboard.
-- **Adopters take releases by exact tag**, on their own cadence (README, Versioning).
+- **Adopters take releases by exact tag**, on their own cadence (INSTALL.md, Upgrade).
 
 ## Dependencies
 
@@ -63,7 +63,7 @@ The scorecard is one row per Objective (`bench/score.mjs`, `/pendulum:pendulum-s
 
 ## 0.10.x releases
 
-0.10.x is the release candidate for 1.0, run on real work. Its surface is expected to hold; there is no stability promise until 1.0. Releases are batched fixes that ship on CI and review. A candidate tag on the scratch drill meets this bar:
+0.10.x is the release candidate for 1.0, run on real work. Its surface is expected to hold; there is no stability promise until 1.0. A release that renames an input, a label or a job says so in its notes. Releases are batched fixes that ship on CI and review. A candidate tag on the scratch drill meets this bar:
 
 - **Five in a row per harness.** Claude Code, Codex and Copilot each merge five consecutive Objectives of the scratch medium set (`bench/drill.mjs --set medium`) as walk-aways.
 - **Every route covered.** Together those runs cover the Actions, local and cloud-sandbox routes.

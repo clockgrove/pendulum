@@ -618,7 +618,7 @@ export function pinRow(ref) {
   return PASS("pendulum pin", `clockgrove/pendulum@${ref}`);
 }
 
-/** Update commands for the plugin, per harness: each marketplace is named `clockgrove` (README, Install). */
+/** Update commands for the plugin, per harness: each marketplace is named `clockgrove` (docs/INSTALL.md, Upgrade). */
 export const PLUGIN_UPDATE =
   "update the plugin, then start a new session: Claude Code `claude plugin marketplace update clockgrove && claude plugin update pendulum@clockgrove`; Codex `codex plugin marketplace upgrade clockgrove && codex plugin add pendulum@clockgrove`; Copilot `copilot plugin update pendulum@clockgrove`";
 

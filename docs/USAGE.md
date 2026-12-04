@@ -102,7 +102,7 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 ## What you see on the issue
 
-While a stage runs, its progress comment is edited in place.
+While a stage runs, its progress comment is edited in place. [Issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) show one full run, from the issue to the finish card.
 
 - **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (API-equivalent, not billed; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
@@ -130,6 +130,7 @@ The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, 
   - **Running:** the stage reads its issue once a minute, records its spend and exits, normally within two minutes, with `exit: stopped`. Its PR becomes a draft without `pendulum:review`, and its card returns to Queued. If the stage died first, the dispatcher tidies it ten minutes after the stop.
   - **In review, no stage running:** at the next tick the dispatcher takes the PR out of the merge queue and makes it a draft.
   - **Queued, Blocked or Question:** Draft holds it at once.
+  - **Everything:** run `gh workflow disable pendulum.yml` and cancel its runs in the Actions tab. Stop `pendulum serve` with Ctrl-C, and any cloud sandboxes in your Vercel project.
 - **Resume.** Fix the cause and confirm the previous stage has stopped and any PR left the merge queue. Add `pendulum:draft` if absent, then remove it. Work continues on the existing branch and PR.
 - **Close.** Closing the issue counts as done. The Done pass removes its state label, moves the card to Done and makes any open PR a draft.
 
@@ -263,5 +264,7 @@ Pendulum's skills ([Agent Skills](https://agentskills.io), under [`plugin/skills
 The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objective-plan/SKILL.md), [`pendulum-implement-split`](../plugin/skills/pendulum-implement-split/SKILL.md), [`pendulum-prove-acceptance`](../plugin/skills/pendulum-prove-acceptance/SKILL.md) and [`pendulum-deliver-pr`](../plugin/skills/pendulum-deliver-pr/SKILL.md), in that order. The reviewer follows [`pendulum-review-pr`](../plugin/skills/pendulum-review-pr/SKILL.md).
 
 Install Pendulum as a plugin ([Quick start](../README.md#quick-start)). Skill-only installers such as `npx skills add` and `gh skill install` copy the skills but not the plugin's scripts. Installed that way, setup, doctor, run, serve, kick, review-here, handover, score and status do not work.
+
+`/pendulum:pendulum-run --here` and `/pendulum:pendulum-review-here` run inside your own session, unsandboxed, as you. Pendulum's spending caps do not limit them.
 
 On the command line: `gh workflow run pendulum.yml -f issue=<number>` starts one Objective now. Local mode has `pendulum serve`, `pendulum run <issue>` and `pendulum review <pr>`. `pendulum wait` waits for the queue's next event on any route ([LOCAL.md](LOCAL.md#run-it)).
