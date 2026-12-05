@@ -70,7 +70,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { EXIT, pinsOff, runScenario, scenarioRepoAllowed, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
+import { EXIT, pinRefs, runScenario, scenarioRepoAllowed, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -180,12 +180,16 @@ async function runSelected(picked, line, head) {
     process.stdout.write(`NOT STARTED: ${target} is not idle (${open.issues} open issue(s), ${open.prs} open PR(s)); the release check starts only from zero\n`);
     process.exit(EXIT.notStarted);
   }
-  // The scratch workflow must pin the commit under test (the range's HEAD): a check on another pin proves nothing.
-  const sha = (await run("git", ["-C", join(here, ".."), "rev-parse", `${head}^{commit}`])).stdout.trim();
+  // The scratch workflow must pin the commit under test (the range's HEAD) at every Pendulum `uses:`, by SHA or by a tag
+  // of it: a check on another pin proves nothing.
+  const commitOf = async (ref) => (await run("git", ["-C", join(here, ".."), "rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => ({ stdout: "" }))).stdout.trim();
+  const sha = await commitOf(head);
   const wf = await ghApi(`repos/${target}/contents/.github/workflows/pendulum.yml`);
-  const off = pinsOff(Buffer.from(wf.content || "", "base64").toString("utf8"), sha);
-  if (off.length) {
-    process.stdout.write(`NOT STARTED: ${target}'s pendulum.yml does not pin ${head} (${sha}): ${[...new Set(off)].join(", ")}; pin it on ${target}'s default branch first\n`);
+  const refs = pinRefs(Buffer.from(wf.content || "", "base64").toString("utf8"));
+  const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
+  for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
+  if (!sha || off.length) {
+    process.stdout.write(`NOT STARTED: ${target}'s pendulum.yml does not pin ${head} (${sha || "unresolved"}) at every Pendulum step: ${off.join(", ")}; pin it on ${target}'s default branch first\n`);
     process.exit(EXIT.notStarted);
   }
   // A signal stops the release check: it goes to every scenario still running (each restores and sweeps as it ends,

@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobsSince, pinsOff, rulesetBody, runsFrom, windowTest } from "../lib/scenarios.mjs";
+import { jobsSince, pinRefs, rulesetBody, runsFrom, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -69,10 +69,18 @@ test("base-red: the test is red on every run once the default branch has it, mai
   assert.match(src, /cat-file", "-e", "FETCH_HEAD:test\/base-red-window\.test\.mjs"/, "checks the default branch for this very file");
 });
 
-test("the release check starts only on a workflow that pins the commit under test", () => {
-  const sha = "545dc873e346582d6cdec5436b3241bd64c7a4b2";
-  const wf = (ref) => `      - uses: clockgrove/pendulum@${ref} # v0.10.48\n      - uses: clockgrove/pendulum@${ref}\n`;
-  assert.deepEqual(pinsOff(wf(sha), sha), []);
-  assert.deepEqual(pinsOff(wf("a1871631d98b62b64087bcaa8706c3beb47c954d"), sha), ["a1871631d98b62b64087bcaa8706c3beb47c954d", "a1871631d98b62b64087bcaa8706c3beb47c954d"]);
-  assert.deepEqual(pinsOff("name: x\n", sha), ["no clockgrove/pendulum pin"]);
+test("the release check reads every Pendulum pin from the parsed workflow", () => {
+  const wf = `on: push
+jobs:
+  call:
+    uses: clockgrove/pendulum/.github/workflows/x.yml@v0.10.48
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      # - uses: clockgrove/pendulum@old
+      - uses: "clockgrove/pendulum@545dc873e346582d6cdec5436b3241bd64c7a4b2" # v0.10.48
+      - uses: actions/checkout@v5
+`;
+  assert.deepEqual(pinRefs(wf), ["v0.10.48", "545dc873e346582d6cdec5436b3241bd64c7a4b2"]);
+  assert.equal(pinRefs("jobs: [unclosed"), null);
 });

@@ -1,4 +1,5 @@
-// Each fixed hidden marker (`<!-- pendulum:NAME `) has its owners: the modules under plugin/scripts that write it.
+// Each fixed hidden marker (`<!-- pendulum:NAME ` or `<!-- pendulum:NAME-->`) has its owners: the modules under
+// plugin/scripts that write or read it, on any line but a comment.
 // A new marker, or an old name written from a new module, fails here until it is added on purpose: reusing a name
 // another record already carries (the plan ledger on the cost ledger's `pendulum:ledger`) is caught before release.
 import "./temp.mjs";
@@ -8,32 +9,43 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const OWNERS = {
+  "asked-again": ["lib/answer-check.mjs"],
   block: ["lib/logic.mjs"],
   "decision-spend": ["lib/logic.mjs"],
   "decisions-read": ["lib/logic.mjs"],
+  exits: ["lib/reconcile.mjs"],
+  finding: ["lib/logic.mjs"],
   findings: ["lib/logic.mjs"],
-  harness: ["lib/cost-join.mjs", "lib/logic.mjs"],
+  harness: ["lib/cost-join.mjs", "lib/finish-card.mjs", "lib/logic.mjs", "lib/route-holds.mjs"],
   hold: ["lib/route-holds.mjs"],
   image: ["lib/image.mjs"],
+  lease: ["lib/reconcile.mjs"],
   ledger: ["lib/logic.mjs"],
+  placeholder: ["lib/logic.mjs"],
   "plan-asked": ["lib/logic.mjs"],
   "plan-ledger": ["lib/ledger.mjs"],
   "plan-text": ["lib/handoff.mjs"],
   "queue-conflict": ["lib/session.mjs"],
   quota: ["lib/route-holds.mjs"],
   "rebase-cost": ["lib/logic.mjs"],
+  relaunch: ["lib/relaunch.mjs"],
   release: ["lib/route-holds.mjs"],
   restart: ["lib/logic.mjs", "lib/stop.mjs"],
   sandbox: ["lib/logic.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   triage: ["lib/triage.mjs"],
-  tz: ["lib/clock.mjs"],
+  tz: ["lib/clock.mjs", "local.mjs"],
 };
 
-test("every fixed hidden marker is written only by its owners", () => {
+test("every fixed hidden marker is used only by its owners", () => {
   const root = join(import.meta.dirname, "..", "scripts");
   const files = readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs"));
   const writers = {};
-  for (const f of files) for (const m of readFileSync(join(root, f), "utf8").matchAll(/`<!-- pendulum:([a-z][a-z-]*) /g)) (writers[m[1]] ??= new Set()).add(f.replaceAll("\\", "/"));
+  for (const f of files) {
+    for (const line of readFileSync(join(root, f), "utf8").split("\n")) {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
+      for (const m of line.matchAll(/<!-- pendulum:([a-z][a-z-]*)(?= |-->)/g)) (writers[m[1]] ??= new Set()).add(f.replaceAll("\\", "/"));
+    }
+  }
   assert.deepEqual(Object.fromEntries(Object.entries(writers).map(([k, v]) => [k, [...v].sort()]).sort()), OWNERS);
 });

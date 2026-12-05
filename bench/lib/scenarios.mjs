@@ -51,16 +51,28 @@ export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercise
 
 /** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
 export const SCRATCH = "clockgrove/pendulum-scratch";
-/** Whether a scenario may run on `repo`: the scratch adopter (any case), or exactly the repository `allowRepo` names. */
 /**
- * The pins in a scratch workflow (its text) that are not the commit under test (`sha`, full): every `uses:
- * clockgrove/pendulum@REF` must name it, so a release check never runs another release's code. None found is a mismatch.
+ * The Pendulum refs a scratch workflow calls (its text, parsed as YAML): every job-level and step-level `uses:
+ * clockgrove/pendulum[/PATH]@REF`, in order. null when it does not parse. The release check resolves each to a commit
+ * and starts only when all name the commit under test (drill.mjs --run-selected).
  */
-export function pinsOff(text, sha) {
-  const pins = [...String(text ?? "").matchAll(/uses:\s*clockgrove\/pendulum@([^\s#]+)/g)].map((m) => m[1]);
-  return pins.length ? pins.filter((p) => p !== sha) : ["no clockgrove/pendulum pin"];
+export function pinRefs(text) {
+  let doc;
+  try {
+    doc = parseYaml(String(text ?? ""));
+  } catch {
+    return null;
+  }
+  const ref = (u) => (typeof u === "string" ? /^clockgrove\/pendulum(?:\/[^@\s]*)?@(\S+)$/.exec(u.trim())?.[1] ?? null : null);
+  const refs = [];
+  for (const job of Object.values(doc?.jobs && typeof doc.jobs === "object" ? doc.jobs : {})) {
+    refs.push(ref(job?.uses));
+    for (const step of Array.isArray(job?.steps) ? job.steps : []) refs.push(ref(step?.uses));
+  }
+  return refs.filter(Boolean);
 }
 
+/** Whether a scenario may run on `repo`: the scratch adopter (any case), or exactly the repository `allowRepo` names. */
 export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (repo.toLowerCase() === SCRATCH || (!!allowRepo && repo === allowRepo));
 
 /**
