@@ -357,6 +357,44 @@ test("outbox: Pendulum records its own catch-up merge, and a red on it goes on t
   assert.equal(box.caughtUp(fix), false);
 });
 
+test("outbox: after the branch merges a default branch that changed a protected file, validation sees HEAD's bytes; the agent's own edits there go (#869)", async () => {
+  const { validationLoop } = await import("../scripts/lib/session.mjs");
+  const r = repos();
+  const skill = ".agents/skills/a/SKILL.md";
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.other, skill, "long\n");
+  r.put(r.other, ".agents/skills/b/SKILL.md", "b\n");
+  r.run(r.other, "commit", "-q", "-m", "skills");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "reset", "-q", "--hard", "origin/main");
+  const box = await open(r, { protectedList: [".github/", ".agents/skills/", ".claude/"] });
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  // Mid-stage: main trims the skill, and the branch merges main. The agent's sandbox keeps .agents read-only, so its git
+  // moved HEAD and the index but left the file's old bytes in the working tree.
+  r.put(r.other, skill, "trimmed\n");
+  r.run(r.other, "commit", "-q", "-m", "trim");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "merge", "-q", "--no-edit", "origin/main");
+  writeFileSync(join(r.work, skill), "long\n");
+  // The agent's own edits on protected paths, an edit of its own elsewhere, and a file Pendulum's plugin wrote (ignored).
+  writeFileSync(join(r.work, ".agents/skills/b/SKILL.md"), "edited\n");
+  mkdirSync(join(r.work, ".agents/skills/c"), { recursive: true });
+  writeFileSync(join(r.work, ".agents/skills/c/SKILL.md"), "new\n");
+  writeFileSync(join(r.work, "app.txt"), "uncommitted\n");
+  mkdirSync(join(r.work, ".claude/skills/pendulum-x"), { recursive: true });
+  writeFileSync(join(r.work, ".claude/skills/pendulum-x/SKILL.md"), "plugin\n");
+  writeFileSync(join(r.work, ".git/info/exclude"), "/.claude/skills/pendulum-x\n");
+  const v = await validationLoop({ checkout: r.work, commands: [`test "$(cat ${skill})" = trimmed`], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env: { ...process.env, ...quiet }, deadlineAt: Date.now() + 30_000, outbox: box });
+  assert.equal(v.green, true, "validation ran on the merged skill, so no red feeds a fix pass");
+  assert.equal(readFileSync(join(r.work, skill), "utf8"), r.run(r.work, "show", `HEAD:${skill}`) + "\n");
+  assert.equal(r.run(r.work, "status", "--porcelain", "--", ".agents", ".claude"), "", "every protected path as HEAD has it");
+  assert.equal(readFileSync(join(r.work, ".claude/skills/pendulum-x/SKILL.md"), "utf8"), "plugin\n", "an ignored file stays");
+  assert.equal(readFileSync(join(r.work, "app.txt"), "utf8"), "uncommitted\n", "the agent's edit off the protected paths stays");
+});
+
 test("outbox: a run with no commits of its own pushes nothing, even when the default branch changed a workflow file meanwhile", async () => {
   const r = repos();
   const box = await withWorkflow(r);

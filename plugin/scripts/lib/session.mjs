@@ -1593,6 +1593,18 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     let waitStep = null;
     // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst).
     const commandsNow = localFirst && !(checksOnlyFirst && passes === 1);
+    // The protected paths as the head under test has them (outbox.mjs restoreProtected, #869): a HEAD the agent's
+    // sandbox moved (its rebase or merge of the default branch) leaves their old bytes, which no fix pass may change, so a
+    // red they caused would loop. One that cannot be put back is no red of the work's: the stage Blocks, no fix pass.
+    if (outbox?.restoreProtected) {
+      const put = await outbox.restoreProtected().then(
+        (x) => x,
+        (e) => ({ error: String(e?.message || e) }),
+      );
+      if (put.error) return { green: false, stuck: { reason: `the protected paths could not be put back as the branch's HEAD has them before validation: ${put.error.slice(0, 200)}`, cause: "pendulum" }, command: "protected-path restore" };
+      const back = [...put.restored, ...put.removed];
+      if (back.length) log(`${label}: ${back.length} protected path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
+    }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output stays in
     // memory and reaches the fix run in $PENDULUM_IN/checks/; the prompt carries each one's tail.
     if (!byChecks || commandsNow) await begin();

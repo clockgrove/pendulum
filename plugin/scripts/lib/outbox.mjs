@@ -11,6 +11,7 @@ import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
+import { READ_ONLY_RULES, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LEGACY_POINTER_HEAD, lfsEndpoint, lfsPinArgs, lfsQuotaLine, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
@@ -489,6 +490,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.agentGit = (args, opts = {}) => exec(...agent(args), { env: agentGitEnv, ...opts });
   // One that moves HEAD or writes the working tree: no Git LFS smudge (lfs.mjs noSmudge); the media comes by lfsHandOver.
   const agentMove = (inner) => exec(...backend(agentGitEnv).sandbox.git(noSmudge(inner), agentGitEnv), { env: agentGitEnv });
+
+  /**
+   * The checkout's protected paths (the protected list and what every agent sandbox keeps read-only, local.mjs
+   * READ_ONLY_RULES) put back as its HEAD has them now, whatever moved HEAD there (local.mjs restoreToHead, #869): before
+   * each validation pass and before Pendulum moves the checkout itself. The agent's own edits there go; what a merge or
+   * rebase of the default branch brought stays. {restored, removed}; throws when git fails.
+   */
+  box.restoreProtected = () => restoreToHead(checkout, [...new Set([...protectedList, ...READ_ONLY_RULES])], (inner) => exec(...backend(agentGitEnv).sandbox.git(inner, agentGitEnv), { env: agentGitEnv }));
 
   /**
    * Put the agent's checkout on the Objective's branch at `ref` (a ref feed handed over), exactly as that commit has it.
@@ -1564,6 +1573,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const sync = async (head, from) => {
     try {
       await box.feed({ merged: head });
+      // Old bytes on a protected path (a HEAD the agent's sandbox moved without them) would stop the fast-forward.
+      await box.restoreProtected().catch((e) => log(`the protected paths could not be put back before taking the merge: ${String(e?.message || e).slice(0, 160)}`));
       box.synced = (await agentMove(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "-q", "refs/pendulum/merged"])).code === 0;
     } catch {
       box.synced = false;

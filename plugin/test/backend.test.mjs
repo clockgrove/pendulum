@@ -487,6 +487,49 @@ test("a clone's .git/info/attributes: made empty and read-only everywhere; pin, 
   rmSync(root, { recursive: true, force: true });
 });
 
+test("the pre-start clear puts the read-only paths back as HEAD has them after a merge moved it, never as the stage began (#869)", async () => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { exec } = await import("../scripts/lib/proc.mjs");
+  const { clearHarnessConfig } = await import("../scripts/lib/local.mjs");
+  const root = mkdtempSync(join(tmpdir(), "restore-"));
+  const clone = join(root, "repo");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...a) => execFileSync("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8", env }).trim();
+  const put = (file, text) => {
+    mkdirSync(join(clone, file, ".."), { recursive: true });
+    writeFileSync(join(clone, file), text);
+  };
+  const skill = ".agents/skills/a/SKILL.md";
+  execFileSync("git", ["init", "-q", "-b", "main", clone], { env });
+  put(skill, "long\n");
+  put(".claude/agents/x.md", "x\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("checkout", "-q", "-b", "pendulum/1");
+  put("app.txt", "work\n");
+  git("add", "app.txt");
+  git("commit", "-q", "-m", "work");
+  // main trims the skill; the branch merges it in a sandbox that could not write .agents: HEAD moved, the old bytes stayed.
+  git("checkout", "-q", "main");
+  put(skill, "trimmed\n");
+  git("commit", "-q", "-am", "trim");
+  git("checkout", "-q", "pendulum/1");
+  git("merge", "-q", "--no-edit", "main");
+  put(skill, "long\n");
+  // The agent's own edit to a read-only path (a hook it planted), and one off them.
+  put(".claude/agents/x.md", "planted\n");
+  put("app.txt", "mine\n");
+  await clearHarnessConfig(clone, (inner) => exec(inner[0], inner.slice(1), { env }));
+  assert.equal(readFileSync(join(clone, skill), "utf8"), "trimmed\n", "the merged skill, as HEAD has it");
+  assert.equal(readFileSync(join(clone, ".claude/agents/x.md"), "utf8"), "x\n", "the agent's edit is reverted");
+  assert.equal(git("status", "--porcelain", "--", ".agents", ".claude"), "");
+  assert.equal(readFileSync(join(clone, "app.txt"), "utf8"), "mine\n");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("a stage's start removes the git locks an interrupted run left, and leaves one a live process holds", { skip: !existsSync("/proc/self/fd") && "needs /proc" }, async () => {
   const { mkdtempSync, writeFileSync, rmSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
