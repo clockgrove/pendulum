@@ -15,7 +15,7 @@ import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, classLine, decisionsSection
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
-import { NO_LEDGER, PLAN_FILE, book, doneIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn } from "./ledger.mjs";
+import { NO_LEDGER, PLAN_FILE, book, doneIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -689,9 +689,12 @@ export async function stampPlan(repo, issue, plan, record, opts) {
  * wrote it, so a route never posts a second plan comment beside it; a new one only when there is none. `change` gets
  * the comment as it stands, `{text, ledger, head}` (each null with none; `head` the marker line after the marker), and
  * returns the `{text, ledger, record}` to write, or null to write nothing; `record` (planTextMarker) null keeps the
- * comment's own. Returns `{id, body}` (`id` null: post it), or null when nothing changes. Pure.
+ * comment's own. Returns `{id, body}` (`id` null: post it), or null when nothing changes. Throws, with its `fix`, when
+ * it must not post one beside an App's it cannot verify (ledger.mjs planRefusal). Pure.
  */
 export function planWrite(comments, issue, change) {
+  const refused = planRefusal(comments, issue);
+  if (refused) throw Object.assign(new Error(refused.reason), { fix: refused.fix });
   const mark = marker(issue, "plan");
   const home = planHomeIn(comments, issue);
   const nl = home ? home.body.indexOf("\n") : -1;

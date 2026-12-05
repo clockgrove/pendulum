@@ -3219,7 +3219,7 @@ export async function exitStep(decision, what, step) {
 }
 
 /** The Block of an exit step `what` that failed with `e` (exitStep): Pendulum's, or the outage's it met. */
-const exitBlock = (decision, what, e) => Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `${what}: ${String(e?.stderr || e?.message || e).slice(0, 160)}`, outage: outageMet(e) });
+const exitBlock = (decision, what, e) => Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `${what}: ${String(e?.stderr || e?.message || e).slice(0, 160)}`, outage: outageMet(e), ...(e?.fix ? { fix: e.fix } : {}) });
 
 /** exitStep as steps (steps.mjs): yields `step`; `{value}`, its answer, or null when it failed and `decision` Blocks. */
 function* exitSteps(decision, what, step) {

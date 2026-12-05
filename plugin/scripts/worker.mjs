@@ -42,6 +42,7 @@ import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
+import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
@@ -260,6 +261,9 @@ async function main() {
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
   waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt) });
+  // Locally this stage writes as a person: Pendulum's App id (serve's read, or the local copy) lets it know the App's
+  // own plan comment and records (app-id.mjs primePendulumApp). On Actions it writes as the App itself.
+  if (local) await primePendulumApp(repo);
   // srt gone from the PATH mid-stage (a reinstall) is waited out within the same bound (harness.mjs srtBack).
   SRT_GONE.wait = srtBack;
   const protectedList = protectedPaths(inputs.protectedAdditions);

@@ -49,6 +49,7 @@ import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
 import { claimOf, partBrief } from "./lib/ledger.mjs";
+import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
@@ -1031,6 +1032,8 @@ async function main() {
   // This machine's network (lib/network.mjs), as for the worker: a wait in place, PENDULUM_LOCAL_WAIT_MINUTES on the local route
   // (then paused, for serve to resume) and up to the work's deadline elsewhere; GitHub's spent rate limit too, to its reset.
   const local = backend().name === "local";
+  // Locally this stage writes as a person: Pendulum's App id lets it know the App's own records (app-id.mjs primePendulumApp).
+  if (local) await primePendulumApp(repo);
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
   waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt) });
@@ -1624,7 +1627,19 @@ async function main() {
   const passEnv = { ...harnessEnv, ...packShellSecrets(shellSecrets) };
   // A split part's PR keeps `Refs #N` whatever pr.md the answer pass writes, and its reviewer is told what it claims of
   // the plan and which entries are deferred: all from the plan ledger and the PR's claim (lib/ledger.mjs).
-  const commentsNow = await listComments(repo, issue, token).catch(() => []);
+  // A read that fails is never "no ledger" (Refs, nothing deferred): an outage ends the stage on it (outageExit), any
+  // other failure Blocks it, as the maintainers' comments' read above does.
+  let commentsNow;
+  try {
+    commentsNow = await listComments(repo, issue, token);
+  } catch (e) {
+    if (outageMet(e)) throw e;
+    const reason = `the issue's comments could not be read, so Pendulum cannot tell what the plan ledger leaves after this PR: ${String(e?.message || e).slice(0, 160)}`;
+    await dropLabel();
+    await applyExit(repo, { issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "review" }, token);
+    await finish("blocked", reason);
+    return;
+  }
   const exitsNow = exitsOf(commentsNow, issue).records ?? [];
   const ledgerNow = ledgerOf(commentsNow, issue);
   const splitPart = !closesWith(ledgerNow, exitsNow, pr.number);

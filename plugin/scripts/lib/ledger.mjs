@@ -5,7 +5,7 @@
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
-import { entryKey, marker, restartedAt, trustedAuthor } from "./logic.mjs";
+import { entryKey, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -242,17 +242,38 @@ export function ledgerIn(body) {
   }
 }
 
-/**
- * The plan comment among `comments`, the one home of the plan and its ledger, read and written by every route: of the
- * comments since the Objective's last restart (logic.mjs restartedAt) that carry the plan marker on their first line and
- * come from Pendulum's own login or a person who can push (logic.mjs trustedAuthor: local mode writes as its
- * developer), the newest written (its last update). Null when there is none.
- */
-export function planHomeIn(comments, issue) {
+/** The comments since the Objective's last restart (logic.mjs restartedAt) that carry its plan marker on their first line. */
+const planComments = (comments, issue) => {
   const mark = marker(issue, "plan");
   const since = Date.parse(restartedAt(comments || []));
+  return (comments || []).filter((c) => (c?.body || "").startsWith(mark) && !(Date.parse(c.created_at) <= since));
+};
+
+/**
+ * The plan comment among `comments`, the one home of the plan and its ledger, read and written by every route: of the
+ * plan comments since the Objective's last restart, those by Pendulum's own login or App (logic.mjs ownRecord: local
+ * mode writes as its developer and knows the App by PENDULUM_APP_ID) or a person who can push (trustedAuthor), the
+ * newest written (its last update). Null when there is none.
+ */
+export function planHomeIn(comments, issue) {
   const seen = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
-  return (comments || []).filter((c) => (c?.body || "").startsWith(mark) && !(Date.parse(c.created_at) <= since) && trustedAuthor(c)).sort((a, b) => seen(b) - seen(a))[0] ?? null;
+  return planComments(comments, issue).filter((c) => ownRecord(c) || trustedAuthor(c)).sort((a, b) => seen(b) - seen(a))[0] ?? null;
+}
+
+/** The fix when a person's process cannot tell whether an App's plan comment is Pendulum's (planRefusal). */
+export const APP_ID_FIX = "Fix by setting the repository variable PENDULUM_APP_ID to your Pendulum App's id (`gh variable set PENDULUM_APP_ID --body <id>`, shown on the App's settings page), or PENDULUM_LOCAL_APP_ID on this machine, then resume.";
+
+/**
+ * Why a write to the plan comment must not post one, or null: there is no plan comment it may write (planHomeIn), this
+ * process writes as a person (local mode), and an App wrote a plan comment it cannot verify as Pendulum's (its App id
+ * unknown, logic.mjs isPendulumApp): a second plan comment would hide that one's ledger. `{reason, fix}`.
+ */
+export function planRefusal(comments, issue) {
+  const self = selfLogin();
+  if (!self || self.endsWith("[bot]") || planHomeIn(comments, issue)) return null;
+  const app = planComments(comments, issue).find((c) => c.performed_via_github_app && c.performed_via_github_app.slug !== "github-actions");
+  if (!app) return null;
+  return { reason: `the plan comment is the GitHub App ${app.performed_via_github_app.slug}'s, which ${pendulumAppId() ? `is not Pendulum's App (id ${pendulumAppId()})` : "this machine cannot verify as Pendulum's App: Pendulum's App id is unknown"}, so no second plan comment is posted beside it`, fix: APP_ID_FIX };
 }
 
 /** Where the ledger starts in a plan comment's body (its hidden line), or -1: the plan text is what comes before it. */

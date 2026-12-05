@@ -5,7 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ITEMS_MAX, NO_LEDGER, book, ledgerIn, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
 import { COMMENT_MAX, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
-import { mergeChecked, setSelf } from "../scripts/lib/logic.mjs";
+import { mergeChecked, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
+import { ledgerOf } from "../scripts/lib/reconcile.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
@@ -140,4 +141,17 @@ test("the merge's squash commit says Refs while the ledger leaves items after th
   const message = async (more) => (await mergeOf({}, more)).asked.find((s) => s.write === "merge").message;
   assert.match(await message(), /Refs #2/);
   assert.match(await message({ ledger: [{ ledger: { items: [item("i1", ["1"])], revisions: [] }, exits: [{ kind: "delivered", pr: 12, delivers: ["i1"] }] }] }), /Closes #2/);
+});
+
+test("a person's process knows Pendulum's App's plan comment by PENDULUM_APP_ID; with the id unknown it posts no second plan comment beside it", () => {
+  const ledger = first();
+  const app = { id: 5, user: { login: "pendulum-app[bot]", type: "Bot" }, performed_via_github_app: { id: 321, slug: "pendulum-app" }, created_at: "2026-12-04T00:00:00Z", body: `<!-- pendulum:7:plan -->\n${withLedger("## Plan", ledger)}` };
+  setSelf("kirk");
+  setPendulumApp(null);
+  assert.throws(() => planWrite([app], 7, planEdits.sync("## Plan, ticked", null)), (e) => /PENDULUM_APP_ID/.test(e.fix));
+  setPendulumApp(321);
+  assert.deepEqual(ledgerOf([app], 7), ledger);
+  const w = planWrite([app], 7, planEdits.sync("## Plan, ticked", null));
+  assert.deepEqual([w.id, ledgerIn(w.body)], [5, ledger]);
+  setPendulumApp(null);
 });

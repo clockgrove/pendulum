@@ -2667,6 +2667,22 @@ export const selfLogin = () => SELF;
 /** Whether this comment or review is Pendulum's own, by its exact login. */
 export const isSelf = (item) => !!SELF && loginKey(item?.user?.login) === SELF;
 /**
+ * Pendulum's own App's id, the repository variable PENDULUM_APP_ID (an admin's; lib/app-id.mjs primePendulumApp), so
+ * a process writing as a person (local mode) knows the App's comments from any other App's. Null until known.
+ */
+let APP = null;
+export const setPendulumApp = (id) => {
+  APP = Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+export const pendulumAppId = () => APP;
+/** Whether this comment came through Pendulum's own App: GitHub's `performed_via_github_app` is that id, its author the App's bot. */
+export const isPendulumApp = (item) => {
+  const app = item?.performed_via_github_app;
+  return APP !== null && !!app && app.id === APP && loginKey(item?.user?.login) === loginKey(`${app.slug}[bot]`);
+};
+/** Whether a record comment is Pendulum's own on any route: by this process's login, or through Pendulum's own App. */
+export const ownRecord = (item) => isSelf(item) || isPendulumApp(item);
+/**
  * Whether Pendulum may act on a marker in this comment or review: written by Pendulum's own login or by someone who can
  * push. Any other App, the job's own token (github-actions[bot]) included, is a stranger. Anyone can paste a marker.
  */
