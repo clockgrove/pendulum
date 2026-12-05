@@ -50,6 +50,18 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 
 Ready Objectives start in priority order (`P0` to `P2`, then lowest issue number), up to `max_concurrent` at once. One started by hand with `gh workflow run pendulum.yml -f issue=<number>` runs even past that limit. An Objective too large for one session is delivered as sequential PRs, one open at a time, up to `max_parts` (6 by default).
 
+### Split Objectives and the plan ledger
+
+The plan comment ends with the plan ledger: each checklist item with an id, the acceptance entries it serves, and the PR that delivered it, `open`, or dropped with a reason. Each work stage's PR claims the items it delivers; only its merge books them. What is left is computed from the ledger, never reported by the worker:
+
+- **Merged with items open:** the PR says `Refs #N`, the issue stays open, and the next part starts from the default branch.
+- **Merged with nothing open:** the PR says `Closes #N`, and the Objective is Done.
+- **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
+- **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
+- **Blocks at the exit:** a plan that is malformed, an item that serves no entry, an entry no item serves, or a claim that is empty or names an unknown or booked item.
+- **No ledger** (a plan comment written before the ledger, or one deleted): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again.
+- **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
+
 ## Choose the harness and models
 
 The workflow's `PENDULUM_HARNESS`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL` and `PENDULUM_REVIEWER_MODEL` are the repository's defaults; doctor lists them. A label overrides one for that Objective alone.
@@ -116,7 +128,7 @@ Silence alone kills no harness. Every 30 minutes Pendulum checks each running ha
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board column show the state to you. Pendulum reads state from the issue, PR and its own records, never from these labels. The plan comment is the harness's checklist, ticked as it goes.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board column show the state to you. Pendulum reads state from the issue, PR and its own records, never from these labels. The plan comment is the harness's checklist, ticked as it goes, and ends with the plan ledger.
 
 ## An Objective's lifecycle
 
