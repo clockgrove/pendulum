@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEMS_MAX, NO_LEDGER, book, ledgerIn, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
+import { ITEMS_MAX, NO_LEDGER, book, ledgerIn, ledgerLine, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
 import { COMMENT_MAX, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { mergeChecked, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
 import { ledgerOf } from "../scripts/lib/reconcile.mjs";
@@ -154,4 +154,13 @@ test("a person's process knows Pendulum's App's plan comment by PENDULUM_APP_ID;
   const w = planWrite([app], 7, planEdits.sync("## Plan, ticked", null));
   assert.deepEqual([w.id, ledgerIn(w.body)], [5, ledger]);
   setPendulumApp(null);
+});
+
+test("the plan ledger and the per-pass cost ledger never read each other's line", async () => {
+  const { ledgerOfComment } = await import("../scripts/lib/logic.mjs");
+  const plan = ledgerLine({ items: [{ id: "i1", text: "one", acceptance: ["1"] }], revisions: [] });
+  const cost = '<!-- pendulum:ledger {"m":"claude-opus-5-5","b":"api","p":[{"l":"review","ms":[1794882387000,1794882398000],"u":0.1}]} -->';
+  assert.equal(ledgerOfComment(`### Plan\n${plan}`), null);
+  assert.equal(ledgerIn(cost), null);
+  assert.equal(ledgerIn(plan).items[0].id, "i1");
 });
