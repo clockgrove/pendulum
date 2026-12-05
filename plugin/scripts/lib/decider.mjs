@@ -221,13 +221,14 @@ const answerOf = (a) => {
  * `decide`'s `issue` and `repo` options name. `essential` false marks a call nothing waits on (the drift advisory: advice
  * only): the drift reserve pays it (harness.mjs carveDriftReserve), and once what is left of the reserve is under one
  * decision call's own cap (harness.mjs DECISION_RUN `maxUsd`) it is not asked on either route: it answers `budget` at
- * once, said once per stage. Every other call runs. An unreadable answer (`no_answer`) is asked once more, on any
- * route (askedAgain), the second call checked and counted as the first.
+ * once, said once per stage. Every other call runs. An essential call's unreadable answer (`no_answer`) is asked once
+ * more, on any route (askedAgain), the second call counted as the first; the drift advisory's never is.
  * `decider` stands in for the vendor (tests). The vendor module opens at the first question.
  */
 export function openDecider(options = {}) {
   const d = routedDecider(options);
-  return d.off ? d : { ...d, decide: askedAgain(d) };
+  // The drift advisory never Blocks: a second call would only spend its reserve faster.
+  return d.off || options.essential === false ? d : { ...d, decide: askedAgain(d) };
 }
 
 /**
@@ -242,12 +243,14 @@ const ASK_AGAIN = new Set(["no_answer"]);
 
 /**
  * `d.decide` that asks a question once more when its answer is unreadable (ASK_AGAIN), so one bad answer is not a Block.
- * The second call goes through the same route as the first: the reserve is checked again before it, its spend is
- * booked as the first's is (gatewayCall, the stage harness's one record), and a second `no_answer` is the answer.
+ * The second call goes through the same route as the first, its spend booked as the first's is (gatewayCall, the stage
+ * harness's one record), and a second `no_answer` is the answer. Not asked again once the caller's signal ended the
+ * call, the stage was stopped (stop.mjs stageStopped) or its harness met a usage limit (`d.limited()`).
  */
 const askedAgain = (d) => async (input, question, opts) => {
   const a = await d.decide(input, question, opts);
-  if (!ASK_AGAIN.has(a?.error) || opts?.signal?.aborted) return a;
+  if (!ASK_AGAIN.has(a?.error) || opts?.signal?.aborted || d.limited()) return a;
+  if ((await import("./stop.mjs")).stageStopped()) return a;
   log(`decision call (${d.asked().model ?? d.name}): no readable answer; asking once more`);
   return d.decide(input, question, opts);
 };

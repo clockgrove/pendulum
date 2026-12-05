@@ -455,6 +455,16 @@ test("#866: an unreadable answer is asked once more on the one seam, each call c
     const budget = { verdict: null, confidence: null, error: "budget" };
     assert.deepEqual(await openDecider({ decider: { decide: async () => (asked += 1, budget) } }).decide(INPUT, KEPT_QUESTION), budget);
     assert.equal(asked, 1);
+    // The drift advisory (not essential) never Blocks: its no answer is not asked again.
+    const none = { verdict: null, confidence: null, error: "no_answer" };
+    assert.deepEqual(await openDecider({ essential: false, decider: { decide: async () => (asked += 1, none) } }).decide(INPUT, DRIFT_QUESTION), none);
+    assert.equal(asked, 2);
+    // A usage limit (429) is the gateway's own two tries (DECIDE_RETRY, its pause stubbed above), never four.
+    const limited = fakeGateway({ status: 429, type: "rate_limit_exceeded" });
+    await withFetch(limited.fetch, async () => {
+      assert.equal((await openDecider({ inputs: { ...KEY_INPUTS, decisionRoute: "gateway" }, env: ON_ACTIONS, model: "m" }).decide(INPUT, KEPT_QUESTION)).error, "rate_limited");
+      assert.equal(limited.seen.decisions, 2);
+    });
     // A refused key is not asked again: on the gateway route its code is the answer; on `auto` the stage's harness takes
     // the question first, and only its unreadable answer is asked once more.
     const refused = fakeGateway({ status: 401, type: "authentication_error" });

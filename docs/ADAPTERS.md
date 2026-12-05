@@ -108,13 +108,13 @@ One short call per question on the stage's harness, model and login (`harness.mj
 - **A usage limit or refused credential** ends that stage's calls. The rebase check (`worker.mjs` `sendBackGuard`) and the fence check (`session.mjs` `holdScope`) then end the stage as a limited pass does, with nothing pushed (`session.mjs` `usageLimitExit`).
 - **On a runner the call shares the agent's uid and PID namespace.** The reap after a pass kills it (lost as `vendor`, so the red goes to a fix pass), and a leftover worker process could kill it or fake a verdict. The most that buys is one CI rerun or one drift line; no secret is exposed.
 
-**The drift reserve** (`harness.mjs` `carveDriftReserve`, both routes). With a `max_usd` and a decider, the stage sets aside 10% of `max_usd`, at least $0.30, for the drift advisory. With `max_usd` at $0.30 or less there is none, and the advisory never runs. Passes get `max_usd` less the unspent reserve (`passMaxUsd`). The advisory runs only while one call's cap fits in the reserve, then answers `budget`. Essential calls run on the passes' share and can pass `max_usd` only once it is spent: by $0.30 on Claude Code or Copilot, by two minutes' spend on Codex.
+**The drift reserve** (`harness.mjs` `carveDriftReserve`, both routes). With a `max_usd` and a decider, the stage sets aside 10% of `max_usd`, at least $0.30, for the drift advisory. With `max_usd` at $0.30 or less there is none, and the advisory never runs. Passes get `max_usd` less the unspent reserve (`passMaxUsd`). The advisory runs only while one call's cap fits in the reserve, then answers `budget`. Essential calls run on the passes' share and can pass `max_usd` only once it is spent: by $0.30 a call on Claude Code or Copilot, by two minutes' spend a call on Codex, and a question asked again is two calls.
 
 Rules:
 
 - **No vendor-side state.** Each question is one stateless call.
 - **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers decide on the verdict and the code, never a message.
-- **An unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never another code. The second call is checked against the reserve and counted like the first; a second `no_answer` is the answer, so checks still fail closed.
+- **An essential call's unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never another code, never the drift advisory, and not after a stop or a usage limit. The second call is counted like the first; a second `no_answer` is the answer, so checks still fail closed.
 - **The gateway key never leaves Pendulum's process.** `scrubbedEnv` keeps it out of every child.
 - **Doctor names the decider** (`decision calls`): the gateway's models, the stage's harness, or off. A refused local key file is a warning.
 
