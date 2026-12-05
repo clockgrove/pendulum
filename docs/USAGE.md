@@ -59,7 +59,7 @@ The plan comment ends with the plan ledger: each checklist item with an id, the 
 - **Review:** the reviewer judges the items the PR claims. An acceptance entry that only later items serve is deferred, not "not met".
 - **Revisions:** a later part may add items or drop open ones with a reason; booked items never change. The ledger lists each revision.
 - **Blocks at the exit:** a plan that is malformed, an item that serves no entry, an entry no item serves, or a claim that is empty or names an unknown or booked item.
-- **No ledger** (a plan comment written before the ledger, or one deleted): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again.
+- **No ledger** (a plan comment written before the ledger, or one deleted): the Objective Blocks. Restart it (`pendulum:restart`) to plan it again; the new plan marks work its merged PRs already delivered as done, and Pendulum checks each such PR.
 - **A blocked part you merge by hand** books what its exit claimed; whatever is left goes to the next part.
 
 ## Choose the harness and models
