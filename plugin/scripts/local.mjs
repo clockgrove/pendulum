@@ -59,7 +59,7 @@ import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, sp
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
-import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
+import { HANDOVER_DIFF, checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
@@ -5225,8 +5225,14 @@ async function handoverForPerson(issue, flags) {
   }
   for (const [cmd, args] of r.steps) {
     const done = await exec(cmd, args, { env, cwd: dir });
-    if (done.code !== 0) return fail(`${cmd} ${cmd === "gh" ? "pr create" : "push"} failed: ${cmd === "gh" ? String(done.stderr || done.stdout).trim().split("\n").at(-1)?.slice(0, 200) : gitFailure(done.stderr)}${cmd === "gh" ? `; run \`pendulum handover ${issue} --push\` again to open it` : ""}`);
-    if (cmd === "gh") process.stdout.write(`${String(done.stdout).trim()}\n`);
+    if (cmd === "git") {
+      if (done.code !== 0) return fail(`git push failed: ${gitFailure(done.stderr)}`);
+      continue;
+    }
+    const opened = prCreated(done);
+    if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`);
+    process.stdout.write(`${opened.url}\n`);
+    if (opened.already) log(`#${issue}: the pull request for ${branch} was already open`);
   }
   log(`#${issue}: the hand-over is on ${branch} and in a pull request, its commit unsigned; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
   return 0;
@@ -5237,6 +5243,18 @@ export const gitFailure = (stderr) => {
   const lines = String(stderr ?? "").trim().split("\n");
   return (lines.find((l) => /^\s*! \[|^(error|fatal): /.test(l)) ?? lines.at(-1) ?? "").trim().slice(0, 200);
 };
+
+/**
+ * What `gh pr create` (`done`: {code, stdout, stderr}) came to: {url} for a pull request it opened, {url, already} for
+ * one that was already open for the branch (a rerun of a --push that opened it), else {why}, gh's last line.
+ */
+export function prCreated(done) {
+  const out = `${done.stdout ?? ""}\n${done.stderr ?? ""}`;
+  const url = /https:\/\/\S+\/pull\/\d+/.exec(out)?.[0] ?? "";
+  if (done.code === 0) return { url: url || String(done.stdout ?? "").trim() };
+  if (/already exists/.test(out) && url) return { url, already: true };
+  return { why: String(done.stderr || done.stdout || "").trim().split("\n").at(-1)?.slice(0, 200) ?? "" };
+}
 
 /** Where `pendulum handover` keeps the diff it showed (a blob, in the clone's refs: no file, index or HEAD), for --push. */
 export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue}`;
@@ -5281,14 +5299,16 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
     const tree = (await git(["write-tree"], { env: indexEnv })).stdout.trim();
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return { why: `git could not write the hand-over's tree; ${nothing}` };
     // The tree is the diff shown, read back as Pendulum reads it, whatever this clone's apply.* settings did.
-    const built = await git(["diff-tree", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, tree]);
+    const built = await git(["diff-tree", "-p", "--full-index", ...HANDOVER_DIFF, base, tree]);
     if (built.code !== 0 || built.stdout !== checked.patch) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
     const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]];
     // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
     // the default branch as it is now: only the PR is left to open), or anything else, which is refused.
     const there = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
     if (there.code !== 0) return { why: `git ls-remote failed: ${gitFailure(there.stderr)}; ${nothing}` };
-    const remote = /^([0-9a-f]{40,64})\t/.exec(there.stdout)?.[1];
+    // ls-remote matches a pattern by its tail (refs/heads/x/refs/heads/<branch> too): only the exact ref counts.
+    const remote = there.stdout.split("\n").map((l) => l.split("\t")).find(([, ref]) => ref === `refs/heads/${branch}`)?.[0];
+    if (remote !== undefined && !/^[0-9a-f]{40,64}$/.test(remote)) return { why: `git ls-remote gave no commit for ${branch}; ${nothing}` };
     if (remote) {
       const got = (await git(["fetch", "-q", "--no-tags", "origin", `refs/heads/${branch}`])).code === 0 ? await git(["show", "-s", "--format=%T %P", remote]) : { code: 1 };
       if (got.code !== 0 || got.stdout.trim() !== `${tree} ${base}`) return { why: `${branch} is already on origin with another change; delete it, or merge or close its pull request and then delete it, and run --push again; ${nothing}` };

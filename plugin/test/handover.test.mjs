@@ -5,7 +5,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
 import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/logic.mjs";
 import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverPathsNamed, handoverText, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
-import { applyHandover, gitFailure, handoverPrBody, handoverVerdict } from "../scripts/local.mjs";
+import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 
@@ -144,16 +144,21 @@ test("hand-over: any file under .github/ goes through it, an issue form beside a
  * ({path: text, or null to delete}) made the worker's way for protected paths (pendulum-deliver-pr reference): in a copy
  * of HEAD's files outside the checkout, git's own diff of the copy.
  */
+// A file as a test sets it: null deletes it, {text, x: true} is an executable one.
+function put(dir, f, v) {
+  if (v === null) return rmSync(join(dir, f), { force: true });
+  mkdirSync(join(dir, f, ".."), { recursive: true });
+  writeFileSync(join(dir, f), typeof v === "string" ? v : v.text);
+  chmodSync(join(dir, f), typeof v === "object" && v.x ? 0o755 : 0o644);
+}
+
 function protectedRepos(files, edit) {
   const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   const origin = join(root, "origin.git");
   const work = join(root, "work");
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin]);
   execFileSync("git", ["clone", "-q", origin, work], { env });
-  for (const [f, text] of Object.entries({ ...files, "app.txt": "v1\n" })) {
-    mkdirSync(join(work, f, ".."), { recursive: true });
-    writeFileSync(join(work, f), text);
-  }
+  for (const [f, text] of Object.entries({ ...files, "app.txt": "v1\n" })) put(work, f, text);
   git(work, "add", ".");
   git(work, "commit", "-q", "-m", "base");
   git(work, "push", "-q", "origin", "HEAD:main");
@@ -166,11 +171,7 @@ function protectedRepos(files, edit) {
   git(copy, "init", "-q");
   git(copy, "add", "-A");
   git(copy, "commit", "-q", "--allow-empty", "-m", "HEAD");
-  for (const [f, text] of Object.entries(edit)) {
-    mkdirSync(join(copy, f, ".."), { recursive: true });
-    if (text === null) execFileSync("rm", [join(copy, f)]);
-    else writeFileSync(join(copy, f), text);
-  }
+  for (const [f, text] of Object.entries(edit)) put(copy, f, text);
   git(copy, "add", "-A");
   const patch = execFileSync("git", ["-C", copy, "diff", "--cached", "--no-renames"], { encoding: "utf8", env });
   return { root, origin, work, patch };
@@ -202,10 +203,13 @@ test("hand-over: a worker's edits under .agents/skills/, .github/workflows/ and 
 
 test("hand-over: an edit to a protected path that matches HEAD is no hand-over: none from the checker, so no label and no comment (#870)", async () => {
   const skill = ".agents/skills/review/SKILL.md";
-  // The worker's patch, made before the same edit landed on main.
+  // The worker's patch, made before the same edit to the skill landed on main.
   const made = protectedRepos({ [skill]: "# review\n", ".github/workflows/ci.yml": "name: ci\non: push\n" }, { [skill]: "# review\nRead the diff twice.\n", ".github/workflows/ci.yml": "name: ci\non: [push, pull_request]\n" });
-  const r = protectedRepos({ [skill]: "# review\nRead the diff twice.\n", ".github/workflows/ci.yml": "name: ci\non: push\n" }, {});
-  const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
+  git(made.work, "checkout", "-q", "main");
+  put(made.work, skill, "# review\nRead the diff twice.\n");
+  git(made.work, "commit", "-qam", "the skill lands");
+  git(made.work, "push", "-q", "origin", "HEAD:main");
+  const box = await openOutbox({ branch: "pendulum/8", defaultBranch: "main", checkout: made.work, remote: made.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: made.root });
   const onlySkill = made.patch.slice(0, made.patch.indexOf("diff --git a/.github/"));
   assert.deepEqual(await box.handover(onlySkill), { ok: true, patch: "", files: [] });
   const c = handoverChecker(() => ({ "handover.patch": onlySkill }), box);
@@ -218,30 +222,55 @@ test("hand-over: an edit to a protected path that matches HEAD is no hand-over: 
   assert.equal(mixed.ok, true, mixed.problem);
   assert.deepEqual(mixed.files, [".github/workflows/ci.yml"]);
   assert.doesNotMatch(mixed.patch, /\.agents\//);
-  // A mode change alone is read from main's tree: handed over until main has the mode, never dropped as landed.
-  const gen = ".github/scripts/gen.sh";
-  const chmod = `diff --git a/${gen} b/${gen}\nold mode 100644\nnew mode 100755\n`;
-  const modeBox = async (exec) => {
-    const m = protectedRepos({ [gen]: "echo gen\n" }, {});
-    if (exec) {
-      git(m.work, "checkout", "-q", "main");
-      git(m.work, "update-index", "--chmod=+x", gen);
-      git(m.work, "commit", "-qm", "exec");
-      git(m.work, "push", "-q", "origin", "HEAD:main");
-    }
-    return openOutbox({ branch: "pendulum/8", defaultBranch: "main", checkout: m.work, remote: m.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: m.root });
+});
+
+test("hand-over: the patch goes onto main by git's three-way merge: a change main has drops out, one it lacks is handed over, a clash is refused; never a silent drop (#870)", async () => {
+  // The worker's patch from `base` to `edit`, checked once main has moved from `base` to `target`.
+  const check = async (base, edit, target = {}) => {
+    const r = protectedRepos(base, edit);
+    git(r.work, "checkout", "-q", "main");
+    for (const [f, v] of Object.entries(target)) put(r.work, f, v);
+    git(r.work, "add", "-A");
+    git(r.work, "commit", "-q", "--allow-empty", "-m", "main moves");
+    git(r.work, "push", "-q", "origin", "HEAD:main");
+    const box = await openOutbox({ branch: "pendulum/9", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
+    return { box, got: await box.handover(r.patch), patch: r.patch };
   };
-  const mode = await (await modeBox(false)).handover(chmod);
-  assert.equal(mode.ok, true, mode.problem);
-  assert.deepEqual(mode.files, [gen]);
-  assert.match(mode.patch, /^new mode 100755$/m);
-  assert.deepEqual(await (await modeBox(true)).handover(chmod), { ok: true, patch: "", files: [] });
-  // A line added in a run of the same lines applies both ways: refused by name, never dropped.
-  const run = ".github/run.txt";
-  const added = protectedRepos({ [run]: "x\n".repeat(10) }, { [run]: "x\n".repeat(11) });
-  const both = await (await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: added.work, remote: added.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: added.root })).handover(added.patch);
-  assert.equal(both.ok, false);
-  assert.match(both.problem, /^is ambiguous: Pendulum cannot tell whether main already has this change to \.github\/run\.txt/);
+  const none = { ok: true, patch: "", files: [] };
+  const f = ".github/scripts/gen.sh";
+  const y = ".github/workflows/ci.yml";
+  const handed = (got, files = [y]) => {
+    assert.equal(got.ok, true, got.problem);
+    assert.deepEqual(got.files, files);
+  };
+  // A mode alone: handed over until main has it.
+  handed((await check({ [f]: "echo\n" }, { [f]: { text: "echo\n", x: true } })).got, [f]);
+  assert.deepEqual((await check({ [f]: "echo\n" }, { [f]: { text: "echo\n", x: true } }, { [f]: { text: "echo\n", x: true } })).got, none);
+  // A (review): a new executable file main has as 100644 is never dropped.
+  const a = (await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" })).got;
+  handed(a, [f]);
+  assert.match(a.patch, /^old mode 100644\nnew mode 100755\n$/m);
+  // A new file and a deletion main lacks are handed over; one main has is refused, never dropped.
+  handed((await check({}, { [y]: "on: push\n" })).got);
+  handed((await check({ [y]: "on: push\n" }, { [y]: null })).got);
+  assert.match((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: null })).got.problem, /^does not apply to main as GitHub has it$/);
+  // B (review): twin jobs, the change to job b when job a already has the line.
+  const job = (n, cache, at = "") => `  ${n}:\n    steps:\n      - uses: checkout\n      - uses: setup-node${at}\n${cache ? "        cache: true\n" : ""}      - run: npm ci\n      - run: npm test\n`;
+  const wf = (a, b, at) => `name: ci\non: push\njobs:\n${job("a", a)}${job("b", b, at)}`;
+  const twin = await check({ [y]: wf(true, false) }, { [y]: wf(true, true) });
+  handed(twin.got);
+  assert.deepEqual(await twin.box.handover(twin.got.patch), twin.got, "the published patch, checked again, is the same hand-over");
+  assert.match(twin.got.patch, /^index [0-9a-f]{40}\.\.[0-9a-f]{40} 100644$/m, "full blob ids, for a clone's three-way merge");
+  assert.deepEqual((await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, true) })).got, none);
+  assert.match((await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, false, "@v4") })).got.problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
+  // A line added in a run of the same lines, and in a run longer than any context: landed or not, as main has it.
+  for (const n of [10, 45]) {
+    handed((await check({ [y]: "x\n".repeat(n) }, { [y]: "x\n".repeat(n + 1) })).got);
+    assert.deepEqual((await check({ [y]: "x\n".repeat(n) }, { [y]: "x\n".repeat(n + 1) }, { [y]: "x\n".repeat(n + 1) })).got, none);
+  }
+  // Pre-image blobs a clone lacks: a straight apply.
+  const blind = twin.got.patch.replace(/^index [0-9a-f]+\.\./m, `index ${"e".repeat(40)}..`);
+  handed(await twin.box.handover(blind));
 });
 
 test("hand-over: a handover.patch made before main changed the same file merges with main's change or is refused, never a silent revert (#870)", async () => {
@@ -516,18 +545,24 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   ]);
   assert.equal(git(person, "log", "-1", "--format=%P %s", commit), `${git(r.origin, "rev-parse", "main")} ${title}`);
   execFileSync(steps[0][0], steps[0][1], { env });
-  assert.equal(git(r.origin, "diff", "main", "pendulum-handover/7"), ok.patch.trimEnd(), "the remote branch holds exactly the hand-over");
+  assert.equal(git(r.origin, "diff", "--full-index", "main", "pendulum-handover/7"), ok.patch.trimEnd(), "the remote branch holds exactly the hand-over");
   // The PR step failed: --push again finds this hand-over's commit there and only opens the PR.
   const pushed = git(r.origin, "rev-parse", "pendulum-handover/7");
   const again = await apply(true);
   assert.equal(again.why, undefined, again.why);
   assert.equal(again.commit, pushed);
   assert.deepEqual(again.steps, [steps[1]]);
-  // A stale branch with anything else is refused in words.
+  // A stale branch with anything else is refused in words, a decoy ref whose name ends in the branch's ignored.
+  git(r.origin, "update-ref", "refs/heads/a/refs/heads/pendulum-handover/7", pushed);
   git(r.origin, "update-ref", "refs/heads/pendulum-handover/7", git(r.origin, "rev-parse", "main"));
   assert.match((await apply(true)).why, /^pendulum-handover\/7 is already on origin with another change; delete it, .*; nothing was pushed$/);
   assert.equal(gitFailure("To github.com:acme/app.git\n ! [rejected]        abc -> pendulum-handover/7 (non-fast-forward)\nerror: failed to push some refs\nhint: Updates were rejected\n"), "! [rejected]        abc -> pendulum-handover/7 (non-fast-forward)");
   assert.equal(gitFailure("fatal: could not read from remote repository\n"), "fatal: could not read from remote repository");
+  // A rerun after a --push that opened the PR: gh says it exists, and that is the PR, not a failure to retry.
+  const url = "https://github.test/acme/app/pull/12";
+  assert.deepEqual(prCreated({ code: 0, stdout: `${url}\n`, stderr: "" }), { url });
+  assert.deepEqual(prCreated({ code: 1, stdout: "", stderr: `a pull request for branch "pendulum-handover/7" into branch "main" already exists:\n${url}\n` }), { url, already: true });
+  assert.deepEqual(prCreated({ code: 1, stdout: "", stderr: "GraphQL: Resource not accessible by integration\n" }), { why: "GraphQL: Resource not accessible by integration" });
   const body = handoverPrBody({ issue: 7, url: trusted.url });
   assert.match(body, /^Refs #7\n/);
   assert.doesNotMatch(body, /\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #7/i, "the Objective's own PR closes it");

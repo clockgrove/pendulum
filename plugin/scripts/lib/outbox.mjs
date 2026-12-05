@@ -22,7 +22,7 @@ import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
-import { entriesProblem, handoverName, patchTextProblem, rawEntries } from "./handover.mjs";
+import { entriesProblem, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
@@ -2302,19 +2302,23 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
   return { git, close };
 }
 
+/** How a hand-over's diff is written, here and where `pendulum handover` reads back its commit (local.mjs). */
+export const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+
 /**
- * A hand-over (handover.mjs) as Pendulum publishes it: the worker's `patch` really applied (`git apply --cached`) to
+ * A hand-over (handover.mjs) as Pendulum publishes it: the worker's `patch` really applied (`git apply --cached --3way`) to
  * `tree` on a scratch `index`, the changes read back from git (`diff-index --raw -z --no-renames`) and held to
  * entriesProblem (`protectedList`: every file under a protected path), and then git's own diff of those files (no
  * renames, no external diff or textconv, no colour) held to patchTextProblem. Only that regenerated diff is ever
  * published or applied, never the worker's text, so whatever the worker's patch says (a rename or copy from outside, a
  * mode, a garbage or header-only line) the published one shows exactly the files and changes it makes. A rename or copy
- * in the worker's patch (git's own summary of it) is refused outright. A file whose change `tree` already has (its
- * mode, and its reverse applies there while it does not: the same edit landed on the default branch) is left out, and when every
- * file's is, the hand-over is none: {ok: true, patch: "", files: []}. Every other file's hunks must apply to `tree` as
- * git applies them, with the default branch's own later changes kept around them, or the patch is refused: never a
- * silent revert. `git(args, {env, input})` runs git in a repository holding `tree`, with `git.env()` its environment;
- * nothing is written to it but objects and the scratch index, which is removed. `against` names the tree in a refusal.
+ * in the worker's patch (git's own summary of it) is refused outright. The patch goes onto `tree` by git's three-way
+ * merge (`git apply --3way`, from the pre-image blobs its `index` lines name; a straight apply where they are missing):
+ * a change `tree` already has merges to nothing, and when nothing is left the hand-over is none: {ok: true, patch: "",
+ * files: []}. A conflict with `tree`'s own change, or a patch that does not apply, is refused: never a silent revert or
+ * drop. The published diff carries full blob ids (`--full-index`), so a clone with the pre-image merges it the same
+ * way. `git(args, {env, input})` runs git in a repository holding `tree`, with `git.env()` its environment; nothing is
+ * written to it but objects and the scratch index, which is removed. `against` names the tree in a refusal.
  * {ok: true, patch, files} or {ok: false, problem}.
  */
 export async function checkHandover(git, { patch, tree, index, against, protectedList }) {
@@ -2327,38 +2331,24 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     if (summary.code !== 0) return { ok: false, problem: "is no patch git can read" };
     if (/^ (rename|copy) /m.test(summary.stdout)) return { ok: false, problem: "renames or copies a file: hand over the new file whole" };
     if ((await git(["read-tree", tree], { env })).code !== 0) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
-    // The files the patch names (git's own reading, `--numstat -z`), each checked on its own for a change `tree` has.
-    const stat = await git(["apply", "--numstat", "-z", "-"], { env, input: text });
-    if (stat.code !== 0) return { ok: false, problem: "is no patch git can read" };
-    const stats = stat.stdout.split("\0").filter(Boolean).map((l) => /^([-\d]+)\t([-\d]+)\t(.*)$/s.exec(l)).filter(Boolean);
-    const named = [...new Set(stats.map((m) => m[3]))];
-    const noLines = new Set(stats.filter((m) => m[1] === "0" && m[2] === "0").map((m) => m[3]));
-    // A mode change (git's summary of it) is read from `tree` itself: git applies a hunk over a mode it did not expect.
-    const modes = new Map([...summary.stdout.matchAll(/^ mode change \d{6} => (\d{6}) (.+)$/gm)].map((m) => [m[2], m[1]]));
-    const modeIn = async (f) => /^(\d{6}) /.exec((await git(["ls-tree", tree, "--", f], { env })).stdout)?.[1] ?? null;
-    const applies = async (f, ...how) => (await git(["apply", "--cached", "--check", ...how, `--include=${f}`, "-"], { env, input: text })).code === 0;
-    // A file has landed when `tree` has its mode and its lines: the change undone applies there and the change does not.
-    // Both applying (a line added in a run of the same lines) cannot be told apart, so it is refused, never dropped.
-    // --include and --exclude take a glob: only a name Pendulum shows (handoverName: no glob character) is checked.
-    const landed = [];
-    for (const f of named.filter(handoverName)) {
-      if (modes.has(f) && modes.get(f) !== (await modeIn(f))) continue;
-      if (modes.has(f) && noLines.has(f)) {
-        landed.push(f);
-        continue;
-      }
-      if (!(await applies(f, "--reverse"))) continue;
-      if (await applies(f)) return { ok: false, problem: `is ambiguous: Pendulum cannot tell whether ${against} already has this change to ${f} (write the patch with more context, \`git diff -U10\`)` };
-      landed.push(f);
+    // git's own three-way merge of the patch onto `tree` (git 2.32 or later tries it first): from the pre-image blobs
+    // its `index` lines name, so a change `tree` has already merges to nothing and one beside `tree`'s later changes
+    // keeps them; where those blobs are missing, a straight apply. Never a reverse apply: a change is never dropped
+    // because its undoing happens to fit. A conflict leaves its file at higher stages of the index.
+    const applied = await git(["apply", "--cached", "--3way", "-"], { env, input: text });
+    if (applied.code !== 0) {
+      const unmerged = await git(["ls-files", "--unmerged", "-z"], { env });
+      const conflicted = [...new Set(unmerged.stdout.split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
+      if (conflicted.length) return { ok: false, problem: `conflicts with ${against}'s change to ${conflicted.join(", ")}` };
+      return { ok: false, problem: `does not apply to ${against} as GitHub has it` };
     }
-    if (landed.length < named.length && (await git(["apply", "--cached", ...landed.map((f) => `--exclude=${f}`), "-"], { env, input: text })).code !== 0) return { ok: false, problem: `does not apply to ${against} as GitHub has it` };
     const raw = await git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", tree], { env });
     const entries = raw.code === 0 ? rawEntries(raw.stdout) : null;
     if (entries && !entries.length) return { ok: true, patch: "", files: [] };
     const problem = entriesProblem(entries, protectedList);
     if (problem) return { ok: false, problem };
     const files = entries.map((e) => e.path);
-    const diff = await git(["diff-index", "--cached", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", tree, "--", ...files], { env });
+    const diff = await git(["diff-index", "--cached", "-p", "--full-index", ...HANDOVER_DIFF, tree, "--", ...files], { env });
     if (diff.code !== 0) return { ok: false, problem: "could not be read back from git" };
     const after = patchTextProblem(diff.stdout);
     if (after) return { ok: false, problem: after };
