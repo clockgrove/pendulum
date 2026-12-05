@@ -43,9 +43,9 @@
       }
     },
     "pendulum-handover": {
-      "sha256": "32293539b1c44c2c984d726550af7a0434469b1b047f763d5743beb855931e90",
+      "sha256": "bf6592052fb6978d8eeed65debf6805f50e0d28dc2e065a7aefc92b5fd5be03e",
       "lines": 21,
-      "words": 666
+      "words": 695
     },
     "pendulum-implement-split": {
       "sha256": "38fb19e17c8b835a35efaf2df7482d0fc90b42eb69fe9ddc6e734f0e2adec84c",

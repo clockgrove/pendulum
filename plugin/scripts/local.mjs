@@ -5225,12 +5225,18 @@ async function handoverForPerson(issue, flags) {
   }
   for (const [cmd, args] of r.steps) {
     const done = await exec(cmd, args, { env, cwd: dir });
-    if (done.code !== 0) return fail(`${cmd} ${cmd === "gh" ? "pr create" : "push"} failed: ${String(done.stderr || done.stdout).trim().split("\n").at(-1)?.slice(0, 200)}`);
+    if (done.code !== 0) return fail(`${cmd} ${cmd === "gh" ? "pr create" : "push"} failed: ${cmd === "gh" ? String(done.stderr || done.stdout).trim().split("\n").at(-1)?.slice(0, 200) : gitFailure(done.stderr)}${cmd === "gh" ? `; run \`pendulum handover ${issue} --push\` again to open it` : ""}`);
     if (cmd === "gh") process.stdout.write(`${String(done.stdout).trim()}\n`);
   }
-  log(`#${issue}: the hand-over is on ${branch} and in a pull request; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
+  log(`#${issue}: the hand-over is on ${branch} and in a pull request, its commit unsigned; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
   return 0;
 }
+
+/** The line of git's stderr that says why it failed (`! [rejected] ...`, `error:`, `fatal:`), else its last line. */
+export const gitFailure = (stderr) => {
+  const lines = String(stderr ?? "").trim().split("\n");
+  return (lines.find((l) => /^\s*! \[|^(error|fatal): /.test(l)) ?? lines.at(-1) ?? "").trim().slice(0, 200);
+};
 
 /** Where `pendulum handover` keeps the diff it showed (a blob, in the clone's refs: no file, index or HEAD), for --push. */
 export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue}`;
@@ -5241,8 +5247,10 @@ export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue
  * (`protectedList`). The hand-over is checked against the default branch as fetched now. Without `push`: {shown}, git's
  * diff of it, kept as a blob under handoverShownRef. With `push`: only when that diff is exactly the one shown, the
  * commit (the default branch's tree, the diff applied in a scratch index, written as a tree and committed on the
- * default branch, so no hook runs) and {steps}, the push of that commit to `pendulum-handover/<issue>` and the pull
- * request (`gh pr create`) the caller runs, each value one argument. Neither touches the working tree, the index or HEAD.
+ * default branch, so no hook runs and nothing signs it) and {steps}, the push of that commit to
+ * `pendulum-handover/<issue>` and the pull request (`gh pr create`) the caller runs, each value one argument. A branch
+ * already there with that tree on the default branch (an earlier --push whose pull request step failed) is not pushed
+ * again; one with anything else is refused. Neither touches the working tree, the index or HEAD.
  * A refusal is {why}.
  */
 export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
@@ -5271,15 +5279,25 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
     const title = `#${issue}: the change Pendulum handed over`;
     if ((await git(["read-tree", base], { env: indexEnv })).code !== 0 || (await git(["apply", "--cached", "-"], { env: indexEnv, input: checked.patch })).code !== 0) return { why: `git could not apply the hand-over to ${defaultBranch}; ${nothing}` };
     const tree = (await git(["write-tree"], { env: indexEnv })).stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/.test(tree)) return { why: `git could not write the hand-over's tree; ${nothing}` };
+    // The tree is the diff shown, read back as Pendulum reads it, whatever this clone's apply.* settings did.
+    const built = await git(["diff-tree", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, tree]);
+    if (built.code !== 0 || built.stdout !== checked.patch) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
+    const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]];
+    // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
+    // the default branch as it is now: only the PR is left to open), or anything else, which is refused.
+    const there = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
+    if (there.code !== 0) return { why: `git ls-remote failed: ${gitFailure(there.stderr)}; ${nothing}` };
+    const remote = /^([0-9a-f]{40,64})\t/.exec(there.stdout)?.[1];
+    if (remote) {
+      const got = (await git(["fetch", "-q", "--no-tags", "origin", `refs/heads/${branch}`])).code === 0 ? await git(["show", "-s", "--format=%T %P", remote]) : { code: 1 };
+      if (got.code !== 0 || got.stdout.trim() !== `${tree} ${base}`) return { why: `${branch} is already on origin with another change; delete it, or merge or close its pull request and then delete it, and run --push again; ${nothing}` };
+      return { commit: remote, steps: [pr] };
+    }
+    // commit-tree signs nothing (commit.gpgsign is not read): the commit is unsigned.
     const commit = await git(["commit-tree", tree, "-p", base, "-m", title]);
-    if (!/^[0-9a-f]{40,64}$/.test(tree) || commit.code !== 0) return { why: `git could not commit the hand-over; ${nothing}` };
-    return {
-      commit: commit.stdout.trim(),
-      steps: [
-        ["git", ["-C", dir, "push", "origin", `${commit.stdout.trim()}:refs/heads/${branch}`]],
-        ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]],
-      ],
-    };
+    if (commit.code !== 0) return { why: `git could not commit the hand-over; ${nothing}` };
+    return { commit: commit.stdout.trim(), steps: [["git", ["-C", dir, "push", "origin", `${commit.stdout.trim()}:refs/heads/${branch}`]], pr] };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

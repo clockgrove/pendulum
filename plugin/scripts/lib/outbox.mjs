@@ -2310,7 +2310,7 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
  * published or applied, never the worker's text, so whatever the worker's patch says (a rename or copy from outside, a
  * mode, a garbage or header-only line) the published one shows exactly the files and changes it makes. A rename or copy
  * in the worker's patch (git's own summary of it) is refused outright. A file whose change `tree` already has (its
- * reverse applies there: the same edit landed on the default branch and the branch took it) is left out, and when every
+ * mode, and its reverse applies there while it does not: the same edit landed on the default branch) is left out, and when every
  * file's is, the hand-over is none: {ok: true, patch: "", files: []}. Every other file's hunks must apply to `tree` as
  * git applies them, with the default branch's own later changes kept around them, or the patch is refused: never a
  * silent revert. `git(args, {env, input})` runs git in a repository holding `tree`, with `git.env()` its environment;
@@ -2330,10 +2330,27 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     // The files the patch names (git's own reading, `--numstat -z`), each checked on its own for a change `tree` has.
     const stat = await git(["apply", "--numstat", "-z", "-"], { env, input: text });
     if (stat.code !== 0) return { ok: false, problem: "is no patch git can read" };
-    const named = [...new Set(stat.stdout.split("\0").filter(Boolean).map((f) => f.replace(/^[-\d]+\t[-\d]+\t/, "")))];
+    const stats = stat.stdout.split("\0").filter(Boolean).map((l) => /^([-\d]+)\t([-\d]+)\t(.*)$/s.exec(l)).filter(Boolean);
+    const named = [...new Set(stats.map((m) => m[3]))];
+    const noLines = new Set(stats.filter((m) => m[1] === "0" && m[2] === "0").map((m) => m[3]));
+    // A mode change (git's summary of it) is read from `tree` itself: git applies a hunk over a mode it did not expect.
+    const modes = new Map([...summary.stdout.matchAll(/^ mode change \d{6} => (\d{6}) (.+)$/gm)].map((m) => [m[2], m[1]]));
+    const modeIn = async (f) => /^(\d{6}) /.exec((await git(["ls-tree", tree, "--", f], { env })).stdout)?.[1] ?? null;
+    const applies = async (f, ...how) => (await git(["apply", "--cached", "--check", ...how, `--include=${f}`, "-"], { env, input: text })).code === 0;
+    // A file has landed when `tree` has its mode and its lines: the change undone applies there and the change does not.
+    // Both applying (a line added in a run of the same lines) cannot be told apart, so it is refused, never dropped.
     // --include and --exclude take a glob: only a name Pendulum shows (handoverName: no glob character) is checked.
     const landed = [];
-    for (const f of named.filter(handoverName)) if ((await git(["apply", "--cached", "--check", "--reverse", `--include=${f}`, "-"], { env, input: text })).code === 0) landed.push(f);
+    for (const f of named.filter(handoverName)) {
+      if (modes.has(f) && modes.get(f) !== (await modeIn(f))) continue;
+      if (modes.has(f) && noLines.has(f)) {
+        landed.push(f);
+        continue;
+      }
+      if (!(await applies(f, "--reverse"))) continue;
+      if (await applies(f)) return { ok: false, problem: `is ambiguous: Pendulum cannot tell whether ${against} already has this change to ${f} (write the patch with more context, \`git diff -U10\`)` };
+      landed.push(f);
+    }
     if (landed.length < named.length && (await git(["apply", "--cached", ...landed.map((f) => `--exclude=${f}`), "-"], { env, input: text })).code !== 0) return { ok: false, problem: `does not apply to ${against} as GitHub has it` };
     const raw = await git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", tree], { env });
     const entries = raw.code === 0 ? rawEntries(raw.stdout) : null;
