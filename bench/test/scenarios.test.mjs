@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobsSince, pinRefs, releasePlan, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, windowTest } from "../lib/scenarios.mjs";
+import { jobsSince, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -90,6 +90,31 @@ jobs:
   assert.match(next, new RegExp(`uses: "clockgrove/pendulum@${sha}" # v0\\.10\\.49\n`));
   assert.match(next, /# - uses: clockgrove\/pendulum@old\n {6}- uses: "/);
   assert.match(next, /- uses: actions\/checkout@v5\n$/);
+  assert.match(repinWorkflow(wf, sha, "v$1 $& $'"), /# v\$1 \$& \$'\n/, "a $ in the label is literal");
+});
+
+test("the repin's label is the commit's own release tag, else its short SHA, never the release before it", async () => {
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const asked = [];
+  const tagged = (...args) => (asked.push(args), Promise.resolve("v0.10.49"));
+  assert.equal(await pinLabel(sha, tagged), "v0.10.49");
+  assert.deepEqual(asked, [["describe", "--tags", "--exact-match", "--match", "v*", sha]]);
+  assert.equal(await pinLabel(sha, () => Promise.reject(new Error("fatal: no tag exactly matches"))), "59f092f0");
+});
+
+test("a commit GitHub does not have is refused by the repin and by the release check's pin check; a failed read is no refusal", async () => {
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const missing = (status) => (path) => (path.startsWith("repos/clockgrove/pendulum/commits/") ? Promise.reject(Object.assign(new Error("gh api"), { status })) : null);
+  assert.equal(await unpushed(sha, missing(404)), "59f092f0 is not on clockgrove/pendulum: push it first");
+  assert.equal(await unpushed(sha, missing(422)), "59f092f0 is not on clockgrove/pendulum: push it first");
+  await assert.rejects(unpushed(sha, missing(502)));
+  assert.equal(await unpushed(sha, async () => ({ sha })), null);
+  // The pin check, on an idle repository whose pin is that very commit.
+  const wf = { content: Buffer.from(`jobs:\n  run:\n    steps:\n      - uses: clockgrove/pendulum@${sha}\n`).toString("base64") };
+  const on = (commit) => (path) => (path.includes("/issues?") || path.includes("/pulls?") ? Promise.resolve([]) : path.includes("/commits/") ? commit(path) : Promise.resolve(wf));
+  const check = (commit) => releaseRefusal("clockgrove/pendulum-scratch-2", { sha, head: "v0.10.49", read: on(commit), commitOf: async (r) => r });
+  assert.equal(await check(missing(404)), "v0.10.49 (59f092f0 is not on clockgrove/pendulum: push it first)");
+  assert.equal(await check(async () => ({ sha })), null);
 });
 
 test("scenarios run on any of the scratch set, whatever its case, or the exact --allow-repo; nothing else", () => {

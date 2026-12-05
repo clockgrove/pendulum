@@ -74,7 +74,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { EXIT, pinRefs, releasePlan, runScenario, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
+import { EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -172,7 +172,7 @@ if (values.scenario !== undefined) {
  * uses must be idle and pin the range's HEAD. One PASS or FAIL line each; never returns.
  */
 async function runSelected(picked, line, head) {
-  if (values.repo !== undefined || values["allow-repo"] !== undefined) usage("--run-selected runs on the scratch set (bench/lib/scenarios.mjs SCRATCH_SET); --repo and --allow-repo do not apply");
+  if (values.repo !== undefined || values["allow-repo"] !== undefined || values.out !== undefined) usage("--run-selected runs on the scratch set (bench/lib/scenarios.mjs SCRATCH_SET) and prints its verdicts; --repo, --allow-repo and --out do not apply");
   const plan = releasePlan(picked.map((p) => p.name));
   for (const p of picked) process.stderr.write(`selected ${line(p)}\n`);
   const names = (list) => list.map((x) => (typeof x === "string" ? x : `${x.name} on ${x.repo}`)).join(", ") || "none";
@@ -183,7 +183,7 @@ async function runSelected(picked, line, head) {
   const sha = await commitOf(head);
   const refusals = sha ? [] : [`${head} does not resolve to a commit in this checkout; fetch it first`];
   if (sha)
-    for (const r of await Promise.all(plan.repos.map((repo) => repoRefusal(repo, sha, head, commitOf).catch((e) => `${repo}: not read (${String(e.message).slice(0, 160)}); check gh's access to it`)))) if (r) refusals.push(r);
+    for (const r of await Promise.all(plan.repos.map((repo) => releaseRefusal(repo, { sha, head, read: ghApi, commitOf }).catch((e) => `${repo}: not read (${String(e.message).slice(0, 160)}); check gh's access to it`)))) if (r) refusals.push(r);
   if (refusals.length) {
     process.stdout.write(`${values["dry-run"] ? "would not start" : "NOT STARTED"}: ${refusals.join("; ")}\n`);
     process.exit(values["dry-run"] ? 0 : EXIT.notStarted);
@@ -228,7 +228,8 @@ async function runSelected(picked, line, head) {
         const what = last.replace(/^(PASS|FAIL|NOT EXERCISED|NOT STARTED) [^:]*: /, "");
         const ok = code === EXIT.pass && last.startsWith("PASS ");
         const word = /^(NOT EXERCISED|NOT STARTED) /.exec(last)?.[1].toLowerCase();
-        const result = `${ok ? "PASS" : "FAIL"} ${name} (${target}): ${word && !ok ? `${word}: ` : ""}${what}`;
+        // A not-exercised verdict already says so (scenarios.mjs c.notExercised); a not-started one does not.
+        const result = `${ok ? "PASS" : "FAIL"} ${name} (${target}): ${word && !ok && !what.startsWith(`${word}:`) ? `${word}: ` : ""}${what}`;
         process.stdout.write(`${result}\n`);
         results.push({ name, ok, result });
         done({ name, ok, result });
@@ -243,21 +244,6 @@ async function runSelected(picked, line, head) {
   await Promise.all([...plan.together.map((x) => one(x.name, x.repo, true)), ...plan.alone.map(lane)]);
   process.stderr.write(`release check: ${results.filter((r) => r.ok).length}/${results.length} passed\n`);
   process.exit(results.every((r) => r.ok) ? 0 : 1);
-}
-
-/**
- * Why `repo` cannot take part in a release check of `head` (its commit `sha`; `commitOf` resolves a ref in this
- * checkout), with the fix, or null: an open issue or PR, or a Pendulum pin in its pendulum.yml on another commit.
- */
-async function repoRefusal(repo, sha, head, commitOf) {
-  const issues = (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length;
-  const prs = (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length;
-  if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
-  const wf = await ghApi(`repos/${repo}/contents/.github/workflows/pendulum.yml`);
-  const refs = pinRefs(Buffer.from(wf.content || "", "base64").toString("utf8"));
-  const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
-  for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
-  return off.length ? `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\`` : null;
 }
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */

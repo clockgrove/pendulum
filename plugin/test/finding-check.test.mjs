@@ -1253,6 +1253,9 @@ test("review_policy safety-only: after the one answer round a PR whose open find
       assert.equal(d.result.reason, `1 follow-up finding(s) still open after the answer round were left open and listed on the Objective (${filed.url}); no blocking finding is open, so the PR goes on`);
       assert.deepEqual(d.names, ["follow-ups"], "no answer round read or taken, no review label");
       assert.deepEqual(d.steps[0].findings.map((f) => f.id), [200]);
+      // Under `all` the same finding holds the PR for another answer round.
+      const all = await exitOn(null, { ...ctx, policy: "all", open, found: [{ id: 200, kind: "not-fixed", note: "judged not resolved" }] });
+      assert.deepEqual([all.result.exit, all.result.rerun, all.names], ["delivered", true, ["rounds", "record", "label"]]);
       // A blocking finding still open after the answer round Blocks at once, naming it.
       const left = await list(pr({ reviews: [review], lineComments: [follow, blocking, answer(201, "Fixed.")], resolved: [200] }));
       assert.deepEqual(left.map((c) => c.id), [201]);
