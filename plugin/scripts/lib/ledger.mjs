@@ -251,12 +251,14 @@ export function planFixPrompt(end, entries) {
  * a plan or claim fault the harness made (not one with a `fix`, Pendulum's own) is put to the same session once through
  * `ask(prompt)` (planFixPrompt), which reads $PENDULUM_OUT again and resolves true when the harness ran, false when it
  * could not be asked (no time or budget left; null `ask`: none can be, as with `--here`); then `check()` again. A fault
- * left after that Blocks, its reason listing the ids (faultText). Returns planExit's answer.
+ * left after that Blocks, its reason listing the ids (faultText). Returns planExit's answer, or null when a `check()`
+ * answered null (its read failed, and its caller Blocked on that). What `ask` throws is not caught.
  */
 export async function planExitAsked(check, entries, ask = null) {
   let end = await check();
-  if (!end.fault || end.fix) return end;
+  if (!end?.fault || end.fix) return end ?? null;
   if (ask && (await ask(planFixPrompt(end, entries)))) end = await check();
+  if (!end) return null;
   return end.fault && !end.fix ? { ...end, fault: faultText(end, entries) } : end;
 }
 

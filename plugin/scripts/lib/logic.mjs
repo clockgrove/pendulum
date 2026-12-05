@@ -2018,7 +2018,8 @@ export const entryKey = (id) =>
  * The acceptance entries an issue states, so the reviewer judges each one: the top-level list items in the section the
  * pendulum-file skill writes, a Markdown heading whose text is exactly `Acceptance` (any level, any case), down to the
  * next heading of its level or above; items under its sub-headings are entries too. Each is {id, text}: the id is the
- * item's own label ("- **B:** ..." is B) or else its 1-based position; nested items and continuation lines join their
+ * item's own label ("- **B:** ..." is B) or else its 1-based position, unique (a label an earlier label took is
+ * dropped; a position a label or an earlier entry took gives way to the next free one); nested items and continuation lines join their
  * entry's text. [] when the issue has no such section: the reviewer then names the entries from the issue text itself.
  */
 export function acceptanceEntries(body) {
@@ -2052,10 +2053,17 @@ export function acceptanceEntries(body) {
       current = null;
     }
   }
+  // Every id is unique, so acceptance.json, the task card and the ledger's check name one entry each: a label an earlier
+  // entry's label already took is dropped, and an entry with no label takes its position, else the next one no entry has.
   const seen = new Set();
+  const labels = entries.map((e) => {
+    if (e.id === null || seen.has(entryKey(e.id))) return null;
+    seen.add(entryKey(e.id));
+    return e.id;
+  });
   return entries.map((e, i) => {
-    let id = e.id ?? String(i + 1);
-    if (seen.has(entryKey(id))) id = String(i + 1);
+    let id = labels[i];
+    for (let n = i + 1; id === null; n += 1) if (!seen.has(entryKey(String(n)))) id = String(n);
     seen.add(entryKey(id));
     return { id, text: e.text };
   });

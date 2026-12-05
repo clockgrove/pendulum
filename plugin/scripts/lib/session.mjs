@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
 import { runValidation } from "./checkout.mjs";
+import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
 import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
 import {
@@ -3261,6 +3262,31 @@ export function harnessAsker({ harness, model, effort = null, session, cwd, env,
   };
   return { ask, usage };
 }
+
+/** Why a work stage's exit Blocks when the plan ledger's GitHub reads or write fail (exitStep). */
+export const PLAN_LEDGER_FAILED = "the plan ledger could not be read or written";
+
+/**
+ * The plan ledger's check at a work stage's exit with its one re-ask (ledger.mjs planExitAsked, #858). Each `check()`
+ * (its GitHub reads and planExit) is an exit step: a read that fails Blocks `decision` as the ledger's and answers null.
+ * The re-ask `ask` runs outside any exit step, as the exit record's ask does: what it throws (a usage limit, an outage,
+ * a harness start refused) ends the stage on that (worker.mjs), never as the ledger's Block.
+ */
+export const planCheckAtExit = (decision, check, entries, ask) => planExitAsked(() => exitStep(decision, PLAN_LEDGER_FAILED, check), entries, ask);
+
+/** The checkout as a plan-fix pass found and left it: its HEAD and `git status --porcelain`, or null when unreadable. */
+export async function checkoutState(agentGit) {
+  const head = await agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
+  const status = await agentGit(["status", "--porcelain", "-z", "--untracked-files=all"]).catch(() => null);
+  return head?.code === 0 && status?.code === 0 ? { head: String(head.stdout).trim(), status: String(status.stdout) } : null;
+}
+
+/**
+ * Why a plan-fix pass's checkout cannot stand (#858), or "": the pass may change only $PENDULUM_OUT's plan.json and
+ * exit.json, so a HEAD or working tree other than before it (or one that cannot be read) Blocks, and nothing of it is
+ * pushed (no push follows the exit's checks).
+ */
+export const planFixChanged = (before, after) => (before && after && before.head === after.head && before.status === after.status ? "" : "the plan-fix pass changed the checkout (a commit or a file); it may change only plan.json and exit.json in $PENDULUM_OUT, and nothing it changed is pushed");
 
 /**
  * The harness's exit record: `text`, the exit.json it left in $PENDULUM_OUT (handoff.mjs readOut),
