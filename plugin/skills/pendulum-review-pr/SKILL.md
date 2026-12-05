@@ -38,7 +38,7 @@ Before writing a comment, find the body's answer to it (an assumption, a checkli
 - Hand-written protocol, format, codec or provider-API code: reference.md, "SDK first".
 - A protected path touched, an undone item missing from Undone, or a hand-over (reference.md).
 
-On a split part the prompt says is not the last, an entry the PR body assigns to a later part is deferred: reference.md, "Split parts". The foundation pass: reference.md, "Foundation review".
+On a split part, only an entry the prompt defers is deferred: reference.md, "Split parts". The foundation pass: reference.md, "Foundation review".
 
 ## What you do not do
 
