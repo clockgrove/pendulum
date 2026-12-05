@@ -38,7 +38,7 @@ export const mergeAnswers = (more = {}) => ({
   edit: "same",
   removals: [[]],
   threads: [[]],
-  exits: [[]],
+  ledger: [{ ledger: { items: [], revisions: [] }, exits: [] }],
   merge: (s) => (s.queue ? "queued" : "merged"),
   ...more,
 });

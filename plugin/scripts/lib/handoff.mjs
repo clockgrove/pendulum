@@ -1,6 +1,6 @@
 // The hand-off between the harness and Pendulum. The harness never writes to GitHub: it reads what Pendulum rendered
-// into $PENDULUM_IN and leaves its intent as files in $PENDULUM_OUT (plan.md, pr.md, replies.json, note.md, exit.json,
-// and workflow.patch for a change under .github/ it hands over: handover.mjs).
+// into $PENDULUM_IN and leaves its intent as files in $PENDULUM_OUT (plan.md, plan.json, pr.md, replies.json, note.md,
+// exit.json, and workflow.patch for a change under .github/ it hands over: handover.mjs).
 // Pendulum reads them, sanitises the text, adds its own markers and makes every write. Every byte crossing between the
 // two goes through the agent's own sandbox (backend().sandbox.command), so a symlink, a FIFO or a swapped directory
 // reaches only what the harness itself could reach.
@@ -15,10 +15,11 @@ import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, classLine, decisionsSection
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
+import { PLAN_FILE, book, ledgerAt, ledgerIn, ledgerLine, planIn } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
-export const OUT_FILES = ["plan.md", "pr.md", "replies.json", "note.md", "exit.json", HANDOVER_FILE];
+export const OUT_FILES = ["plan.md", PLAN_FILE, "pr.md", "replies.json", "note.md", "exit.json", HANDOVER_FILE];
 /** The largest hand-off file Pendulum reads; GitHub's own comment and body limit is 65,536 characters. */
 export const FILE_CAP = 256 * 1024;
 const TEXT_MAX = 60_000;
@@ -50,11 +51,11 @@ export function sanitize(text, { max = TEXT_MAX } = {}) {
 
 /**
  * One line of the review body for a judged entry: one line, sanitised, cut at 300 characters. `by`: the maintainer's
- * decision that assigns a not-met entry elsewhere (reviewPost), named by its author and link; `open`: its finding is
- * already open on the PR.
+ * decision that assigns a not-met entry elsewhere (reviewPost), named by its author and link; `deferred`: Pendulum
+ * deferred the entry to a later part; `open`: its finding is already open on the PR.
  */
-const judgedLine = (a, { splitPart = false, by = null, open = false } = {}) => {
-  const how = a.met ? "met" : by ? `not met; assigned by ${by.author}'s decision${by.url ? ` ${by.url}` : ""}` : splitPart && a.deferred ? "deferred to a later part" : open ? "not met; its finding is already open on this PR" : "not met";
+const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
+  const how = a.met ? "met" : by ? `not met; assigned by ${by.author}'s decision${by.url ? ` ${by.url}` : ""}` : deferred ? "deferred to a later part" : open ? "not met; its finding is already open on this PR" : "not met";
   const text = sanitize(`${a.entry}: ${how}${a.evidence ? ` (${a.evidence})` : ""}`).replace(/\s+/g, " ").trim();
   return `- ${text.length > 300 ? `${text.slice(0, 299)}…` : text}`;
 };
@@ -186,7 +187,7 @@ export function noReviewReason(recs, reviewOf) {
  * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) ends with the decision
  * marker, `<!-- pendulum:<issue>:decision:line:<id> -->` (logic.mjs findingDecision, #780).
  */
-export function reviewPost({ issue, review, diff, entries = [], ok = true, splitPart = false, foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
+export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
   if (!review && !foundation) throw new Error("no review to post: no pass answered");
   if (review?.parsed === false) throw new Error("no review to post: the reviewer's answer held no findings JSON");
@@ -201,9 +202,13 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
   const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
   const assignedBy = (a) => (!a.met && typeof a.decision === "string" ? (byKey.get(a.decision) ?? null) : null);
   const openEntries = new Set(own(open).map(commentEntry).filter(Boolean));
+  // An entry is deferred only when Pendulum deferred it (served by no plan item this part claims or a merged part
+  // delivered: review.mjs splitPartBrief) and the reviewer judged it so.
+  const later = new Set((deferred || []).map(entryKey));
+  const isDeferred = (a) => !a.met && a.deferred === true && later.has(entryKey(a.entry));
   // No comment is added for an entry judged deferred on a split part that is not the last (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !(splitPart && a.deferred) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
   // `decision`: the marker after its text lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
@@ -223,7 +228,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
     said =
       review && judgedNone(review, entries)
         ? "the reviewer judged none of the acceptance entries; this is not a clean pass."
-        : judged.some((a) => !a.met && !(splitPart && a.deferred))
+        : judged.some((a) => !a.met && !isDeferred(a))
           ? "no new line findings; the review body lists the acceptance entries not met."
           : "no findings; the pass ran and returned nothing line-tied.";
   }
@@ -236,7 +241,7 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, split
       ? [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: one comment-only review of two passes${on}, ${count}; the foundation pass ${checked} and raised ${extra.length}.`]
       : [marker(issue, "review"), marker(issue, "foundation"), `Pendulum reviewer: the foundation pass, after this PR's first review (the Objective was labelled a foundation one since), ${count}; it ${checked}.`];
   if (review) {
-    lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { splitPart, by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
+    lines.push("", judged.length ? "Acceptance as the reviewer judged it:" : "The reviewer judged no acceptance entry.", ...judged.slice(0, 60).map((a) => judgedLine(a, { deferred: isDeferred(a), by: assignedBy(a), open: !a.met && !commented.has(entryKey(a.entry)) && openEntries.has(entryKey(a.entry)) })));
     if (unjudged.length) lines.push("", `Not judged: ${unjudged.map((id) => sanitize(id)).join(", ")}.`);
   }
   if (said) lines.push("", `Pendulum reviewer: ${said}`);
@@ -501,11 +506,11 @@ export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[
 
 /**
  * The files of $PENDULUM_IN: the issue, the maintainers' decisions (all of them, uncut), the plan comment and the PR as
- * they stand (Pendulum's hand-over line left out), the hand-over Pendulum published (workflow.patch), the review comments to answer, the failed checks' whole
+ * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the hand-over Pendulum published (workflow.patch), the review comments to answer, the failed checks' whole
  * logs, the diff since the last green head, the merged parts of a split Objective, and the default branch's commit
  * Pendulum fetched.
  */
-export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = null, pr = null, handover = null, reviewComments = [], checks = [], diff = null, parts = [], base = "" }) {
+export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = null, ledger = null, pr = null, handover = null, reviewComments = [], checks = [], diff = null, parts = [], base = "" }) {
   const files = {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
     "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity)}\n` : "No maintainer decisions recorded.\n",
@@ -513,6 +518,7 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
     "base.txt": `${base}\n`,
   };
   if (plan !== null) files["plan.md"] = plan;
+  if (ledger) files[PLAN_FILE] = planIn(ledger);
   if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutHandoverLine(pr.body || "", issue)}\n`;
   if (handover) files[HANDOVER_FILE] = handover;
   if (parts.length) files["parts.md"] = `Merged parts of this Objective, oldest first:\n\n${parts.map((p) => `- PR #${p.number}: ${p.title} (${p.html_url})`).join("\n")}\n`;
@@ -597,7 +603,8 @@ const recordHead = (issue, body, record) => (now) => {
 /**
  * The Objective's plan comment among `comments`: the newest written (its last update) of those that carry the marker on
  * their first line and come from Pendulum's own login or a person who can push (local mode writes as its developer):
- * {id, at (when it was posted), own, text (the plan, the marker line dropped), record (the plan-text record, or null)}.
+ * {id, at (when it was posted), own, text (the plan, the marker line and the ledger dropped), record (the plan-text
+ * record, or null), ledger (the plan ledger, ledger.mjs ledgerIn, or null)}.
  * No other App counts (logic.mjs trustedAuthor), github-actions[bot] included: its comment never stands in for a plan
  * comment that exists. Only when none does, the oldest such App comment's time is kept ({foreign: true}, no text, no
  * record), so a stage decides on GitHub's edit times rather than on no plan at all: never laxer than without it. A record
@@ -613,12 +620,13 @@ export function planOf(comments, issue) {
     // Pendulum's App seen from a local process looks like any other App: its time only, the earliest such comment's.
     const posted = (x) => Date.parse(x.created_at) || 0;
     const app = marked.filter((x) => x.user?.type === "Bot").sort((a, b) => posted(a) - posted(b))[0];
-    return app ? { id: app.id, at: app.created_at ?? null, own: false, foreign: true, text: null, record: null } : null;
+    return app ? { id: app.id, at: app.created_at ?? null, own: false, foreign: true, text: null, record: null, ledger: null } : null;
   }
   const nl = c.body.indexOf("\n");
   // GitHub's web editor saves a comment with CRLF line ends: the marker line's `\r` is no part of the record.
   const first = (nl < 0 ? c.body : c.body.slice(0, nl)).replace(/\r$/, "");
-  return { id: c.id, at: c.created_at ?? null, own: isSelf(c), text: nl < 0 ? "" : c.body.slice(nl + 1), record: planTextOf(first.slice(mark.length)) };
+  const after = nl < 0 ? "" : c.body.slice(nl + 1);
+  return { id: c.id, at: c.created_at ?? null, own: isSelf(c), text: planTextIn(after), record: planTextOf(first.slice(mark.length)), ledger: ledgerIn(after) };
 }
 
 /** The comments made after the Objective's last restart (logic.mjs restartedAt), or all of them when it has none. */
@@ -656,23 +664,81 @@ export const planBody = (text) => (typeof text !== "string" || !text.trim() ? nu
 export const planHead = (issue, body, record, now) => (record ? recordHead(issue, body, record)(now) : (now ?? ""));
 
 /**
- * Post plan.md as the issue's plan comment when it changed since the last post. `record` (planTextMarker) goes on the
- * marker line: the text this stage works from, or null when the stage knows none. Returns a function to call per read.
+ * Post plan.md as the issue's plan comment when it changed since the last post, the ledger the comment holds kept below
+ * it. `record` (planTextMarker) goes on the marker line: the text this stage works from, or null when the stage knows
+ * none. Returns a function to call per read.
  */
 export function planSync(repo, issue, opts, record = null) {
   let last = null;
   return async (text) => {
     const body = planBody(text);
     if (body === null || body === last) return false;
-    await upsertComment(repo, issue, marker(issue, "plan"), body, opts, { head: (now) => planHead(issue, body, record, now) });
+    await upsertComment(repo, issue, marker(issue, "plan"), (now) => withLedger(body, ledgerIn(now)), opts, { head: (now, full) => planHead(issue, full, record, now) });
     last = body;
     return true;
   };
 }
 
-/** Write `record` with the plan `plan` (planOf) on this login's own plan comment, its text unchanged. */
+/** Write `record` with the plan `plan` (planOf) on this login's own plan comment, its text and ledger unchanged. */
 export async function stampPlan(repo, issue, plan, record, opts) {
-  await upsertComment(repo, issue, marker(issue, "plan"), plan.text, opts, { head: recordHead(issue, plan.text, record) });
+  await upsertComment(repo, issue, marker(issue, "plan"), (now) => now ?? plan.text, opts, { head: (now, full) => recordHead(issue, full, record)(now) });
+}
+
+/** The plan text of a plan comment's body (after its marker line): what comes before the ledger. */
+export const planTextIn = (body) => {
+  const at = ledgerAt(body);
+  return at < 0 ? String(body ?? "") : String(body).slice(0, at).trimEnd();
+};
+
+/**
+ * The plan ledger as the issue shows it, under its hidden line (ledger.mjs ledgerLine): each item with the PR that
+ * delivered it, open, or dropped with the reason, and the plan's revisions.
+ */
+export function ledgerSection(ledger) {
+  const cell = (t) => sanitize(String(t), { max: 400 }).replace(/\s+/g, " ").replace(/\|/g, "\\|");
+  const row = (i) => `| ${i.dropped ? `~~${cell(i.id)}~~` : cell(i.id)} | ${cell(i.text)} | ${cell(i.acceptance.join(", "))} | ${i.pr ? `#${i.pr}` : i.dropped ? `dropped: ${cell(i.dropped)}` : "open"} |`;
+  const rev = (r, n) => `${n + 1}. ${cell(String(r.at ?? "").slice(0, 10))}${r.pr ? ` (PR #${r.pr})` : ""}: ${[r.added?.length ? `added ${cell(r.added.join(", "))}` : "", r.changed?.length ? `changed ${cell(r.changed.join(", "))}` : "", ...(r.dropped || []).map((d) => `dropped ${cell(d.id)} (${cell(d.reason)})`)].filter(Boolean).join("; ")}`;
+  return [ledgerLine(ledger), "### Plan ledger", "", "Pendulum's record of the plan: each item, the acceptance entries it serves, and the merged PR that delivered it. Only a merge books an item; what is open is what is left.", "", "| Item | What | Serves | Delivered by |", "| --- | --- | --- | --- |", ...ledger.items.map(row), "", "Revisions:", ...(ledger.revisions || []).map(rev)].join("\n");
+}
+
+/**
+ * A plan comment's body (after its marker line): the plan text, then the ledger when there is one. The ledger is the
+ * record: when both would pass GitHub's limit on a comment (with room left for the marker line), the plan text is cut.
+ */
+export function withLedger(text, ledger) {
+  if (!ledger) return text;
+  const section = ledgerSection(ledger);
+  const room = COMMENT_MAX - 1024 - Buffer.byteLength(section);
+  let t = String(text ?? "");
+  if (Buffer.byteLength(t) > room) t = `${Buffer.from(t).subarray(0, Math.max(0, room - 200)).toString().replace(/\uFFFD+$/, "")}\n\n(the plan is cut here to leave room for the ledger)`;
+  return t ? `${t}\n\n${section}` : section;
+}
+
+/**
+ * Write `ledger` on this login's plan comment, below the plan text it holds; the marker line's record is kept, fitted
+ * again. `posted` (planOf): the plan comment as read, whose text and record a new comment of this login's starts from
+ * (another route's login wrote the plan: a session's, then the Action's).
+ */
+export async function writeLedger(repo, issue, ledger, opts, posted = null) {
+  await upsertComment(repo, issue, marker(issue, "plan"), (now) => withLedger(now === null ? (posted?.text ?? "") : planTextIn(now), ledger), opts, {
+    head: (now, full) => {
+      const r = now === null ? (posted?.record ?? null) : planTextOf(now);
+      return r ? recordHead(issue, full, r)(now) : (now ?? "");
+    },
+  });
+}
+
+/**
+ * Book merged PR `pr`'s claim (item ids) on the plan ledger (ledger.mjs book): written only when an open item gets its
+ * PR, so a merge followed twice writes once. Returns whether it wrote. No ledger books nothing (reconcile Blocks then).
+ */
+export async function bookLedger(repo, issue, pr, claim, opts) {
+  const posted = await planComment(repo, issue, opts);
+  if (!posted?.ledger) return false;
+  const booked = book(posted.ledger, pr, claim);
+  if (JSON.stringify(booked) === JSON.stringify(posted.ledger)) return false;
+  await writeLedger(repo, issue, booked, opts, posted);
+  return true;
 }
 
 /** Post note.md, the harness's account of what blocked it, as one comment on the issue. */
@@ -963,17 +1029,6 @@ export async function mergedParts(repo, issue, opts) {
   return out;
 }
 
-/** The items the part a stage is writing leaves for the next, from its exit records (exit.json's `part`, the stage's own first); null when none names a part. */
-/**
- * How many items this stage's part leaves (the first record given that the harness wrote): its `part`'s count, 0 with no
- * `part` (pendulum-deliver-pr: the last part names none, #849); null with no harness record (a stand-in Pendulum made,
- * or none at all), so the PR's earlier count stands (reconcile.mjs remainingOf).
- */
-export const ownRemaining = (records) => {
-  const own = records.find(Boolean);
-  return own ? (own.part?.remaining.length ?? 0) : null;
-};
-
 /** Read the exit record from exit.json's text; null when it is absent or not a record. */
 export const exitFromOut = (files) => (typeof files?.["exit.json"] === "string" ? parseExitRecord(files["exit.json"]) : null);
 
@@ -1006,9 +1061,10 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     // The default branch as GitHub has it, handed to the checkout as a bundle (outbox.mjs feed): Pendulum runs no git there.
     const base = await outbox.feed();
     const pr = prNumber ? await getPr(repo, prNumber, opts).catch(() => null) : await findPr(repo, branch, opts).catch(() => null);
-    plan = planHanded(await planComment(repo, issue, opts).catch(() => null), record);
+    const posted = await planComment(repo, issue, opts).catch(() => null);
+    plan = planHanded(posted, record);
     const handover = (await handoverPosted(repo, issue, opts).catch(() => null))?.patch ?? null;
-    await writeIn(dirs, inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, pr, handover, reviewComments, checks, diff, parts, base }), env);
+    await writeIn(dirs, inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, ledger: posted?.ledger ?? null, pr, handover, reviewComments, checks, diff, parts, base }), env);
   };
   const collect = async () => {
     const r = await readOut(dirs, env);

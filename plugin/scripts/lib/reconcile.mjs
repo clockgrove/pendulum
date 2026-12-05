@@ -13,6 +13,7 @@
 import { addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
 import { isSelf, knownWriter, marker, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
+import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn } from "./ledger.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -55,6 +56,12 @@ function recordsOf(comments, mark, { writersKnown = true } = {}) {
   const unread = ours.length < marked.length && (!writersKnown || !selfLogin());
   return { ours, unread };
 }
+
+/** The comments made after the Objective's last restart (logic.mjs restartedAt), or all of them when it has none. */
+const sinceRestartOf = (comments) => {
+  const since = Date.parse(restartedAt(comments || []));
+  return Number.isFinite(since) ? (comments || []).filter((c) => !(Date.parse(c.created_at) <= since)) : comments || [];
+};
 
 const jsonLine = (body, tag) => {
   const m = new RegExp(`^<!-- pendulum:${tag} (.*) -->$`, "m").exec(body || "");
@@ -348,10 +355,11 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * One exit record from what a stage knows as it ends: its `kind` (EXIT_KINDS), the `stage` that wrote it, the `pr` it
  * leaves (its number, or null), the `reason`, a Block's `cause`, a Question's `form` (logic.mjs questionForm), a wait's
  * or a pause's `event` (what it waits for: WAIT_EVENTS), `on` (which one: the branch and jobs, the reviewers, the
- * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and, for a split, `remaining`: how many items this part leaves for the next (null when the harness wrote no
- * exit record: the PR's earlier count stands, remainingOf). `followed`: the merged PR whose merge this record follows.
+ * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and `delivers`: the
+ * plan items a work stage's PR claims (ledger.mjs planExit validated them; a merge books them). `followed`: the merged
+ * PR whose merge this record follows.
  */
-export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, form = null, event = null, until = null, on = null, remaining = null, followed = null, at = new Date().toISOString() }) {
+export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, form = null, event = null, until = null, on = null, delivers = null, followed = null, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
   return {
     kind,
@@ -364,7 +372,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
     ...(event ? { event } : {}),
     ...(Number.isFinite(Date.parse(until)) ? { until: new Date(until).toISOString() } : {}),
     ...(on ? { on: String(on).replace(/--!?>/g, "->").slice(0, REASON_MAX) } : {}),
-    ...(Number.isInteger(remaining) && remaining >= 0 ? { remaining } : {}),
+    ...(Array.isArray(delivers) && delivers.length ? { delivers: delivers.map(String) } : {}),
     ...(Number.isInteger(followed) && followed > 0 ? { followed } : {}),
   };
 }
@@ -376,9 +384,7 @@ export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, 
  * `{unread: true}` when the record's author cannot be checked.
  */
 export function exitsOf(comments, issue, { writersKnown = true } = {}) {
-  const since = Date.parse(restartedAt(comments || []));
-  const live = Number.isFinite(since) ? (comments || []).filter((c) => !(Date.parse(c.created_at) <= since)) : comments || [];
-  const { ours, unread } = recordsOf(live, EXITS(issue), { writersKnown });
+  const { ours, unread } = recordsOf(sinceRestartOf(comments), EXITS(issue), { writersKnown });
   if (unread) return { unread: true };
   const c = ours[0];
   const list = c ? jsonLine(c.body, "exits") : null;
@@ -430,13 +436,6 @@ export function epochOf({ exits = [], restart = null, created = null }) {
 /** epochOf from the issue and its comments as GitHub returned them. */
 export const epochIn = (issue, comments, { writersKnown = true } = {}) => epochOf({ exits: exitsOf(comments, issue.number, { writersKnown }).records ?? [], restart: restartedAt(comments || []), created: issue.created_at ?? null });
 
-/**
- * How many items PR `pr`'s part leaves for the next: its newest exit record that names a count; 0 with none (the last
- * part, or no split). A work stage's record always names one when the harness wrote its exit (handoff.mjs ownRemaining:
- * no `part` is 0, the last part), so a count from a Block on the way never outlives the delivery after it (#849).
- */
-export const remainingOf = (exits, pr) => exits.findLast((x) => x.pr === pr && Number.isInteger(x.remaining))?.remaining ?? 0;
-
 /** The PRs whose merge Pendulum has followed (a next part queued, the split's cap Blocked), oldest first. */
 export const followedOf = (exits) => exits.filter((x) => Number.isInteger(x.followed)).map((x) => x.followed);
 
@@ -444,19 +443,23 @@ export const followedOf = (exits) => exits.filter((x) => Number.isInteger(x.foll
 export const mergedPartsOf = (exits) => [...new Set(followedOf(exits))];
 
 /**
- * Whether PR `pr`'s merge closes the Objective (`Closes #N` in its body) or leaves it open for the next part (`Refs
- * #N`): decided here alone, from the part its exit records name. A part that leaves items never closes it.
+ * The plan ledger (ledger.mjs) on the Objective's plan comment since its last restart: the newest trusted one's, null
+ * when there is none, `{unread: true}` when one is there whose author cannot be checked for now.
  */
-export const closesObjective = (exits, pr) => remainingOf(exits, pr) === 0;
+export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
+  const { ours, unread } = recordsOf(sinceRestartOf(comments), marker(issue, "plan"), { writersKnown });
+  if (unread) return { unread: true };
+  const seen = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
+  const c = [...ours].sort((a, b) => seen(b) - seen(a))[0];
+  return c ? ledgerIn(c.body) : null;
+}
 
 /**
- * closesObjective for a stage that has not written its exit record yet: `own`, the items the part it is writing leaves
- * (ownRemaining's: null with no harness record, so the PR's earlier count stands).
+ * Whether PR `pr`'s merge closes the Objective (`Closes #N`) or leaves it open for the next part (`Refs #N`): it closes
+ * when nothing of the plan is left once its claim is booked (`claim`: the stage's own, else the newest its records
+ * name). No ledger closes nothing.
  */
-export const closesWith = (exits, pr, own = null) => (Number.isInteger(own) ? own : remainingOf(exits, pr)) === 0;
-
-/** The 1-based number of PR `pr`'s part when it is a split part that leaves work for the next; null for the last part or a one-PR Objective. */
-export const splitPartOf = (exits, pr) => (remainingOf(exits, pr) > 0 ? { number: mergedPartsOf(exits).filter((n) => n !== pr).length + 1 } : null);
+export const closesWith = (ledger, exits, pr, claim = null) => !!ledger && !ledger.unread && leftAfter(ledger, claim ?? claimOf(exits, pr)).length === 0;
 
 // ------------------------------------------------------------------ the facts
 
@@ -488,7 +491,7 @@ export function prFact(pr, { reviewLabel = "pendulum:review" } = {}) {
  * `reopened` (ISO: when a person who can push last reopened the issue), `lost` (the lost-stage rule's inputs:
  * `{relaunch, reason, cause}`), `resume` (this pass is the local loop that may take a paused or lost stage of its own
  * up again now) and the settings `autoMerge`, `maxParts`, `pauseMs`. A wait is no fact a pass adds: it is read from
- * the exit record that began it (`event`, `on`, `until`).
+ * the exit record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf).
  */
 export function factsOf({ issue, comments, pr = null, now, label = "pendulum:objective", writersKnown = true, ...read }) {
   const labels = names(issue);
@@ -499,6 +502,7 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
     issue: { number: issue.number, open: !issue.state || issue.state === "open", objective: labels.includes(label), draft: labels.includes("pendulum:draft"), restart: labels.includes("pendulum:restart") || issue.restarted === true, local: labels.includes("pendulum:local") },
     lease: lease?.unread || exits.unread ? { unread: true } : lease,
     exits: exits.records ?? [],
+    ledger: ledgerOf(comments, issue.number, { writersKnown }),
     pr: prFact(pr),
     holder: null,
     go: null,
@@ -586,8 +590,9 @@ const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review
  * The Objective's state and next action from its facts (factsOf). Pure: no read, no write, no clock but `facts.now`.
  * Returns `{state, action, why}` and, with the action: a Block's `cause` and `reason`; a wait's `event` and `until`
  * (ms, when only time ends it); a start's `stage`, and `resumes` (the wait it ends) when it takes a waiting stage up
- * again; `followed`, the merged PR a next part, a finish or a cap follows; `closes`, for a merge, whether the PR closes
- * the Objective; `answers`, a ready mark on a Question's PR (questionReady).
+ * again; `followed`, the merged PR a next part, a finish or a cap follows, and `books`, the plan items its merge books
+ * (its claim, ledger.mjs claimOf); a Block's `fix` and `next` when it has its own; `closes`, for a merge, whether the
+ * PR closes the Objective; `answers`, a ready mark on a Question's PR (questionReady).
  *
  * The order is the rule. What GitHub settles comes first (a closed issue, a merged PR), then what a person set (a
  * stop, a restart), then who holds the Objective (the lease), then Pendulum's own records.
@@ -635,24 +640,32 @@ function decide(f) {
   const last = exits.at(-1) ?? null;
   const followed = followedOf(exits);
 
+  // The plan items a merged PR's merge books: its claim, when there is a ledger to book them on.
+  const books = (n) => (f.ledger && !f.ledger.unread ? { books: claimOf(exits, n) } : {});
+
   // A closed issue is Done, whoever closed it. Its open PR, if any, is left stopped, once.
   if (!issue.open) {
     const tidy = (pr?.state === "open" && (!pr.draft || pr.review)) || (exits.length > 0 && last.kind !== "finished");
-    return tidy ? { state: "Done", action: "finish", followed: pr?.state === "merged" ? pr.number : null, why: "the issue is closed" } : { state: "Done", action: "nothing", why: "the issue is closed" };
+    const merged = pr?.state === "merged" ? pr.number : null;
+    return tidy ? { state: "Done", action: "finish", followed: merged, ...(merged ? books(merged) : {}), why: "the issue is closed" } : { state: "Done", action: "nothing", why: "the issue is closed" };
   }
 
-  // A merged PR finishes its part, whatever any record says: the last part finishes the Objective, a part that leaves
-  // items queues the next one from the default branch, and a split at max_parts with work left Blocks.
+  // A merged PR finishes its part, whatever any record says. What is left is the plan ledger's open items less the
+  // PR's claim (ledger.mjs leftAfter): with none, the merge finishes the Objective; with some, the next part is queued
+  // from the default branch, and a split at max_parts Blocks. No ledger Blocks: nothing says what is left.
   if (pr?.state === "merged" && !followed.includes(pr.number)) {
     // A person who can push reopened the issue after that merge: new work, never a second close. The merge is recorded
     // as followed first (as a split part's is), so the work that starts is read on its own records.
     if (later(f.reopened, pr.mergedAt ?? last?.at ?? f.reopened)) return { state: "Queued", action: "next part", followed: pr.number, reopened: true, why: `a person reopened it after PR #${pr.number} merged: new work starts from the default branch` };
     // Finished already, and open again by no one who can push: nothing is closed twice and nothing starts.
     if (last?.kind === "finished") return { state: "Done", action: "nothing", why: "finished; its issue was reopened by no one who can push" };
-    const remaining = remainingOf(exits, pr.number);
-    if (!remaining) return { state: "Done", action: "finish", followed: pr.number, why: `PR #${pr.number} merged` };
-    if (new Set(followed).size + 1 >= f.maxParts) return { state: "Blocked", action: "block", cause: "work", followed: pr.number, reason: `split into ${f.maxParts} PRs and work still remains (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, why: `PR #${pr.number} merged at the split's cap` };
-    return { state: "Queued", action: "next part", followed: pr.number, why: `part PR #${pr.number} merged with ${remaining} item(s) left` };
+    if (f.ledger?.unread) return { state: "In review", action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };
+    if (!f.ledger) return { state: "Blocked", action: "block", cause: "pendulum", followed: pr.number, reason: `PR #${pr.number} merged, but ${NO_LEDGER}`, fix: NO_LEDGER_FIX, next: "replan", why: `PR #${pr.number} merged with no plan ledger` };
+    const claim = claimOf(exits, pr.number);
+    const left = leftAfter(f.ledger, claim);
+    if (!left.length) return { state: "Done", action: "finish", followed: pr.number, books: claim, why: `PR #${pr.number} merged and nothing of the plan is left` };
+    if (new Set(followed).size + 1 >= f.maxParts) return { state: "Blocked", action: "block", cause: "work", followed: pr.number, books: claim, reason: `split into ${f.maxParts} PRs and plan item(s) ${left.join(", ")} still remain (max_parts); finish it by hand, narrow the issue or raise max_parts, then resume through Draft`, why: `PR #${pr.number} merged at the split's cap` };
+    return { state: "Queued", action: "next part", followed: pr.number, books: claim, why: `part PR #${pr.number} merged with plan item(s) ${left.join(", ")} left` };
   }
 
   // A person stopped it (the Objective label off, or made a draft): its PR goes back to a draft, once.
@@ -783,7 +796,10 @@ function inReview(f, last) {
   if (stale === "stuck" || stale === "limit") return { state: "Blocked", action: "block", cause: "work", rebase: stale, why: `PR #${pr.number} cannot be rebased further (${stale})` };
   if (pr.review) return { state, action: "start review", stage: "review", why: `PR #${pr.number}'s review is owed` };
   if (!f.autoMerge) return { state, action: "nothing", why: "auto_merge is off: a person merges it" };
-  return { state, action: "merge", closes: closesObjective(f.exits, pr.number), why: `PR #${pr.number} is reviewed${last.stage === "review" ? "" : " or waits for its review's record"}` };
+  // The merge's Closes or Refs is the ledger's: with none, nothing says what the merge leaves, so it is not merged.
+  if (f.ledger?.unread) return { state, action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };
+  if (!f.ledger) return { state: "Blocked", action: "block", cause: "pendulum", reason: `PR #${pr.number} is reviewed, but ${NO_LEDGER}`, fix: NO_LEDGER_FIX, next: "replan", why: `PR #${pr.number} has no plan ledger to merge against` };
+  return { state, action: "merge", closes: closesWith(f.ledger, f.exits, pr.number), why: `PR #${pr.number} is reviewed${last.stage === "review" ? "" : " or waits for its review's record"}` };
 }
 
 // -------------------------------------------------------------- projection

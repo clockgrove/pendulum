@@ -70,7 +70,7 @@ import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
-import { closesObjective, exitsOf, settle as settleState, writeExit } from "./reconcile.mjs";
+import { closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
@@ -2786,8 +2786,8 @@ export function appliedExit(args, result) {
  * throws away paid work: Draft removal resumes from `pendulum/<issue>` and its PR; `pendulum:restart`
  * discards them (stop.mjs restartObjective, whose record names the commit that restores the branch). `next`, decided on
  * structure: `resume` (the stop is outside the work: every cause but `work`), `work` (the work itself stopped: resume
- * once its cause is fixed, restart only to redo it), `restart` (a restart was asked for and could not finish), `none`
- * (neither gets past the stop: an untrusted author). A `delivered` PR (out of draft when the stage Blocked) is named so.
+ * once its cause is fixed, restart only to redo it), `restart` (a restart was asked for and could not finish), `replan`
+ * (no plan ledger to go on from: only a restart plans it again), `none` (neither gets past the stop: an untrusted author). A `delivered` PR (out of draft when the stage Blocked) is named so.
  */
 export function nextStep({ issue, pr = null, next = "resume", delivered = false }) {
   const branch = `\`pendulum/${issue}\``;
@@ -2795,6 +2795,7 @@ export function nextStep({ issue, pr = null, next = "resume", delivered = false 
   const lost = pr ? `${delivered ? "the delivered " : ""}PR #${pr.number} with its review, the commits on ${branch} and the spend on them` : `the commits on ${branch}, if any, and the spend on them`;
   if (next === "none") return "Neither a resume nor a restart gets past this: both check the issue's author again.";
   if (next === "restart") return `To keep the work instead of restarting, ${RESUME_OBJECTIVE} from ${kept}.`;
+  if (next === "replan") return `Restart, don't resume: a resume meets the same missing plan ledger. \`pendulum:restart\` plans the Objective again from its text; it discards ${lost}.`;
   if (next === "work") return `Resume once the cause is fixed: ${RESUME_OBJECTIVE} from ${kept}. Restart (\`pendulum:restart\`) only when the work itself must be redone from the issue's text: a restart discards ${lost}.`;
   return `Resume, don't restart: the stop is outside the work. Once its cause is fixed or has passed, ${RESUME_OBJECTIVE} from ${kept}. \`pendulum:restart\` would discard ${lost}, and gain nothing.`;
 }
@@ -2835,8 +2836,8 @@ export function doctorBlock(rows) {
 }
 
 /**
- * Apply an exit to GitHub: its exit record (reconcile.mjs writeExit: the kind, the PR, a split part's `remaining`
- * items, the reason), the PR's draft state, the one comment and the review request. What happens next is not decided
+ * Apply an exit to GitHub: its exit record (reconcile.mjs writeExit: the kind, the PR, the plan items a work stage's PR
+ * claims (`delivers`, ledger.mjs), the reason), the PR's draft state, the one comment and the review request. What happens next is not decided
  * here: the next reconcile reads the record, and the state label and the card are drawn from it (reconcile.mjs settle).
  * `pr` may be null on blocked. `followed`: the merged PR whose merge a Block follows (a split's cap).
  * `notice` (local mode with a Pendulum App, app-token.mjs noticeMinter): the notices that @mention `notify` post as the
@@ -2858,7 +2859,7 @@ export async function stateCard(repo, issue, { exit, reason, form = null, next =
   await endCard(repo, issue, { token }, { exit, reason, form, next, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
 }
 
-export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, remaining = null, followed = null }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null }, { token, notice = null, holder = undefined }) {
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
   // Pendulum, they are sanitised like every other harness text (handoff.mjs sanitize).
   reason = sanitize(reason || "", { max: 2000 });
@@ -2867,7 +2868,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
   const postNotice = (what, post) => noticePost({ notice, token, what, post });
   // The exit's one fact about what happens next: its record (reconcile.mjs writeExit). The label and the card are then
   // drawn from it (settle), never set here.
-  const record = (fields) => writeExit(repo, issue, { kind: exit, stage, pr: pr?.number ?? null, reason, remaining, followed, ...fields }, { token });
+  const record = (fields) => writeExit(repo, issue, { kind: exit, stage, pr: pr?.number ?? null, reason, delivers, followed, ...fields }, { token });
   const draw = () => settleState(repo, issue, { token }, holder ? { holder } : {}, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
   // One comment per run (not per stage): a second notice must be a new comment so the @mention notifies again.
   const runId = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT || 1}` : String(Date.now());
@@ -5068,8 +5069,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return upsertComment(repo, issue, marker(issue, "answer-rounds"), s.body, opts);
       case "progress":
         return progressReporter(repo, issue, opts, { stage: "merge", runId: s.runId, soFar: null })(s.line, { step: "note" });
-      case "exits":
-        return listComments(repo, issue, opts).then((c) => exitsOf(c, issue).records ?? []);
+      case "ledger":
+        return listComments(repo, issue, opts).then((c) => ({ ledger: ledgerOf(c, issue), exits: exitsOf(c, issue).records ?? [] }));
       case "merge":
         return merge(s);
       case "pr-settled":
@@ -5104,7 +5105,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * (unreadNow's unread writer comments, by `self`), "cleared" (unreadCleared of `unread`), "removals"
  * (mergeQueueRemovals), "comments" (the issue's), "epoch" (stop.mjs recoveryEpoch since a Block, over `events`), "slow"
  * (clearSlowHangs), "requeue-wait" (`body`), "queue-red" (writeQueueRed of `rec`), "not-started" and "failure-lines"
- * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "exits" (the Objective's exit records, reconcile.mjs exitsOf),
+ * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "ledger" (the Objective's plan ledger and exit records, reconcile.mjs ledgerOf and exitsOf),
  * "merge" (mergeVerified of `sha`, with `queue`, `title` and `message`), "pr-settled" (getPrSettled) and
  * "requeue-notice" (`tryNo`, `body`). Returns what mergeReadyOne says.
  */
@@ -5428,11 +5429,13 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
   // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
   if (!queue && pr.mergeable_state === "behind") return "behind";
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).
-  // Whether the merge closes the Objective is reconcile's (closesObjective): a split part that leaves items says Refs.
-  // Exit records that cannot be read close nothing: the finish that follows the merge closes the issue instead.
+  // Whether the merge closes the Objective is the plan ledger's (reconcile.mjs closesWith): a part that leaves plan
+  // items says Refs. A ledger or exit records that cannot be read close nothing: the finish that follows the merge
+  // closes the issue instead.
   let closes = false;
   try {
-    closes = closesObjective(yield { read: "exits" }, prNumber);
+    const { ledger, exits } = yield { read: "ledger" };
+    closes = closesWith(ledger, exits, prNumber);
   } catch {
     closes = false;
   }

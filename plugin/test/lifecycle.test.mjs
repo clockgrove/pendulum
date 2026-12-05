@@ -1,5 +1,6 @@
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { exitRecord, exitsBody, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
+import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -187,7 +188,8 @@ const issue = (...labels) => ({ number: 7, labels: labels.map((name) => ({ name 
 /** Objective #7's facts with exit records `exits` and PR `p`, as reconcile reads them (lib/reconcile.mjs factsOf). */
 const BOT = { login: "pendulum[bot]", type: "Bot" };
 setSelf(BOT.login);
-const record = (...exits) => [{ id: 1, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: exitsBody(7, exits.map((x) => exitRecord({ at: "2026-11-01T00:00:00Z", ...x }))) }];
+const PLAN = { id: 2, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine({ items: [{ id: "i1", text: "t", acceptance: ["1"] }], revisions: [] })}` };
+const record = (...exits) => [{ id: 1, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: exitsBody(7, exits.map((x) => exitRecord({ at: "2026-11-01T00:00:00Z", ...x }))) }, PLAN];
 const decisionOf = (p, exits = [], more = {}) => reconcile(factsOf({ issue: { ...issue("pendulum:objective"), state: "open" }, comments: record(...exits), pr: p, now: Date.parse("2026-11-01T01:00:00Z"), holder: "box", ...more }));
 
 test("stageFor: the stage an Objective's state calls for", () => {

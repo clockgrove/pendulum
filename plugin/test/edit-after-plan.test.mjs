@@ -95,7 +95,7 @@ test("edit after plan: the record is Pendulum's own, on the plan comment's marke
   // planSync writes the harness's plan (planBody) under its marker, the record on the marker line (planHead).
   const src = readFileSync(join(SCRIPTS, "lib", "handoff.mjs"), "utf8");
   const sync = src.slice(src.indexOf("export function planSync("), src.indexOf("export async function stampPlan("));
-  assert.match(sync, /const body = planBody\(text\);[^]*upsertComment\(repo, issue, marker\(issue, "plan"\), body, opts, \{ head: \(now\) => planHead\(issue, body, record, now\) \}\)/);
+  assert.match(sync, /const body = planBody\(text\);[^]*upsertComment\(repo, issue, marker\(issue, "plan"\), \(now\) => withLedger\(body, ledgerIn\(now\)\), opts, \{ head: \(now, full\) => planHead\(issue, full, record, now\) \}\)/);
   // A harness that writes a record line into its plan: escaped like any HTML comment it writes.
   const body = planBody(`${planTextMarker({ sha256: B, label: L1 })}\n## Plan`);
   const posted = `<!-- pendulum:7:plan -->${planHead(7, body, { sha256: A, label: L0 }, null)}\n${body}`;

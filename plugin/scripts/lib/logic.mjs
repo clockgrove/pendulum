@@ -1488,7 +1488,8 @@ export function checksWaitLine(sha, state, runs, min) {
  * The harness's exit record: the first JSON object in `text` (a file the task card names, or
  * the harness's answer to EXIT_PROMPT) with `exit` in EXITS. `questions` and `reason` are
  * normalized to strings; a blocked record's `deniedHosts` keeps host names only (deniedHostsOf), its `missingSecrets`
- * environment variable names only (worker-secrets.mjs missingSecretsOf); any record's `unproven` is unprovenOf's. Null when there is
+ * environment variable names only (worker-secrets.mjs missingSecretsOf); any record's `unproven` is unprovenOf's; `delivers`,
+ * the plan item ids the stage claims (ledger.mjs), strings only, present only when the record names the list. Null when there is
  * no such object: the caller then asks the harness.
  */
 export function parseExitRecord(text) {
@@ -1518,9 +1519,8 @@ export function parseExitRecord(text) {
             const text = (q) => (typeof q === "string" ? q : q?.question ?? q?.item ?? JSON.stringify(q));
             const items = (Array.isArray(v.questions) ? v.questions : []).filter((q) => text(q));
             const questions = items.map(text);
-            // A split Objective's part: the items left for the next PR (pendulum-implement-split). No `part`, or
-            // `part.remaining: []`, says this is the last part (handoff.mjs ownRemaining, #849).
-            const part = Array.isArray(v.part?.remaining) ? { remaining: v.part.remaining.map(text).filter(Boolean) } : null;
+            // The plan items this stage's PR delivers (ledger.mjs planExit checks them against the plan ledger).
+            const delivers = Array.isArray(v.delivers) ? v.delivers.filter((d) => typeof d === "string").map((d) => d.trim()).filter(Boolean) : null;
             // A question exit's questions that name no test of the Question rule (questionFounded); none at all is one.
             const unfounded = v.exit === "question" ? (items.length ? items.filter((q) => !questionFounded(q)).map(text) : [typeof v.reason === "string" && v.reason ? v.reason : "a question exit with no question"]) : [];
             // A Block's hosts the sandbox denied (deniedHostsOf: host names only), which the Blocked notice names.
@@ -1529,7 +1529,7 @@ export function parseExitRecord(text) {
             const missingSecrets = v.exit === "blocked" ? missingSecretsOf(v.missingSecrets) : [];
             // The acceptance entries the worker could not prove through their stated path (unprovenOf: fails closed).
             const unproven = unprovenOf(v.unproven);
-            return { exit: v.exit, reason: typeof v.reason === "string" ? v.reason : "", questions, ...(part ? { part } : {}), ...(unfounded.length ? { unfounded } : {}), ...(deniedHosts.length ? { deniedHosts } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(unproven.length ? { unproven } : {}) };
+            return { exit: v.exit, reason: typeof v.reason === "string" ? v.reason : "", questions, ...(delivers ? { delivers } : {}), ...(unfounded.length ? { unfounded } : {}), ...(deniedHosts.length ? { deniedHosts } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(unproven.length ? { unproven } : {}) };
           }
           break;
         }
@@ -1554,7 +1554,7 @@ export const questionFounded = (q) =>
 const QUESTION_SHAPE = '{"question": "the question a human must answer, verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the recorded decision it contradicts, or the access it grants"}';
 
 /** What Pendulum asks a harness that left no exit record (resumed in its own session where it can). */
-export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does"}], "part": {"remaining": ["each checklist item left for the next PR"]}}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run, and "part" unless you split the Objective and items remain for a later PR.`;
+export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does"}], "delivers": ["the id of each plan item (plan.json) this PR delivers"]}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run; "delivers" names only the items this PR's commits deliver, never one a merged PR delivered.`;
 
 /** The questions of a question exit that already name a test of the Question rule: they stand whatever the check says. */
 export const standingQuestions = (record) => (record?.questions || []).filter((q) => !(record.unfounded || []).includes(q));
@@ -1576,19 +1576,19 @@ export function questionCheckPrompt(record, { file = false } = {}) {
 /**
  * The exit record after the question check: `again` is the check's parsed answer. Null when the answer is not a
  * delivered or question record, so the Question stands as raised. Questions that already named a test stay whatever
- * the answer says, so a check that answers "delivered" never drops a founded Question; a split part the answer leaves
- * out carries over from the record.
+ * the answer says, so a check that answers "delivered" never drops a founded Question; a claim (`delivers`) the answer
+ * leaves out carries over from the record.
  */
 export function mergeChecked(record, again) {
   if (!again || !["delivered", "question"].includes(again.exit)) return null;
   const standing = standingQuestions(record);
   const questions = [...new Set([...standing, ...(again.questions || [])])];
   const exit = standing.length || again.exit === "question" ? "question" : "delivered";
-  const part = again.part || record.part;
+  const delivers = again.delivers || record.delivers;
   const unfounded = exit === "question" ? (again.unfounded || []).filter((q) => questions.includes(q)) : [];
   // The first record's unproven entries stand unless the check names its own (#792): a checked delivery still holds on them.
   const unproven = again.unproven || record.unproven;
-  return { exit, reason: again.reason || "", questions, ...(part ? { part } : {}), ...(unfounded.length ? { unfounded } : {}), ...(unproven?.length ? { unproven } : {}) };
+  return { exit, reason: again.reason || "", questions, ...(delivers ? { delivers } : {}), ...(unfounded.length ? { unfounded } : {}), ...(unproven?.length ? { unproven } : {}) };
 }
 
 /** Pendulum's own line comment when a review pass has nothing line-tied to say; the worker never answers it. */

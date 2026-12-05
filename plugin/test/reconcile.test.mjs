@@ -4,8 +4,8 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ownRemaining } from "../scripts/lib/handoff.mjs";
-import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, remainingOf, splitPartOf, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
@@ -26,8 +26,10 @@ const exit = (kind, min, more = {}) => ({ kind, stage: "work", at: at(min), ...m
 const open = (more = {}) => ({ number: 40, state: "open", draft: false, head: "a".repeat(40), base: "clean", mergeableState: "clean", review: false, ...more });
 const merged = (number = 40) => ({ ...open({ number }), state: "merged" });
 const lease = (more = {}) => ({ holder: "actions:1", route: "actions", action: "work", since: at(-5), renewed: NOW - 60_000, expires: NOW - 60_000 + LEASE_MS, live: true, ...more });
-/** Facts as a pass assembles them: an open Objective with nothing else, plus what the case says. */
-const facts = (more = {}) => ({ now: NOW, issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits: [], pr: null, holder: "actions:9", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts: 6, pauseMs: 24 * 3600_000, ...more });
+/** A plan ledger (lib/ledger.mjs) of items `ids`, those in `booked` delivered by the PR it names. */
+const ledger = (ids, booked = {}) => ({ items: ids.map((id) => ({ id, text: `item ${id}`, acceptance: ["1"], ...(booked[id] ? { pr: booked[id] } : {}) })), revisions: [] });
+/** Facts as a pass assembles them: an open Objective with nothing else (a plan ledger with nothing open), plus what the case says. */
+const facts = (more = {}) => ({ now: NOW, issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits: [], ledger: ledger([]), pr: null, holder: "actions:9", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts: 6, pauseMs: 24 * 3600_000, ...more });
 const decided = (more) => {
   const d = reconcile(facts(more));
   assert.ok(STATES.includes(d.state), `state ${d.state}`);
@@ -374,25 +376,39 @@ test("#730: on the runners a review is judged lost from its job's state at once,
 
 // ------------------------------------------------------------- the six bugs
 
-test("#849: the harness's exit with no part is the last part, so a Block's count on the way never outlives the delivery", () => {
-  // The harness's own record names its part; with none, 0 (the last part). Pendulum's stand-in, or none at all, names nothing.
-  assert.equal(ownRemaining([{ exit: "delivered", reason: "", questions: [] }]), 0);
-  assert.equal(ownRemaining([null, null]), null);
-  const exits = [exit("followed", -90, { followed: 829 }), exit("blocked", -60, { pr: 832, remaining: 1 }), exit("delivered", -30, { pr: 832, remaining: 0 })];
-  assert.equal(is({ exits, pr: merged(832) }, "Done", "finish").followed, 832);
-  // A part that asked a Question with items left keeps its count through the review's delivery, which names none.
-  const asked = [exit("question", -30, { pr: 40, remaining: 2, form: "pr" }), exit("delivered", -5, { pr: 40, stage: "review" })];
-  assert.equal(is({ exits: asked, pr: merged() }, "Queued", "next part").followed, 40);
+test("#821, #852: what is left is the ledger's open items less the merged PR's claim: a part that Blocked on the way and then delivered the rest finishes", () => {
+  // Part 1 (#829) booked i1. Part 2 (#832) Blocked once claiming i2 alone, then delivered claiming i2 and i3.
+  const plan = ledger(["i1", "i2", "i3"], { i1: 829 });
+  const exits = [exit("followed", -90, { followed: 829 }), exit("blocked", -60, { pr: 832, delivers: ["i2"] }), exit("delivered", -30, { pr: 832, delivers: ["i2", "i3"] })];
+  assert.deepEqual(is({ exits, ledger: plan, pr: merged(832) }, "Done", "finish").books, ["i2", "i3"]);
+  // Had the delivery claimed i2 alone, i3 is left: the next part is owed, whatever any record says of the part.
+  const short = [...exits.slice(0, 2), exit("delivered", -30, { pr: 832, delivers: ["i2"] })];
+  assert.equal(is({ exits: short, ledger: plan, pr: merged(832) }, "Queued", "next part").followed, 832);
 });
 
-test("#798: a split part that ended in a Question or a Block keeps Refs #N: whether a PR closes the Objective is read from its exit records alone", () => {
-  // The part's delivery named two items left; the stage after it (an answer pass that asked a Question) named no part.
-  const exits = [exit("delivered", -30, { pr: 40, remaining: 2 }), exit("question", -10, { pr: 40, stage: "review", form: "pr" })];
-  assert.equal(remainingOf(exits, 40), 2);
-  assert.equal(closesObjective(exits, 40), false);
-  assert.equal(is({ exits: [...exits, exit("delivered", -5, { pr: 40, stage: "review" })], pr: open() }, "In review", "merge").closes, false);
-  // Merged, the issue stays open and the next part is queued; it is not finished.
-  assert.equal(is({ exits, pr: merged() }, "Queued", "next part").followed, 40);
+test("#798, #852: a Question mid-part changes no claim: its review's records claim nothing, so the part's merge still queues the next part", () => {
+  const exits = [exit("question", -30, { pr: 40, delivers: ["i1"], form: "pr" }), exit("delivered", -5, { pr: 40, stage: "review" })];
+  assert.equal(is({ exits, ledger: ledger(["i1", "i2"]), pr: open() }, "In review", "merge").closes, false);
+  assert.deepEqual(is({ exits, ledger: ledger(["i1", "i2"]), pr: merged() }, "Queued", "next part").books, ["i1"]);
+});
+
+test("#852: a blocked part a person merged books its claim, if any; with none the next part is owed; with no ledger it Blocks for a restart", () => {
+  const blocked = (more = {}) => [exit("blocked", -10, { pr: 40, cause: "work", ...more })];
+  assert.deepEqual(is({ exits: blocked({ delivers: ["i1", "i2"] }), ledger: ledger(["i1", "i2"]), pr: merged() }, "Done", "finish").books, ["i1", "i2"]);
+  assert.deepEqual(is({ exits: blocked(), ledger: ledger(["i1", "i2"]), pr: merged() }, "Queued", "next part").books, []);
+  const none = is({ exits: blocked(), ledger: null, pr: merged() }, "Blocked", "block");
+  assert.deepEqual([none.next, none.followed], ["replan", 40]);
+  // An Objective with no ledger is not merged either: its Closes or Refs is unknown.
+  assert.equal(is({ exits: [exit("delivered", -5, { pr: 40, stage: "review" })], ledger: null, pr: open() }, "Blocked", "block").next, "replan");
+});
+
+test("#852: Closes or Refs is the ledger's: Closes only when the PR's claim leaves nothing open", () => {
+  const exits = [exit("delivered", -30, { pr: 40, delivers: ["i2"] })];
+  assert.equal(closesWith(ledger(["i1", "i2"], { i1: 31 }), exits, 40), true);
+  assert.equal(closesWith(ledger(["i1", "i2", "i3"], { i1: 31 }), exits, 40), false);
+  // The claim a stage is writing outranks the PR's earlier one; no ledger closes nothing.
+  assert.equal(closesWith(ledger(["i1", "i2", "i3"], { i1: 31 }), exits, 40, ["i2", "i3"]), true);
+  assert.equal(closesWith(null, exits, 40, ["i2"]), false);
 });
 
 test("#760: a Block a racing pass wrote about a PR that merged is overtaken: the merge finishes the Objective, and a second merger waits for the lease", () => {
@@ -432,11 +448,16 @@ test("#730: a stage that died with no exit record leaves an expired lease: read 
 // ------------------------------------------- every exit kind, single and split
 
 for (const split of [false, true]) {
-  const part = split ? { remaining: 2 } : {};
+  const plan = ledger(split ? ["i1", "i2"] : ["i1"]);
   const name = split ? "a split part that leaves items" : "a one-PR Objective";
   test(`every exit kind on ${name}: the state it leaves, and what its PR's merge then does`, () => {
-    const delivered = exit("delivered", -30, { pr: 40, ...part });
+    const delivered = exit("delivered", -30, { pr: 40, delivers: ["i1"] });
     const after = (kind, more = {}) => [delivered, exit(kind, -10, { pr: 40, stage: "review", ...more })];
+    const decided = (more) => {
+      const d = reconcile(facts({ ledger: plan, ...more }));
+      assert.ok(STATES.includes(d.state) && d.why);
+      return d;
+    };
     assert.equal(decided({ exits: [delivered], pr: open() }).state, "In review");
     assert.equal(decided({ exits: after("question", { form: "pr" }), pr: open({ draft: true }) }).state, "Question");
     assert.equal(decided({ exits: after("blocked", { cause: "work" }), pr: open({ draft: true }) }).state, "Blocked");
@@ -448,17 +469,17 @@ for (const split of [false, true]) {
     for (const kind of ["delivered", "question", "blocked", "waiting", "paused", "stopped", "cancelled"]) {
       const d = decided({ exits: after(kind), pr: merged() });
       assert.deepEqual([d.action, d.state, d.followed], split ? ["next part", "Queued", 40] : ["finish", "Done", 40], kind);
-      assert.equal(closesObjective(after(kind), 40), !split, kind);
+      assert.equal(closesWith(plan, after(kind), 40), !split, kind);
     }
   });
 }
 
 test("a split at max_parts with work left Blocks on its last part's merge; a followed merge is not followed twice", () => {
-  const parts = [exit("followed", -90, { followed: 31 }), exit("delivered", -30, { pr: 40, remaining: 1 })];
-  assert.deepEqual([decided({ exits: parts, pr: merged(), maxParts: 2 }).action, decided({ exits: parts, pr: merged(), maxParts: 2 }).cause], ["block", "work"]);
-  is({ exits: [...parts, exit("followed", -1, { followed: 40 })], pr: merged() }, "Queued", "start work");
-  assert.deepEqual(splitPartOf(parts, 40), { number: 2 });
-  assert.equal(splitPartOf([exit("delivered", -30, { pr: 40 })], 40), null);
+  const parts = [exit("followed", -90, { followed: 31 }), exit("delivered", -30, { pr: 40, delivers: ["i2"] })];
+  const plan = ledger(["i1", "i2", "i3"], { i1: 31 });
+  const cap = decided({ exits: parts, ledger: plan, pr: merged(), maxParts: 2 });
+  assert.deepEqual([cap.action, cap.cause, cap.books], ["block", "work", ["i2"]]);
+  is({ exits: [...parts, exit("followed", -1, { followed: 40 })], ledger: plan, pr: merged() }, "Queued", "start work");
 });
 
 // ---------------------------------------------------------------- the lease
@@ -517,7 +538,7 @@ test("a pass's holder: the one its parent handed it, else its route and workflow
 
 test("exit records are read from Pendulum's own comment since the last restart, the newest one timed by GitHub", () => {
   const body = (list) => `<!-- pendulum:7:exits -->\n<!-- pendulum:exits ${JSON.stringify(list)} -->\ntext`;
-  const first = exitRecord({ kind: "delivered", stage: "work", pr: 40, remaining: 2, at: at(-30) });
+  const first = exitRecord({ kind: "delivered", stage: "work", pr: 40, delivers: ["i1"], at: at(-30) });
   const second = exitRecord({ kind: "blocked", stage: "review", pr: 40, cause: "work", reason: "red --> still red", at: at(-9) });
   assert.equal(second.reason, "red -> still red");
   const read = exitsOf([comment(5, body([first, second]), { created: at(-30), updated: at(-10) })], 7);
@@ -537,11 +558,15 @@ test("factsOf reads only what a person set on the issue and Pendulum's own recor
   assert.equal(reconcile(labelled).state, "Blocked");
   assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW }).issue.draft, true);
   assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" } }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1) });
+  // The plan ledger is read from Pendulum's own plan comment, below the plan; a stranger's copy of it is no ledger.
+  const plan = `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine(ledger(["i1"]))}\n### Plan ledger`;
+  assert.deepEqual(factsOf({ issue: issue(), comments: [comment(6, plan)], now: NOW }).ledger, ledger(["i1"]));
+  assert.equal(factsOf({ issue: issue(), comments: [comment(6, plan, { user: { login: "stranger", type: "User" } })], now: NOW }).ledger, null);
 });
 
 test("the records a pass writes are facts too: an answered Question starts its answer pass, a followed part starts the next, a finished Objective is tidied no more", () => {
   is({ exits: [exit("question", -20, { form: "issue" }), exit("answered", -5, { stage: "dispatch" })] }, "Queued", "answer pass");
-  is({ exits: [exit("delivered", -20, { pr: 40, remaining: 1 }), exit("followed", -5, { stage: "dispatch", followed: 40 })], pr: merged() }, "Queued", "start work");
+  is({ exits: [exit("delivered", -20, { pr: 40, delivers: ["i1"] }), exit("followed", -5, { stage: "dispatch", followed: 40 })], pr: merged() }, "Queued", "start work");
   is({ exits: [exit("delivered", -20, { pr: 40 }), exit("finished", -5, { stage: "dispatch", followed: 40 })], pr: merged(), issue: { ...facts().issue, open: false } }, "Done", "nothing");
   // A person's go after a delivery (its PR made a draft, then started again) puts it back to its work stage.
   is({ exits: [exit("delivered", -20, { pr: 40 })], pr: open({ review: true }), go: at(-1) }, "Queued", "start work");
