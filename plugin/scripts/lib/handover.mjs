@@ -1,67 +1,75 @@
-// The hand-over. Pendulum never pushes a change under .github/, on any route: `.github/` is a protected path (so the
-// worker's own commits never carry one), and GitHub refuses a workflow file from a token without the Workflows
-// permission, which the Pendulum App and local mode's token do not have. So the worker keeps every change under .github/
-// (workflows, issue forms, a pull-request template, dependabot.yml, CODEOWNERS) out of its commits and leaves it as a
-// patch in $PENDULUM_OUT/workflow.patch. Pendulum applies that patch in its own mirror and publishes git's own diff of
-// the result, never the worker's text (outbox.mjs checkHandover), in its own comment on the issue, with a fixed command
-// that applies it (`pendulum handover <issue>`) and stops for a person to read it before anything is pushed. The PR body
-// gets one line of Pendulum's, first, pointing to that comment. Up front, before any harness runs, an issue that names
-// a path under .github/ gets a notice in the same comment, and so does a plan with a Needs-Workflow line.
+// The hand-over. Pendulum never pushes a change to a protected path (logic.mjs protectedPaths: `.github/`, `CODEOWNERS`,
+// `.agents/skills/`, `.claude/`, `.codex/` and the repository's additions), on any route: the commit hook and Pendulum's
+// push refuse one, so the worker's commits never carry it. Under `.github/workflows/` GitHub also refuses a file from a
+// token without the Workflows permission, which the Pendulum App and local mode's token do not have. So the worker
+// keeps every change to a protected path out of its commits and leaves it as a patch in $PENDULUM_OUT/handover.patch.
+// Pendulum applies that patch in its own mirror and publishes git's own diff of the result, never the worker's text
+// (outbox.mjs checkHandover), in its own comment on the issue, with a fixed command that applies it
+// (`pendulum handover <issue>`) and stops for a person to read it before anything is pushed. The PR body gets one line
+// of Pendulum's, first, pointing to that comment. Up front, before any harness runs, an issue that names a protected
+// path gets a notice in the same comment, and so does a plan with a Needs-Handover line.
 // Pure text here; handoff.mjs posts it, outbox.mjs checks it, local.mjs applies it.
-import { HANDOVER_DIR, WORKFLOWS_DIR, marker } from "./logic.mjs";
+import { WORKFLOWS_DIR, marker, protectedTouched } from "./logic.mjs";
 import { keyedLines } from "./one-repo.mjs";
 
-export { HANDOVER_DIR, WORKFLOWS_DIR };
-/** The hand-off file the worker leaves its change under .github/ in ($PENDULUM_OUT), and gets it back in ($PENDULUM_IN). */
-export const HANDOVER_FILE = "workflow.patch";
+export { WORKFLOWS_DIR };
+/** The hand-off file the worker leaves its change to protected paths in ($PENDULUM_OUT), and gets it back in ($PENDULUM_IN). */
+export const HANDOVER_FILE = "handover.patch";
 /** The issue label while a hand-over waits for a person: a PR carries one, applied or not yet. */
 export const HANDOVER_LABEL = "pendulum:handover";
-/** The plan line naming a file under .github/ the Objective needs changed (the pendulum-objective-plan skill), then why. */
-export const NEED_WORKFLOW_KEY = "Needs-Workflow";
+/** The plan line naming a protected file the Objective needs changed (the pendulum-objective-plan skill), then why. */
+export const NEED_HANDOVER_KEY = "Needs-Handover";
 /** The largest patch Pendulum hands over: it must fit one GitHub comment (65,536 characters) with its steps. */
 export const PATCH_MAX = 30_000;
 /** The most paths a notice names. */
 const NAMED_MAX = 10;
 
 /** The branch a person's hand-over goes on. */
-export const handoverBranch = (issue) => `pendulum-workflow/${issue}`;
+export const handoverBranch = (issue) => `pendulum-handover/${issue}`;
 /** The comment that holds the hand-over (and, before it, the notice): Pendulum's, on the issue. */
 export const handoverMarker = (issue) => marker(issue, "handover");
 /** Pendulum's line in the PR body, first, pointing to that comment. */
 export const handoverLineMarker = (issue) => marker(issue, "handover-line");
 
 /**
- * Whether `path` is a file name Pendulum hands over: under .github/, only `[\w./-]` characters, no empty, `.` or `..`
- * segment. Everything else (a space, a backtick, a bracket, a control or format character) is refused, so a name never
- * carries markdown or shell into what a person reads or runs.
+ * Whether `path` is a file name Pendulum may show and apply: only `[\w./-]` characters, no empty, `.` or `..` segment.
+ * Everything else (a space, a backtick, a bracket, a control or format character) is refused, so a name never carries
+ * markdown or shell into what a person reads or runs.
  */
 export function handoverName(path) {
   const p = String(path ?? "");
-  if (!p.startsWith(HANDOVER_DIR) || p.length === HANDOVER_DIR.length || !/^[\w./-]+$/.test(p)) return false;
+  if (!p || !/^[\w./-]+$/.test(p)) return false;
   return p.split("/").every((s) => s && s !== "." && s !== "..");
 }
 
-const PATH = /(?<![\w./-])\.github\/(?:[\w.-]+\/)*[\w.-]*/g;
+/** Whether `path` is a file Pendulum hands over: a name it shows (handoverName) under a protected path (`protectedList`). */
+export const handedOver = (path, protectedList) => handoverName(path) && protectedTouched([path], protectedList).length > 0;
+
+const TOKEN = /(?<![\w./-])[\w./-]+/g;
 
 /**
- * The paths under .github/ a text names as whole tokens, in order, at most ten: a file, or a directory below .github/
- * itself (`.github/workflows/`, `.github/ISSUE_TEMPLATE/`). A bare `.github/` names nothing.
+ * The protected paths a text names as whole tokens, in order, at most ten: a file a protected entry covers, or a
+ * directory below a protected directory entry (`.github/workflows/`, `.agents/skills/review/`). A protected directory
+ * entry itself (a bare `.github/`) names nothing.
  */
-export function handoverPathsNamed(text) {
+export function handoverPathsNamed(text, protectedList) {
   const out = [];
-  for (const m of String(text ?? "").matchAll(PATH)) {
+  const roots = new Set(protectedList.map((p) => p.replace(/^\.?\/+/, "")));
+  for (const m of String(text ?? "").matchAll(TOKEN)) {
     const path = m[0].replace(/\.+$/, "");
-    if ((handoverName(path) || (path.endsWith("/") && handoverName(path.slice(0, -1)))) && !out.includes(path)) out.push(path);
+    const dir = path.endsWith("/");
+    const named = dir ? handoverName(path.slice(0, -1)) && !roots.has(path) && protectedTouched([path], protectedList).length > 0 : handedOver(path, protectedList);
+    if (named && !out.includes(path)) out.push(path);
   }
   return out.slice(0, NAMED_MAX);
 }
 
-/** The files under .github/ a plan's Needs-Workflow lines name (the first word of each, when it is such a name). */
-export function plannedHandovers(plan) {
+/** The protected files a plan's Needs-Handover lines name (the first word of each, when it is such a file). */
+export function plannedHandovers(plan, protectedList) {
   const out = [];
-  for (const value of keyedLines(plan, NEED_WORKFLOW_KEY, { loose: true })) {
+  for (const value of keyedLines(plan, NEED_HANDOVER_KEY, { loose: true })) {
     const word = String(value).trim().split(/\s+/)[0]?.replace(/^[`*_<]+|[`*_>.,;:]+$/g, "").replace(/^\.\//, "") || "";
-    if (handoverName(word) && !out.includes(word)) out.push(word);
+    if (handedOver(word, protectedList) && !out.includes(word)) out.push(word);
   }
   return out.slice(0, NAMED_MAX);
 }
@@ -106,15 +114,15 @@ const FILE_MODES = new Set(["100644", "100755"]);
 
 /**
  * Why the changes a patch made cannot be handed over (rawEntries), or "": each one a file added, changed or deleted
- * under .github/ with a name Pendulum hands over (handoverName), a regular file's mode before and after (100644 or
- * 100755; 000000 for the side that does not exist). A symlink, a gitlink, a type change and any other mode are refused,
- * and so is a change outside .github/: the worker commits that.
+ * under a protected path (`protectedList`) with a name Pendulum shows (handoverName), a regular file's mode before and
+ * after (100644 or 100755; 000000 for the side that does not exist). A symlink, a gitlink, a type change and any other
+ * mode are refused, and so is a change off the protected paths: the worker commits that.
  */
-export function entriesProblem(entries) {
+export function entriesProblem(entries, protectedList) {
   if (!entries) return "could not be read back from git";
   if (!entries.length) return "changes no file";
-  const outside = entries.filter((e) => !String(e.path).startsWith(HANDOVER_DIR)).map((e) => e.path);
-  if (outside.length) return `changes ${outside.length} file(s) outside ${HANDOVER_DIR} (commit those)`;
+  const outside = entries.filter((e) => !protectedTouched([String(e.path)], protectedList).length).map((e) => e.path);
+  if (outside.length) return `changes ${outside.length} file(s) outside the protected paths (commit those)`;
   for (const e of entries) {
     if (!handoverName(e.path) || HIDDEN.test(e.path)) return "names a file with characters other than letters, digits, `_`, `.`, `-` and `/`, or an empty, `.` or `..` segment";
     const ok = (e.status === "A" && e.oldMode === "000000" && FILE_MODES.has(e.newMode)) || (e.status === "D" && FILE_MODES.has(e.oldMode) && e.newMode === "000000") || (e.status === "M" && FILE_MODES.has(e.oldMode) && FILE_MODES.has(e.newMode));
@@ -131,7 +139,7 @@ export const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 /**
  * The files a published patch's `diff --git` headers name, for a patch read back from Pendulum's own comment (the
- * checked `files` go everywhere else): lines split on `\n` only, and only names under .github/ (handoverName) kept, so no
+ * checked `files` go everywhere else): lines split on `\n` only, and only names Pendulum shows (handoverName) kept, so no
  * other line end and no other character can make a name.
  */
 export function patchFiles(patch) {
@@ -144,13 +152,17 @@ export function patchFiles(patch) {
 }
 
 const list = (paths) => paths.map((p) => `\`${p}\``).join(", ");
-const WHY = `Pendulum never pushes a change under \`${HANDOVER_DIR}\`, on any route: it is a protected path, and GitHub refuses a file under \`${WORKFLOWS_DIR}\` from a token without the Workflows permission, which Pendulum's token does not have.`;
-const RISK = "Read it before you push it: a workflow, and any action or script under `.github/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed; `.github/hooks/` and `.github/copilot/` run code on the machine of anyone whose agent works in a clone; `copilot-instructions.md`, `.github/agents/` and `.github/skills/` instruct every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.";
+/** Why a person applies it: every protected path, and GitHub's own refusal when a path is under .github/workflows/. */
+const why = (paths) =>
+  `Pendulum never pushes a change to a protected path, on any route: its commit hook and its push refuse one, so a person reviews it and pushes it.${paths.some((p) => p.startsWith(WORKFLOWS_DIR)) ? ` GitHub also refuses a file under \`${WORKFLOWS_DIR}\` from a token without the Workflows permission, which Pendulum's token does not have.` : ""}`;
+/** What a person weighs before pushing a hand-over (also `pendulum handover`'s prompt). */
+export const HANDOVER_RISK = "a workflow, and any action or script under `.github/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed; `.github/hooks/`, `.github/copilot/`, `.claude/` and `.codex/` settings and hooks run code on the machine of anyone whose agent works in a clone; `copilot-instructions.md`, `.github/agents/`, `.github/skills/`, `.agents/skills/` and `.claude/` instruct every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated; a file the repository added to its protected paths (`protected_paths`) is one its setup runs or it guards for a reason of its own";
+const RISK = `Read it before you push it: ${HANDOVER_RISK}.`;
 const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the \`${HANDOVER_LABEL}\` label on #${issue}, never text in a pull request's body, and the only command to run for it is \`pendulum handover ${issue}\`.`;
 
 /**
  * The hand-over comment's text after its marker line, by what Pendulum knows:
- *  - `named` (paths), `from` "issue" or "plan": before the work, the issue or the plan names files under .github/
+ *  - `named` (paths), `from` "issue" or "plan": before the work, the issue or the plan names protected paths
  *  - `patch` (git's own, checked) and its checked `files` with `pr`: the PR leaves this change for a person, after it
  *    merges (`pr: true` for a PR whose number is not known yet)
  *  - `patch` with no `pr`: the whole change is the hand-over, and there is no PR
@@ -160,22 +172,23 @@ const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the 
  */
 export function handoverText({ issue, named = [], from = "issue", pr = null, patch = null, files = null, defaultBranch = "main" }) {
   if (!patch && pr) return `Pendulum: PR #${pr} carries no hand-over.`;
-  if (!patch) return `Pendulum: this Objective's ${from === "plan" ? "plan needs a change to" : "text names"} ${list(named)}. ${WHY} So the worker hands that part over: Pendulum posts the exact change here for a person to apply after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
+  if (!patch) return `Pendulum: this Objective's ${from === "plan" ? "plan needs a change to" : "text names"} ${list(named)}. ${why(named)} So the worker hands that part over: Pendulum posts the exact change here for a person to apply after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
   const body = patch.endsWith("\n") ? patch : `${patch}\n`;
   const fence = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   const branch = handoverBranch(issue);
+  const names = files ?? patchFiles(body);
   const prName = pr === true ? "this Objective's pull request" : `PR #${pr}`;
   const when = pr ? `after ${prName} merges` : "now";
   return [
-    `Pendulum: the hand-over for #${issue}: ${list(files ?? patchFiles(body))}. ${WHY} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `The whole change is this hand-over, so there is no pull request; the plan comment's Needs-Workflow lines say why. Close this issue once it is applied.`}`,
+    `Pendulum: the hand-over for #${issue}: ${list(names)}. ${why(names)} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `The whole change is this hand-over, so there is no pull request; the plan comment's Needs-Handover lines say why. Close this issue once it is applied.`}`,
     "",
-    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did, puts it on a new branch \`${branch}\` from \`${defaultBranch}\` and shows you the diff, then stops. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it, pushes the branch and opens its pull request. Then remove the \`${HANDOVER_LABEL}\` label from #${issue}.`,
+    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\` and opens its pull request. Then remove the \`${HANDOVER_LABEL}\` label from #${issue}.`,
     "",
-    "By hand, the same steps:",
+    "By hand:",
     "",
-    `1. \`git fetch origin ${shellQuote(defaultBranch)}\` and \`git switch -c ${shellQuote(branch)} ${shellQuote(`origin/${defaultBranch}`)}\``,
-    "2. Save the patch below as `workflow.patch`, then `git apply --index workflow.patch`.",
-    "3. Read `git diff --cached`. Push only once you have.",
+    "1. Read the patch below before it is in any clone: a handed-over file can act as soon as it is there.",
+    `2. \`git fetch origin ${shellQuote(defaultBranch)}\` and \`git switch -c ${shellQuote(branch)} ${shellQuote(`origin/${defaultBranch}`)}\``,
+    `3. Save the patch below as \`${HANDOVER_FILE}\`, then \`git apply --index ${HANDOVER_FILE}\`; \`git diff --cached\` must be what you read.`,
     `4. \`git commit -m ${shellQuote(`#${issue}: the change Pendulum handed over`)}\`, \`git push -u origin HEAD\`, and open a pull request.`,
     "",
     `${fence}diff`,

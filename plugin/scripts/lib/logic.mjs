@@ -122,8 +122,6 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
 
 /** Where GitHub reads workflows from: a token without the Workflows permission may not create or update a file here. */
 export const WORKFLOWS_DIR = ".github/workflows/";
-/** What the hand-over carries (handover.mjs): every file under it, workflows included, which the worker never commits. */
-export const HANDOVER_DIR = ".github/";
 
 /** The protected list: Pendulum's fixed entries plus the repository's additions, deduped. */
 export const PENDULUM_PROTECTED = [
@@ -173,13 +171,10 @@ export function protectedCovers(rule, path) {
 }
 
 /**
- * The Blocked reason for commits on protected paths. When every one is under .github/, the fix is the hand-over
- * (handover.mjs): the change goes in $PENDULUM_OUT/workflow.patch, never in a commit.
+ * The Blocked reason for commits on protected paths: the fix is the hand-over (handover.mjs), the change in
+ * $PENDULUM_OUT/handover.patch, never in a commit.
  */
-export function protectedReason(hits) {
-  const why = `touched protected path ${hits.join(", ")}`;
-  return hits.every((h) => h.startsWith(HANDOVER_DIR)) ? `${why}; Pendulum never pushes a file under ${HANDOVER_DIR}: the worker hands the change over in $PENDULUM_OUT/workflow.patch (pendulum-deliver-pr), so resume through Draft to rerun` : why;
-}
+export const protectedReason = (hits) => `touched protected path ${hits.join(", ")}; Pendulum never pushes a protected path: the worker hands the change over in $PENDULUM_OUT/handover.patch (pendulum-deliver-pr), so resume through Draft to rerun`;
 
 /**
  * The push refusal for what the `setup` command runs (setupGuard) that a branch changed (`hits`: paths, or `<path>
@@ -726,7 +721,7 @@ export const fixScopeReason = (files, unknown = [], judged = []) =>
  */
 export const workflowScopeReason = ({ branch, defaultBranch, paths = [], own = [] }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
-  if (own.length) return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker hands a workflow change over in $PENDULUM_OUT/workflow.patch instead (pendulum-deliver-pr), so resume through Draft to rerun`;
+  if (own.length) return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker hands a workflow change over in $PENDULUM_OUT/handover.patch instead (pendulum-deliver-pr), so resume through Draft to rerun`;
   if (paths.length) return `push rejected (workflow scope): GitHub refused ${branch} because its ${list(paths)} is not the version ${defaultBranch} has, and Pendulum's token may not create or update workflow files; bring the branch up to date with ${defaultBranch} (resume through Draft to rerun)`;
   // The branch's workflow files match the default branch as Pendulum last read it: it moved again before the push.
   return `push rejected (workflow scope): GitHub refused ${branch} for a workflow file Pendulum's token may not create or update, though its workflow files matched ${defaultBranch} when Pendulum read it; ${defaultBranch} likely changed one again during the push (resume through Draft to rerun)`;
@@ -1209,9 +1204,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // the names, not the missing commits.
     if (record?.exit === "blocked" && (record.deniedHosts?.length || record.missingSecrets?.length)) return workerBlocked(record);
     // Nothing to push but a hand-over, from a harness that ended well and a worker that says it delivered: no
-    // PR can hold it, so it waits on the issue for a person (the owner's trust stance: Pendulum's token has no Workflows
-    // permission), a setting and not the work. A worker's own Block or Question, and a failed harness, keep their exits.
-    if (commits === 0 && handoverOnly && harness?.ok && record?.exit === "delivered") return { exit: "blocked", reason: "the whole change is a hand-over of files under .github/, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true };
+    // PR can hold it, so it waits on the issue for a person (the owner's trust stance: Pendulum never pushes a protected
+    // path), a setting and not the work. A worker's own Block or Question, and a failed harness, keep their exits.
+    if (commits === 0 && handoverOnly && harness?.ok && record?.exit === "delivered") return { exit: "blocked", reason: "the whole change is a hand-over of files on protected paths, which Pendulum never pushes: a person applies it with `pendulum handover`, as Pendulum's hand-over comment on this issue says", cause: "setup", handoverOnly: true };
     if (commits === 0) {
       // A worker that stopped on purpose before any commit: its own Block or Question, with the reason it gave. A record
       // Pendulum filled in because the ask could not run or got no record (recordBasis "none") is not the worker's.

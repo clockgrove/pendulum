@@ -5,7 +5,7 @@
 // re-checked by the reviewer (#815): one harness session per check, run as the review stage runs its reviewer (its
 // harness, model and effort, its sandbox and env, the stage's dollar and time caps, its spend on the stage's meter), in
 // the checkout on the PR's head, that judges every such finding in one pass (recheckPrompt): fixed in the code (or in
-// the hand-over patch, the change under .github/ the PR leaves for a person, #705; or, for a reply that says so, in the
+// the hand-over patch, the change to protected paths the PR leaves for a person, #705; or, for a reply that says so, in the
 // PR body, #584), answered by an acceptance entry, a repository rule or a maintainer's recorded decision (#474) that
 // settles it, or unresolved. Its answer is one line of JSON per finding (parseRecheck); a session that errored, or an
 // answer that cannot be read, holds every finding it covered, and an entry that cannot be read holds its finding.
@@ -238,7 +238,7 @@ function findingPart({ finding, reply, diff, bodyDiff }, data) {
 
 /**
  * The parts of the re-check every finding shares (#815): the hand-over patch as the answer pass left it (`handover`,
- * #705: the change under .github/ Pendulum hands to a person, part of the PR's change; no part at all without one),
+ * #705: the change to protected paths Pendulum hands to a person, part of the PR's change; no part at all without one),
  * the issue's acceptance entries (logic.mjs acceptanceEntries; the issue's text when it names none), the repository's
  * rules (`rules`: AGENTS.md, protected paths, validation commands; review.mjs findingRules) and the maintainers'
  * recorded decisions (`decisions`: session.mjs objectiveDecisions' only, by authors with write access; decisionsText).
@@ -246,7 +246,7 @@ function findingPart({ finding, reply, diff, bodyDiff }, data) {
 function contextParts({ handover = null, issue = "", rules = "", decisions = [] }, data) {
   const entries = acceptanceEntries(issue);
   return [
-    ...(String(handover ?? "").trim() ? data("The hand-over: Pendulum never pushes a change under .github/, so it goes to a person as this patch, to apply after the merge. It is part of the pull request's change, shown as it stands now against the default branch:", cut(handover, INPUT_CAPS.diff)) : []),
+    ...(String(handover ?? "").trim() ? data("The hand-over: Pendulum never pushes a change to a protected path, so it goes to a person as this patch, to apply after the merge. It is part of the pull request's change, shown as it stands now against the default branch:", cut(handover, INPUT_CAPS.diff)) : []),
     ...data("The issue's acceptance entries:", entries.length ? cut(entries.map((e) => `${e.id}. ${e.text}`).join("\n"), INPUT_CAPS.entries) : String(issue || "").trim() ? cut(issue, INPUT_CAPS.entries) : "(none stated)"),
     ...data("The repository's rules:", String(rules || "").trim() ? cut(rules, INPUT_CAPS.rules) : "(none given)"),
     ...data("Decisions recorded on the issue and the pull request by maintainers (people with write access to the repository), oldest first:", decisionsText(decisions)),

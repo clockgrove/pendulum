@@ -4,7 +4,7 @@
 //   node scripts/local.mjs review <pr> [--wait]      (a review re-run, as re-applying pendulum:review does on Actions)
 //   node scripts/local.mjs serve [--repo OWNER/NAME] [--checkout CLONE] [--once] [--all] [--interval SECONDS (30)]
 //   node scripts/local.mjs issue <issue> | deliver <issue> | post-review <pr> <findings.json>   (a session's route)
-//   node scripts/local.mjs handover <issue> [--push] [--app ID]   (a person applies Pendulum's hand-over of .github/ files: read it, then --push)
+//   node scripts/local.mjs handover <issue> [--push] [--app ID]   (a person applies Pendulum's hand-over of protected-path files: read it, then --push)
 //   node scripts/local.mjs wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval S] [--timeout S]   (an orchestrator waits on the queue)
 //   node scripts/local.mjs doctor [--json] [--probe] [--verbose] | token set | --version   (readiness check, saving the local token, the release)
 // Without --repo, the repository is the clone's origin remote (lib/local.mjs cloneRepo).
@@ -60,7 +60,7 @@ import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOn
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
-import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
+import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
@@ -590,7 +590,7 @@ export const COMMANDS = {
   issue: { args: ["issue"], flags: { ...WHERE, out: { value: "PATH" } }, about: "the issue as a session reads it" },
   deliver: { args: ["issue"], flags: { ...WHERE, out: { value: "PATH" } }, about: "Pendulum's half of an Objective worked in a session" },
   "post-review": { args: ["pr", "findings.json"], flags: WHERE, about: "post a session's reviewer pass" },
-  handover: { args: ["issue"], flags: { ...WHERE, push: "bool", app: { value: "ID", number: true } }, about: "put Pendulum's hand-over of .github/ files on a new branch and show it, then stop for you to read it (--push: commit, push and open its pull request)" },
+  handover: { args: ["issue"], flags: { ...WHERE, push: "bool", app: { value: "ID", number: true } }, about: "check and show Pendulum's hand-over of protected-path files, changing nothing in your clone, then stop for you to read it (--push: commit it off the working tree, push it and open its pull request)" },
   wait: {
     args: [],
     more: "issue",
@@ -4795,11 +4795,16 @@ function sessionClone(flags) {
  */
 async function sessionInputs({ dir, repoFull, repo, opts }) {
   const defaultBranch = (await rest(`repos/${repo.full}`, opts)).default_branch;
-  await gitIn(dir, ["fetch", "-q", "origin", defaultBranch]);
-  const committed = await gitIn(dir, ["show", `origin/${defaultBranch}:.github/workflows/pendulum.yml`]).then((r) => workflowSettings(workflowEnv(r.stdout)).kept, () => ({}));
-  const inputs = resolveInputs({ args: { repo: repoFull }, env: { ...process.env, ...committed } });
+  const inputs = await committedInputs(dir, repoFull, defaultBranch);
   await primeWriters(repo, opts, { maintainers: inputs.maintainers });
   return { defaultBranch, inputs };
+}
+
+/** The inputs of the workflow as committed on the default branch (fetched now), never the working tree's. */
+async function committedInputs(dir, repoFull, defaultBranch) {
+  await gitIn(dir, ["fetch", "-q", "origin", defaultBranch]);
+  const committed = await gitIn(dir, ["show", `origin/${defaultBranch}:.github/workflows/pendulum.yml`]).then((r) => workflowSettings(workflowEnv(r.stdout)).kept, () => ({}));
+  return resolveInputs({ args: { repo: repoFull }, env: { ...process.env, ...committed } });
 }
 
 /** Where `pendulum issue` writes the issue for a session by default, and where `deliver` reads what the session was given. */
@@ -5083,9 +5088,6 @@ export async function deliverReplies(repo, prNumber, issue, text, opts) {
   return postReplies(repo, prNumber, issue, text, allowed, opts);
 }
 
-/** Why pushing a hand-over waits for a person's read. */
-export const HANDOVER_RISK = "a workflow, and any action or script under `.github/` one calls, runs with the repository's secrets, and one that runs `on: push` runs as soon as its branch is pushed; `.github/hooks/` and `.github/copilot/` run code on the machine of anyone whose agent works in a clone; `copilot-instructions.md`, `.github/agents/` and `.github/skills/` instruct every later AI agent, Pendulum's own included; `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated";
-
 /**
  * The body of the pull request `pendulum handover <issue> --push` opens: it names the Objective (Refs, not Closes: the
  * Objective's own PR closes it), links Pendulum's hand-over comment, and says the person read the change before pushing.
@@ -5094,9 +5096,9 @@ export function handoverPrBody({ issue, url = "" }) {
   return [
     `Refs #${issue}`,
     "",
-    `The change under \`.github/\` Pendulum handed over for #${issue}: Pendulum never pushes a file there, so a person applies it. ${url ? `Pendulum's hand-over comment: ${url}` : `Pendulum's hand-over comment is on #${issue}.`}`,
+    `The change to protected paths Pendulum handed over for #${issue}: Pendulum never pushes a protected path, so a person applies it. ${url ? `Pendulum's hand-over comment: ${url}` : `Pendulum's hand-over comment is on #${issue}.`}`,
     "",
-    `The person who pushed this branch reviewed the change before pushing it: \`pendulum handover ${issue}\` staged and showed it, and \`pendulum handover ${issue} --push\` committed and pushed it only once the staged change was exactly that hand-over.`,
+    `The person who pushed this branch reviewed the change before pushing it: \`pendulum handover ${issue}\` showed it, and \`pendulum handover ${issue} --push\` committed and pushed it only once the hand-over was exactly the diff shown.`,
   ].join("\n");
 }
 
@@ -5184,14 +5186,14 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
 }
 
 /**
- * `pendulum handover <issue> [--push] [--app ID]`: a person applies Pendulum's hand-over (handover.mjs) in their
- * clone, in two steps. The first takes the hand-over trustedHandover accepts, says whose it is, checks it again here as
- * Pendulum did (outbox.mjs checkHandover, against the default branch as fetched now), puts git's own result on a new
- * branch `pendulum-workflow/<issue>` from the default branch (or, when that fails, leaves the clone as it was), shows
- * `git diff --cached` and stops: nothing is committed or pushed, because pushing a workflow can run it. The second,
- * `--push`, on that branch, takes and checks the hand-over again and goes on only when the staged change is exactly
- * that, then commits (hooks off, as in step one), pushes the branch and opens its pull request with `gh`. Nothing here
- * runs a shell: every value goes to git or gh as one argument. Returns the exit code.
+ * `pendulum handover <issue> [--push] [--app ID]`: a person applies Pendulum's hand-over (handover.mjs) from their
+ * clone, in two steps, and neither touches its working tree, index or HEAD: a handed-over file (`.claude/settings.json`,
+ * a skill) never goes live in the session that is about to show it. The first takes the hand-over trustedHandover
+ * accepts, says whose it is, checks it again here as Pendulum did (outbox.mjs checkHandover, against the default branch
+ * as fetched now and the protected paths its workflow sets), prints git's own diff of it and stops. The second,
+ * `--push`, takes and checks the hand-over again and goes on only when that diff is exactly the one shown, then builds
+ * the commit from a scratch index and pushes it to `pendulum-handover/<issue>`, and opens its pull request with `gh`.
+ * Nothing here runs a shell: every value goes to git or gh as one argument. Returns the exit code.
  */
 async function handoverForPerson(issue, flags) {
   const { dir, repo, opts } = sessionClone(flags);
@@ -5210,80 +5212,115 @@ async function handoverForPerson(issue, flags) {
     return fail(`${e.message}; nothing was changed here`);
   }
   log(`#${issue}: the hand-over is ${trusted.who}'s comment${trusted.url ? ` (${trusted.url})` : ""}`);
-  const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, push: !!flags.push, env });
+  // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
+  const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
+  const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push, env });
   if (r.why) return fail(r.why);
   const branch = handoverBranch(issue);
   if (!r.steps) {
     process.stdout.write(r.shown);
-    log(`#${issue}: the hand-over (${trusted.who}'s) is staged on ${branch}, from ${defaultBranch}; nothing is committed or pushed.`);
-    log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it, push ${branch} and open its pull request.`);
+    log(`#${issue}: above is the hand-over (${trusted.who}'s) against ${defaultBranch}; nothing is committed or pushed, and your working tree is as it was.`);
+    log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch} and open its pull request.`);
     return 0;
   }
   for (const [cmd, args] of r.steps) {
     const done = await exec(cmd, args, { env, cwd: dir });
-    if (done.code !== 0) return fail(`${cmd} ${cmd === "gh" ? "pr create" : args.find((a) => a === "commit" || a === "push")} failed: ${String(done.stderr || done.stdout).trim().split("\n").at(-1)?.slice(0, 200)}`);
-    if (cmd === "gh") process.stdout.write(`${String(done.stdout).trim()}\n`);
+    if (cmd === "git") {
+      if (done.code !== 0) return fail(`git push failed: ${gitFailure(done.stderr)}`);
+      continue;
+    }
+    const opened = prCreated(done);
+    if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`);
+    process.stdout.write(`${opened.url}\n`);
+    if (opened.already) log(`#${issue}: the pull request for ${branch} was already open`);
   }
-  log(`#${issue}: the hand-over is on ${branch} and in a pull request; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
+  log(`#${issue}: the hand-over is on ${branch} and in a pull request, its commit unsigned; remove the ${HANDOVER_LABEL} label from #${issue} once it merges`);
   return 0;
 }
 
+/** The line of git's stderr that says why it failed (`! [rejected] ...`, `error:`, `fatal:`), else its last line. */
+export const gitFailure = (stderr) => {
+  const lines = String(stderr ?? "").trim().split("\n");
+  return (lines.find((l) => /^\s*! \[|^(error|fatal): /.test(l)) ?? lines.at(-1) ?? "").trim().slice(0, 200);
+};
+
+/**
+ * What `gh pr create` (`done`: {code, stdout, stderr}) came to: {url} for a pull request it opened, {url, already} for
+ * one that was already open for the branch (a rerun of a --push that opened it), else {why}, gh's last line.
+ */
+export function prCreated(done) {
+  const out = `${done.stdout ?? ""}\n${done.stderr ?? ""}`;
+  const url = /https:\/\/\S+\/pull\/\d+/.exec(out)?.[0] ?? "";
+  if (done.code === 0) return { url: url || String(done.stdout ?? "").trim() };
+  if (/already exists/.test(out) && url) return { url, already: true };
+  return { why: String(done.stderr || done.stdout || "").trim().split("\n").at(-1)?.slice(0, 200) ?? "" };
+}
+
+/** Where `pendulum handover` keeps the diff it showed (a blob, in the clone's refs: no file, index or HEAD), for --push. */
+export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue}`;
+
 /**
  * `pendulum handover`'s work in the person's clone (`dir`), once GitHub has been read: the default branch
- * (`defaultBranch`, a name git takes) and the hand-over trustedHandover accepted (`trusted`). Without `push`, the hand-over checked
- * against the default branch as fetched now and staged on a new branch from it: {shown}, git's diff of what is staged
- * (or, when the branch cannot take it, the clone left as it was, with the reason). With `push`, on that branch: {steps},
- * the commit (hooks off), the push and the pull request (`gh pr create`) the caller runs, each value one argument, only
- * when the staged change is exactly the hand-over as checked on its commit. A refusal is {why}; nothing is changed then.
+ * (`defaultBranch`, a name git takes), the hand-over trustedHandover accepted (`trusted`) and the protected paths
+ * (`protectedList`). The hand-over is checked against the default branch as fetched now. Without `push`: {shown}, git's
+ * diff of it, kept as a blob under handoverShownRef. With `push`: only when that diff is exactly the one shown, the
+ * commit (the default branch's tree, the diff applied in a scratch index, written as a tree and committed on the
+ * default branch, so no hook runs and nothing signs it) and {steps}, the push of that commit to
+ * `pendulum-handover/<issue>` and the pull request (`gh pr create`) the caller runs, each value one argument. A branch
+ * already there with that tree on the default branch (an earlier --push whose pull request step failed) is not pushed
+ * again; one with anything else is refused. Neither touches the working tree, the index or HEAD.
+ * A refusal is {why}.
  */
-export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, push = false, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
+export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
   const branch = handoverBranch(issue);
   const git = (args, o = {}) => exec("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", ...args], { env: o.env ?? env, input: o.input, maxBytes: 64 * 1024 * 1024 });
   git.env = () => env;
-  const check = async (patch, tree, against) => {
-    const scratch = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
-    try {
-      return await checkHandover(git, { patch, tree, index: join(scratch, "index"), against });
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
+  const nothing = push ? "nothing was pushed" : "nothing was changed here";
+  const scratch = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
+  try {
+    const fetched = await git(["fetch", "-q", "--no-tags", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]);
+    if (fetched.code !== 0) return { why: `git fetch failed: ${String(fetched.stderr).trim().split("\n").at(-1)?.slice(0, 200)}` };
+    const base = (await git(["rev-parse", "--verify", `refs/remotes/origin/${defaultBranch}^{commit}`])).stdout.trim();
+    const checked = await checkHandover(git, { patch: trusted.patch, tree: base, index: join(scratch, "check.index"), against: defaultBranch, protectedList });
+    if (!checked.ok) return { why: `the hand-over ${checked.problem}; ${nothing}` };
+    if (!checked.patch) return { why: `${defaultBranch} has every change the hand-over makes already; ${nothing}` };
+    const shownRef = handoverShownRef(issue);
+    if (!push) {
+      const blob = await git(["hash-object", "-w", "--stdin"], { input: checked.patch });
+      if (blob.code !== 0 || (await git(["update-ref", shownRef, blob.stdout.trim()])).code !== 0) return { why: `git could not keep the diff shown for --push; ${nothing}` };
+      return { shown: checked.patch };
     }
-  };
-  if (push) {
-    const on = (await git(["symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim();
-    if (on !== branch) return { why: `run it on ${branch}, after \`pendulum handover ${issue}\` put the change there and you read it` };
-    // The staged change must be exactly the hand-over as checked on this branch's commit, which step one showed.
-    const checked = await check(trusted.patch, "HEAD", branch);
-    if (!checked.ok) return { why: `the hand-over ${checked.problem}; nothing was pushed` };
-    const staged = await git(["diff-index", "--cached", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "HEAD"]);
-    if (staged.code !== 0 || staged.stdout !== checked.patch) return { why: `what is staged on ${branch} is not the hand-over as shown; nothing was pushed. Start again: switch back, delete ${branch} and run \`pendulum handover ${issue}\`` };
-    if ((await git(["diff", "--name-only"])).stdout.trim()) return { why: `${branch} has unstaged changes; nothing was pushed` };
+    const shown = await git(["cat-file", "blob", shownRef]);
+    if (shown.code !== 0) return { why: `run \`pendulum handover ${issue}\` first and read the change it shows; ${nothing}` };
+    if (shown.stdout !== checked.patch) return { why: `the hand-over against ${defaultBranch} is not the diff shown (it or ${defaultBranch} changed since); ${nothing}. Run \`pendulum handover ${issue}\` again and read it` };
+    const indexEnv = { ...env, GIT_INDEX_FILE: join(scratch, "commit.index") };
     const title = `#${issue}: the change Pendulum handed over`;
-    return {
-      steps: [
-        ["git", ["-C", dir, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", title]],
-        ["git", ["-C", dir, "push", "-u", "origin", `HEAD:refs/heads/${branch}`]],
-        ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]],
-      ],
-    };
+    if ((await git(["read-tree", base], { env: indexEnv })).code !== 0 || (await git(["apply", "--cached", "-"], { env: indexEnv, input: checked.patch })).code !== 0) return { why: `git could not apply the hand-over to ${defaultBranch}; ${nothing}` };
+    const tree = (await git(["write-tree"], { env: indexEnv })).stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/.test(tree)) return { why: `git could not write the hand-over's tree; ${nothing}` };
+    // The tree is the one the check built, compared as trees (no diff text, so no attribute of this clone counts),
+    // whatever this clone's apply.* settings did.
+    if (tree !== checked.tree) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
+    const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]];
+    // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
+    // the default branch as it is now: only the PR is left to open), or anything else, which is refused.
+    const there = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
+    if (there.code !== 0) return { why: `git ls-remote failed: ${gitFailure(there.stderr)}; ${nothing}` };
+    // ls-remote matches a pattern by its tail (refs/heads/x/refs/heads/<branch> too): only the exact ref counts.
+    const remote = there.stdout.split("\n").map((l) => l.split("\t")).find(([, ref]) => ref === `refs/heads/${branch}`)?.[0];
+    if (remote !== undefined && !/^[0-9a-f]{40,64}$/.test(remote)) return { why: `git ls-remote gave no commit for ${branch}; ${nothing}` };
+    if (remote) {
+      const got = (await git(["fetch", "-q", "--no-tags", "origin", `refs/heads/${branch}`])).code === 0 ? await git(["show", "-s", "--format=%T %P", remote]) : { code: 1 };
+      if (got.code !== 0 || got.stdout.trim() !== `${tree} ${base}`) return { why: `${branch} is already on origin with another change; delete it, or merge or close its pull request and then delete it, and run --push again; ${nothing}` };
+      return { commit: remote, steps: [pr] };
+    }
+    // commit-tree signs nothing (commit.gpgsign is not read): the commit is unsigned.
+    const commit = await git(["commit-tree", tree, "-p", base, "-m", title]);
+    if (commit.code !== 0) return { why: `git could not commit the hand-over; ${nothing}` };
+    return { commit: commit.stdout.trim(), steps: [["git", ["-C", dir, "push", "origin", `${commit.stdout.trim()}:refs/heads/${branch}`]], pr] };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  if ((await git(["status", "--porcelain", "--untracked-files=no"])).stdout.trim()) return { why: "this clone has uncommitted changes; commit or stash them first" };
-  if ((await git(["rev-parse", "--verify", "-q", `refs/heads/${branch}`])).code === 0) return { why: `${branch} exists already; finish it with --push, or delete it to start again` };
-  const fetched = await git(["fetch", "-q", "--no-tags", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`]);
-  if (fetched.code !== 0) return { why: `git fetch failed: ${String(fetched.stderr).trim().split("\n").at(-1)?.slice(0, 200)}` };
-  const base = (await git(["rev-parse", "--verify", `refs/remotes/origin/${defaultBranch}^{commit}`])).stdout.trim();
-  const checked = await check(trusted.patch, base, defaultBranch);
-  if (!checked.ok) return { why: `the hand-over ${checked.problem}; nothing was changed here` };
-  // Where the clone was, to go back to when the branch cannot take the change.
-  const was = (await git(["symbolic-ref", "--short", "-q", "HEAD"])).stdout.trim() || (await git(["rev-parse", "HEAD"])).stdout.trim();
-  if ((await git(["switch", "-q", "--no-track", "-c", branch, base])).code !== 0) return { why: `git could not make ${branch} from ${defaultBranch}` };
-  const applied = await git(["apply", "--index", "-"], { input: checked.patch });
-  if (applied.code !== 0) {
-    await git(["reset", "-q", "--hard"]);
-    await git(["switch", "-q", ...(/^[0-9a-f]{40,64}$/.test(was) ? ["--detach"] : []), was]);
-    await git(["branch", "-q", "-D", branch]);
-    return { why: `git could not apply the hand-over on ${branch} (${String(applied.stderr).trim().split("\n").at(-1)?.slice(0, 200)}); the clone is back on ${was} and ${branch} is deleted` };
-  }
-  return { shown: (await git(["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color"])).stdout };
 }
 
 /**

@@ -721,10 +721,10 @@ async function main() {
   const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
   if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, finish })) return;
 
-  // A change under .github/ the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
+  // A protected path the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
   // harness runs, and how it goes instead (the hand-over). Most needs show only in the plan or the work: the plan's
-  // Needs-Workflow line is said as the harness writes it, and the PR's hand-over carries any found later.
-  const namedHandover = handoverPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`);
+  // Needs-Handover line is said as the harness writes it, and the PR's hand-over carries any found later.
+  const namedHandover = handoverPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`, protectedList);
   if (await handoverUpFront(repo, issue, { named: namedHandover }, token).catch((e) => log(`hand-over notice: ${e.message.slice(0, 120)}`))) log(`the issue names ${namedHandover.join(", ")}: the hand-over notice is on the issue`);
 
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
@@ -1022,11 +1022,11 @@ async function main() {
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
-  // The plan's Needs-Workflow lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
+  // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
   let handoverNoticed = false;
   const planHandover = (plan) => {
-    const named = plannedHandovers(plan);
+    const named = plannedHandovers(plan, protectedList);
     if (handoverNoticed || !named.length) return;
     handoverNoticed = true;
     handoverUpFront(repo, issue, { named, from: "plan" }, token).then(

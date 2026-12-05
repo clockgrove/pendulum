@@ -210,7 +210,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     "```diff",
     promptDiff(diff),
     "```",
-    // The change under .github/ the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
+    // The change to protected paths the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
     ...(handover ? ["", "## Hand-over", "Pendulum's comment on the issue hands this change to a person to apply after the merge; review it as part of the change (the pendulum-review-pr reference, \"Hand-over\").", "```diff", handover.trimEnd(), "```"] : []),
   ].join("\n");
 }
@@ -2143,10 +2143,10 @@ async function main() {
   const checkFound = [];
   const findingRules = async (head) => {
     const agents = head ? await outbox.git(["show", `${head}:AGENTS.md`], { maxBytes: 64 * 1024 }).catch(() => null) : null;
-    return [agents?.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (no pass may change them): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
+    return [agents?.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (never committed: a change to one is handed over, in the hand-over patch): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
   };
   // The hand-over patch as the answer pass left it (#705): the one it wrote (handoverChecker), else the one Pendulum's
-  // comment on the issue carries (handoverPosted); null for none. A fix to a file under .github/ is only there.
+  // comment on the issue carries (handoverPosted); null for none. A fix to a protected file is only there.
   const handoverNow = async () => {
     const now = await handover.now();
     if (now === "") return null;

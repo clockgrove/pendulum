@@ -1098,7 +1098,7 @@ test("#705: an answer that fixed the finding in the hand-over patch is judged on
     // The reviewer says fixed only when the fix it is told of is in what it reads.
     const fake = fakeReviewer((part, shared) => (`${part}\n${shared}`.includes("+# lint runs on every push") ? "fixed" : "unresolved"));
     const r = await checked(pr({ lineComments: [...lineComments, ...ourReplies(replies, [100])] }), { findings, repliesText: replies, check: fake.check, diffOf, since: RAISED, handover });
-    assert.match(fake.prompts[0], /The hand-over: Pendulum never pushes a change under \.github\/, so it goes to a person as this patch[^\n]*part of the pull request's change[^\n]*\n<<<BEGIN \w+>>>\ndiff --git a\/\.github\/workflows\/ci\.yml[\s\S]*\+# lint runs on every push\n<<<END/);
+    assert.match(fake.prompts[0], /The hand-over: Pendulum never pushes a change to a protected path, so it goes to a person as this patch[^\n]*part of the pull request's change[^\n]*\n<<<BEGIN \w+>>>\ndiff --git a\/\.github\/workflows\/ci\.yml[\s\S]*\+# lint runs on every push\n<<<END/);
     assert.deepEqual(r.result.resolved, [100]);
   }));
 

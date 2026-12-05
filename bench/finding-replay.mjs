@@ -311,7 +311,7 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
   const inputs = resolveInputs({ env: settings });
   // The rules as review.mjs findingRules builds them: AGENTS.md at the head, the protected paths, the validation commands.
   const agents = await git(["show", `${head}:AGENTS.md`], { maxBytes: 64 * 1024 });
-  const rules = [agents.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (no pass may change them): ${protectedPaths(inputs.protectedAdditions).join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
+  const rules = [agents.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (never committed: a change to one is handed over, in the hand-over patch): ${protectedPaths(inputs.protectedAdditions).join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
   // The maintainers' decisions as the check read them: said before it, by authors with write access.
   prCache.decisions ??= new Map();
   if (!prCache.decisions.has(j.pr)) {

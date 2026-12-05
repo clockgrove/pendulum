@@ -52,7 +52,7 @@ Runner minutes and wall time (activation to merge) sit beside the cost; wall tim
 
 ## Workflow hand-over
 
-Pendulum never pushes under `.github/`, so an Objective that needs such a change hands it over (docs/USAGE.md, Changes under .github/). Each merged PR whose body carries `<!-- pendulum:N:handover-line -->` leaves a person's step. `--handover` sets how every row scores it:
+Pendulum never pushes a protected path, so an Objective that needs such a change hands it over (docs/USAGE.md, Changes to protected paths). Each merged PR whose body carries `<!-- pendulum:N:handover-line -->` leaves a person's step. `--handover` sets how every row scores it:
 
 - **`owner-step`** (default): normal work. With Pendulum's own hand-over comment on the issue, the Objective can still walk away, and the row's `ownerStep` holds `steps`, `applied` (the person removing `pendulum:handover`) and `minutes` (`--owner-minutes <issue>=<n>`, else `unknown`). Without that comment, each step is one human action.
 - **`input`**: each step is one asked-for human action, a miss, and its minutes are operator minutes.

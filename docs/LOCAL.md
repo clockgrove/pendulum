@@ -79,7 +79,7 @@ pendulum review <pr> [--wait]                     # a review re-run
 pendulum issue <issue> [--out FILE]               # the issue for a session (/pendulum:pendulum-run --here, /pendulum:pendulum-review-here)
 pendulum deliver <issue> [--out DIR]              # Pendulum's half of /pendulum:pendulum-run --here: push, PR, plan, replies, exit
 pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-review-here pass
-pendulum handover <issue> [--push] [--app ID]     # apply a hand-over of .github/ files (/pendulum:pendulum-handover)
+pendulum handover <issue> [--push] [--app ID]     # apply a hand-over of protected paths (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
 pendulum status [--json] [--max-calls N] [--app ID]   # the open issues and Objectives, read-only (/pendulum:pendulum-status)
@@ -89,7 +89,7 @@ pendulum token set                                # save the local token
 ```
 
 - `pendulum issue` writes the issue only when its author, last editor and latest title renamer can push.
-- `pendulum handover --push` commits, pushes and opens the hand-over's PR once you have read it (PLAN.md, Hand-over of .github/ files).
+- `pendulum handover --push` commits the diff it showed, without a checkout, pushes it and opens the hand-over's PR once you have read it (PLAN.md, Hand-over of protected paths).
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage and exits 0.

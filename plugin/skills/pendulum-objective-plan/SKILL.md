@@ -25,11 +25,11 @@ Where the issue admits several readings, take the simplest that satisfies every 
 
 An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` in the Assumptions list (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open (a placeholder, a default, a label). Raise one only when a test is met.
 
-## Another repository or .github/
+## Another repository or protected path
 
 An Objective works in one repository; for a change in another, do not work around it: add the plan line `Needs-Repository: OWNER/NAME` and why, write a `question` exit record (test `access`), and stop before any code. Delete the line once a recorded decision takes that change out of scope.
 
-Pendulum never pushes under `.github/`: for each file there the Objective needs changed, add the plan line `Needs-Workflow: <path>` and why, and hand the change over (pendulum-deliver-pr).
+Pendulum never pushes a protected path: for each file there the Objective needs changed, add the line `Needs-Handover: <path>` and why, and hand the change over (pendulum-deliver-pr).
 
 ## Mechanism the base lacks
 
