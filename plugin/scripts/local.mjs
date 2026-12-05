@@ -4991,12 +4991,12 @@ async function deliver(issue, flags) {
   await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
   const priorExits = exitsOf(await listComments(repo, issue, opts).catch(() => []), issue).records ?? [];
   const open = await findPr(repo, branch, opts).catch(() => null);
-  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closesWith(priorExits, open?.number, ownRemaining([record])), pr: open, handover }, opts);
+  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closesWith(priorExits, open?.number, ownRemaining([exitFromOut(files)])), pr: open, handover }, opts);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   const end = deliverExit(record, inputs.ciChecks);
   // The items this part leaves for the next go on the exit's record (reconcile.mjs writeExit).
-  const remaining = ownRemaining([record]);
+  const remaining = ownRemaining([exitFromOut(files)]);
   if (end.exit === "delivered") {
     pr = await markReady(repo, pr, opts);
     // The label from a person's token fires the Action's review job, as the App's does.

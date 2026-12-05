@@ -348,8 +348,8 @@ export function waitFields(kind, { wait = null, usageLimit = null, at = new Date
  * One exit record from what a stage knows as it ends: its `kind` (EXIT_KINDS), the `stage` that wrote it, the `pr` it
  * leaves (its number, or null), the `reason`, a Block's `cause`, a Question's `form` (logic.mjs questionForm), a wait's
  * or a pause's `event` (what it waits for: WAIT_EVENTS), `on` (which one: the branch and jobs, the reviewers, the
- * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and, for a split, `remaining`: how many items this part leaves for the next (null when the stage wrote no
- * part: the PR's earlier record stands, remainingOf). `followed`: the merged PR whose merge this record follows.
+ * account) and `until` (ISO: when the wait ends by time alone; none when only its event ends it), and, for a split, `remaining`: how many items this part leaves for the next (null when the harness wrote no
+ * exit record: the PR's earlier count stands, remainingOf). `followed`: the merged PR whose merge this record follows.
  */
 export function exitRecord({ kind, stage, pr = null, reason = "", cause = null, form = null, event = null, until = null, on = null, remaining = null, followed = null, at = new Date().toISOString() }) {
   if (!EXIT_KINDS.includes(kind)) throw new Error(`unknown exit kind ${kind}`);
@@ -431,11 +431,11 @@ export function epochOf({ exits = [], restart = null, created = null }) {
 export const epochIn = (issue, comments, { writersKnown = true } = {}) => epochOf({ exits: exitsOf(comments, issue.number, { writersKnown }).records ?? [], restart: restartedAt(comments || []), created: issue.created_at ?? null });
 
 /**
- * How many items PR `pr`'s part leaves for the next: its newest delivered record that names a part; 0 with none (the
- * last part, or no split). A delivery decides its part: a Block's or a Question's count on the way is that stage's
- * guess, which the delivery after it, naming no part as the last part does, overrides (#849).
+ * How many items PR `pr`'s part leaves for the next: its newest exit record that names a count; 0 with none (the last
+ * part, or no split). A work stage's record always names one when the harness wrote its exit (handoff.mjs ownRemaining:
+ * no `part` is 0, the last part), so a count from a Block on the way never outlives the delivery after it (#849).
  */
-export const remainingOf = (exits, pr) => exits.findLast((x) => x.pr === pr && x.kind === "delivered" && Number.isInteger(x.remaining))?.remaining ?? 0;
+export const remainingOf = (exits, pr) => exits.findLast((x) => x.pr === pr && Number.isInteger(x.remaining))?.remaining ?? 0;
 
 /** The PRs whose merge Pendulum has followed (a next part queued, the split's cap Blocked), oldest first. */
 export const followedOf = (exits) => exits.filter((x) => Number.isInteger(x.followed)).map((x) => x.followed);
@@ -451,7 +451,7 @@ export const closesObjective = (exits, pr) => remainingOf(exits, pr) === 0;
 
 /**
  * closesObjective for a stage that has not written its exit record yet: `own`, the items the part it is writing leaves
- * (its exit.json's; null when it names no part, so the PR's earlier record stands).
+ * (ownRemaining's: null with no harness record, so the PR's earlier count stands).
  */
 export const closesWith = (exits, pr, own = null) => (Number.isInteger(own) ? own : remainingOf(exits, pr)) === 0;
 

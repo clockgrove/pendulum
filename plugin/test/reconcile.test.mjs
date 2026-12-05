@@ -4,6 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ownRemaining } from "../scripts/lib/handoff.mjs";
 import { LEASE_MS, PROJECTION, STATES, closesObjective, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, remainingOf, splitPartOf, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
@@ -373,11 +374,15 @@ test("#730: on the runners a review is judged lost from its job's state at once,
 
 // ------------------------------------------------------------- the six bugs
 
-test("#849: a Block's part count on the way is no delivery: the last part's delivery, naming no part, closes the Objective", () => {
-  const exits = [exit("followed", -90, { followed: 829 }), exit("blocked", -60, { pr: 832, remaining: 1 }), exit("delivered", -30, { pr: 832 })];
-  const pr = merged(832);
-  assert.equal(closesObjective(exits, 832), true);
-  assert.equal(is({ exits, pr }, "Done", "finish").followed, 832);
+test("#849: the harness's exit with no part is the last part, so a Block's count on the way never outlives the delivery", () => {
+  // The harness's own record names its part; with none, 0 (the last part). Pendulum's stand-in, or none at all, names nothing.
+  assert.equal(ownRemaining([{ exit: "delivered", reason: "", questions: [] }]), 0);
+  assert.equal(ownRemaining([null, null]), null);
+  const exits = [exit("followed", -90, { followed: 829 }), exit("blocked", -60, { pr: 832, remaining: 1 }), exit("delivered", -30, { pr: 832, remaining: 0 })];
+  assert.equal(is({ exits, pr: merged(832) }, "Done", "finish").followed, 832);
+  // A part that asked a Question with items left keeps its count through the review's delivery, which names none.
+  const asked = [exit("question", -30, { pr: 40, remaining: 2, form: "pr" }), exit("delivered", -5, { pr: 40, stage: "review" })];
+  assert.equal(is({ exits: asked, pr: merged() }, "Queued", "next part").followed, 40);
 });
 
 test("#798: a split part that ended in a Question or a Block keeps Refs #N: whether a PR closes the Objective is read from its exit records alone", () => {
