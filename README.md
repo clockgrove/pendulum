@@ -12,6 +12,8 @@
 
 Pendulum turns a GitHub issue into a reviewed, merged pull request (PR), using the coding agent you choose: Claude Code, Codex or GitHub Copilot CLI. It runs on GitHub Actions or on your own machine, and keeps its state in GitHub. There is no server, and nothing goes to Clockgrove.
 
+**See a completed run:** [issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) is one Objective on GitHub Actions, from its plan to the finish card, and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) is the reviewed PR it produced.
+
 ## How it works
 
 - You write an issue with a Goal and Acceptance entries, labelled `pendulum:objective` and `pendulum:draft`. Only issues and labels from people who can push, or maintainers you name, count.
@@ -34,7 +36,7 @@ Cost is the model's tokens plus GitHub:
 
 ## Quick start
 
-You need admin rights on the repository and CI with a required check on the default branch. Where you run setup, you need the `gh` CLI logged in and Node 22.19 or newer ([Requirements](docs/INSTALL.md#requirements)).
+You need admin rights on the repository, CI with a required check on the default branch, and a credential for Claude Code, Codex or Copilot CLI. Where you run setup, you need the `gh` CLI logged in and Node 22.19 or newer ([Requirements](docs/INSTALL.md#requirements)).
 
 1. Install the plugin in your coding agent.
 
@@ -59,9 +61,10 @@ You need admin rights on the repository and CI with a required check on the defa
    copilot plugin install pendulum@clockgrove
    ```
 
-2. In a clone of your repository, ask: "Set up Pendulum for this repository." (`/pendulum:pendulum-setup`). It asks before each change: a GitHub App, secrets, labels, a ruleset, and a PR that adds `.github/workflows/pendulum.yml`. Its recommended first-run preset caps each job at $5, runs one Objective at a time and leaves merging to you.
-3. Merge the setup PR. Then ask "Is Pendulum set up correctly here?": doctor names the fix for each FAIL.
-4. Ask "File a Pendulum Objective: …" with what you want. Read the issue it writes, then let it remove `pendulum:draft`.
+2. In a clone of your repository, ask: "Set up Pendulum for this repository." (`/pendulum:pendulum-setup`). It asks before each change: a GitHub App, secrets, labels, a ruleset, and a PR that adds `.github/workflows/pendulum.yml`. Its recommended first-run preset sets a $5 limit per job (Claude Code and Copilot stop at it; Codex is checked after each run, [Inputs that tune cost](docs/INSTALL.md#inputs-that-tune-cost)), runs one Objective at a time and leaves merging to you.
+3. Merge the setup PR. Then ask "Is Pendulum set up correctly here?": doctor ends with `ready`, or names the fix for each FAIL.
+4. Ask "File a Pendulum Objective: …" with what you want ([an example Objective](docs/USAGE.md#write-an-objective)). Read the issue it writes, then let it remove `pendulum:draft`.
+5. Watch the progress comment on the issue. A Blocked notice or a Question on the issue says what you need to do ([Blocked and Question](docs/USAGE.md#blocked-and-question)). The first run succeeds when a reviewed PR waits for your merge decision.
 
 The plugin follows `main`; the workflow pins an exact release tag ([Upgrade](docs/INSTALL.md#upgrade)).
 
@@ -74,7 +77,7 @@ The plugin follows `main`; the workflow pins an exact release tag ([Upgrade](doc
 - [docs/PRIVACY.md](docs/PRIVACY.md): what data goes where.
 - [docs/COMPARISON.md](docs/COMPARISON.md): Pendulum beside other coding-agent tools, with sources.
 - [SECURITY.md](SECURITY.md): reporting a vulnerability, and supported versions.
-- [CONTRIBUTING.md](CONTRIBUTING.md): reporting bugs and asking questions.
+- [Report a bug](https://github.com/clockgrove/pendulum/issues/new?template=bug.yml) or [ask a question](https://github.com/clockgrove/pendulum/issues/new?template=question.yml) ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## License
 
