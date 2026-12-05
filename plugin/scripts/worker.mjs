@@ -43,7 +43,7 @@ import { openStageHosts, prepareClone, refusalExit } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, planComment, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
@@ -1205,11 +1205,10 @@ async function main() {
   const hits = protectedTouched(delta.files, protectedList);
   // A split part's PR says `Refs #N`, every other one `Closes #N`: Closes only when the plan ledger has nothing left once
   // the PR's claim is booked (reconcile.mjs closesWith), the claim the harness's exit.json names now, else the one the
-  // PR's records carry. With no ledger yet (the first stage writes it at its exit) it says Refs; the exit puts it right.
-  const priorComments = await listComments(repo, issue, token).catch(() => []);
-  const priorExits = exitsOf(priorComments, issue).records ?? [];
-  const priorLedger = ledgerOf(priorComments, issue);
-  const splitNow = () => !closesWith(priorLedger, priorExits, (pr || found)?.number, exitFromOut(io.files())?.delivers ?? null);
+  // PR's records carry. With no ledger yet (the first stage writes it at its exit), or comments that could not be read,
+  // it says Refs, which closes nothing; the exit reads them again, and its footer is the one that stands.
+  const priorComments = await listComments(repo, issue, token).catch(() => null);
+  const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, exitFromOut(io.files())?.delivers ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
   const handover = handoverChecker(() => io.files(), outbox);
   const handoverNow = handover.now;
@@ -1341,19 +1340,23 @@ async function main() {
   // record (only the PR's merge books it), and the PR's footer says what the ledger leaves: Refs while plan items are
   // left after the claim, Closes when none is. A send-back's rebase claims nothing new: the PR's claim stands, and a
   // clean rebase's stand-in record is Pendulum's, not the harness's, so it is not read at all.
+  // One listing of the issue's comments decides it (the plan comment, ledger.mjs planHomeIn, and the exit records); a
+  // read that fails is this exit step's failure, never "no ledger" or "no merged part".
   let delivers = null;
   if (pr && !(rebaseMode && !rebaseConflict) && !planNeeds) {
     const ended = await exitStep(decision, "the plan ledger could not be read or written", async () => {
-      const posted = await planComment(repo, issue, token);
-      const end = planExit({ ledger: posted?.ledger ?? null, planText: io.files()[PLAN_FILE] ?? null, entries: acceptanceEntries(issueData.body), claim: (asked.record ?? exitFromOut(io.files()))?.delivers, exit: decision.exit, parts: mergedPartsOf(priorExits).length, claims: !rebaseMode, pr: pr.number });
-      if (end.write) await writeLedger(repo, issue, end.ledger, token, posted);
-      return end;
+      const comments = await listComments(repo, issue, token);
+      const exits = exitsOf(comments, issue).records ?? [];
+      const planText = io.files()[PLAN_FILE] ?? null;
+      const end = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText, entries: acceptanceEntries(issueData.body), claim: (asked.record ?? exitFromOut(io.files()))?.delivers, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits) });
+      if (end.write) await writeLedger(repo, issue, end.ledger, token, comments);
+      return { ...end, exits };
     });
     if (ended) {
       if (ended.fault && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: ended.fault, cause: ended.fix ? "pendulum" : "work", ...(ended.fix ? { fix: ended.fix, next: "replan" } : {}) });
       delivers = ended.delivers;
-      const claim = delivers ?? claimOf(priorExits, pr.number);
-      const closes = closesWith(ended.ledger, priorExits, pr.number, claim);
+      const claim = delivers ?? claimOf(ended.exits, pr.number);
+      const closes = closesWith(ended.ledger, ended.exits, pr.number, claim);
       const refoot = async () => {
         pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: !closes, pr }, token);
         log(closes ? `plan: PR #${pr.number} delivers the rest of the plan (${claim.join(", ")})` : `plan: PR #${pr.number} claims ${claim.join(", ") || "nothing"}; ${ended.ledger ? `item(s) ${leftAfter(ended.ledger, claim).join(", ")} left for a later part` : "no ledger"}`);

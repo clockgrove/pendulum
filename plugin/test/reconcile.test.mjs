@@ -258,6 +258,8 @@ test("M2: a person reopening an issue whose PR merged asks for new work: Queued,
   // Reopened by a person who can push, after the merge: the merge is recorded as followed, and new work is queued.
   const again = is({ exits: done, pr: mergedPr, reopened: at(-5) }, "Queued", "next part");
   assert.deepEqual([again.followed, again.reopened], [40, true]);
+  // The merge it follows books its claim, as every followed merge does.
+  assert.deepEqual(is({ exits: [exit("delivered", -60, { pr: 40, stage: "review", delivers: ["a"] })], pr: mergedPr, reopened: at(-5), ledger: ledger(["a", "b"]) }, "Queued", "next part").books, ["a"]);
   is({ exits: [...done, exit("followed", -4, { followed: 40, stage: "dispatch" })], pr: mergedPr, reopened: at(-5) }, "Queued", "start work");
   // The new work's own Block stands: the old merge is followed already, so nothing closes the issue.
   is({ exits: [...done, exit("followed", -4, { followed: 40, stage: "dispatch" }), exit("blocked", -1, { cause: "work" })], pr: mergedPr, reopened: at(-5) }, "Blocked", "nothing");

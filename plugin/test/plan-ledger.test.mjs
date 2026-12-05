@@ -3,9 +3,10 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NO_LEDGER, book, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
-import { planOf, withLedger } from "../scripts/lib/handoff.mjs";
-import { setSelf } from "../scripts/lib/logic.mjs";
+import { ITEMS_MAX, NO_LEDGER, book, ledgerIn, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
+import { COMMENT_MAX, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
+import { mergeChecked, setSelf } from "../scripts/lib/logic.mjs";
+import { mergeOf } from "./fixtures/merge-steps.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
 const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance });
@@ -74,4 +75,69 @@ test("the plan comment shows the ledger below the plan: its text stays the plan,
   assert.deepEqual([part.number, part.last, part.claimed.map((i) => i.id), part.deferred], [2, false, ["i2"], ["B"]]);
   // One PR that delivers the whole plan is no split part.
   assert.equal(partBrief(exitOf().ledger, ["i1", "i2", "i3"]), null);
+});
+
+test("one home across logins: every write patches the plan comment the ledger is read from, whoever of Pendulum and a writer wrote it", () => {
+  const DEV = "kirk";
+  const APP = "pendulum-app[bot]";
+  // The plan comment a session (`--here`) posted as its developer, a writer, with the ledger the first part left.
+  const dev = { id: 1, user: { login: DEV, type: "User" }, author_association: "OWNER", created_at: "2026-12-04T00:00:00Z", body: `<!-- pendulum:7:plan -->\n${withLedger("## Plan", exitOf().ledger)}` };
+  // The Action, as the App, books #40's merge: on that comment, by its id, never on a second comment of its own.
+  setSelf(APP);
+  const booked = planWrite([dev], 7, planEdits.book(40, ["i1"]));
+  assert.equal(booked.id, 1);
+  const after = [{ ...dev, body: booked.body, updated_at: "2026-12-04T01:00:00Z" }];
+  // A later planSync from the developer keeps the App's booking.
+  setSelf(DEV);
+  const synced = planWrite(after, 7, planEdits.sync("## Plan, ticked", null));
+  assert.deepEqual([synced.id, ledgerIn(synced.body).items[0].pr], [1, 40]);
+  // A planSync from the App, which has no plan comment of its own, keeps the ledger too.
+  setSelf(APP);
+  const appSync = planWrite(after, 7, planEdits.sync("## Plan again", null));
+  assert.deepEqual([appSync.id, ledgerIn(appSync.body).items[0].pr], [1, 40]);
+  // A booking with no ledger to book on throws: the merge is not followed with its claim unbooked.
+  assert.throws(() => planWrite([], 7, planEdits.book(40, ["i1"])), /cannot be booked/);
+});
+
+test("an item's entries compare by key, as a set: another spelling or order is no change to a booked item, nor a revision of an open one", () => {
+  const plan = { items: [item("i1", ["1"]), item("i2", ["2", "B"]), item("i3", ["B"])] };
+  const was = book(exitOf({ planText: text(plan) }).ledger, 40, ["i1"]);
+  const again = planExit({ ledger: was, planText: text({ items: [item("i1", ["Acceptance 1."]), item("i2", ["b", "2"]), item("i3", ["**B**"])] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+  assert.deepEqual([again.fault, again.write], ["", false]);
+});
+
+test("a claim the question check's answer leaves empty keeps the record's", () => {
+  assert.deepEqual(mergeChecked({ exit: "delivered", delivers: ["i1"] }, { exit: "delivered", delivers: [] }).delivers, ["i1"]);
+});
+
+test("a part that claims nothing is told of no deferred entry", () => {
+  assert.deepEqual(partBrief(first(), [], { parts: 1 }).deferred, []);
+});
+
+test("the plan comment never passes GitHub's limit: the plan text is cut, the ledger kept whole; a plan past ITEMS_MAX items Blocks", () => {
+  const long = (n) => item(`i${n}`, ["1", "2", "B"]);
+  const big = exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX }, (_, n) => ({ ...long(n), text: "x".repeat(400) })) }), claim: ["i0"] });
+  assert.equal(big.fault, "");
+  const ledger = { ...big.ledger, revisions: Array.from({ length: 20 }, () => ({ at: "2026-12-04T00:00:00Z", added: big.ledger.items.map((i) => i.id) })) };
+  const w = planWrite([], 7, planEdits.sync("é".repeat(70_000), null));
+  const body = planWrite([{ id: 1, user: { login: "pendulum[bot]" }, created_at: "2026-12-04T00:00:00Z", body: w.body }], 7, planEdits.ledger(ledger)).body;
+  assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
+  assert.deepEqual(ledgerIn(body), ledger);
+  assert.match(exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX + 1 }, (_, n) => long(n)) }) }).fault, /split the Objective/);
+});
+
+test("after a restart, an item marked done by a merged PR of this Objective is booked to it at once; any other PR is refused", () => {
+  const restarted = (merged, followed = []) => planExit({ ledger: null, planText: text({ items: [{ ...PLAN.items[0], done: 40 }, ...PLAN.items.slice(1)] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", issue: 7, merged, followed });
+  const ok = restarted({ 40: { merged: true, head: "pendulum/7" } });
+  assert.deepEqual([ok.fault, ok.ledger.items[0].pr, ok.ledger.revisions.at(-1).done], ["", 40, ["i1"]]);
+  assert.equal(restarted({ 40: { merged: true, head: "feature" } }, [40]).fault, "");
+  assert.match(restarted({ 40: { merged: true, head: "feature" } }).fault, /PR #40, which is no PR of this Objective/);
+  assert.match(restarted({ 40: { merged: false, head: "pendulum/7" } }).fault, /PR #40, which is not merged/);
+});
+
+test("the merge's squash commit says Refs while the ledger leaves items after the PR's claim, Closes when it leaves none", async () => {
+  setSelf("pendulum-app[bot]");
+  const message = async (more) => (await mergeOf({}, more)).asked.find((s) => s.write === "merge").message;
+  assert.match(await message(), /Refs #2/);
+  assert.match(await message({ ledger: [{ ledger: { items: [item("i1", ["1"])], revisions: [] }, exits: [{ kind: "delivered", pr: 12, delivers: ["i1"] }] }] }), /Closes #2/);
 });

@@ -1584,7 +1584,7 @@ export function mergeChecked(record, again) {
   const standing = standingQuestions(record);
   const questions = [...new Set([...standing, ...(again.questions || [])])];
   const exit = standing.length || again.exit === "question" ? "question" : "delivered";
-  const delivers = again.delivers || record.delivers;
+  const delivers = again.delivers?.length ? again.delivers : record.delivers;
   const unfounded = exit === "question" ? (again.unfounded || []).filter((q) => questions.includes(q)) : [];
   // The first record's unproven entries stand unless the check names its own (#792): a checked delivery still holds on them.
   const unproven = again.unproven || record.unproven;

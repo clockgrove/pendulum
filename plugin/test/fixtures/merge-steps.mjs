@@ -38,7 +38,8 @@ export const mergeAnswers = (more = {}) => ({
   edit: "same",
   removals: [[]],
   threads: [[]],
-  ledger: [{ ledger: { items: [], revisions: [] }, exits: [] }],
+  // A split part: PR #12 claims i1 and the plan leaves i2, so its squash commit says Refs (reconcile.mjs closesWith).
+  ledger: [{ ledger: { items: [{ id: "i1", text: "a", acceptance: ["1"] }, { id: "i2", text: "b", acceptance: ["2"] }], revisions: [] }, exits: [{ kind: "delivered", pr: 12, delivers: ["i1"] }] }],
   merge: (s) => (s.queue ? "queued" : "merged"),
   ...more,
 });

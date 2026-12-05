@@ -5,7 +5,7 @@
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
-import { entryKey } from "./logic.mjs";
+import { entryKey, marker, restartedAt, trustedAuthor } from "./logic.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -16,6 +16,13 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
  * comment beside the plan, within GitHub's 65,536-character limit on one comment.
  */
 const TEXT_MAX = 300;
+/**
+ * The most live items a plan may hold, and the most revisions the ledger keeps (the newest): the ledger, its table and
+ * the plan text share one comment within GitHub's 65,536-character limit, and 60 items at TEXT_MAX with their entries
+ * fill about a third of it. A plan past that is an Objective to split.
+ */
+export const ITEMS_MAX = 60;
+export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
 
 /** Why an Objective with no ledger cannot go on, and its fix: a restart plans it again and writes one. */
@@ -23,8 +30,9 @@ export const NO_LEDGER = "its plan comment holds no plan ledger, so what is left
 export const NO_LEDGER_FIX = "Fix by restarting it: apply `pendulum:restart` (on a held Objective, then remove `pendulum:draft`); the restarted run plans it again and writes the ledger.";
 
 /**
- * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids]}], drop: [{id, reason}]}`,
- * checked for shape only (the entries and the ledger are revise's). `{error}` when it is not that shape.
+ * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], done?: PR}], drop: [{id,
+ * reason}]}`, checked for shape only (the entries and the ledger are revise's). `done`: the merged PR of this Objective
+ * that already delivered the item (a restarted run's plan; revise verifies it). `{error}` when it is not that shape.
  */
 export function parsePlan(text) {
   let v;
@@ -40,8 +48,8 @@ export function parsePlan(text) {
     if (items.some((x) => x.id === i.id)) return { error: `plan.json lists item ${i.id} twice` };
     if (typeof i.text !== "string" || !line(i.text)) return { error: `item ${i.id} has no text` };
     const acceptance = Array.isArray(i.acceptance) ? [...new Set(i.acceptance.filter((a) => typeof a === "string" || Number.isInteger(a)).map(line).filter(Boolean))] : [];
-    if (!acceptance.length) return { error: `item ${i.id} serves no acceptance entry` };
-    items.push({ id: i.id, text: line(i.text), acceptance });
+    if (i.done !== undefined && i.done !== null && !(Number.isInteger(i.done) && i.done > 0)) return { error: `item ${i.id} has a \`done\` that is no PR number` };
+    items.push({ id: i.id, text: line(i.text), acceptance, ...(i.done ? { done: i.done } : {}) });
   }
   const drop = [];
   for (const d of Array.isArray(v.drop) ? v.drop : []) {
@@ -52,18 +60,41 @@ export function parsePlan(text) {
   return { items, drop };
 }
 
-const same = (a, b) => a.text === b.text && a.acceptance.length === b.acceptance.length && a.acceptance.every((x, i) => x === b.acceptance[i]);
+/** The entries an item names, as one comparable value: each by its key (logic.mjs entryKey), as a set. */
+const names = (list) => [...new Set(list.map(entryKey))].sort().join("\u0000");
+/** Whether a plan item says what the ledger's does: its text, and the same entries however they are written or ordered. */
+const same = (a, b) => a.text === b.text && names(a.acceptance) === names(b.acceptance);
+
+/**
+ * Why `done` (a plan item's claim that merged PR `n` already delivered it) cannot stand, or "": the PR must be merged
+ * and this Objective's, its head branch `pendulum/<issue>` or a followed record naming it. `merged`: what GitHub says of
+ * each such PR, `{[n]: {merged, head}}` (a PR it was not asked about counts as unknown); `followed`: the followed PRs.
+ */
+export function doneFault(id, n, { issue, merged = {}, followed = [] }) {
+  const pr = merged[n];
+  if (!pr?.merged) return `item ${id} is marked done by PR #${n}, which is not merged`;
+  if (pr.head !== `pendulum/${issue}` && !followed.includes(n)) return `item ${id} is marked done by PR #${n}, which is no PR of this Objective`;
+  return "";
+}
+
+/** The PR numbers plan.json's items mark `done`, for the caller to read before planExit; [] for a plan that does not parse. */
+export const doneIn = (text) => {
+  const p = parsePlan(text);
+  return p.error ? [] : [...new Set(p.items.map((i) => i.done).filter(Boolean))];
+};
 
 /**
  * The ledger after a parsed plan (parsePlan) revises `ledger` (null: there is none yet, so the plan is its first
  * revision), against the issue's acceptance `entries` (logic.mjs acceptanceEntries; [] when the issue has no Acceptance
  * section, so no entry can be checked). An item the ledger has comes back unchanged when a merge booked it, may change
  * while open, and leaves only by `drop` with a reason; a booked item is never dropped; a dropped id never comes back. A
- * new id is an added item. Every live item serves an entry the issue has, and every entry is served by a live item.
- * The revision (what was added, dropped and changed, `at`, by `pr`) is recorded when anything changed. Returns
- * `{ledger, changed}` or `{error}`.
+ * new id is an added item. Every live item names only entries the issue has (none when it has no Acceptance section);
+ * when it has some, every live item serves one and every entry is served by a live item. An open item marked `done`
+ * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items. The revision
+ * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
+ * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
  */
-export function revise(ledger, plan, entries = [], { at = new Date().toISOString(), pr = null } = {}) {
+export function revise(ledger, plan, entries = [], { at = new Date().toISOString(), pr = null, issue = null, merged = {}, followed = [] } = {}) {
   const was = ledger?.items ?? [];
   const byId = new Map(was.map((i) => [i.id, i]));
   const keys = new Map(entries.map((e) => [entryKey(e.id), e.id]));
@@ -72,6 +103,7 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
   const added = [];
   const changed = [];
   const dropped = [];
+  const done = [];
   const items = [];
   for (const old of was) {
     const now = listed.get(old.id);
@@ -89,36 +121,46 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
     }
     if (!now) return { error: `item ${old.id} is missing from plan.json: keep it, or drop it with a reason` };
     if (old.pr) {
-      if (!same(old, now)) return { error: `item ${old.id} is booked by PR #${old.pr} and cannot change` };
+      if (!same(old, now) || (now.done && now.done !== old.pr)) return { error: `item ${old.id} is booked by PR #${old.pr} and cannot change` };
       items.push(old);
       continue;
     }
     if (!same(old, now)) changed.push(old.id);
-    items.push({ id: old.id, text: now.text, acceptance: now.acceptance });
+    items.push({ id: old.id, text: now.text, acceptance: same(old, now) ? old.acceptance : now.acceptance, ...(now.done ? { done: now.done } : {}) });
   }
   for (const d of plan.drop) if (!byId.has(d.id)) return { error: `plan.json drops item ${d.id}, which the plan does not have` };
   for (const i of plan.items) {
     if (byId.has(i.id)) continue;
-    items.push({ id: i.id, text: i.text, acceptance: i.acceptance });
+    items.push({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.done ? { done: i.done } : {}) });
     added.push(i.id);
   }
   // An open item names entries the issue has, each by its id there; a booked one keeps what it was booked with.
-  if (keys.size) {
-    for (const i of items) {
-      if (i.pr || i.dropped) continue;
-      const unknown = i.acceptance.find((a) => !keys.has(entryKey(a)));
-      if (unknown !== undefined) return { error: `item ${i.id} names acceptance entry ${unknown}, which the issue does not have (its entries: ${[...keys.values()].join(", ")})` };
-      i.acceptance = [...new Set(i.acceptance.map((a) => keys.get(entryKey(a))))];
+  for (const i of items) {
+    if (i.pr || i.dropped) continue;
+    const unknown = i.acceptance.find((a) => !keys.has(entryKey(a)));
+    if (unknown !== undefined) return { error: keys.size ? `item ${i.id} names acceptance entry ${unknown}, which the issue does not have (its entries: ${[...keys.values()].join(", ")})` : `item ${i.id} names acceptance entry ${unknown}, but the issue has no Acceptance entries: give each item \`"acceptance": []\`` };
+    if (keys.size && !i.acceptance.length) return { error: `item ${i.id} serves no acceptance entry` };
+    i.acceptance = [...new Set(i.acceptance.map((a) => keys.get(entryKey(a))))];
+    if (i.done) {
+      const fault = doneFault(i.id, i.done, { issue, merged, followed });
+      if (fault) return { error: fault };
+      i.pr = i.done;
+      done.push(i.id);
     }
+    delete i.done;
+  }
+  if (keys.size) {
     const served = new Set(items.filter((i) => !i.dropped).flatMap((i) => i.acceptance.map(entryKey)));
     const unserved = entries.filter((e) => !served.has(entryKey(e.id))).map((e) => e.id);
     if (unserved.length) return { error: `acceptance entr${unserved.length === 1 ? "y" : "ies"} ${unserved.join(", ")} ${unserved.length === 1 ? "is" : "are"} served by no plan item` };
   }
-  if (!items.some((i) => !i.dropped)) return { error: "the plan has no item left that is not dropped" };
+  const live = items.filter((i) => !i.dropped).length;
+  if (!live) return { error: "the plan has no item left that is not dropped" };
+  if (live > ITEMS_MAX) return { error: `the plan has ${live} items, more than the ${ITEMS_MAX} one ledger holds: split the Objective into smaller ones` };
   const revisions = [...(ledger?.revisions ?? [])];
-  const any = added.length || changed.length || dropped.length;
-  if (any) revisions.push({ at, ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(added.length ? { added } : {}), ...(changed.length ? { changed } : {}), ...(dropped.length ? { dropped } : {}) });
-  return { ledger: { items, revisions }, changed: !!any };
+  const any = added.length || changed.length || dropped.length || done.length;
+  if (any) revisions.push({ at, ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(added.length ? { added } : {}), ...(changed.length ? { changed } : {}), ...(done.length ? { done } : {}), ...(dropped.length ? { dropped } : {}) });
+  return { ledger: { items, revisions: revisions.slice(-REVISIONS_MAX) }, changed: !!any };
 }
 
 /** The ledger's open items' ids: neither booked by a merge nor dropped. */
@@ -153,12 +195,12 @@ export const book = (ledger, pr, claim = []) => ({ ...ledger, items: ledger.item
  * What a work stage's exit leaves of the plan, from what it holds: the plan comment's `ledger` (null for none), the
  * plan.json the harness wrote (`planText`, null for none), the issue's acceptance `entries`, the exit record's `claim`
  * (`delivers`), the `exit` kind, the merged parts so far (`parts`), whether this exit must claim (`claims`: a delivery,
- * a wait on the base or a Question that leaves a PR; never a send-back's rebase, whose PR's claim stands) and the
- * revision's `at` and `pr`. Returns `{ledger, write, delivers, fault, fix}`: the ledger to keep (`write` when it
+ * a wait on the base or a Question that leaves a PR; never a send-back's rebase, whose PR's claim stands), the
+ * revision's `at` and `pr`, and what checks an item marked `done` (revise: `issue`, `merged`, `followed`). Returns `{ledger, write, delivers, fault, fix}`: the ledger to keep (`write` when it
  * changed), the claim to record (null for none), and why the exit Blocks ("" when it does not), with its `fix`. A
  * Blocked exit keeps its own reason: what of its plan and claim stands is kept, and nothing else Blocks it.
  */
-export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null }) {
+export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [] }) {
   const blocked = exit === "blocked";
   if (!ledger && parts > 0) return { ledger: null, write: false, delivers: null, fault: blocked ? "" : NO_LEDGER, fix: NO_LEDGER_FIX };
   let next = ledger;
@@ -166,7 +208,7 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   let fault = "";
   if (planText !== null && planText !== undefined) {
     const parsed = parsePlan(planText);
-    const r = parsed.error ? parsed : revise(ledger, parsed, entries, { at, pr });
+    const r = parsed.error ? parsed : revise(ledger, parsed, entries, { at, pr, issue, merged, followed });
     if (r.error) fault = `the plan (plan.json) cannot stand: ${r.error}`;
     else ({ ledger: next, changed: write } = r);
   } else if (!ledger) fault = "the plan (plan.json) cannot stand: the stage wrote no $PENDULUM_OUT/plan.json";
@@ -200,6 +242,19 @@ export function ledgerIn(body) {
   }
 }
 
+/**
+ * The plan comment among `comments`, the one home of the plan and its ledger, read and written by every route: of the
+ * comments since the Objective's last restart (logic.mjs restartedAt) that carry the plan marker on their first line and
+ * come from Pendulum's own login or a person who can push (logic.mjs trustedAuthor: local mode writes as its
+ * developer), the newest written (its last update). Null when there is none.
+ */
+export function planHomeIn(comments, issue) {
+  const mark = marker(issue, "plan");
+  const since = Date.parse(restartedAt(comments || []));
+  const seen = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
+  return (comments || []).filter((c) => (c?.body || "").startsWith(mark) && !(Date.parse(c.created_at) <= since) && trustedAuthor(c)).sort((a, b) => seen(b) - seen(a))[0] ?? null;
+}
+
 /** Where the ledger starts in a plan comment's body (its hidden line), or -1: the plan text is what comes before it. */
 export const ledgerAt = (body) => {
   const m = LINE.exec(String(body ?? ""));
@@ -207,17 +262,17 @@ export const ledgerAt = (body) => {
 };
 
 /**
- * $PENDULUM_IN/plan.json for a later stage, from the ledger: its live items (a booked one with the PR that delivered
- * it) and the dropped ones with their reasons. Written back as it stands, it changes nothing.
+ * $PENDULUM_IN/plan.json for a later stage, from the ledger: its live items (a booked one `done` by the PR that
+ * delivered it) and the dropped ones with their reasons. Written back as it stands, it changes nothing.
  */
-export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.pr ? { pr: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })) }, null, 2)}\n`;
+export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })) }, null, 2)}\n`;
 
 /**
  * What the reviewer is told of PR `pr`'s part (review.mjs splitPartBrief), from the ledger and the PR's `claim`: null for
  * an Objective one PR delivers whole (nothing booked before it, nothing left after it, no merged part) or with no
  * ledger. Else `{number, last, claimed, deferred, left}`: its 1-based part number (`parts`, the merged parts before it),
  * whether nothing is left after it, the claimed items, the acceptance entries only items left for a later part serve
- * (deferred, not "not met"), and those items' ids.
+ * (deferred, not "not met"; none when it claims nothing), and those items' ids.
  */
 export function partBrief(ledger, claim = [], { parts = 0 } = {}) {
   if (!ledger || ledger.unread) return null;
@@ -225,6 +280,6 @@ export function partBrief(ledger, claim = [], { parts = 0 } = {}) {
   if (!left.length && !parts && !ledger.items.some((i) => i.pr)) return null;
   const live = ledger.items.filter((i) => !i.dropped);
   const entries = [...new Map(live.flatMap((i) => i.acceptance).map((a) => [entryKey(a), a])).values()];
-  const deferred = entries.filter((e) => live.filter((i) => i.acceptance.some((a) => entryKey(a) === entryKey(e))).every((i) => left.includes(i.id)));
-  return { number: parts + 1, last: !left.length, claimed: live.filter((i) => claim.includes(i.id)), deferred, left };
+  const deferred = !claim?.length ? [] : entries.filter((e) => live.filter((i) => i.acceptance.some((a) => entryKey(a) === entryKey(e))).every((i) => left.includes(i.id)));
+  return { number: parts + 1, last: !left.length, claimed: live.filter((i) => (claim || []).includes(i.id)), deferred, left };
 }

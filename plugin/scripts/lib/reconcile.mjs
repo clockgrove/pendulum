@@ -13,7 +13,7 @@
 import { addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
 import { isSelf, knownWriter, marker, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
-import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn } from "./ledger.mjs";
+import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, planHomeIn } from "./ledger.mjs";
 
 // ------------------------------------------------------------------ states
 
@@ -443,14 +443,13 @@ export const followedOf = (exits) => exits.filter((x) => Number.isInteger(x.foll
 export const mergedPartsOf = (exits) => [...new Set(followedOf(exits))];
 
 /**
- * The plan ledger (ledger.mjs) on the Objective's plan comment since its last restart: the newest trusted one's, null
- * when there is none, `{unread: true}` when one is there whose author cannot be checked for now.
+ * The plan ledger (ledger.mjs) on the Objective's plan comment, the one every route reads and writes (ledger.mjs
+ * planHomeIn): null when there is none, `{unread: true}` when a plan comment is there whose author cannot be checked
+ * for now.
  */
 export function ledgerOf(comments, issue, { writersKnown = true } = {}) {
-  const { ours, unread } = recordsOf(sinceRestartOf(comments), marker(issue, "plan"), { writersKnown });
-  if (unread) return { unread: true };
-  const seen = (c) => Date.parse(c.updated_at ?? c.created_at) || 0;
-  const c = [...ours].sort((a, b) => seen(b) - seen(a))[0];
+  if (recordsOf(sinceRestartOf(comments), marker(issue, "plan"), { writersKnown }).unread) return { unread: true };
+  const c = planHomeIn(comments, issue);
   return c ? ledgerIn(c.body) : null;
 }
 
@@ -656,7 +655,7 @@ function decide(f) {
   if (pr?.state === "merged" && !followed.includes(pr.number)) {
     // A person who can push reopened the issue after that merge: new work, never a second close. The merge is recorded
     // as followed first (as a split part's is), so the work that starts is read on its own records.
-    if (later(f.reopened, pr.mergedAt ?? last?.at ?? f.reopened)) return { state: "Queued", action: "next part", followed: pr.number, reopened: true, why: `a person reopened it after PR #${pr.number} merged: new work starts from the default branch` };
+    if (later(f.reopened, pr.mergedAt ?? last?.at ?? f.reopened)) return { state: "Queued", action: "next part", followed: pr.number, ...books(pr.number), reopened: true, why: `a person reopened it after PR #${pr.number} merged: new work starts from the default branch` };
     // Finished already, and open again by no one who can push: nothing is closed twice and nothing starts.
     if (last?.kind === "finished") return { state: "Done", action: "nothing", why: "finished; its issue was reopened by no one who can push" };
     if (f.ledger?.unread) return { state: "In review", action: "wait", event: "read", why: "who wrote its plan ledger could not be read; nothing rests on that" };

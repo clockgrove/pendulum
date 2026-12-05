@@ -939,10 +939,9 @@ export async function listComments(repo, number, opts) {
 }
 
 /**
- * Post a comment, or update the one carrying `marker` when it exists (idempotent on rerun). `body`: the text after the
- * first line, or a function making it from the text the comment has there now (null with no comment). `head`:
- * Pendulum's own text after the marker on its first line (the plan comment's record, handoff.mjs planTextMarker), or a
- * function making it from the head the comment has now (null with no comment) and the body to be written.
+ * Post a comment, or update the one carrying `marker` when it exists (idempotent on rerun). `head`: Pendulum's own text
+ * after the marker on its first line (the plan comment's record, handoff.mjs planTextMarker), or a function making it
+ * from the head the comment has now (null with no comment).
  */
 export async function upsertComment(repo, number, mark, body, opts, { head = "" } = {}) {
   // Only Pendulum's own comment, the marker on its first line, is ours to edit: anyone can paste the marker into theirs.
@@ -950,11 +949,7 @@ export async function upsertComment(repo, number, mark, body, opts, { head = "" 
   const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(mark);
   const existing = (await listComments(repo, number, opts)).find(ours);
   const now = existing ? /^[^\n]*/.exec(existing.body)[0].slice(mark.length).replace(/\r$/, "") : null;
-  if (typeof body === "function") {
-    const nl = existing ? existing.body.indexOf("\n") : -1;
-    body = body(existing ? (nl < 0 ? "" : existing.body.slice(nl + 1)) : null);
-  }
-  if (typeof head === "function") head = head(now, body);
+  if (typeof head === "function") head = head(now);
   const text = `${mark}${head}\n${body}`;
   if (existing) return rest(`repos/${repo.full}/issues/comments/${existing.id}`, { ...opts, method: "PATCH", body: { body: text } });
   return rest(`repos/${repo.full}/issues/${number}/comments`, { ...opts, method: "POST", body: { body: text } });
