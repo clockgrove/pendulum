@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, runSetup } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, TURN_END, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
@@ -44,7 +44,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverPosted, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
@@ -721,10 +721,10 @@ async function main() {
   const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
   if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, finish })) return;
 
-  // A change under .github/ the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
+  // A protected path the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
   // harness runs, and how it goes instead (the hand-over). Most needs show only in the plan or the work: the plan's
-  // Needs-Workflow line is said as the harness writes it, and the PR's hand-over carries any found later.
-  const namedHandover = handoverPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`);
+  // Needs-Handover line is said as the harness writes it, and the PR's hand-over carries any found later.
+  const namedHandover = handoverPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`, protectedList);
   if (await handoverUpFront(repo, issue, { named: namedHandover }, token).catch((e) => log(`hand-over notice: ${e.message.slice(0, 120)}`))) log(`the issue names ${namedHandover.join(", ")}: the hand-over notice is on the issue`);
 
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
@@ -741,6 +741,8 @@ async function main() {
     outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum });
     // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
     outbox.beforePush = () => beforeExit?.();
+    // Every harness turn's edits on protected paths, captured for the hand-over before anything puts them back.
+    TURN_END.capture = () => outbox.captureHandover();
   } catch (e) {
     if (e.code !== "ref-collision") throw e;
     log(e.message);
@@ -1022,11 +1024,11 @@ async function main() {
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
   const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
-  // The plan's Needs-Workflow lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
+  // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
   let handoverNoticed = false;
   const planHandover = (plan) => {
-    const named = plannedHandovers(plan);
+    const named = plannedHandovers(plan, protectedList);
     if (handoverNoticed || !named.length) return;
     handoverNoticed = true;
     handoverUpFront(repo, issue, { named, from: "plan" }, token).then(
@@ -1214,7 +1216,7 @@ async function main() {
   const priorComments = await listComments(repo, issue, token).catch(() => null);
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, exitFromOut(io.files())?.delivers ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
-  const handover = handoverChecker(() => io.files(), outbox);
+  const handover = handoverChecker(() => io.files(), outbox, { published: () => handoverPosted(repo, issue, token).then((p) => p?.patch ?? null) });
   const handoverNow = handover.now;
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";

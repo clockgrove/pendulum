@@ -89,7 +89,7 @@ pendulum token set                                # save the local token
 ```
 
 - `pendulum issue` writes the issue only when its author, last editor and latest title renamer can push.
-- `pendulum handover --push` commits, pushes and opens the hand-over's PR once you have read it (PLAN.md, Hand-over of .github/ files).
+- `pendulum handover --push` commits, pushes and opens the hand-over's PR once you have read it (PLAN.md, Hand-over of protected paths).
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage and exits 0.

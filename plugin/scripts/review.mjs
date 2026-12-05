@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, TURN_END, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -210,7 +210,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     "```diff",
     promptDiff(diff),
     "```",
-    // The change under .github/ the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
+    // The change to protected paths the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
     ...(handover ? ["", "## Hand-over", "Pendulum's comment on the issue hands this change to a person to apply after the merge; review it as part of the change (the pendulum-review-pr reference, \"Hand-over\").", "```diff", handover.trimEnd(), "```"] : []),
   ].join("\n");
 }
@@ -1491,6 +1491,8 @@ async function main() {
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
+  // Every harness turn's edits on protected paths, captured for the hand-over before anything puts them back.
+  TURN_END.capture = () => outbox.captureHandover();
   const identity = await gitIdentity(app, keeper.getter);
   // Pendulum's own commits (its rebases, its merge of a default branch that changed a workflow file) carry its identity.
   const botWho = commitAuthor(identity);
@@ -1647,7 +1649,7 @@ async function main() {
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
-  const handover = handoverChecker(() => io.files(), outbox);
+  const handover = handoverChecker(() => io.files(), outbox, { published: () => handoverPosted(repo, issue, token).then((p) => p?.patch ?? null) });
   const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
@@ -2146,7 +2148,7 @@ async function main() {
     return [agents?.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (no pass may change them): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
   };
   // The hand-over patch as the answer pass left it (#705): the one it wrote (handoverChecker), else the one Pendulum's
-  // comment on the issue carries (handoverPosted); null for none. A fix to a file under .github/ is only there.
+  // comment on the issue carries (handoverPosted); null for none. A fix to a protected file is only there.
   const handoverNow = async () => {
     const now = await handover.now();
     if (now === "") return null;

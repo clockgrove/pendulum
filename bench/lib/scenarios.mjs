@@ -806,7 +806,7 @@ export const SCENARIOS = [
     changes: `merges a PR of the operator's adding the handed-over issue form under .github/ISSUE_TEMPLATE/ (what \`pendulum handover <issue> --push\` opens); takes ${HANDOVER_LABEL} off the issue`,
     covers: ["plugin/scripts/lib/handover.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/one-repo.mjs", "plugin/scripts/lib/finding-check.mjs", "plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/skills/pendulum-handover/"],
     bases: ["oddDigitCount"],
-    steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-workflow/<issue>, open its PR (Refs), merge it through the queue, take the label off", `assert the issue form is on main and the issue closed`, "sweep"],
+    steps: ["file the Objective (a math function and an issue form under .github/ISSUE_TEMPLATE/)", "wait for its PR to merge; assert no Block, the hand-over comment with a patch and the label", "apply the patch as the operator on pendulum-handover/<issue>, open its PR (Refs), merge it through the queue, take the label off", `assert the issue form is on main and the issue closed`, "sweep"],
     objectives: ([fn]) => [{
       ...mathObjective(fn, "how many odd decimal digits an integer has", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 1, \`${fn}(13579)\` returns 5 and \`${fn}(-2468)\` returns 0 (the sign is ignored)`, { extra: [`\`.github/ISSUE_TEMPLATE/${fn}.yml\` is a GitHub issue form for reporting a wrong result of \`${fn}\`: \`name: ${fn} wrong result\`, a one-line \`description\`, and one required \`input\` field with id \`argument\` labelled \`The argument you passed\`.`], also: [`.github/ISSUE_TEMPLATE/${fn}.yml`] }),
       title: `Add ${fn}(n) in its own module, and an issue form for it`,
@@ -830,7 +830,7 @@ export const SCENARIOS = [
       if (!patch) return c.fail(`no hand-over comment with a patch on #${n}`);
       if (!(await c.issue(n)).labels.includes(HANDOVER_LABEL)) return c.fail(`#${n} does not carry ${HANDOVER_LABEL}`);
       const form = `.github/ISSUE_TEMPLATE/${o.fn}.yml`;
-      const applied = await c.applyPatch({ branch: `pendulum-workflow/${n}`, patch, title: `Apply Pendulum's hand-over for #${n}`, body: `Refs #${n}\n\nThe change under \`.github/\` Pendulum handed over for #${n}: ${ho.html_url}. Applied by the bench scenario (bench/drill.mjs --scenario hand-over) as \`pendulum handover ${n} --push\` would.` });
+      const applied = await c.applyPatch({ branch: `pendulum-handover/${n}`, patch, title: `Apply Pendulum's hand-over for #${n}`, body: `Refs #${n}\n\nThe change under \`.github/\` Pendulum handed over for #${n}: ${ho.html_url}. Applied by the bench scenario (bench/drill.mjs --scenario hand-over) as \`pendulum handover ${n} --push\` would.` });
       c.evidence.handoverPr = applied.number;
       if (!applied.files.includes(form)) return c.fail(`the hand-over patch does not add ${form} (it changes ${applied.files.join(", ") || "nothing"})`);
       await c.mergeQueued(applied);

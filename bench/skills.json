@@ -2,9 +2,9 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "a76c89ddddf2bf66a11d10eb9047fe0c181a773095a56685ce1ab254c85c49ff",
+      "sha256": "8245e7aee162cda8a1c0adb22dd8778820e9a1b1738f48c4e99f7992062d86d3",
       "lines": 42,
-      "words": 699,
+      "words": 700,
       "files": {
         "agents/openai.yaml": {
           "sha256": "cbe5d74901f6e33d497b36e6530a4e209f04e0ff41e3fab2b31a4f39310fbbe9",
@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "cbd338ac344d88ea3cb49bd8b36c057bfbe24c335eb233d5a7415f8fc0cd9e07",
-          "lines": 24,
-          "words": 1066
+          "sha256": "2600a958b049ce78bc6c90421d8203c73968c26a2d489a6a580033729d255ca9",
+          "lines": 23,
+          "words": 1258
         }
       }
     },
@@ -31,21 +31,21 @@
       }
     },
     "pendulum-file": {
-      "sha256": "619486ddad1c6e6368dee431f7be1935c8557e9e31824c2f31463300bc1baba8",
+      "sha256": "4526d25977dfbcfce95298a86752c543f45d2eee34bf713f2a91f83536a755ee",
       "lines": 50,
       "words": 668,
       "files": {
         "reference.md": {
-          "sha256": "b5dfe2e9c7facfd61ed56191fb9cceaa465bcef27e1cfb26a215d0c4e7f60949",
+          "sha256": "7fab1dd18a309d6521098bf61688d90003e8ab7f8e3f9960fe82c7d5db2cd74c",
           "lines": 88,
-          "words": 1678
+          "words": 1687
         }
       }
     },
     "pendulum-handover": {
-      "sha256": "8ab430b8ff569fe76167c60e2d3967ba40fa328aad91e83de395aed768804d6d",
+      "sha256": "f5c39ee6190334717e0c9296ea167db4dfcc36bcd5b5040f3a49bbb18d007696",
       "lines": 21,
-      "words": 570
+      "words": 632
     },
     "pendulum-implement-split": {
       "sha256": "38fb19e17c8b835a35efaf2df7482d0fc90b42eb69fe9ddc6e734f0e2adec84c",
@@ -72,9 +72,9 @@
       }
     },
     "pendulum-objective-plan": {
-      "sha256": "41659fea3911356597a28f75b762dfcf99b89931c65eb77f3a90b5aea44f075a",
+      "sha256": "1dc04516717f5fe4f733d83c0945e1bd313e2d6a02fcdc129665cff5f02c9248",
       "lines": 41,
-      "words": 699,
+      "words": 700,
       "files": {
         "agents/openai.yaml": {
           "sha256": "bf47446976d64f9b856f82a1c3c3084eaad0e221b331aac987398a6fbd7e9aa0",
@@ -140,9 +140,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "ea50f61de87723e96e1121af7dc8df98c2e71b5f700dfeafed249067f4cad317",
+          "sha256": "c24480cead1635864446c216872a302e397ae72517876415671ab24f6c0fdb34",
           "lines": 64,
-          "words": 1375
+          "words": 1401
         }
       }
     },
@@ -205,9 +205,9 @@
       "words": 698,
       "files": {
         "reference.md": {
-          "sha256": "71401eae0d17ab46a785c930225ccfb4d6c20a4fced0632d7f3dc80b8cef1caf",
+          "sha256": "8b9a47213ce874ab3316ec3560e06fc966bd7143f68af12f0d63f9b36fee26c3",
           "lines": 70,
-          "words": 1311
+          "words": 1312
         }
       }
     },

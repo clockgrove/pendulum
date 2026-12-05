@@ -1,10 +1,10 @@
 // The hand-off between the harness and Pendulum. The harness never writes to GitHub: it reads what Pendulum rendered
 // into $PENDULUM_IN and leaves its intent as files in $PENDULUM_OUT (plan.md, plan.json, pr.md, replies.json, note.md,
-// exit.json, and workflow.patch for a change under .github/ it hands over: handover.mjs).
+// exit.json, and handover.patch for a change to a protected path it hands over: handover.mjs).
 // Pendulum reads them, sanitises the text, adds its own markers and makes every write. Every byte crossing between the
 // two goes through the agent's own sandbox (backend().sandbox.command), so a symlink, a FIFO or a swapped directory
 // reaches only what the harness itself could reach.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
@@ -507,7 +507,7 @@ export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[
 /**
  * The files of $PENDULUM_IN: the issue, its acceptance entries by the ids the plan ledger names them by (acceptance.json,
  * ledger.mjs entriesIn), the maintainers' decisions (all of them, uncut), the plan comment and the PR as
- * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the hand-over Pendulum published (workflow.patch), the review comments to answer, the failed checks' whole
+ * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the hand-over Pendulum published (handover.patch), the review comments to answer, the failed checks' whole
  * logs, the diff since the last green head, the merged parts of a split Objective, and the default branch's commit
  * Pendulum fetched.
  */
@@ -911,25 +911,44 @@ async function syncHandover(repo, { issue, posted, text, label }, opts) {
 }
 
 /**
- * The stage's hand-over (handover.mjs), from `files()` (the hand-off files as last collected), checked in
- * Pendulum's mirror against the branch as GitHub has it (outbox.mjs handover), once per text. `now()`: undefined when no
- * pass left workflow.patch (the one Pendulum published stands), "" for an empty one (none), else {patch, files}: git's
- * own regenerated patch (never the worker's text) and the files git read back; undefined too
- * for one that cannot go out, which `refused()` then names (handoverRefusedReason): its stage Blocks.
+ * The stage's hand-over (handover.mjs): the worker's patch, from `files()` (the hand-off files as last collected), with
+ * the edits on protected paths Pendulum captured in the checkout on top (outbox.mjs captureHandover), checked in
+ * Pendulum's mirror against the branch as GitHub has it (outbox.mjs handover), once per input. Without handover.patch,
+ * captured edits go on top of the hand-over Pendulum published (`published()`, its patch or null). `now()`: undefined
+ * when there is neither a handover.patch nor a capture (the one Pendulum published stands), "" for an empty patch and
+ * no capture, or for a hand-over whose every change the branch has already (none), else {patch, files}: git's own
+ * regenerated patch (never the worker's text) and the files git read back; undefined too for one that cannot go out,
+ * or a capture that failed, which `refused()` then names (handoverRefusedReason): its stage Blocks.
  */
-export function handoverChecker(files, outbox) {
+export function handoverChecker(files, outbox, { published = async () => null } = {}) {
   const seen = new Map();
   let refused = "";
   return {
     refused: () => refused,
     async now() {
       const text = files()?.[HANDOVER_FILE];
-      if (typeof text !== "string") return undefined;
+      const caught = outbox.captured?.() ?? [];
+      const failed = outbox.captureError?.() ?? "";
+      if (failed) {
+        refused = handoverRefusedReason(`could not be put together: Pendulum could not read the edits on protected paths in the checkout (${failed})`);
+        return undefined;
+      }
+      if (typeof text !== "string" && !caught.length) return undefined;
       refused = "";
-      if (!text.trim()) return "";
-      if (!seen.has(text)) seen.set(text, await outbox.handover(text).catch((e) => ({ ok: false, problem: `could not be checked: ${String(e?.message || e).slice(0, 120)}` })));
-      const checked = seen.get(text);
-      if (checked.ok) return { patch: checked.patch, files: checked.files };
+      let base = text;
+      if (typeof base !== "string") {
+        try {
+          base = (await published()) ?? "";
+        } catch (e) {
+          refused = handoverRefusedReason(`could not be put together: the hand-over Pendulum published could not be read (${String(e?.message || e).slice(0, 120)})`);
+          return undefined;
+        }
+      }
+      if (!base.trim() && !caught.length) return "";
+      const key = createHash("sha256").update(base).update(JSON.stringify(caught.map((e) => [e.path, e.mode ?? null, e.deleted ? null : createHash("sha256").update(e.content).digest("hex")]))).digest("hex");
+      if (!seen.has(key)) seen.set(key, await outbox.handover(base.trim() ? base : "", caught).catch((e) => ({ ok: false, problem: `could not be checked: ${String(e?.message || e).slice(0, 120)}` })));
+      const checked = seen.get(key);
+      if (checked.ok) return checked.patch ? { patch: checked.patch, files: checked.files } : "";
       refused = handoverRefusedReason(checked.problem);
       log(refused);
       return undefined;
@@ -939,7 +958,7 @@ export function handoverChecker(files, outbox) {
 
 
 /**
- * Before any work, the issue's hand-over notice when its text or plan names files under .github/ (handover.mjs
+ * Before any work, the issue's hand-over notice when its text or plan names protected paths (handover.mjs
  * handoverPathsNamed, plannedHandovers). Written only when the Objective has no hand-over notice yet: a PR's notice
  * stands. Returns whether it was written.
  */
@@ -962,7 +981,7 @@ export async function handoverOnIssue(repo, { issue, handover, defaultBranch }, 
   await syncHandover(repo, { issue, posted: await handoverPosted(repo, issue, opts), text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch }), label: true }, opts);
 }
 
-/** Repository permissions whose holders may hand a change under .github/ over, or mark one applied: they could push it themselves. */
+/** Repository permissions whose holders may hand a change to a protected path over, or mark one applied: they could push it themselves. */
 export const HANDOVER_WRITERS = new Set(["admin", "maintain", "write"]);
 
 /**

@@ -72,7 +72,7 @@ export const LABELS = [
   ["pendulum:review", "C5DEF5", "Applied by the Pendulum App to trigger the review job"],
   ["pendulum:restart", "5319E7", "Restart this Objective from the issue's current text (any state)"],
   ["pendulum:draft", "D4C5F9", "A draft Objective: Pendulum never runs it while this label is on"],
-  ["pendulum:handover", "BFD4F2", "A person applies the change under .github/ Pendulum handed over, then removes this label"],
+  ["pendulum:handover", "BFD4F2", "A person applies the change to protected paths Pendulum handed over, then removes this label"],
   ["P0", "B60205", "Priority 0"],
   ["P1", "D93F0B", "Priority 1"],
   ["P2", "FBCA04", "Priority 2"],

@@ -26,7 +26,7 @@ These sections, in this order, each under exactly this `##` heading (Pendulum re
 
 ## Hand-over
 
-Pendulum never pushes a change under `.github/` (workflows, issue forms, a pull-request template, `dependabot.yml`, `CODEOWNERS`), and the commit hook refuses one. When the Objective needs one, keep it out of your commits and hand it over as `$PENDULUM_OUT/workflow.patch`: read [reference.md](reference.md), "Hand-over", first.
+Pendulum never pushes a change on a protected path (the task card lists them), and the commit hook refuses one. When the Objective needs one, it is handed over, not forbidden: never commit it, and write it as `$PENDULUM_OUT/handover.patch`; read [reference.md](reference.md), "Hand-over", first.
 
 ## Reviewer comments
 

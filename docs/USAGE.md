@@ -16,7 +16,7 @@ How to write an Objective, follow it while it runs, and act when it comes back B
 - **Decider:** a model Pendulum asks one structured question, such as whether a red check is flaky. `decision_route` picks it: the Vercel AI Gateway, the stage's own harness, or none ([ADAPTERS.md](ADAPTERS.md), Decision model).
 - **Blocked:** Pendulum could not finish. The issue gets a comment with the reason and `pendulum:blocked`; any PR becomes a draft.
 - **Question:** the work needs a decision that should be yours. The issue gets `pendulum:question`.
-- **Hand-over:** a change under `.github/`, which Pendulum posts on the issue for you to apply.
+- **Hand-over:** a change to a protected path, which Pendulum posts on the issue for you to apply.
 - **Walk-away:** an Objective that merged with no human input after its first activation ([bench/README.md](../bench/README.md)).
 
 ## Write an Objective
@@ -239,19 +239,19 @@ Put `pendulum:review` on a waiting PR, or run `pendulum run <issue>`, to start i
 
 An Objective that needs a change in another repository stops with a Question on the issue before any code: after its plan, or at once when the issue has a `Pendulum-Repository:` line. Split it into one Objective per repository and resume through Draft. For a plan-time Question, you can instead comment how to do the work in this repository alone.
 
-## Changes under .github/
+## Changes to protected paths
 
-Pendulum never pushes a change under `.github/`, on any route: the worker never commits there, and its token has no Workflows permission. That covers workflows, issue forms, PR templates, `dependabot.yml`, `CODEOWNERS` and `FUNDING.yml`. When an Objective needs one, that part is handed over and the rest lands as usual.
+Pendulum never pushes a change on a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there, and under `.github/workflows/` its token has no Workflows permission either. When an Objective needs such a change (a workflow, an issue form, `dependabot.yml`, a skill, harness configuration), that part is handed over and the rest lands as usual.
 
-- **Before any model spend,** an issue that names a path under `.github/` gets a comment saying so. A need the issue does not name shows up in the plan (a `Needs-Workflow:` line) or the PR.
-- **The hand-over** is Pendulum's issue comment holding the exact change, with the `pendulum:handover` label. The PR's first line points to it.
+- **Before any model spend,** an issue that names a protected path gets a comment saying so. A need the issue does not name shows up in the plan (a `Needs-Handover:` line) or the PR.
+- **The hand-over** is Pendulum's issue comment holding the exact change, with the `pendulum:handover` label. The PR's first line points to it. It holds only text a person can read: a binary file, a symlink or a patch over 30,000 characters Blocks the stage, so add such a file yourself.
 - **Apply it** after the PR merges: `pendulum handover <issue>` in a clone. It accepts the comment only from the App you name with `--app <id>` (`PENDULUM_APP_ID` or `PENDULUM_LOCAL_APP_ID`) or from someone who can write. It puts the change on a new branch, shows the diff and stops.
-- **Read the diff before you push.** Workflows run with the repository's secrets, and an `on: push` workflow runs as soon as its branch is pushed. `.github/hooks/` and `.github/copilot/` run code on the machine of anyone whose agent works in a clone. `copilot-instructions.md`, `.github/agents/` and `.github/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
+- **Read the diff before you push.** Workflows run with the repository's secrets, and an `on: push` workflow runs as soon as its branch is pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on the machine of anyone whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
 - **Then** `pendulum handover <issue> --push` commits, pushes and opens the PR. Remove `pendulum:handover` once it merges.
 - **When the hand-over is all there is,** there is no PR; the Objective is Blocked until you apply it and close the issue.
-- **On the scorecard,** file the Objective whole, `.github/` part included. Pass the owner step's time to the scorer as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
+- **On the scorecard,** file the Objective whole, protected part included. Pass the owner step's time to the scorer as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
 
-To have Pendulum build on a `.github/` change, land that change yourself first.
+To have Pendulum build on a protected change, land that change yourself first.
 
 ## Commands
 
@@ -269,7 +269,7 @@ Pendulum's skills ([Agent Skills](https://agentskills.io), under [`plugin/skills
 | "Review Pendulum PR 57." | [`/pendulum:pendulum-review-here`](../plugin/skills/pendulum-review-here/SKILL.md) `<pr>` | Runs the reviewer on one PR in your session |
 | "Start the Pendulum local loop." | [`/pendulum:pendulum-serve`](../plugin/skills/pendulum-serve/SKILL.md) | Starts or supervises the local loop |
 | "Kick the Pendulum dispatcher." | [`/pendulum:pendulum-kick`](../plugin/skills/pendulum-kick/SKILL.md) `[issue]` | Runs the Action's dispatcher now |
-| "Apply the Pendulum hand-over for Objective 12." | [`/pendulum:pendulum-handover`](../plugin/skills/pendulum-handover/SKILL.md) `<issue>` | Applies a `.github/` hand-over on a branch; pushes only on your yes |
+| "Apply the Pendulum hand-over for Objective 12." | [`/pendulum:pendulum-handover`](../plugin/skills/pendulum-handover/SKILL.md) `<issue>` | Applies a hand-over of protected paths on a branch; pushes only on your yes |
 | "Show the Pendulum scorecard." | [`/pendulum:pendulum-score`](../plugin/skills/pendulum-score/SKILL.md) | Prints walk-away, quality, operator minutes and cost per Objective |
 | "What did Pendulum cost this month?" | [`/pendulum:pendulum-report`](../plugin/skills/pendulum-report/SKILL.md) `[scope]` | Presents `pendulum report --json` as you ask ([REPORT.md](REPORT.md)) |
 

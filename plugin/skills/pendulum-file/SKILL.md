@@ -25,7 +25,7 @@ One Objective is one outcome that merges on its own and that one review pass can
 ## Check it
 
 - **Doable now, here.** Every entry can be met from the default branch as it stands, in this repository; another repository's work is its own Objective.
-- **Labels and limits:** another harness or model than the workflow's, workflow files, network hosts, blockers and the draft label: [reference.md](reference.md).
+- **Labels and limits:** another harness or model than the workflow's, protected paths, network hosts, blockers and the draft label: [reference.md](reference.md).
 - **Trust.** Pendulum acts only on an issue whose author and last editor can push or are maintainers the workflow names: unless `gh api repos/OWNER/NAME --jq .permissions.push` prints `true`, a maintainer files it.
 - **Nothing private.** No token, key or secret.
 
