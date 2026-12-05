@@ -49,8 +49,14 @@ export const jobsSince = (jobs, startedAt) => jobs.filter((j) => !j.started_at |
 
 export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercised: 4 });
 
-/** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
+/** The scratch adopter: the scenarios that change nothing shared run on it side by side in a release check. */
 export const SCRATCH = "clockgrove/pendulum-scratch";
+/**
+ * The scratch set, the repositories a scenario may run on unless --allow-repo names another exactly: SCRATCH, then the
+ * spares, copies of it (main, settings, the `pendulum` ruleset, labels, variables and the org secrets), each the home of
+ * the release check's settings-changing (`shared`) scenarios in turn (releasePlan).
+ */
+export const SCRATCH_SET = Object.freeze([SCRATCH, ...[2, 3, 4, 5].map((n) => `${SCRATCH}-${n}`)]);
 /**
  * The Pendulum refs a scratch workflow calls (its text, parsed as YAML): every job-level and step-level `uses:
  * clockgrove/pendulum[/PATH]@REF`, in order. null when it does not parse. The release check resolves each to a commit
@@ -72,8 +78,40 @@ export function pinRefs(text) {
   return refs.filter(Boolean);
 }
 
-/** Whether a scenario may run on `repo`: the scratch adopter (any case), or exactly the repository `allowRepo` names. */
-export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (repo.toLowerCase() === SCRATCH || (!!allowRepo && repo === allowRepo));
+/**
+ * `text` (a scratch workflow) with every `uses: clockgrove/pendulum[/PATH]@REF` set to `sha` with a `# label` comment
+ * (bench/repin.mjs), any comment it had replaced; commented-out lines and other actions stay as they are.
+ */
+export const repinWorkflow = (text, sha, label) => String(text).replace(/^(\s*(?:-\s+)?uses:\s*(["']?)clockgrove\/pendulum(?:\/[^@\s"']*)?@)[^\s"'#]+\2[^\n]*$/gm, `$1${sha}$2 # ${label}`);
+
+/** Whether a scenario may run on `repo`: one of the scratch set (any case), or exactly the repository `allowRepo` names. */
+export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (SCRATCH_SET.includes(repo.toLowerCase()) || (!!allowRepo && repo === allowRepo));
+
+/**
+ * Where a release check runs each scenario it selected (`names`), all at once. Those that change nothing shared run on
+ * the first of `repos` (SCRATCH), side by side. Each settings-changing one (`shared`: rulesets, settings, variables or
+ * main) runs alone on a spare: the n-th selectable `shared` scenario in SCENARIOS' order has the n-th spare as its home,
+ * whatever else is selected; one past the spares takes a spare no selected scenario calls home, and with none free
+ * waits in `queued` for the first spare to come free. `{together: [{name, repo}], alone: [{name, repo}], queued:
+ * [name], repos}`: `repos`, every repository the run uses.
+ */
+export function releasePlan(names, { scenarios = SCENARIOS, repos = SCRATCH_SET } = {}) {
+  const [base, ...spares] = repos;
+  const shared = new Set(scenarios.filter((s) => s.shared).map((s) => s.name));
+  const home = new Map(scenarios.filter((s) => s.shared && s.selectable !== false).map((s, i) => [s.name, spares[i] ?? null]));
+  const own = names.filter((n) => shared.has(n));
+  const taken = new Set(own.map((n) => home.get(n)).filter(Boolean));
+  const free = spares.filter((r) => !taken.has(r));
+  const alone = [];
+  const queued = [];
+  for (const name of own) {
+    const repo = home.get(name) ?? free.shift();
+    if (repo) alone.push({ name, repo });
+    else queued.push(name);
+  }
+  const together = names.filter((n) => !shared.has(n)).map((name) => ({ name, repo: base }));
+  return { together, alone, queued, repos: [...new Set([...together, ...alone].map((x) => x.repo))] };
+}
 
 /**
  * The ruleset as a PUT body: its own name, target, enforcement, conditions and rules, with `merge_queue` left out when
@@ -633,6 +671,10 @@ export const SCENARIOS = [
     issues: "#736, #796",
     minutes: 60,
     shared: true,
+    // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why (Kirk, 2026-12-04): no
+    // Objective text can force a reviewer finding, so a run may not exercise it, and the decision it proves is pure
+    // steps, tested with plain values in plugin/test/review-policy.test.mjs (session.mjs findingsExitSteps, conversationSteps).
+    selectable: false,
     proves: "under the safety-only review policy one answer round runs; a follow-up finding still open after it does not hold the merge: it is listed in one follow-ups comment on the Objective, its thread resolved, and the PR merges with no Block; only a blocking (safety) finding Blocks",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which reviewers flag as a follow-up the answer round cannot settle by a change; a run whose reviewer raised no finding, or whose findings the answer round settled, is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
@@ -1278,7 +1320,7 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   const s = SCENARIOS.find((x) => x.name === name);
   // An allow-list of one, checked before any GitHub call: the scratch adopter, or the exact repository --allow-repo names.
   if (!scenarioRepoAllowed(repo, allowRepo)) {
-    process.stdout.write(`NOT STARTED ${name}: scenarios run only on ${SCRATCH} (or the exact repository --allow-repo names); ${repo} is neither\n`);
+    process.stdout.write(`NOT STARTED ${name}: scenarios run only on the scratch set (${SCRATCH_SET.join(", ")}) or the exact repository --allow-repo names; ${repo} is neither\n`);
     process.exit(EXIT.notStarted);
   }
   const log = (l) => process.stderr.write(`${new Date().toISOString().slice(11, 19)} ${l}\n`);

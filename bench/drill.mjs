@@ -47,7 +47,8 @@
  *   --dry-run                with --scenario: the read-only preflight, the steps and the Objective texts; no write
  *   --list                   the scenarios, their bounds and what each proves; no GitHub call
  *   --allow-repo OWNER/NAME  with --scenario: run on this exact repository; without it a scenario refuses any
- *                            repository but clockgrove/pendulum-scratch, before any GitHub call
+ *                            repository outside the scratch set (clockgrove/pendulum-scratch and -2 to -5), before any
+ *                            GitHub call
  *   --out FILE               with --scenario: also write its JSON report here
  *   --shared                 with --scenario: run beside other scenarios (--run-selected starts each so): no idle check,
  *                            and only what this run opened counts as left open
@@ -56,11 +57,14 @@
  *
  *   --select-for BASE..HEAD  print the scenarios `git diff --name-only BASE..HEAD` (in this checkout) selects, one per
  *                            line with the changed files that matched (each scenario's `covers`); the happy path always.
- *                            cross-os-sandbox is never selected. No GitHub call
- *   --run-selected RANGE     run that selection on clockgrove/pendulum-scratch (or --repo, with --allow-repo): every
- *                            scenario that changes nothing shared at once, then those that change scratch's settings or
- *                            main (`shared`) one at a time; one PASS or FAIL line each (not exercised, not started and
- *                            cannot run are FAIL). Exit 0 when all pass, 1 otherwise. With --dry-run: the plan only
+ *                            cross-os-sandbox and safety-only are never selected. No GitHub call
+ *   --run-selected RANGE     run that selection, every scenario at once, across the scratch set (lib/scenarios.mjs
+ *                            releasePlan): those that change nothing shared on clockgrove/pendulum-scratch, each that
+ *                            changes settings or main (`shared`) alone on its own spare, -2 to -5, in a fixed order; one
+ *                            past the spares waits for the first to come free. It starts only when every repository it
+ *                            uses is idle and pins the range's HEAD (bench/repin.mjs pins them). One PASS or FAIL line
+ *                            each (not exercised, not started and cannot run are FAIL). Exit 0 when all pass, 1 otherwise,
+ *                            2 not started. With --dry-run: the plan and those read-only checks
  *   --help                   this text
  */
 import { execFile, spawn } from "node:child_process";
@@ -70,7 +74,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { EXIT, pinRefs, runScenario, scenarioRepoAllowed, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
+import { EXIT, pinRefs, releasePlan, runScenario, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -97,7 +101,7 @@ if (values.help) {
   process.exit(0);
 }
 if (values.list) {
-  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", fails unless scratch has its setup" : ""}${s.unreliable ? ", closest reliable proof" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
+  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", fails unless scratch has its setup" : ""}${s.unreliable ? ", closest reliable proof" : ""}${s.selectable === false ? ", never in a release check" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
   process.exit(0);
 }
 const range = values["select-for"] ?? values["run-selected"];
@@ -161,36 +165,32 @@ if (values.scenario !== undefined) {
 }
 
 /**
- * --run-selected: each picked scenario as its own `--scenario NAME --shared` child (its own bound, restores and sweep),
- * those that change nothing shared at once, then the `shared` ones (rulesets, auto-merge, variables, main's state) one
- * at a time, so none changes a setting under another. One PASS or FAIL line each; never returns.
+ * --run-selected: every picked scenario at once, each as its own child process (its own bound, restores and sweep), on
+ * the repository releasePlan gives it: those that change nothing shared side by side on SCRATCH (`--shared`: only what
+ * each opened counts), each settings-changing one alone on its own spare (no `--shared`: everything open there is its
+ * own); one past the spares waits for the first spare to come free. Before anything starts, every repository the run
+ * uses must be idle and pin the range's HEAD. One PASS or FAIL line each; never returns.
  */
 async function runSelected(picked, line, head) {
-  const target = values.repo ?? SCRATCH;
-  const allowRepo = values["allow-repo"] ?? null;
-  if (!scenarioRepoAllowed(target, allowRepo)) usage(`scenarios run only on ${SCRATCH} (or the exact repository --allow-repo names)`);
-  const byName = new Map(SCENARIOS.map((s) => [s.name, s]));
-  const together = picked.filter((p) => !byName.get(p.name).shared);
-  const alone = picked.filter((p) => byName.get(p.name).shared);
+  if (values.repo !== undefined || values["allow-repo"] !== undefined) usage("--run-selected runs on the scratch set (bench/lib/scenarios.mjs SCRATCH_SET); --repo and --allow-repo do not apply");
+  const plan = releasePlan(picked.map((p) => p.name));
   for (const p of picked) process.stderr.write(`selected ${line(p)}\n`);
-  process.stderr.write(`on ${target}: at once ${together.map((p) => p.name).join(", ") || "none"}; then one at a time ${alone.map((p) => p.name).join(", ") || "none"}\n`);
-  if (values["dry-run"]) process.exit(0);
-  const open = { issues: (await ghApi(`repos/${target}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length, prs: (await ghApi(`repos/${target}/pulls?state=open&per_page=100`, { paginate: true })).length };
-  if (open.issues || open.prs) {
-    process.stdout.write(`NOT STARTED: ${target} is not idle (${open.issues} open issue(s), ${open.prs} open PR(s)); the release check starts only from zero\n`);
-    process.exit(EXIT.notStarted);
-  }
-  // The scratch workflow must pin the commit under test (the range's HEAD) at every Pendulum `uses:`, by SHA or by a tag
-  // of it: a check on another pin proves nothing.
+  const names = (list) => list.map((x) => (typeof x === "string" ? x : `${x.name} on ${x.repo}`)).join(", ") || "none";
+  process.stderr.write(`at once: on ${SCRATCH} ${plan.together.map((x) => x.name).join(", ") || "none"}; each alone on its own repository ${names(plan.alone)}${plan.queued.length ? `; more settings-changing scenarios than spare repositories, so ${plan.queued.join(", ")} wait(s) for the first to come free` : ""}\n`);
+  // Each repository the run uses: idle (no open issue or PR), and its workflow pins the commit under test (the range's
+  // HEAD) at every Pendulum `uses:`, by SHA or by a tag of it: a check on another pin proves nothing. Read only.
   const commitOf = async (ref) => (await run("git", ["-C", join(here, ".."), "rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => ({ stdout: "" }))).stdout.trim();
   const sha = await commitOf(head);
-  const wf = await ghApi(`repos/${target}/contents/.github/workflows/pendulum.yml`);
-  const refs = pinRefs(Buffer.from(wf.content || "", "base64").toString("utf8"));
-  const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
-  for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
-  if (!sha || off.length) {
-    process.stdout.write(`NOT STARTED: ${target}'s pendulum.yml does not pin ${head} (${sha || "unresolved"}) at every Pendulum step: ${off.join(", ")}; pin it on ${target}'s default branch first\n`);
-    process.exit(EXIT.notStarted);
+  const refusals = sha ? [] : [`${head} does not resolve to a commit in this checkout; fetch it first`];
+  if (sha)
+    for (const r of await Promise.all(plan.repos.map((repo) => repoRefusal(repo, sha, head, commitOf).catch((e) => `${repo}: not read (${String(e.message).slice(0, 160)}); check gh's access to it`)))) if (r) refusals.push(r);
+  if (refusals.length) {
+    process.stdout.write(`${values["dry-run"] ? "would not start" : "NOT STARTED"}: ${refusals.join("; ")}\n`);
+    process.exit(values["dry-run"] ? 0 : EXIT.notStarted);
+  }
+  if (values["dry-run"]) {
+    process.stdout.write(`would start: every repository is idle and pins ${head} (${sha.slice(0, 8)})\n`);
+    process.exit(0);
   }
   // A signal stops the release check: it goes to every scenario still running (each restores and sweeps as it ends,
   // and its verdict line still prints), no further scenario starts, and the verdicts so far are printed now.
@@ -205,14 +205,14 @@ async function runSelected(picked, line, head) {
       for (const ch of live) ch.kill(sig);
       process.stdout.write(`stopped by ${sig}; verdicts so far:\n${results.map((r) => `  ${r.result}`).join("\n") || "  none"}\n`);
     });
-  const one = (name) =>
+  const one = (name, target, shared) =>
     new Promise((done) => {
       if (stopping) {
         const result = `FAIL ${name}: not started: the release check was stopped by ${stopping}`;
         process.stdout.write(`${result}\n`);
         return done({ name, ok: false, result });
       }
-      const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "--repo", target, "--scenario", name, "--shared", ...(allowRepo ? ["--allow-repo", allowRepo] : [])], { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, [new URL(import.meta.url).pathname, "--repo", target, "--scenario", name, ...(shared ? ["--shared"] : [])], { stdio: ["ignore", "pipe", "pipe"] });
       live.add(child);
       let out = "";
       child.stdout.on("data", (d) => (out += d));
@@ -228,16 +228,36 @@ async function runSelected(picked, line, head) {
         const what = last.replace(/^(PASS|FAIL|NOT EXERCISED|NOT STARTED) [^:]*: /, "");
         const ok = code === EXIT.pass && last.startsWith("PASS ");
         const word = /^(NOT EXERCISED|NOT STARTED) /.exec(last)?.[1].toLowerCase();
-        const result = `${ok ? "PASS" : "FAIL"} ${name}: ${word && !ok ? `${word}: ` : ""}${what}`;
+        const result = `${ok ? "PASS" : "FAIL"} ${name} (${target}): ${word && !ok ? `${word}: ` : ""}${what}`;
         process.stdout.write(`${result}\n`);
         results.push({ name, ok, result });
         done({ name, ok, result });
       });
     });
-  await Promise.all(together.map((p) => one(p.name)));
-  for (const p of alone) await one(p.name);
+  // Each spare runs its scenario, then any queued one, alone: the next starts only once the last has restored and swept.
+  const queued = [...plan.queued];
+  const lane = async ({ name, repo }) => {
+    await one(name, repo, false);
+    while (queued.length) await one(queued.shift(), repo, false);
+  };
+  await Promise.all([...plan.together.map((x) => one(x.name, x.repo, true)), ...plan.alone.map(lane)]);
   process.stderr.write(`release check: ${results.filter((r) => r.ok).length}/${results.length} passed\n`);
   process.exit(results.every((r) => r.ok) ? 0 : 1);
+}
+
+/**
+ * Why `repo` cannot take part in a release check of `head` (its commit `sha`; `commitOf` resolves a ref in this
+ * checkout), with the fix, or null: an open issue or PR, or a Pendulum pin in its pendulum.yml on another commit.
+ */
+async function repoRefusal(repo, sha, head, commitOf) {
+  const issues = (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length;
+  const prs = (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length;
+  if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
+  const wf = await ghApi(`repos/${repo}/contents/.github/workflows/pendulum.yml`);
+  const refs = pinRefs(Buffer.from(wf.content || "", "base64").toString("utf8"));
+  const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
+  for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
+  return off.length ? `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\`` : null;
 }
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */
