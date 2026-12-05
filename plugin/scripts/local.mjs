@@ -59,7 +59,7 @@ import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, sp
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
-import { HANDOVER_DIFF, checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
+import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
@@ -5298,9 +5298,9 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
     if ((await git(["read-tree", base], { env: indexEnv })).code !== 0 || (await git(["apply", "--cached", "-"], { env: indexEnv, input: checked.patch })).code !== 0) return { why: `git could not apply the hand-over to ${defaultBranch}; ${nothing}` };
     const tree = (await git(["write-tree"], { env: indexEnv })).stdout.trim();
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return { why: `git could not write the hand-over's tree; ${nothing}` };
-    // The tree is the diff shown, read back as Pendulum reads it, whatever this clone's apply.* settings did.
-    const built = await git(["diff-tree", "-p", "--full-index", ...HANDOVER_DIFF, base, tree]);
-    if (built.code !== 0 || built.stdout !== checked.patch) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
+    // The tree is the one the check built, compared as trees (no diff text, so no attribute of this clone counts),
+    // whatever this clone's apply.* settings did.
+    if (tree !== checked.tree) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
     const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]];
     // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
     // the default branch as it is now: only the PR is left to open), or anything else, which is refused.

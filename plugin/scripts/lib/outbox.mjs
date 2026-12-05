@@ -2308,6 +2308,36 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
 const HANDOVER_RECIPE = "write it with the recipe in pendulum-deliver-pr's reference";
 
 /**
+ * Whether a section's body is git's own form for `path`: its header lines, then (unless it is a header alone: a mode,
+ * an empty file) `--- a/<path>` or `/dev/null`, `+++ b/<path>` or `/dev/null`, and hunks whose lines are exactly as
+ * many as their `@@` lines count. Prose, a stray line or a second patch inside it is no part of that form.
+ */
+function sectionShaped(section, { path, creates, deletes }) {
+  const lines = section.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  let i = 1;
+  while (i < lines.length && /^(index|old mode|new mode|new file mode|deleted file mode) /.test(lines[i])) i += 1;
+  if (i === lines.length) return true;
+  if (lines[i] !== `--- ${creates ? "/dev/null" : `a/${path}`}` || lines[i + 1] !== `+++ ${deletes ? "/dev/null" : `b/${path}`}`) return false;
+  i += 2;
+  if (i === lines.length) return false;
+  while (i < lines.length) {
+    const h = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(lines[i]);
+    if (!h) return false;
+    let [old, neu] = [h[1] === undefined ? 1 : Number(h[1]), h[2] === undefined ? 1 : Number(h[2])];
+    for (i += 1; old > 0 || neu > 0; i += 1) {
+      const l = lines[i];
+      if (l === undefined || !/^[ +-]/.test(l)) return false;
+      if (l[0] !== "+") old -= 1;
+      if (l[0] !== "-") neu -= 1;
+      if (old < 0 || neu < 0) return false;
+      if (lines[i + 1] === "\\ No newline at end of file") i += 1;
+    }
+  }
+  return true;
+}
+
+/**
  * A hand-over's sections as the recipe writes them (`git diff --cached --no-renames --full-index`), or {problem}: one
  * section per path, each opening `diff --git a/<path> b/<path>` on a name Pendulum shows under a protected path, with
  * its mode lines exact and regular-file modes only, and an `index` line of full ids (`hash` hex digits; all zeros for a
@@ -2340,13 +2370,14 @@ function handoverSections(text, { hash, protectedList }) {
       continue;
     }
     if (!index || !oldMode || !newMode || /^0+$/.test(index[1]) !== creates) return { problem: `has no full \`index\` line for ${path}; ${HANDOVER_RECIPE}` };
+    if (!sectionShaped(section, { path, creates, deletes })) return { problem: `has lines in its section for ${path} outside git's hunks; ${HANDOVER_RECIPE}` };
     out.push({ path, text: section, creates, deletes, pre: creates ? null : index[1], oldMode, newMode });
   }
   return { sections: out };
 }
 
-/** How a hand-over's diff is written, here and where `pendulum handover` reads back its commit (local.mjs). */
-export const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
+/** How a hand-over's diff is written: no renames, external diff, textconv or colour, git's own prefixes. */
+const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /**
  * A hand-over (handover.mjs) as Pendulum publishes it, decided on exact blobs. The worker's `patch` must be in the
@@ -2358,11 +2389,13 @@ export const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", 
  * or a creation or deletion where T is neither, is refused. The result tree is `tree` with those outcomes, and what is
  * published is git's own diff of `tree` to it (`--full-index`, no renames, external diff or textconv), held to
  * entriesProblem and patchTextProblem: never the worker's text. A change is never dropped and nothing is reverted.
+ * Blob contents pass through as bytes, never decoded.
  *
- * It all runs in a fresh bare git directory beside `index`, with no system or global configuration or attributes,
- * that borrows the objects of the repository `git(args, {input})` runs in (Pendulum's mirror, or a person's clone):
- * no config, attributes file, merge driver or hook of that repository steers it. `tree` is resolved there. `against`
- * names the tree in a refusal. {ok: true, patch, files} (none: patch "") or {ok: false, problem}.
+ * It all runs in a fresh bare git directory beside `index`, with no system or global configuration or attributes and
+ * no work tree, that borrows the objects of the repository `git(args, {input})` runs in (Pendulum's mirror, or a
+ * person's clone): no config, attributes (its own, the trees' or a file's), merge driver or hook steers it. `tree` is
+ * resolved there. `against` names the tree in a refusal. {ok: true, patch, files, tree} (none: patch "", `tree` the
+ * result tree's id, for a clone to build the same) or {ok: false, problem}.
  */
 export async function checkHandover(git, { patch, tree, index, against, protectedList }) {
   const text = String(patch ?? "");
@@ -2376,12 +2409,13 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
   const dir = mkdtempSync(`${index}-`);
   const env = { PATH: process.env.PATH, HOME: dir, LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
   const gd = join(dir, "git");
-  const run = (args, { input, at = join(dir, "index") } = {}) => exec("git", ["--git-dir", gd, "--work-tree", dir, ...args], { env: { ...env, GIT_INDEX_FILE: at }, input, maxBytes: 64 * 1024 * 1024 });
+  // No work tree, so no `.gitattributes` from one or from an index (update-index alone takes one, and reads none).
+  const run = (args, { input, at = join(dir, "index"), bytes = false } = {}) => exec("git", ["--git-dir", gd, ...(args[0] === "update-index" ? ["--work-tree", dir] : []), ...args], { env: { ...env, GIT_INDEX_FILE: at }, input, maxBytes: 64 * 1024 * 1024, ...(bytes ? { encoding: "buffer" } : {}) });
   // An entry (`mode id`, "" for none, null for anything but a regular file's blob) in `at`'s index, or in `treeish`.
   const entry = async (f, { at, treeish } = {}) => {
     const r = treeish ? await run(["ls-tree", "-z", treeish, "--", f]) : await run(["ls-files", "-s", "-z", "--", f], { at });
     if (r.stdout === "") return "";
-    const m = /^(\d{6}) (?:blob )?([0-9a-f]{40,64})(?: 0)?\t([^\0]*)\0$/.exec(r.stdout);
+    const m = /^(100644|100755) (?:blob )?([0-9a-f]{40,64})(?: 0)?\t([^\0]*)\0$/.exec(r.stdout);
     return m && m[3] === f ? `${m[1]} ${m[2]}` : null;
   };
   try {
@@ -2389,6 +2423,10 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     mkdirSync(join(gd, "objects", "info"), { recursive: true });
     writeFileSync(join(gd, "objects", "info", "alternates"), `${objects}\n`);
     if ((await run(["apply", "--summary", "-"], { input: text })).code !== 0) return { ok: false, problem: "is no patch git can read" };
+    // git reads exactly the sections parsed, each once: nothing else in the text is a patch to it.
+    const read = await run(["apply", "--numstat", "-z", "-"], { input: text });
+    const named = read.stdout.split("\0").filter(Boolean).map((l) => l.replace(/^[-\d]+\t[-\d]+\t/, ""));
+    if (read.code !== 0 || named.join("\0") !== parsed.sections.map((x) => x.path).join("\0")) return { ok: false, problem: `has more patch in it than its sections; ${HANDOVER_RECIPE}` };
     const outcomes = [];
     for (const x of parsed.sections) {
       const f = x.path;
@@ -2409,6 +2447,8 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
         if ((await run(["update-index", "--add", "--cacheinfo", `${x.oldMode},${x.pre},${f}`], { at: side })).code !== 0) return { ok: false, problem: `could not be checked: git could not stage the pre-image of ${f}` };
       }
       if ((await run(["apply", "--cached", "-"], { at: side, input: x.text })).code !== 0) return { ok: false, problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
+      const held = (await run(["ls-files", "-z"], { at: side })).stdout.split("\0").filter(Boolean);
+      if (held.join("\0") !== (x.deletes ? "" : f)) return { ok: false, problem: `has more patch in its section for ${f} than ${f}; ${HANDOVER_RECIPE}` };
       const O = x.creates ? "" : `${x.oldMode} ${x.pre}`;
       const P = await entry(f, { at: side });
       if (P === null || (P && P.split(" ")[0] !== x.newMode)) return { ok: false, problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
@@ -2426,12 +2466,13 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
       if (!blob) {
         const files = [];
         for (const [name, id] of [["t", tb], ["o", ob], ["p", pb]]) {
-          const content = await run(["cat-file", "blob", id]);
+          // Bytes as git holds them: nothing is decoded here, so a byte that is no UTF-8 stays that byte.
+          const content = await run(["cat-file", "blob", id], { bytes: true });
           if (content.code !== 0) return { ok: false, problem: `could not be checked: git could not read ${f}` };
           writeFileSync(join(dir, name), content.stdout);
           files.push(join(dir, name));
         }
-        const merged = await run(["merge-file", "-p", "--", ...files]);
+        const merged = await run(["merge-file", "-p", "--", ...files], { bytes: true });
         if (merged.code !== 0) return clash;
         const written = await run(["hash-object", "-w", "--stdin"], { input: merged.stdout });
         if (written.code !== 0) return { ok: false, problem: `could not be checked: git could not write ${f}` };
@@ -2445,17 +2486,21 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
       // One git cannot place (a file where `tree` has a directory, or the other way) clashes with `tree`.
       if ((await run(set)).code !== 0) return { ok: false, problem: `conflicts with ${against}'s change to ${f}` };
     }
-    const raw = await run(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", treeId]);
+    const result = (await run(["write-tree"])).stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/.test(result)) return { ok: false, problem: "could not be checked: git could not write the result" };
+    // Tree to tree, with no index at all: git's diff reads no attributes of either tree.
+    const bare = { at: join(dir, "no-index") };
+    const raw = await run(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", treeId, result], bare);
     const entries = raw.code === 0 ? rawEntries(raw.stdout) : null;
-    if (entries && !entries.length) return { ok: true, patch: "", files: [] };
+    if (entries && !entries.length) return { ok: true, patch: "", files: [], tree: result };
     const problem = entriesProblem(entries, protectedList);
     if (problem) return { ok: false, problem };
     const files = entries.map((e) => e.path);
-    const diff = await run(["diff-index", "--cached", "-p", "--full-index", ...HANDOVER_DIFF, treeId, "--", ...files]);
+    const diff = await run(["diff-tree", "-r", "-p", "--full-index", ...HANDOVER_DIFF, treeId, result], bare);
     if (diff.code !== 0) return { ok: false, problem: "could not be read back from git" };
     const after = patchTextProblem(diff.stdout);
     if (after) return { ok: false, problem: after };
-    return { ok: true, patch: diff.stdout, files };
+    return { ok: true, patch: diff.stdout, files, tree: result };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
