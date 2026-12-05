@@ -105,6 +105,23 @@ export async function unpushed(sha, read) {
 }
 
 /**
+ * Why Pendulum's doctor says `repo` is not ready, with each FAIL check's name and detail, or null when it is ready (its
+ * WARNs refuse nothing). `doctor(repo)` runs `doctor.mjs --repo R --checkout CLONE --json` and gives its output's text.
+ */
+export async function doctorRefusal(repo, doctor) {
+  const text = await doctor(repo);
+  let report;
+  try {
+    report = JSON.parse(text);
+  } catch {
+    return `${repo}: doctor gave no report (${String(text).trim().slice(0, 160) || "no output"})`;
+  }
+  if (report?.ready === true && !report.failures) return null;
+  const fails = (report?.checks ?? []).filter((c) => c.status === "FAIL").map((c) => `${c.name}: ${c.detail}`);
+  return `${repo}: doctor is not ready (${report?.failures ?? fails.length} failure(s)): ${fails.join("; ") || "no FAIL check named"}; fix each (doctor's fix lines say how), then check again with node plugin/scripts/doctor.mjs --repo ${repo} --checkout CLONE`;
+}
+
+/**
  * Why `repo` cannot take part in a release check of `head` (commit `sha`), with the fix, or null: an open issue or PR,
  * the commit not on GitHub (unpushed), or a Pendulum pin in its pendulum.yml on another commit. `read` is a REST GET
  * (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).

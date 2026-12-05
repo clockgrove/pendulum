@@ -172,13 +172,15 @@ Each scenario lists the source paths it covers (`covers` in `bench/lib/scenarios
 
 - **`--select-for BASE..HEAD`** prints the scenarios whose covered paths `git diff --name-only BASE..HEAD` changed, each with the files that matched, plus `happy-path` always.
 - **`--run-selected`** starts every selected scenario at once, each as its own `--scenario` process (`releasePlan`):
-  - Those that change nothing shared run side by side on `clockgrove/pendulum-scratch` with `--shared`, so only what each opened counts.
-  - Each that changes rulesets, settings, variables or main runs alone on its own copy, without `--shared`, so everything open there counts. Fixed homes: `behind-no-queue` on `-2`, `merge-race` on `-3`, `conflict-pass` on `-4`, `base-red` on `-5`. Any further one takes a copy whose home scenario is not selected, else waits for the first to free; the start line says so.
-- **Before anything starts,** every repository the run uses must have no open issue or PR, and its `pendulum.yml` must pin the range's HEAD commit at every `uses:`. Otherwise it prints `NOT STARTED`, naming each repository and its fix; `--dry-run` prints the plan and these read-only checks.
-- It prints one `PASS` or `FAIL` line per scenario, with its repository; anything but a pass is `FAIL`.
-- **`node bench/repin.mjs REF`** pins the scratch set to REF, resolved in this checkout and pushed. On each repository at once, it skips one already pinned and refuses one with an open issue or PR. Otherwise it opens a PR setting every `clockgrove/pendulum@` pin to REF's SHA, commented with its tag or short SHA. It waits for the required checks, enqueues it (auto-merge is off; squash-merges without a queue) and waits for the merge. One line per repository; `--repo`, repeatable, limits it.
-- **`safety-only` is never selected;** run it with `--scenario`. No Objective can force a reviewer finding, so a run may not exercise it, and it changes main. What it proves is tested with plain values in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
-- **`cross-os-sandbox` is never selected;** run it with `--scenario`. It needs scratch's workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main, and the three `VERCEL_*` secrets. It fails naming each missing piece.
+  - Those that change nothing shared share `clockgrove/pendulum-scratch` with `--shared`: only what each opened counts.
+  - Each that changes rulesets, settings, variables or main runs alone on its own copy, without `--shared`. Fixed homes: `behind-no-queue` on `-2`, `merge-race` on `-3`, `conflict-pass` on `-4`, `base-red` on `-5`. Any further one takes a copy whose home scenario is not selected, else waits for the first to free; the start line says so.
+- **Before anything starts,** every repository the run uses must have no open issue or PR, and its `pendulum.yml` must pin the range's HEAD commit at every `uses:`.
+- **Pendulum's doctor** runs on each (a shallow clone) and must report `ready`, naming each FAIL; WARNs refuse nothing.
+- Otherwise it prints `NOT STARTED`, naming each repository and its fix; `--dry-run` prints the plan and these read-only checks.
+- One `PASS` or `FAIL` line per scenario, with its repository; anything but a pass is `FAIL`.
+- **`node bench/repin.mjs REF`** pins the scratch set to REF, resolved in this checkout and pushed. On each at once, it skips one already pinned and refuses one with an open issue or PR. Otherwise its PR sets every `clockgrove/pendulum@` pin to REF's SHA, commented with its tag or short SHA, waits for the required checks, enqueues (auto-merge is off; squash-merges without a queue) and waits for the merge. One line per repository; `--repo`, repeatable, limits it.
+- **`safety-only` is never selected;** run it with `--scenario`. No Objective can force a reviewer finding, so a run may not exercise it. What it proves is tested with plain values in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
+- **`cross-os-sandbox` is never selected;** run it with `--scenario`. It needs scratch's workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main, and the three `VERCEL_*` secrets, and fails naming each missing piece.
 
 ## Sandbox check
 
