@@ -5,7 +5,7 @@
 // exit record; only the PR's merge books that claim. What is left is the plan's items less the booked and dropped ones,
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
-import { entryKey, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { entryKey, idList, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -197,8 +197,9 @@ export const book = (ledger, pr, claim = []) => ({ ...ledger, items: ledger.item
  * (`delivers`), the `exit` kind, the merged parts so far (`parts`), whether this exit must claim (`claims`: a delivery,
  * a wait on the base or a Question that leaves a PR; never a send-back's rebase, whose PR's claim stands), the
  * revision's `at` and `pr`, and what checks an item marked `done` (revise: `issue`, `merged`, `followed`). Returns `{ledger, write, delivers, fault, fix}`: the ledger to keep (`write` when it
- * changed), the claim to record (null for none), and why the exit Blocks ("" when it does not), with its `fix`. A
- * Blocked exit keeps its own reason: what of its plan and claim stands is kept, and nothing else Blocks it.
+ * changed), the claim to record (null for none), and why the exit Blocks ("" when it does not), with its `fix`, and
+ * the fault's `kind`: "plan" (plan.json) or "claim" (`delivers`, with the plan's open `items`). A Blocked exit keeps its
+ * own reason: what of its plan and claim stands is kept, and nothing else Blocks it.
  */
 export function planExit({ ledger = null, planText = null, entries = [], claim, exit, parts = 0, claims = true, at, pr = null, issue = null, merged = {}, followed = [] }) {
   const blocked = exit === "blocked";
@@ -216,8 +217,47 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
   const claimed = fault || !next ? "" : given?.length || claims ? claimFault(next, given) : "";
   const delivers = given?.length && !claimed ? given : null;
   if (blocked) return { ledger: fault ? ledger : next, write: !fault && write, delivers: fault ? null : delivers, fault: "", fix: null };
-  if (fault || claimed) return { ledger, write: false, delivers: null, fault: fault || claimed, fix: null };
+  if (fault) return { ledger, write: false, delivers: null, fault, fix: null, kind: "plan" };
+  if (claimed) return { ledger, write: false, delivers: null, fault: claimed, fix: null, kind: "claim", items: next.items.filter((i) => !i.pr && !i.dropped) };
   return { ledger: next, write, delivers, fault: "", fix: null };
+}
+
+/** The file Pendulum hands every stage beside issue.md (#858): the issue's acceptance entries as the ledger reads them. */
+export const ENTRIES_FILE = "acceptance.json";
+
+/** $PENDULUM_IN/acceptance.json: `[{id, text}]`, each entry's id (logic.mjs acceptanceEntries) and its whole text. */
+export const entriesIn = (entries) => `${JSON.stringify(entries.map((e) => ({ id: e.id, text: e.text })), null, 2)}\n`;
+
+/** The ids a plan fault (planExit `kind` "plan") is about: the issue's acceptance entries, or the claim's: the plan's open items. */
+const faultIds = (end, entries) => (end.kind === "claim" ? `The plan's open items, by id: ${idList(end.items)}` : entries.length ? `The issue's acceptance entries, by id: ${idList(entries)}` : "The issue has no acceptance entries.");
+
+/** A plan or claim fault as it Blocks (#858): the fault, then every id it is about with the start of its text. */
+export const faultText = (end, entries) => `${end.fault}. ${faultIds(end, entries)}`;
+
+/**
+ * The one re-ask of a plan or claim fault at a work stage's exit (#858), as the same session gets it: the fault, the
+ * acceptance entries by id with their whole text, the plan's open items on a claim fault, and what to fix. Ids only:
+ * Pendulum never reads an entry's words for its id.
+ */
+export function planFixPrompt(end, entries) {
+  const lines = (list) => list.map((x) => `- ${x.id}: ${String(x.text ?? "").replace(/\s+/g, " ").trim()}`).join("\n");
+  const told = entries.length ? `The issue's acceptance entries, by id (also in $PENDULUM_IN/${ENTRIES_FILE}):\n${lines(entries)}` : 'The issue has no acceptance entries: every plan item has "acceptance": [].';
+  const items = end.kind === "claim" ? `\n\nThe plan's open items, by id:\n${lines(end.items)}` : "";
+  return `Pendulum checked your plan ledger at your exit and it cannot stand: ${end.fault}.\n\n${told}${items}\n\nFix $PENDULUM_OUT/${PLAN_FILE} so that each item's "acceptance" names entries only by the ids above, and so that the exit record's "delivers" in $PENDULUM_OUT/exit.json names only the plan's item ids this PR delivers (write exit.json if it is missing, as your exit record; keep the rest of it as it is). Change no code, commit nothing and run nothing else. Then reply with only: done.`;
+}
+
+/**
+ * planExit at a work stage's exit with its one re-ask (#858): `check()` runs planExit on the hand-off files as they stand;
+ * a plan or claim fault the harness made (not one with a `fix`, Pendulum's own) is put to the same session once through
+ * `ask(prompt)` (planFixPrompt), which reads $PENDULUM_OUT again and resolves true when the harness ran, false when it
+ * could not be asked (no time or budget left; null `ask`: none can be, as with `--here`); then `check()` again. A fault
+ * left after that Blocks, its reason listing the ids (faultText). Returns planExit's answer.
+ */
+export async function planExitAsked(check, entries, ask = null) {
+  let end = await check();
+  if (!end.fault || end.fix) return end;
+  if (ask && (await ask(planFixPrompt(end, entries)))) end = await check();
+  return end.fault && !end.fix ? { ...end, fault: faultText(end, entries) } : end;
 }
 
 /**

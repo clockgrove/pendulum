@@ -72,10 +72,34 @@ export function setupFilesNote(guard, max = 25, width = 80) {
 }
 
 /**
- * The values the task card needs, from the job's inputs. `setupGuard`: what the setup command runs (setupFilesNote).
- * `maxParts`: the repository's max_parts (6 by default, handoff.mjs MAX_PARTS).
+ * The task card's list of the issue's acceptance entries (acceptanceEntries, #858): each by the id plan.json names it
+ * by, with the start of its text (its whole text is in $PENDULUM_IN/acceptance.json). Placeholder-like braces and angle
+ * brackets are spaced out, as setupFilesNote does.
  */
-export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, ciChecks = [], setupGuard = null, maxParts = 6 }) {
+export function acceptanceNote(body) {
+  const entries = acceptanceEntries(body);
+  if (!entries.length) return "The issue has no Acceptance entries.";
+  const plain = (t) => String(t).replace(/\{(?=\{)/g, "{ ").replace(/\}(?=\})/g, "} ").replace(/[<>]/g, " ");
+  return `The issue's acceptance entries, by id: ${idList(entries.map((e) => ({ id: plain(e.id), text: plain(e.text) })))}`;
+}
+
+/** Each of `list` ({id, text}) as `id — ` and the first `width` characters of its text, joined by "; ", as a sentence (#858). */
+export const idList = (list, width = 80) => {
+  const s = list
+    .map((x) => {
+      const t = String(x.text ?? "").replace(/\s+/g, " ").trim();
+      return `${x.id} — ${t.length > width ? `${t.slice(0, width - 1)}…` : t}`;
+    })
+    .join("; ");
+  return /[.!?…]$/.test(s) ? s : `${s}.`;
+};
+
+/**
+ * The values the task card needs, from the job's inputs. `setupGuard`: what the setup command runs (setupFilesNote).
+ * `maxParts`: the repository's max_parts (6 by default, handoff.mjs MAX_PARTS). `issueBody`: its acceptance entries
+ * (acceptanceNote).
+ */
+export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, ciChecks = [], setupGuard = null, maxParts = 6, issueBody = "" }) {
   const hours = Math.round((Number(timeoutMinutes) / 60) * 10) / 10;
   const checks = (ciChecks || []).filter(Boolean);
   const budget = budgetCommand && budgetCommand.trim() ? budgetCommand.trim() : "";
@@ -92,6 +116,7 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     protected_paths: protectedPaths.join(", "),
     setup_files: setupFilesNote(setupGuard) ? ` ${setupFilesNote(setupGuard)}` : "",
     branch: `pendulum/${issue}`,
+    acceptance: acceptanceNote(issueBody),
   };
 }
 

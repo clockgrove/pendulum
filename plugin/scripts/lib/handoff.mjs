@@ -11,11 +11,11 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, withoutHandoverLine } from "./handover.mjs";
-import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
-import { NO_LEDGER, PLAN_FILE, book, doneIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
+import { ENTRIES_FILE, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -505,7 +505,8 @@ export const DIFF_FILE = "checks/diff-since-green.patch";
 export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").slice(0, 80) || "check"}.log`;
 
 /**
- * The files of $PENDULUM_IN: the issue, the maintainers' decisions (all of them, uncut), the plan comment and the PR as
+ * The files of $PENDULUM_IN: the issue, its acceptance entries by the ids the plan ledger names them by (acceptance.json,
+ * ledger.mjs entriesIn), the maintainers' decisions (all of them, uncut), the plan comment and the PR as
  * they stand (Pendulum's hand-over line left out), the plan ledger as plan.json (ledger.mjs planIn), the hand-over Pendulum published (workflow.patch), the review comments to answer, the failed checks' whole
  * logs, the diff since the last green head, the merged parts of a split Objective, and the default branch's commit
  * Pendulum fetched.
@@ -513,6 +514,7 @@ export const checkFile = (i, name) => `checks/${i + 1}-${String(name).replace(/[
 export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = null, ledger = null, pr = null, handover = null, reviewComments = [], checks = [], diff = null, parts = [], base = "" }) {
   const files = {
     "issue.md": `# #${issue}: ${issueTitle || ""}\n\n${issueBody || "(no body)"}\n`,
+    [ENTRIES_FILE]: entriesIn(acceptanceEntries(issueBody)),
     "decisions.md": decisions.length ? `${decisionsSection(decisions, Infinity)}\n` : "No maintainer decisions recorded.\n",
     "review-comments.json": `${JSON.stringify(reviewComments.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line ?? null, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.writer ? { writer: c.writer } : {}), ...(c.earlier ? { earlier: c.earlier } : {}) })), null, 2)}\n`,
     "base.txt": `${base}\n`,

@@ -6,11 +6,11 @@ user-invocable: false
 
 # Plan the Objective
 
-Read the whole issue (`$PENDULUM_IN/issue.md`), the owner's recorded decisions (`$PENDULUM_IN/decisions.md`), the repository instructions (AGENTS.md or CLAUDE.md), any repository skill that names Objectives, the runbooks they point to, and only the contract documents for the code you touch.
+Read the whole issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDULUM_IN/decisions.md`), the repository instructions (AGENTS.md or CLAUDE.md), any repository skill naming Objectives, the runbooks they point to, and only the contract documents for the code you touch.
 
 ## The plan
 
-Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves; Pendulum posts it as the plan comment. Write its checklist to `$PENDULUM_OUT/plan.json` as the task card says: the plan ledger. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
+Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves. Write its checklist to `$PENDULUM_OUT/plan.json` as the task card says, naming acceptance entries only by their `$PENDULUM_IN/acceptance.json` ids, never by their words. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
 
 1. **Goal in your own words.** Two or three sentences; where they disagree, the issue wins.
 2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent and naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has none. Items touching the same file are one item or run in sequence. Mark each item done as it lands.
@@ -37,4 +37,4 @@ A mechanism an acceptance entry needs and the base commit lacks (a table, a port
 
 ## Before leaving
 
-Confirm every acceptance entry maps to an item, every changing item has its `Files:` line, consumers included, every assumption is listed, and plan.md and plan.json are written. Then load pendulum-implement-split.
+Confirm every acceptance entry id maps to an item, every changing item has its `Files:` line, consumers included, every assumption is listed, and plan.md and plan.json are written. Then load pendulum-implement-split.

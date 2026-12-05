@@ -24,7 +24,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective } from "./lib/stop.mjs";
@@ -45,7 +45,7 @@ import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
+import { PLAN_FILE, claimOf, leftAfter, planExit, planExitAsked } from "./lib/ledger.mjs";
 import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1346,13 +1346,36 @@ async function main() {
   // clean rebase's stand-in record is Pendulum's, not the harness's, so it is not read at all.
   // One listing of the issue's comments decides it (the plan comment, ledger.mjs planHomeIn, and the exit records); a
   // read that fails is this exit step's failure, never "no ledger" or "no merged part".
+  // A plan or claim fault the harness made gets one re-ask in its own session (ledger.mjs planExitAsked, #858), quoting the
+  // fault and the ids; $PENDULUM_OUT is read again after it, and only a fault left then Blocks, listing the ids.
   let delivers = null;
   if (pr && !(rebaseMode && !rebaseConflict) && !planNeeds) {
     const ended = await exitStep(decision, "the plan ledger could not be read or written", async () => {
       const comments = await listComments(repo, issue, token);
       const exits = exitsOf(comments, issue).records ?? [];
-      const planText = io.files()[PLAN_FILE] ?? null;
-      const end = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText, entries: acceptanceEntries(issueData.body), claim: (asked.record ?? exitFromOut(io.files()))?.delivers, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits) });
+      const ledger = planOf(comments, issue)?.ledger ?? null;
+      const entries = acceptanceEntries(issueData.body);
+      const claimed = (asked.record ?? exitFromOut(io.files()))?.delivers;
+      let reasked = false;
+      const check = async () => {
+        const planText = io.files()[PLAN_FILE] ?? null;
+        const claim = reasked ? (exitFromOut(io.files())?.delivers ?? claimed) : claimed;
+        return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits) });
+      };
+      const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });
+      const reask = async (prompt) => {
+        log("plan ledger: the plan or claim cannot stand; asking the harness once to fix plan.json or exit.json");
+        const r = await asker.ask(prompt, "plan-fix");
+        records.push(...asker.usage);
+        if (r.refused) {
+          log(`plan ledger: not asked again (${r.refused === "provider" ? "the provider refused" : `no ${r.refused} left`})`);
+          return false;
+        }
+        reasked = true;
+        await io.collect();
+        return true;
+      };
+      const end = await planExitAsked(check, entries, asker ? reask : null);
       if (end.write) await writeLedger(repo, issue, end.ledger, token, comments);
       return { ...end, exits };
     });
