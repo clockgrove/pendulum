@@ -403,6 +403,22 @@ test("hand-over: bytes that are no UTF-8 pass through the merge as bytes: main's
   assert.match(got.patch, /^\+step 25, cached$/m);
 });
 
+test("hand-over: a Latin-1 line inside the published hunk's context is refused by name, never published as text nobody can apply (#870)", async () => {
+  const y = ".github/workflows/ci.yml";
+  const lines = (at = {}) => Array.from({ length: 30 }, (_, k) => at[k] ?? `step ${k}`).join("\n") + "\n";
+  const { got } = await mainMoved({ [y]: lines() }, { [y]: lines({ 25: "step 25, cached" }) }, { [y]: Buffer.from(lines({ 23: "caf\xe9" }), "latin1") });
+  assert.equal(got.ok, false);
+  assert.match(got.problem, /touches lines that are not UTF-8 in \.github\/workflows\/ci\.yml/);
+});
+
+test("hand-over: blank context lines written empty (diff.suppressBlankEmpty) are git's form and are handed over (#870)", async () => {
+  const y = ".github/workflows/ci.yml";
+  const { got } = await mainMoved({ [y]: "a\n\nb\n\nc\n\nd\n\ne\n" }, { [y]: "a\n\nb\n\nw\n\nd\n\ne\n" }, {}, undefined, (p) => p.replace(/^ $/gm, ""));
+  assert.equal(got.ok, true, got.problem);
+  assert.match(got.patch, /^-c$/m);
+  assert.match(got.patch, /^\+w$/m);
+});
+
 test("hand-over: the recipe copies HEAD's blobs as they are: an export-ignore attribute makes no creation of an edited file (#870)", async () => {
   const y = ".github/workflows/ci.yml";
   const { got, patch } = await mainMoved({ [y]: "on: push\n", ".gitattributes": ".github/** export-ignore\n" }, { [y]: "on: [push]\n" });

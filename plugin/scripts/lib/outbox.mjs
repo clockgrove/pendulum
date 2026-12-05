@@ -2327,11 +2327,12 @@ function sectionShaped(section, { path, creates, deletes }) {
     let [old, neu] = [h[1] === undefined ? 1 : Number(h[1]), h[2] === undefined ? 1 : Number(h[2])];
     for (i += 1; old > 0 || neu > 0; i += 1) {
       const l = lines[i];
-      if (l === undefined || !/^[ +-]/.test(l)) return false;
+      // An empty line is a blank context line (diff.suppressBlankEmpty writes them so; git apply takes it).
+      if (l === undefined || !(l === "" || /^[ +-]/.test(l))) return false;
       if (l[0] !== "+") old -= 1;
       if (l[0] !== "-") neu -= 1;
       if (old < 0 || neu < 0) return false;
-      if (lines[i + 1] === "\\ No newline at end of file") i += 1;
+      if (/^\\ /.test(lines[i + 1] ?? "")) i += 1; // "\ No newline at end of file", in any git locale
     }
   }
   return true;
@@ -2496,11 +2497,14 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     const problem = entriesProblem(entries, protectedList);
     if (problem) return { ok: false, problem };
     const files = entries.map((e) => e.path);
-    const diff = await run(["diff-tree", "-r", "-p", "--full-index", ...HANDOVER_DIFF, treeId, result], bare);
+    const diff = await run(["diff-tree", "-r", "-p", "--full-index", ...HANDOVER_DIFF, treeId, result], { ...bare, bytes: true });
     if (diff.code !== 0) return { ok: false, problem: "could not be read back from git" };
-    const after = patchTextProblem(diff.stdout);
+    // The published text must be the bytes git wrote: a line that is not UTF-8 could not be applied from the comment.
+    const patch = diff.stdout.toString("utf8");
+    if (!Buffer.from(patch, "utf8").equals(diff.stdout)) return { ok: false, problem: `touches lines that are not UTF-8 in ${files.join(", ")}; a person adds that change by hand` };
+    const after = patchTextProblem(patch);
     if (after) return { ok: false, problem: after };
-    return { ok: true, patch: diff.stdout, files, tree: result };
+    return { ok: true, patch, files, tree: result };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
