@@ -26,7 +26,7 @@ import { relayProbeCommand } from "./relay-shim.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
-import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, restoreCwd, sandboxedVersion, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
+import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
 
 export const CLI = {
   claude: { bin: "claude", pkg: "@anthropic-ai/claude-code" },
@@ -712,7 +712,7 @@ export function seedSessionTotal(sessionId, total) {
  */
 export async function runnerClear(harness, runner, env, { relay = null } = {}) {
   await restoreRunnerGit(runner.clone, env);
-  const cleared = await clearHarnessConfig(runner.clone, (inner, o = {}) => exec(...backend(env).sandbox.git(inner, env), { env, ...o }), { cwd: restoreCwd(runner.clone, { TMPDIR: runner.agentTmp }) }).catch((e) => {
+  const cleared = await clearHarnessConfig(runner.clone, (inner, o = {}) => exec(...backend(env).sandbox.git(inner, env), { env, ...o }), { tmp: runner.agentTmp, srt: srtConfined(harness, env) }).catch((e) => {
     throw new GitRefusal("git-clear", e.message);
   });
   if (harness === "codex") {
@@ -1499,7 +1499,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // A runner's Codex and Copilot: their own sandboxes, and the same clear before each start (lib/codex-runner.mjs,
   // lib/copilot-runner.mjs).
   const runner = claudeRunner({ harness, agent: agentUid, clone: cwd, env }) || codexRunner({ harness, agent: agentUid, clone: cwd, env }) || copilotRunner({ harness, agent: agentUid, clone: cwd, env });
-  const cleared = runner ? await runnerClear(harness, runner, scrubbedEnv(env), { relay: harness === "copilot" ? relay : null }) : await backend(env).sandbox.beforeHarness(scrubbedEnv(env));
+  const cleared = runner ? await runnerClear(harness, runner, scrubbedEnv(env), { relay: harness === "copilot" ? relay : null }) : await backend(env).sandbox.beforeHarness(scrubbedEnv(env), { harness });
   const cacheTtl = promptCacheTtl(harness, env);
   const creditUsd = copilotCreditUsd();
   // Copilot takes no cap under 30 AI credits: with less than that left, no Copilot run starts (the caller Blocks on the

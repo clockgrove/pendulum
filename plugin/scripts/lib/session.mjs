@@ -1603,7 +1603,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
         (e) => ({ error: String(e?.message || e) }),
       );
       if (put.error) return { green: false, stuck: { reason: `the read-only paths could not be put back as the branch's HEAD has them before validation: ${put.error.slice(0, 200)}`, cause: "pendulum", step: "commands" }, command: "read-only path restore", sha: await checkoutHead() };
-      const back = [...put.restored, ...put.removed];
+      const back = [...put.restored, ...put.unstaged];
       if (back.length) log(`${label}: ${back.length} read-only path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
     }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output stays in
