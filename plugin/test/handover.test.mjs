@@ -152,7 +152,7 @@ function put(dir, f, v) {
   chmodSync(join(dir, f), typeof v === "object" && v.x ? 0o755 : 0o644);
 }
 
-function protectedRepos(files, edit) {
+function protectedRepos(files, edit, diffArgs = ["--full-index"]) {
   const root = mkdtempSync(join(tmpdir(), "pendulum-handover-"));
   const origin = join(root, "origin.git");
   const work = join(root, "work");
@@ -173,7 +173,7 @@ function protectedRepos(files, edit) {
   git(copy, "commit", "-q", "--allow-empty", "-m", "HEAD");
   for (const [f, text] of Object.entries(edit)) put(copy, f, text);
   git(copy, "add", "-A");
-  const patch = execFileSync("git", ["-C", copy, "diff", "--cached", "--no-renames"], { encoding: "utf8", env });
+  const patch = execFileSync("git", ["-C", copy, "diff", "--cached", "--no-renames", ...diffArgs], { encoding: "utf8", env });
   return { root, origin, work, patch };
 }
 
@@ -226,8 +226,8 @@ test("hand-over: an edit to a protected path that matches HEAD is no hand-over: 
 
 test("hand-over: the patch goes onto main by git's three-way merge: a change main has drops out, one it lacks is handed over, a clash is refused; never a silent drop (#870)", async () => {
   // The worker's patch from `base` to `edit`, checked once main has moved from `base` to `target`.
-  const check = async (base, edit, target = {}) => {
-    const r = protectedRepos(base, edit);
+  const check = async (base, edit, target = {}, diffArgs) => {
+    const r = protectedRepos(base, edit, diffArgs);
     git(r.work, "checkout", "-q", "main");
     for (const [f, v] of Object.entries(target)) put(r.work, f, v);
     git(r.work, "add", "-A");
@@ -253,7 +253,18 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   // A new file and a deletion main lacks are handed over; one main has is refused, never dropped.
   handed((await check({}, { [y]: "on: push\n" })).got);
   handed((await check({ [y]: "on: push\n" }, { [y]: null })).got);
-  assert.match((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: null })).got.problem, /^does not apply to main as GitHub has it$/);
+  // A creation or deletion main has is none (a pass sending the patch again after a person applied it), exactly: the
+  // post-image blob and mode, a full id or git's abbreviation of it; the path gone.
+  assert.deepEqual((await check({}, { [y]: "on: push\n" }, { [y]: "on: push\n" })).got, none);
+  assert.deepEqual((await check({}, { [y]: "on: push\n" }, { [y]: "on: push\n" }, [])).got, none, "an abbreviated id");
+  assert.deepEqual((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: null })).got, none);
+  // The same path with other content, or another mode, on main is no landing.
+  assert.match((await check({}, { [y]: "on: push\n" }, { [y]: "on: pull_request\n" })).got.problem, /^(conflicts with main's change to|does not apply to main)/);
+  handed((await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" })).got, [f]);
+  // One landed creation beside an edit main lacks: only the edit is handed over.
+  const mixedWhole = (await check({ [y]: "on: push\n" }, { [y]: "on: [push, pull_request]\n", [f]: "echo\n" }, { [f]: "echo\n" })).got;
+  handed(mixedWhole, [y]);
+  assert.doesNotMatch(mixedWhole.patch, /gen\.sh/);
   // B (review): twin jobs, the change to job b when job a already has the line.
   const job = (n, cache, at = "") => `  ${n}:\n    steps:\n      - uses: checkout\n      - uses: setup-node${at}\n${cache ? "        cache: true\n" : ""}      - run: npm ci\n      - run: npm test\n`;
   const wf = (a, b, at) => `name: ci\non: push\njobs:\n${job("a", a)}${job("b", b, at)}`;

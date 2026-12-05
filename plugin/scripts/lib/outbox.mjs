@@ -22,7 +22,7 @@ import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
-import { entriesProblem, patchTextProblem, rawEntries } from "./handover.mjs";
+import { entriesProblem, handoverName, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
@@ -2302,6 +2302,33 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
   return { git, close };
 }
 
+/**
+ * The files of a hand-over `text` whose creation or deletion `tree` already has, exactly: a creation (git's `--summary`
+ * `create mode`) when `tree` holds that path as a blob with that mode and the id the patch's `index` line names as
+ * the post-image (an abbreviation of at least 7 hex digits, as git writes one, is a prefix of it); a deletion (`delete
+ * mode`) when `tree` holds nothing at that path. Only names Pendulum shows (handoverName) are read; any other file goes
+ * through the three-way apply.
+ */
+async function landedWhole(git, { text, summary, tree, env }) {
+  const whole = new Map([...summary.matchAll(/^ (create|delete) mode (\d{6}) (.+)$/gm)].filter((m) => handoverName(m[3])).map((m) => [m[3], { kind: m[1], mode: m[2] }]));
+  const landed = [];
+  for (const section of text.split(/^(?=diff --git )/m)) {
+    const path = /^diff --git a\/(\S+) b\/\1$/m.exec(section)?.[1];
+    const want = whole.get(path);
+    if (!want) continue;
+    const at = await git(["ls-tree", "-z", tree, "--", path], { env });
+    if (at.code !== 0) continue;
+    const entry = /^(\d{6}) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(at.stdout.replace(/\0$/, ""));
+    if (want.kind === "delete") {
+      if (at.stdout === "") landed.push(path);
+      continue;
+    }
+    const post = /^index 0+\.\.([0-9a-f]{7,64})$/m.exec(section)?.[1];
+    if (post && entry && entry[4] === path && entry[2] === "blob" && entry[1] === want.mode && entry[3].startsWith(post)) landed.push(path);
+  }
+  return landed;
+}
+
 /** How a hand-over's diff is written, here and where `pendulum handover` reads back its commit (local.mjs). */
 export const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
@@ -2314,8 +2341,8 @@ export const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", 
  * mode, a garbage or header-only line) the published one shows exactly the files and changes it makes. A rename or copy
  * in the worker's patch (git's own summary of it) is refused outright. The patch goes onto `tree` by git's three-way
  * merge (`git apply --3way`, from the pre-image blobs its `index` lines name; a straight apply where they are missing):
- * a change `tree` already has merges to nothing, and when nothing is left the hand-over is none: {ok: true, patch: "",
- * files: []}. A conflict with `tree`'s own change, or a patch that does not apply, is refused: never a silent revert or
+ * a change `tree` already has merges to nothing, a creation or deletion it has is taken out (landedWhole), and when
+ * nothing is left the hand-over is none: {ok: true, patch: "", files: []}. A conflict with `tree`'s own change, or a patch that does not apply, is refused: never a silent revert or
  * drop. The published diff carries full blob ids (`--full-index`), so a clone with the pre-image merges it the same
  * way. `git(args, {env, input})` runs git in a repository holding `tree`, with `git.env()` its environment; nothing is
  * written to it but objects and the scratch index, which is removed. `against` names the tree in a refusal.
@@ -2335,7 +2362,14 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     // its `index` lines name, so a change `tree` has already merges to nothing and one beside `tree`'s later changes
     // keeps them; where those blobs are missing, a straight apply. Never a reverse apply: a change is never dropped
     // because its undoing happens to fit. A conflict leaves its file at higher stages of the index.
-    const applied = await git(["apply", "--cached", "--3way", "-"], { env, input: text });
+    // A creation or deletion `tree` already has is exact: the path with the post-image blob and the new mode, or no
+    // path at all. Each such file is taken out; the rest go on three-way.
+    const landed = await landedWhole(git, { text, summary: summary.stdout, tree, env });
+    const stat = await git(["apply", "--numstat", "-z", "-"], { env, input: text });
+    if (stat.code !== 0) return { ok: false, problem: "is no patch git can read" };
+    const named = new Set(stat.stdout.split("\0").filter(Boolean).map((l) => l.replace(/^[-\d]+\t[-\d]+\t/, "")));
+    const rest = [...named].some((f) => !landed.includes(f));
+    const applied = rest ? await git(["apply", "--cached", "--3way", ...landed.map((f) => `--exclude=${f}`), "-"], { env, input: text }) : { code: 0 };
     if (applied.code !== 0) {
       const unmerged = await git(["ls-files", "--unmerged", "-z"], { env });
       const conflicted = [...new Set(unmerged.stdout.split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
