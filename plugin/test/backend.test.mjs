@@ -487,6 +487,110 @@ test("a clone's .git/info/attributes: made empty and read-only everywhere; pin, 
   rmSync(root, { recursive: true, force: true });
 });
 
+// A clone after a mid-stage merge of a default branch that trimmed a read-only skill, in a sandbox that could not write it
+// (#869): HEAD and the index moved, the old bytes stayed. Plus the agent's edits to a hook and to .vscode, and one off them.
+async function staleClone() {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { exec } = await import("../scripts/lib/proc.mjs");
+  const root = mkdtempSync(join(tmpdir(), "restore-"));
+  const clone = join(root, "repo");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...a) => execFileSync("git", ["-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8", env }).trim();
+  const put = (file, text) => {
+    mkdirSync(join(clone, file, ".."), { recursive: true });
+    writeFileSync(join(clone, file), text);
+  };
+  const skill = ".agents/skills/a/SKILL.md";
+  execFileSync("git", ["init", "-q", "-b", "main", clone], { env });
+  put(skill, "long\n");
+  put(".claude/agents/x.md", "x\n");
+  put(".vscode/settings.json", "{}\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("checkout", "-q", "-b", "pendulum/1");
+  put("app.txt", "work\n");
+  git("add", "app.txt");
+  git("commit", "-q", "-m", "work");
+  git("checkout", "-q", "main");
+  put(skill, "trimmed\n");
+  git("commit", "-q", "-am", "trim");
+  git("checkout", "-q", "pendulum/1");
+  git("merge", "-q", "--no-edit", "main");
+  put(skill, "long\n");
+  put(".claude/agents/x.md", "planted\n");
+  put(".vscode/settings.json", "{ \"mine\": 1 }\n");
+  put("app.txt", "mine\n");
+  const run = (inner, o = {}) => exec(inner[0], inner.slice(1), { env, ...o });
+  return { root, clone, git, put, skill, run };
+}
+
+test("the pre-start clear puts the read-only paths back as HEAD has them after a merge moved it, never as the stage began (#869)", async () => {
+  const { mkdirSync, readFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { clearHarnessConfig, restoreCwd } = await import("../scripts/lib/local.mjs");
+  const { root, clone, git, put, skill, run } = await staleClone();
+  // What setup wrote, one file staged and one not: neither is HEAD's, and both stay on disk.
+  put(".claude/generated/x.md", "setup\n");
+  put(".claude/generated/staged.md", "setup\n");
+  git("add", ".claude/generated/staged.md");
+  // srt's own write denies are relative to its cwd: the stage's temp directory, never the clone or a directory above it.
+  const stageTmp = join(root, "tmp");
+  mkdirSync(stageTmp);
+  assert.equal(restoreCwd(clone, { TMPDIR: root }) === root, false);
+  assert.equal(restoreCwd(clone, { TMPDIR: stageTmp }), stageTmp);
+  // Claude Code's sandbox is srt: its own denies (.vscode/) are read-only too.
+  await clearHarnessConfig(clone, run, { tmp: stageTmp, srt: true });
+  assert.equal(readFileSync(join(clone, skill), "utf8"), "trimmed\n", "the merged skill, as HEAD has it");
+  assert.equal(readFileSync(join(clone, ".claude/agents/x.md"), "utf8"), "x\n", "the agent's edit is reverted");
+  assert.equal(readFileSync(join(clone, ".vscode/settings.json"), "utf8"), "{}\n", "under srt .vscode/ is read-only, so it follows HEAD");
+  assert.equal(git("status", "--porcelain", "--untracked-files=no", "--", ".agents", ".claude", ".vscode"), "");
+  assert.equal(readFileSync(join(clone, ".claude/generated/x.md"), "utf8"), "setup\n", "an untracked file setup wrote stays");
+  assert.equal(readFileSync(join(clone, ".claude/generated/staged.md"), "utf8"), "setup\n", "a staged one setup wrote stays, untracked");
+  assert.equal(git("ls-files", ".claude/generated"), "");
+  assert.equal(readFileSync(join(clone, "app.txt"), "utf8"), "mine\n");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("the pre-start clear for Codex or Copilot outside srt leaves .vscode/ to the agent; an unreadable TMPDIR is no failure (#869)", async () => {
+  const { chmodSync, mkdirSync, readFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { clearHarnessConfig, restoreCwd } = await import("../scripts/lib/local.mjs");
+  const { root, clone, skill, run } = await staleClone();
+  // A runner's TMPDIR is inside the agent's 700 home, which Pendulum's own uid cannot read.
+  const locked = join(root, "agent-home");
+  mkdirSync(join(locked, "tmp"), { recursive: true });
+  chmodSync(locked, 0o000);
+  try {
+    const cwd = restoreCwd(clone, { TMPDIR: join(locked, "tmp") });
+    if (process.getuid?.() !== 0) assert.notEqual(cwd, join(locked, "tmp"), "an unreadable directory does not qualify");
+    await clearHarnessConfig(clone, run, { tmp: join(locked, "tmp"), srt: false });
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+  assert.equal(readFileSync(join(clone, skill), "utf8"), "trimmed\n", "HARNESS_CONFIG is read-only in every sandbox: restored");
+  assert.equal(readFileSync(join(clone, ".vscode/settings.json"), "utf8"), "{ \"mine\": 1 }\n", "the agent could write .vscode/: its edit stays");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("the read-only restore treats only an unborn HEAD as nothing to restore; a sandbox that failed to run throws (#869)", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { exec } = await import("../scripts/lib/proc.mjs");
+  const { restoreToHead } = await import("../scripts/lib/local.mjs");
+  const root = mkdtempSync(join(tmpdir(), "unborn-"));
+  execFileSync("git", ["init", "-q", root]);
+  assert.deepEqual(await restoreToHead(root, (inner, o = {}) => exec(inner[0], inner.slice(1), o)), { restored: [], unstaged: [] });
+  // srt that could not start: exit 1 with its own words, before git ran.
+  const broken = () => exec("sh", ["-c", "echo 'Failed to create bridge sockets' >&2; exit 1"]);
+  await assert.rejects(restoreToHead(root, broken), /rev-parse could not put the read-only paths back/);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("a stage's start removes the git locks an interrupted run left, and leaves one a live process holds", { skip: !existsSync("/proc/self/fd") && "needs /proc" }, async () => {
   const { mkdtempSync, writeFileSync, rmSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");

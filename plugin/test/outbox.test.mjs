@@ -357,6 +357,83 @@ test("outbox: Pendulum records its own catch-up merge, and a red on it goes on t
   assert.equal(box.caughtUp(fix), false);
 });
 
+// The agent's sandboxed clone after a mid-stage merge of a default branch that trimmed a read-only file (#869): HEAD and
+// the index moved, the old bytes stayed, since the sandbox could not write the path. `extra`: the outbox's options.
+async function staleSkill(extra = {}) {
+  const r = repos();
+  const skill = ".agents/skills/a/SKILL.md";
+  r.run(r.other, "pull", "-q", "origin", "main");
+  r.put(r.other, skill, "long\n");
+  r.put(r.other, "CODEOWNERS", "* @a\n");
+  r.put(r.other, ".github/notes.md", "n\n");
+  r.put(r.other, ".github/workflows/ci.yml", "on: push # v1\n");
+  r.run(r.other, "commit", "-q", "-m", "skills");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "reset", "-q", "--hard", "origin/main");
+  const box = await open(r, { protectedList: [".github/", ".agents/skills/", ".claude/", "CODEOWNERS"], ...extra });
+  box.author = { name: "pendulum[bot]", email: "1+pendulum[bot]@users.noreply.github.com" };
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  r.put(r.other, skill, "trimmed\n");
+  r.run(r.other, "commit", "-q", "-m", "trim");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  r.run(r.work, "fetch", "-q", "origin", "main");
+  r.run(r.work, "merge", "-q", "--no-edit", "origin/main");
+  writeFileSync(join(r.work, skill), "long\n");
+  return { r, box, skill };
+}
+
+test("outbox: in the agent's sandboxed clone, validation sees the read-only paths as HEAD has them after a merge; writable protected edits are not the restore's (#869)", async () => {
+  const { validationLoop } = await import("../scripts/lib/session.mjs");
+  const { r, box, skill } = await staleSkill({ sandboxed: true });
+  // The agent's edit to a writable protected path, its edit elsewhere, and what setup or the plugin wrote untracked.
+  writeFileSync(join(r.work, "CODEOWNERS"), "* @me\n");
+  writeFileSync(join(r.work, "app.txt"), "uncommitted\n");
+  mkdirSync(join(r.work, ".claude/generated"), { recursive: true });
+  writeFileSync(join(r.work, ".claude/generated/x.md"), "setup\n");
+  const v = await validationLoop({ checkout: r.work, commands: [`test "$(cat ${skill})" = trimmed`], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env: { ...process.env, ...quiet }, deadlineAt: Date.now() + 30_000, outbox: box });
+  assert.equal(v.green, true, "validation ran on the merged skill, so no red feeds a fix pass");
+  assert.equal(r.run(r.work, "status", "--porcelain", "--untracked-files=no", "--", ".agents"), "", "the read-only path as HEAD has it");
+  assert.equal(readFileSync(join(r.work, "CODEOWNERS"), "utf8"), "* @me\n", "a writable protected path is the commit guard's and the hand-over's");
+  assert.equal(readFileSync(join(r.work, "app.txt"), "utf8"), "uncommitted\n");
+  assert.equal(readFileSync(join(r.work, ".claude/generated/x.md"), "utf8"), "setup\n", "an untracked file stays, as the stage-start clean leaves it");
+});
+
+test("outbox: taking its own catch-up merge, Pendulum restores the read-only paths only in the agent's sandboxed clone, never in deliver's (#869)", async () => {
+  for (const sandboxed of [true, false]) {
+    const { r, box, skill } = await staleSkill(sandboxed ? { sandboxed } : {});
+    // A developer's (or the agent's) own edits: a tracked one under .github/ and an untracked one under .vscode/.
+    writeFileSync(join(r.work, ".github/notes.md"), "mine\n");
+    mkdirSync(join(r.work, ".vscode"), { recursive: true });
+    writeFileSync(join(r.work, ".vscode/x"), "mine\n");
+    r.put(r.other, ".github/workflows/ci.yml", "on: push # v2\n");
+    r.run(r.other, "commit", "-q", "-m", "ci v2");
+    r.run(r.other, "push", "-q", "origin", "HEAD:main");
+    assert.equal(await box.push(), true, box.error);
+    assert.ok(box.merged, "Pendulum merged the default branch's workflow change");
+    assert.equal(box.synced, true, "the checkout took the merge");
+    assert.equal(readFileSync(join(r.work, skill), "utf8"), sandboxed ? "trimmed\n" : "long\n", sandboxed ? "the sandboxed clone's read-only path is put back" : "deliver restores nothing");
+    assert.equal(readFileSync(join(r.work, ".github/notes.md"), "utf8"), "mine\n");
+    assert.equal(readFileSync(join(r.work, ".vscode/x"), "utf8"), "mine\n");
+  }
+});
+
+test("outbox: a read-only restore that fails before validation Blocks the stage with no fix pass (#869)", async () => {
+  const { validationLoop } = await import("../scripts/lib/session.mjs");
+  const { r, box } = await staleSkill({ sandboxed: true });
+  // git cannot take the index's lock, so the checkout from HEAD fails.
+  writeFileSync(join(r.work, ".git", "index.lock"), "");
+  const v = await validationLoop({ checkout: r.work, commands: ["false"], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env: { ...process.env, ...quiet }, deadlineAt: Date.now() + 30_000, outbox: box });
+  rmSync(join(r.work, ".git", "index.lock"));
+  assert.equal(v.green, false);
+  assert.equal(v.stuck?.cause, "pendulum");
+  assert.match(v.stuck.reason, /read-only paths could not be put back/);
+  assert.equal(v.harness, undefined, "no fix pass ran");
+  assert.equal(v.passes, 0);
+  assert.equal(v.sha, r.run(r.work, "rev-parse", "HEAD"));
+});
+
 test("outbox: a run with no commits of its own pushes nothing, even when the default branch changed a workflow file meanwhile", async () => {
   const r = repos();
   const box = await withWorkflow(r);

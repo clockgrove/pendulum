@@ -6,12 +6,12 @@ import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsS
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { homedir, platform as osPlatform, uptime } from "node:os";
+import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
-import { isSelf, marker, selfLogin } from "./logic.mjs";
-import { PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret } from "./inputs.mjs";
+import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
+import { PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
 import { exec } from "./proc.mjs";
@@ -630,9 +630,105 @@ export function staleGitLocks(clone, { proc = "/proc", bootMs = Date.now() - upt
 
 /**
  * Before a harness starts: the clone's git directory its own, no submodule checked out, HARNESS_EXEC_CONFIG back to HEAD
- * (anything untracked there removed), the protected paths remade. Returns {submodules}: the names .gitmodules gives.
+ * (anything untracked there removed), the protected paths remade, and the paths the harness's sandbox keeps read-only
+ * as HEAD has them now (restoreToHead; `srt`: srtConfined). Returns {submodules}: the names .gitmodules gives. `tmp`:
+ * the directory the restore's sandboxed git should start in (restoreCwd), when it can.
  */
-export const clearHarnessConfig = (clone, run) => prepareClone(clone, [], run, { clear: true });
+export async function clearHarnessConfig(clone, run, { tmp, srt = false } = {}) {
+  const cleared = await prepareClone(clone, [], run, { clear: true });
+  // The paths the harness's sandbox keeps read-only, as HEAD has them now (#869): a rebase, reset or merge the agent ran
+  // in its sandbox moved HEAD but could not write them, so the old bytes would otherwise meet this start. The executable
+  // ones are already back to HEAD (prepareClone, whose failure refuses the start); for the rest a failed restore is only
+  // logged, and the next validation's restore (outbox.mjs restoreReadOnly) tries again.
+  try {
+    await restoreToHead(clone, run, { cwd: restoreCwd(clone, { TMPDIR: tmp }), srt });
+  } catch (e) {
+    log(`the read-only paths could not be put back as HEAD has them before the harness start: ${String(e?.message || e).slice(0, 200)}`);
+  }
+  return cleared;
+}
+
+/**
+ * The clone's paths an agent's sandbox keeps read-only, as protected-list rules (logic.mjs protectedCovers:
+ * root-anchored, a directory with its trailing `/`). The agent's own git cannot write them, so a HEAD it moves leaves
+ * them as they were: restoreToHead puts them back. HARNESS_CONFIG in every harness's sandbox; SRT_PROTECTED as well
+ * where srt confines the harness (srtConfined), whose own denies they are. Only these: a path the agent can write
+ * (CODEOWNERS, .github/workflows, a repository's additions; .vscode/ for Codex or Copilot outside srt) follows every
+ * HEAD move, and an edit of the agent's there is the commit guard's and the hand-over's, not this restore's.
+ */
+export function readOnlyRules({ srt = false } = {}) {
+  const dirs = srt ? [...SRT_PROTECTED.dirs, ...HARNESS_CONFIG.dirs] : HARNESS_CONFIG.dirs;
+  const files = srt ? [...SRT_PROTECTED.files, ...HARNESS_CONFIG.files] : HARNESS_CONFIG.files;
+  return [...new Set([...dirs.map((d) => `/${d}/`), ...files.map((f) => `/${f}`)])];
+}
+
+/**
+ * Whether srt confines a stage's `harness`, its commands with it, so that srt's own write denies (SRT_PROTECTED) hold
+ * for the agent's git: Claude Code's sandbox is srt on every route, and locally serve runs the whole harness process
+ * under srt where its outer sandbox is on (backend.mjs sandbox.outer, which serve records for the stage).
+ */
+export const srtConfined = (harness, env = process.env) => harness === "claude" || (isLocal(env) && !!env.PENDULUM_LOCAL_SRT_HARNESS);
+
+/**
+ * Where a restore's sandboxed git starts: srt applies its own write denies (.mcp.json, .vscode/, .claude/agents/, ...)
+ * relative to its process's directory (on macOS at any depth below it), so never the clone, a directory inside it or
+ * one above it: the stage's TMPDIR (the agent's own temp directory on a runner), else the system's. Undefined when
+ * neither qualifies; one this process cannot read (the agent's home on a runner is 700) does not. Never throws.
+ */
+export function restoreCwd(clone, env = process.env) {
+  const c = resolve(clone);
+  const near = (d) => d === c || d.startsWith(`${c}/`) || c.startsWith(`${d.replace(/\/+$/, "")}/`);
+  const isDir = (d) => {
+    try {
+      return statSync(d).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  for (const d of [env.TMPDIR, tmpdir()].filter(Boolean).map((x) => resolve(x))) if (!near(d) && isDir(d)) return d;
+  return undefined;
+}
+
+/**
+ * Make the clone's tracked files on the read-only paths (readOnlyRules, `srt` as srtConfined says) match its HEAD, the
+ * commit it is on now: a file that differs from HEAD in the working tree or the index (the old bytes a HEAD the agent
+ * moved in its sandbox left) checked out from HEAD, and one the index has but HEAD lacks taken out of the index, its
+ * file left (a file setup wrote and staged stays as an untracked one). Never from a saved base: always the HEAD of the
+ * moment, so a merge or rebase of the default branch is kept (#869). Untracked files stay, as the stage-start clean
+ * leaves them there (prepareClone): what the setup command or Pendulum's plugin wrote, and also a file a HEAD move
+ * deleted that the sandbox could not remove. `run(argv, {cwd})` runs one command in the clone's git sandbox (backend.mjs
+ * sandbox.git), never a harness's, which cannot write these paths; `cwd` from restoreCwd. Git LFS files come back as
+ * their pointers (lfs.mjs noSmudge), and their media is not handed over here: as Pendulum's other moves leave them.
+ * Returns {restored, unstaged}; throws when git fails. A clone whose HEAD is unborn has nothing to restore.
+ */
+export async function restoreToHead(clone, run, { cwd, srt = false } = {}) {
+  const none = { restored: [], unstaged: [] };
+  const rules = readOnlyRules({ srt });
+  const git = (...a) => run(["env", ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", clone, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.ignoreSubmodules=all", ...a], cwd ? { cwd } : {});
+  const failed = (a, r) => commandFailed(`git ${a.find((x) => !x.startsWith("-"))} could not put the read-only paths back as HEAD has them`, r);
+  const must = async (...a) => {
+    const r = await git(...a);
+    if (r.code !== 0) throw failed(a, r);
+    return String(r.stdout);
+  };
+  const list = async (...a) => (await must(...a)).split("\0").filter(Boolean);
+  // Only an unborn HEAD is "nothing to restore" (exit 1, nothing said); a sandbox or git that failed to run throws.
+  const head = await git("rev-parse", "--verify", "-q", "HEAD^{commit}");
+  if (head.code === 1 && !String(head.stderr || "").trim()) return none;
+  if (head.code !== 0) throw failed(["rev-parse"], head);
+  // Every rule is root-anchored: each is a literal pathspec, and the rules themselves decide (protectedTouched).
+  const specs = rules.map((rule) => `:(top,literal)${rule.replace(/^\/+/, "")}`);
+  const changed = async (...a) => list("diff", ...a, "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs);
+  const tracked = protectedTouched([...new Set([...(await changed()), ...(await changed("--cached"))])], rules);
+  if (!tracked.length) return none;
+  const exact = (...a) => must("--literal-pathspecs", ...a);
+  const inHead = new Set((await exact("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...tracked)).split("\0").filter(Boolean));
+  const restored = tracked.filter((p) => inHead.has(p));
+  const unstaged = tracked.filter((p) => !inHead.has(p));
+  if (restored.length) await exact("checkout", "-q", "HEAD", "--", ...restored);
+  if (unstaged.length) await exact("rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", ...unstaged);
+  return { restored, unstaged };
+}
 
 /**
  * HARNESS_GIT_ENV with `submodule.<name>.ignore=all` for each name: a .gitmodules `ignore` setting would otherwise
