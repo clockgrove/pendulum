@@ -1518,8 +1518,8 @@ export function parseExitRecord(text) {
             const text = (q) => (typeof q === "string" ? q : q?.question ?? q?.item ?? JSON.stringify(q));
             const items = (Array.isArray(v.questions) ? v.questions : []).filter((q) => text(q));
             const questions = items.map(text);
-            // A split Objective's part: the items left for the next PR (pendulum-implement-split). `part.remaining: []` says this
-            // is the last part; no `part` at all says nothing, and the part Pendulum recorded stands.
+            // A split Objective's part: the items left for the next PR (pendulum-implement-split). No `part`, or
+            // `part.remaining: []`, says this is the last part (handoff.mjs ownRemaining, #849).
             const part = Array.isArray(v.part?.remaining) ? { remaining: v.part.remaining.map(text).filter(Boolean) } : null;
             // A question exit's questions that name no test of the Question rule (questionFounded); none at all is one.
             const unfounded = v.exit === "question" ? (items.length ? items.filter((q) => !questionFounded(q)).map(text) : [typeof v.reason === "string" && v.reason ? v.reason : "a question exit with no question"]) : [];

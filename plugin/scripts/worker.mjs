@@ -338,12 +338,12 @@ async function main() {
   let leased = null;
   let stopLease = async () => {};
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
-  const finish = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
+  const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, remaining = null) => {
     watch?.stop();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit, wait);
+    return finishNow(exit, reason, outage, usageLimit, wait, remaining);
   };
-  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
+  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, remaining = null) => {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
@@ -414,7 +414,7 @@ async function main() {
     if (leased) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
-        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
+        await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, remaining, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
         await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token);
@@ -1334,7 +1334,8 @@ async function main() {
   // A split Objective: the items this part leaves for the next (the exit record's, else those of the exit.json this
   // stage's publishes read) go on the exit's record (reconcile.mjs writeExit), and the PR's footer says what they say:
   // Refs while items are left, Closes for the last part (reconcile.mjs closesWith).
-  const remaining = pr ? ownRemaining([asked.record, exitFromOut(io.files())]) : null;
+  // A clean rebase's stand-in record is Pendulum's, not the harness's: it names no part, and the earlier count stands.
+  const remaining = pr && !(rebaseMode && !rebaseConflict) ? ownRemaining([asked.record, exitFromOut(io.files())]) : null;
   if (remaining !== null) {
     const refoot = async () => {
       pr = await publishPr(repo, { branch, base: defaultBranch, issue, prText: null, splitPart: remaining > 0, pr }, token);
@@ -1427,7 +1428,7 @@ async function main() {
     if (end.ok) {
       const reason = `${decision.reason}; waiting for ${decision.baseWait.jobs.join(", ")} to pass on ${decision.baseWait.branch}'s head`;
       log(`${reason}; the review starts when the dispatcher puts the review label on`);
-      await finish("waiting", reason, null, null, { event: "base", on: `${decision.baseWait.jobs.join(", ")} on ${decision.baseWait.branch}` });
+      await finish("waiting", reason, null, null, { event: "base", on: `${decision.baseWait.jobs.join(", ")} on ${decision.baseWait.branch}` }, remaining);
       return;
     }
     log(`${end.why}; Blocking instead`);

@@ -964,7 +964,15 @@ export async function mergedParts(repo, issue, opts) {
 }
 
 /** The items the part a stage is writing leaves for the next, from its exit records (exit.json's `part`, the stage's own first); null when none names a part. */
-export const ownRemaining = (records) => records.find((r) => r?.part)?.part.remaining.length ?? null;
+/**
+ * How many items this stage's part leaves (the first record given that the harness wrote): its `part`'s count, 0 with no
+ * `part` (pendulum-deliver-pr: the last part names none, #849); null with no harness record (a stand-in Pendulum made,
+ * or none at all), so the PR's earlier count stands (reconcile.mjs remainingOf).
+ */
+export const ownRemaining = (records) => {
+  const own = records.find(Boolean);
+  return own ? (own.part?.remaining.length ?? 0) : null;
+};
 
 /** Read the exit record from exit.json's text; null when it is absent or not a record. */
 export const exitFromOut = (files) => (typeof files?.["exit.json"] === "string" ? parseExitRecord(files["exit.json"]) : null);
