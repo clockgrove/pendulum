@@ -49,8 +49,14 @@ export const jobsSince = (jobs, startedAt) => jobs.filter((j) => !j.started_at |
 
 export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercised: 4 });
 
-/** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
+/** The scratch adopter: the scenarios that change nothing shared run on it side by side in a release check. */
 export const SCRATCH = "clockgrove/pendulum-scratch";
+/**
+ * The scratch set, the repositories a scenario may run on unless --allow-repo names another exactly: SCRATCH, then the
+ * spares, copies of it (main, settings, the `pendulum` ruleset, labels, variables and the org secrets), each the home of
+ * the release check's settings-changing (`shared`) scenarios in turn (releasePlan).
+ */
+export const SCRATCH_SET = Object.freeze([SCRATCH, ...[2, 3, 4, 5].map((n) => `${SCRATCH}-${n}`)]);
 /**
  * The Pendulum refs a scratch workflow calls (its text, parsed as YAML): every job-level and step-level `uses:
  * clockgrove/pendulum[/PATH]@REF`, in order. null when it does not parse. The release check resolves each to a commit
@@ -72,8 +78,78 @@ export function pinRefs(text) {
   return refs.filter(Boolean);
 }
 
-/** Whether a scenario may run on `repo`: the scratch adopter (any case), or exactly the repository `allowRepo` names. */
-export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (repo.toLowerCase() === SCRATCH || (!!allowRepo && repo === allowRepo));
+/**
+ * `text` (a scratch workflow) with every `uses: clockgrove/pendulum[/PATH]@REF` set to `sha` with a `# label` comment
+ * (bench/repin.mjs), any comment it had replaced; commented-out lines and other actions stay as they are.
+ */
+export const repinWorkflow = (text, sha, label) => String(text).replace(/^(\s*(?:-\s+)?uses:\s*(["']?)clockgrove\/pendulum(?:\/[^@\s"']*)?@)[^\s"'#]+\2[^\n]*$/gm, (_, head, quote) => `${head}${sha}${quote} # ${label}`);
+
+/**
+ * The `# label` of a pin on commit `sha`: its own release tag (`git describe --exact-match`, through `git(...args)`,
+ * which resolves or throws), else its short SHA, so an untagged commit never reads as the release before it.
+ */
+export const pinLabel = (sha, git) => git("describe", "--tags", "--exact-match", "--match", "v*", sha).then((t) => t || sha.slice(0, 8), () => sha.slice(0, 8));
+
+/**
+ * Why commit `sha` cannot be pinned, or null: GitHub does not have it on clockgrove/pendulum (`read`, a REST GET such as
+ * ghApi, throws 404 or 422), so a workflow pinned to it would never run. Any other failure of the read is thrown.
+ */
+export async function unpushed(sha, read) {
+  try {
+    await read(`repos/clockgrove/pendulum/commits/${sha}`);
+    return null;
+  } catch (e) {
+    if (e.status === 404 || e.status === 422) return `${sha.slice(0, 8)} is not on clockgrove/pendulum: push it first`;
+    throw e;
+  }
+}
+
+/**
+ * Why `repo` cannot take part in a release check of `head` (commit `sha`), with the fix, or null: an open issue or PR,
+ * the commit not on GitHub (unpushed), or a Pendulum pin in its pendulum.yml on another commit. `read` is a REST GET
+ * (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).
+ */
+export async function releaseRefusal(repo, { sha, head, read, commitOf }) {
+  const issues = (await read(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length;
+  const prs = (await read(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length;
+  if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
+  const away = await unpushed(sha, read);
+  if (away) return `${head} (${away})`;
+  const wf = await read(`repos/${repo}/contents/.github/workflows/pendulum.yml`);
+  const refs = pinRefs(Buffer.from(wf?.content || "", "base64").toString("utf8"));
+  const off = refs === null ? ["the workflow does not parse"] : !refs.length ? ["no clockgrove/pendulum pin"] : [];
+  for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
+  return off.length ? `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\`` : null;
+}
+
+/** Whether a scenario may run on `repo`: one of the scratch set (any case), or exactly the repository `allowRepo` names. */
+export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (SCRATCH_SET.includes(repo.toLowerCase()) || (!!allowRepo && repo === allowRepo));
+
+/**
+ * Where a release check runs each scenario it selected (`names`), all at once. Those that change nothing shared run on
+ * the first of `repos` (SCRATCH), side by side. Each settings-changing one (`shared`: rulesets, settings, variables or
+ * main) runs alone on a spare: the n-th selectable `shared` scenario in SCENARIOS' order has the n-th spare as its home,
+ * whatever else is selected; one past the spares takes a spare no selected scenario calls home, and with none free
+ * waits in `queued` for the first spare to come free. `{together: [{name, repo}], alone: [{name, repo}], queued:
+ * [name], repos}`: `repos`, every repository the run uses.
+ */
+export function releasePlan(names, { scenarios = SCENARIOS, repos = SCRATCH_SET } = {}) {
+  const [base, ...spares] = repos;
+  const shared = new Set(scenarios.filter((s) => s.shared).map((s) => s.name));
+  const home = new Map(scenarios.filter((s) => s.shared && s.selectable !== false).map((s, i) => [s.name, spares[i] ?? null]));
+  const own = names.filter((n) => shared.has(n));
+  const taken = new Set(own.map((n) => home.get(n)).filter(Boolean));
+  const free = spares.filter((r) => !taken.has(r));
+  const alone = [];
+  const queued = [];
+  for (const name of own) {
+    const repo = home.get(name) ?? free.shift();
+    if (repo) alone.push({ name, repo });
+    else queued.push(name);
+  }
+  const together = names.filter((n) => !shared.has(n)).map((name) => ({ name, repo: base }));
+  return { together, alone, queued, repos: [...new Set([...together, ...alone].map((x) => x.repo))] };
+}
 
 /**
  * The ruleset as a PUT body: its own name, target, enforcement, conditions and rules, with `merge_queue` left out when
@@ -633,6 +709,12 @@ export const SCENARIOS = [
     issues: "#736, #796",
     minutes: 60,
     shared: true,
+    // Never selected for a release check (selectScenarios); it runs by hand with --scenario. Why (Kirk, 2026-12-04): no
+    // Objective text can force a reviewer finding, so a run may not exercise it, and the decision it proves is pure
+    // steps, tested with plain values: plugin/test/finding-check.test.mjs "review_policy safety-only" (session.mjs
+    // findingsExitSteps) and plugin/test/merge-conflict.test.mjs "#331: conversationSteps under the safety-only review
+    // policy" (conversationSteps).
+    selectable: false,
     proves: "under the safety-only review policy one answer round runs; a follow-up finding still open after it does not hold the merge: it is listed in one follow-ups comment on the Objective, its thread resolved, and the PR merges with no Block; only a blocking (safety) finding Blocks",
     unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding. This Objective leaves its error case untested on the issue's own say, which reviewers flag as a follow-up the answer round cannot settle by a change; a run whose reviewer raised no finding, or whose findings the answer round settled, is NOT EXERCISED.",
     cost: "one small Objective (a work stage, a review stage with one answer round and the finding check)",
@@ -1244,10 +1326,12 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
 async function preflight(s, c) {
   const problems = [];
   const facts = {};
-  const pin = /uses:\s*([^@\s]+\/pendulum)@([0-9a-f]{40})/.exec(await c.raw(`.github/workflows/${WORKFLOW}`));
+  // The first Pendulum pin, by SHA or by tag, as the release check reads them (pinRefs).
+  const pin = pinRefs(await c.raw(`.github/workflows/${WORKFLOW}`))?.[0];
   if (pin) {
-    const tags = await ghApi(`repos/${pin[1]}/tags?per_page=100`).catch(() => []);
-    facts.pin = `${pin[1]}@${pin[2].slice(0, 8)}${tags.find((x) => x.commit?.sha === pin[2]) ? ` (${tags.find((x) => x.commit.sha === pin[2]).name})` : ""}`;
+    const bySha = /^[0-9a-f]{40}$/.test(pin);
+    const tag = bySha ? ((await ghApi("repos/clockgrove/pendulum/tags?per_page=100").catch(() => [])) ?? []).find((x) => x.commit?.sha === pin)?.name : null;
+    facts.pin = `clockgrove/pendulum@${bySha ? pin.slice(0, 8) : pin}${tag ? ` (${tag})` : ""}`;
   } else problems.push(`${WORKFLOW} on main pins no Pendulum release`);
   c.login = (await ghApi("user")).login;
   const perm = (await ghApi(`repos/${c.repo}/collaborators/${c.login}/permission`)).permission;
@@ -1278,7 +1362,7 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   const s = SCENARIOS.find((x) => x.name === name);
   // An allow-list of one, checked before any GitHub call: the scratch adopter, or the exact repository --allow-repo names.
   if (!scenarioRepoAllowed(repo, allowRepo)) {
-    process.stdout.write(`NOT STARTED ${name}: scenarios run only on ${SCRATCH} (or the exact repository --allow-repo names); ${repo} is neither\n`);
+    process.stdout.write(`NOT STARTED ${name}: scenarios run only on the scratch set (${SCRATCH_SET.join(", ")}) or the exact repository --allow-repo names; ${repo} is neither\n`);
     process.exit(EXIT.notStarted);
   }
   const log = (l) => process.stderr.write(`${new Date().toISOString().slice(11, 19)} ${l}\n`);

@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobsSince, pinRefs, rulesetBody, runsFrom, windowTest } from "../lib/scenarios.mjs";
+import { jobsSince, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -33,7 +33,7 @@ test("a release check selects the happy path always, and each scenario whose cov
   assert.deepEqual(selectScenarios([], scenarios).map((s) => s.name), ["happy"]);
 });
 
-test("the drill's own scenarios: the happy path is selected for any diff, cross-os-sandbox never, and every covered path exists", async () => {
+test("the drill's own scenarios: the happy path is selected for any diff, cross-os-sandbox and safety-only never, and every covered path exists", async () => {
   const { existsSync } = await import("node:fs");
   const { SCENARIOS, selectScenarios } = await import("../lib/scenarios.mjs");
   const root = new URL("../../", import.meta.url).pathname;
@@ -41,7 +41,7 @@ test("the drill's own scenarios: the happy path is selected for any diff, cross-
   const every = SCENARIOS.flatMap((s) => s.covers ?? []);
   const names = selectScenarios(every).map((s) => s.name);
   assert.equal(names[0], "happy-path");
-  assert.ok(!names.includes("cross-os-sandbox"));
+  assert.ok(!names.includes("cross-os-sandbox") && !names.includes("safety-only"));
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/base-wait.mjs"]).map((s) => s.name), ["happy-path", "base-red"]);
   // The reconcile module (lib/reconcile.mjs): every scenario that proves an Objective's state moves selects on it.
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "behind-no-queue", "merge-race", "person-thread", "conflict-pass", "split-question"]);
@@ -83,4 +83,59 @@ jobs:
 `;
   assert.deepEqual(pinRefs(wf), ["v0.10.48", "545dc873e346582d6cdec5436b3241bd64c7a4b2"]);
   assert.equal(pinRefs("jobs: [unclosed"), null);
+  // The repin sets every pin the guard reads, and nothing else.
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const next = repinWorkflow(wf, sha, "v0.10.49");
+  assert.deepEqual(pinRefs(next), [sha, sha]);
+  assert.match(next, new RegExp(`uses: "clockgrove/pendulum@${sha}" # v0\\.10\\.49\n`));
+  assert.match(next, /# - uses: clockgrove\/pendulum@old\n {6}- uses: "/);
+  assert.match(next, /- uses: actions\/checkout@v5\n$/);
+  assert.match(repinWorkflow(wf, sha, "v$1 $& $'"), /# v\$1 \$& \$'\n/, "a $ in the label is literal");
+});
+
+test("the repin's label is the commit's own release tag, else its short SHA, never the release before it", async () => {
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const asked = [];
+  const tagged = (...args) => (asked.push(args), Promise.resolve("v0.10.49"));
+  assert.equal(await pinLabel(sha, tagged), "v0.10.49");
+  assert.deepEqual(asked, [["describe", "--tags", "--exact-match", "--match", "v*", sha]]);
+  assert.equal(await pinLabel(sha, () => Promise.reject(new Error("fatal: no tag exactly matches"))), "59f092f0");
+});
+
+test("a commit GitHub does not have is refused by the repin and by the release check's pin check; a failed read is no refusal", async () => {
+  const sha = "59f092f0000000000000000000000000000000aa";
+  const missing = (status) => (path) => (path.startsWith("repos/clockgrove/pendulum/commits/") ? Promise.reject(Object.assign(new Error("gh api"), { status })) : null);
+  assert.equal(await unpushed(sha, missing(404)), "59f092f0 is not on clockgrove/pendulum: push it first");
+  assert.equal(await unpushed(sha, missing(422)), "59f092f0 is not on clockgrove/pendulum: push it first");
+  await assert.rejects(unpushed(sha, missing(502)));
+  assert.equal(await unpushed(sha, async () => ({ sha })), null);
+  // The pin check, on an idle repository whose pin is that very commit.
+  const wf = { content: Buffer.from(`jobs:\n  run:\n    steps:\n      - uses: clockgrove/pendulum@${sha}\n`).toString("base64") };
+  const on = (commit) => (path) => (path.includes("/issues?") || path.includes("/pulls?") ? Promise.resolve([]) : path.includes("/commits/") ? commit(path) : Promise.resolve(wf));
+  const check = (commit) => releaseRefusal("clockgrove/pendulum-scratch-2", { sha, head: "v0.10.49", read: on(commit), commitOf: async (r) => r });
+  assert.equal(await check(missing(404)), "v0.10.49 (59f092f0 is not on clockgrove/pendulum: push it first)");
+  assert.equal(await check(async () => ({ sha })), null);
+});
+
+test("scenarios run on any of the scratch set, whatever its case, or the exact --allow-repo; nothing else", () => {
+  assert.equal(SCRATCH_SET.length, 5);
+  for (const r of SCRATCH_SET) assert.ok(scenarioRepoAllowed(r) && scenarioRepoAllowed(r.toUpperCase()), r);
+  assert.ok(!scenarioRepoAllowed("clockgrove/pendulum-scratch-6"));
+  assert.ok(!scenarioRepoAllowed("clockgrove/pendulum"));
+  assert.ok(scenarioRepoAllowed("acme/sandbox", "acme/sandbox"));
+  assert.ok(!scenarioRepoAllowed("acme/Sandbox", "acme/sandbox"));
+});
+
+test("a release check: the rest side by side on scratch, each settings-changing scenario on its own spare in a fixed order, the extras queued", () => {
+  const [scratch, s2, s3, s4, s5] = SCRATCH_SET;
+  const all = releasePlan(["happy-path", "behind-no-queue", "merge-race", "person-thread", "conflict-pass", "base-red"]);
+  assert.deepEqual(all.together, [{ name: "happy-path", repo: scratch }, { name: "person-thread", repo: scratch }]);
+  assert.deepEqual(all.alone, [{ name: "behind-no-queue", repo: s2 }, { name: "merge-race", repo: s3 }, { name: "conflict-pass", repo: s4 }, { name: "base-red", repo: s5 }]);
+  assert.deepEqual([all.queued, all.repos], [[], [scratch, s2, s3, s4, s5]]);
+  // Its home whatever else is selected.
+  assert.deepEqual(releasePlan(["happy-path", "base-red"]), { together: [{ name: "happy-path", repo: scratch }], alone: [{ name: "base-red", repo: s5 }], queued: [], repos: [scratch, s5] });
+  // Six settings-changing scenarios on four spares: the fifth takes the spare no selected one calls home, the sixth waits.
+  const scenarios = ["a", "b", "c", "d", "e", "f"].map((name) => ({ name, shared: true })).concat({ name: "z" });
+  assert.deepEqual(releasePlan(["z", "a", "c", "d", "e", "f"], { scenarios }), { together: [{ name: "z", repo: scratch }], alone: [{ name: "a", repo: s2 }, { name: "c", repo: s4 }, { name: "d", repo: s5 }, { name: "e", repo: s3 }], queued: ["f"], repos: [scratch, s2, s4, s5, s3] });
+  assert.deepEqual(releasePlan(["a", "b", "c", "d", "e", "f"], { scenarios }).queued, ["e", "f"]);
 });

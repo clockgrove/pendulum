@@ -407,7 +407,7 @@ test("#752: a writer's thread whose answer was judged fixed holds the merge as a
   });
 });
 
-test("#331: conversationSteps under the safety-only review policy lists a follow-up thread on the Objective and resolves nothing else", async () => {
+test("#331: conversationSteps under the safety-only review policy lists a follow-up thread on the Objective and resolves nothing else; code scanning's alert holds the merge past one answer round", async () => {
   await asSelf(async () => {
     const thread = codexThread("PRRT_follow", 5);
     const ctx = { issue: 2, prNumber: 12, base: "main", policy: "safety-only" };
@@ -416,6 +416,11 @@ test("#331: conversationSteps under the safety-only review policy lists a follow
     assert.equal(filed.value, null, "listed and resolved: it holds nothing");
     assert.deepEqual(filed.asked.find((s) => s.write === "follow-ups").findings.map((f) => f.id), [7005]);
     assert.equal((await steps({ "follow-ups": refusal(502) })).value, "pending");
+    // Code scanning's alert is blocking: one late answer round under safety-only (two under all), then it holds the merge.
+    const scan = (n, policy = "safety-only") => stepsOf(conversationSteps({ ...ctx, policy }, {}), inOrder({ threads: (s) => threadsOf([alert("A1", 239)], { issue: 2, thirdParty: s.thirdParty, unlisted: true }), rounds: rounds(n), "rounds-record": null, unlabel: null, label: null }, stepName));
+    assert.equal((await scan(0)).value, "answer-threads");
+    assert.equal((await scan(1)).value, "threads");
+    assert.equal((await scan(1, "all")).value, "answer-threads");
   });
 });
 

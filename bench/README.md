@@ -137,12 +137,13 @@ node bench/drill.mjs --list                                                    #
 node bench/drill.mjs --repo OWNER/SCRATCH --scenario NAME --dry-run            # read-only preflight and Objective texts
 node bench/drill.mjs --repo OWNER/SCRATCH --scenario NAME [--out report.json]  # the real run
 node bench/drill.mjs --select-for BASE..HEAD                                   # the release check's selection; no GitHub call
-node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     # run it on clockgrove/pendulum-scratch
+node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     # run it across the scratch set
+node bench/repin.mjs REF                                                       # pin the scratch set to REF first
 ```
 
 What GitHub itself does (a merge, a refusal, a queue, a review thread) is proven by these real runs, never by a stand-in for GitHub (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
 
-- **Guard.** It runs only on `clockgrove/pendulum-scratch` or the exact `--allow-repo OWNER/NAME`, and only when scratch has no open issue or PR. `--run-selected` also starts only when scratch's `pendulum.yml` pins the range's HEAD commit at every `uses:`.
+- **Guard.** It runs only on the scratch set (`clockgrove/pendulum-scratch` and its copies `-2` to `-5`, `SCRATCH_SET`) or the exact `--allow-repo OWNER/NAME`, and only when that repository has no open issue or PR.
 - **Bound.** It counts from Pendulum's first pick, which itself has 180 minutes.
 - **Cleanup.** On every exit it finishes writes in flight, restores every setting it changed and closes what it opened. A changed ruleset is saved to a temp file first; a failed restore prints the `gh` command that puts it back.
 - **Verdict.** The last line is `PASS`, `FAIL` or `NOT EXERCISED`, with the issue, PR, merge time and dollars.
@@ -170,8 +171,13 @@ Each scenario's Objectives write only files named after their own functions (`sr
 Each scenario lists the source paths it covers (`covers` in `bench/lib/scenarios.mjs`; a path ending in `/` covers everything under it). Scenarios that prove how an Objective's state moves also cover the state-handling modules (`STATE`).
 
 - **`--select-for BASE..HEAD`** prints the scenarios whose covered paths `git diff --name-only BASE..HEAD` changed, each with the files that matched, plus `happy-path` always.
-- **`--run-selected`** runs that selection on scratch. Scenarios that change nothing shared run at once. Those that change scratch's rulesets, settings, variables or main (`behind-no-queue`, `merge-race`, `conflict-pass`, `safety-only`, `base-red`) run one at a time. Each runs as its own `--scenario NAME --shared` process, so only what it opened counts.
-- It prints one `PASS` or `FAIL` line per scenario; anything but a pass is `FAIL`.
+- **`--run-selected`** starts every selected scenario at once, each as its own `--scenario` process (`releasePlan`):
+  - Those that change nothing shared run side by side on `clockgrove/pendulum-scratch` with `--shared`, so only what each opened counts.
+  - Each that changes rulesets, settings, variables or main runs alone on its own copy, without `--shared`, so everything open there counts. Fixed homes: `behind-no-queue` on `-2`, `merge-race` on `-3`, `conflict-pass` on `-4`, `base-red` on `-5`. Any further one takes a copy whose home scenario is not selected, else waits for the first to free; the start line says so.
+- **Before anything starts,** every repository the run uses must have no open issue or PR, and its `pendulum.yml` must pin the range's HEAD commit at every `uses:`. Otherwise it prints `NOT STARTED`, naming each repository and its fix; `--dry-run` prints the plan and these read-only checks.
+- It prints one `PASS` or `FAIL` line per scenario, with its repository; anything but a pass is `FAIL`.
+- **`node bench/repin.mjs REF`** pins the scratch set to REF, resolved in this checkout and pushed. On each repository at once, it skips one already pinned and refuses one with an open issue or PR. Otherwise it opens a PR setting every `clockgrove/pendulum@` pin to REF's SHA, commented with its tag or short SHA. It waits for the required checks, enqueues it (auto-merge is off; squash-merges without a queue) and waits for the merge. One line per repository; `--repo`, repeatable, limits it.
+- **`safety-only` is never selected;** run it with `--scenario`. No Objective can force a reviewer finding, so a run may not exercise it, and it changes main. What it proves is tested with plain values in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
 - **`cross-os-sandbox` is never selected;** run it with `--scenario`. It needs scratch's workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main, and the three `VERCEL_*` secrets. It fails naming each missing piece.
 
 ## Sandbox check
