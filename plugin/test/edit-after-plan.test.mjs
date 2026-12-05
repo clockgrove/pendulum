@@ -1,10 +1,8 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { setSelf } from "../scripts/lib/logic.mjs";
-import { planBody, planHanded, planHead, planOf, planTextMarker, planTextOf } from "../scripts/lib/handoff.mjs";
+import { planBody, planHanded, planHead, planOf, planTextMarker, planTextOf, planWrite } from "../scripts/lib/handoff.mjs";
 import { EDITED_FIX, EDITED_REASON, mergeEditState, objectiveSha, planGate, planStateNow, planTextState } from "../scripts/lib/objective-trust.mjs";
 import { blockedLine, mergeBlockCause, mergeBlockReason } from "../scripts/lib/session.mjs";
 import { BLOCK_CAUSES } from "../scripts/lib/logic.mjs";
@@ -18,7 +16,6 @@ const A = objectiveSha("Objective", "Build the thing.");
 const B = objectiveSha("Objective", "Build the other thing.");
 const L0 = "2026-11-13T10:00:00Z";
 const L1 = "2026-11-13T12:00:00Z";
-const SCRIPTS = join(import.meta.dirname, "..", "scripts");
 
 // Each route's own login: the App's bot on Actions and in a cloud sandbox stage, the developer in local mode, where the
 // same login also edits the issue, applies the label and answers a Question.
@@ -92,13 +89,11 @@ for (const { route, self, person } of ROUTES) {
 
 test("edit after plan: the record is Pendulum's own, on the plan comment's marker line", () => {
   setSelf("pendulum-app[bot]");
-  // planSync writes the harness's plan (planBody) under its marker, the record on the marker line (planHead).
-  const src = readFileSync(join(SCRIPTS, "lib", "handoff.mjs"), "utf8");
-  const sync = src.slice(src.indexOf("export function planSync("), src.indexOf("export async function stampPlan("));
-  assert.match(sync, /const body = planBody\(text\);[^]*upsertComment\(repo, issue, marker\(issue, "plan"\), body, opts, \{ head: \(now\) => planHead\(issue, body, record, now\) \}\)/);
-  // A harness that writes a record line into its plan: escaped like any HTML comment it writes.
+  // planSync's write (planWrite) puts the harness's plan (planBody) under its marker, the record on the marker line. A
+  // harness that writes a record line into its plan: escaped like any HTML comment it writes.
   const body = planBody(`${planTextMarker({ sha256: B, label: L1 })}\n## Plan`);
-  const posted = `<!-- pendulum:7:plan -->${planHead(7, body, { sha256: A, label: L0 }, null)}\n${body}`;
+  const { id, body: posted } = planWrite([], 7, () => ({ text: body, ledger: null, record: { sha256: A, label: L0 } }));
+  assert.equal(id, null, "no plan comment yet: one is posted");
   assert.match(posted, /^<!-- pendulum:7:plan --><!-- pendulum:plan-text \{"sha256":"[0-9a-f]{64}","label":"2026-11-13T10:00:00Z"\} -->\n&lt;!-- pendulum:plan-text/);
   const mine = planOf([{ id: 2, user: { login: "pendulum-app[bot]" }, body: posted }], 7);
   assert.deepEqual(mine.record, { sha256: A, label: L0 });

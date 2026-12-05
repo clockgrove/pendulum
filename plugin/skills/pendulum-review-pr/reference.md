@@ -15,13 +15,14 @@ Findings to look for where the repository has a design checklist or checklist qu
 
 ## Split parts
 
-Only when the prompt says the PR is a part of a split Objective and not the last part:
+Only when the prompt says the PR is a part of a split Objective: it names the plan items the PR claims, each with the entries it serves, and the entries Pendulum defers because only items a later part delivers serve them.
 
-- An entry the PR body's Acceptance table or Undone assigns to a later part is judged `"met": false, "deferred": true`, its evidence naming where the body assigns it, and gets no comment.
-- Still a finding: an entry, or a piece of one, the body claims this part delivers and the diff does not; a deferred entry this part's own changes depend on; a schema, constraint, signature or error this part adds that a deferred entry cannot be built on as it stands (a column that cannot hold a record the entry needs, a call with no way to bound or stop it, a refusal whose reason is lost). Put it on this part's line, naming the entry.
+- An entry the prompt defers is judged `"met": false, "deferred": true`, its evidence naming the later items, and gets no comment. No other entry is deferred, whatever the PR body says: Pendulum counts any other deferred judgment as not met.
+- An entry a claimed item serves is judged on what the claimed items deliver of it.
+- Still a finding: a claimed item, or a piece of one, the diff does not deliver; a deferred entry this part's own changes depend on; a schema, constraint, signature or error this part adds that a deferred entry cannot be built on as it stands (a column that cannot hold a record the entry needs, a call with no way to bound or stop it, a refusal whose reason is lost). Put it on this part's line, naming the entry.
 - Deferring changes only those judgments. Every line this part changes is reviewed as in any PR: a defect in this part's code, a claim its body makes for this part (a test, a refusal, a bound), a design-checklist answer, a repository rule. A finding on this part's code is posted even when the entry it falls under is deferred.
 
-The last part and an Objective in one PR are judged against every entry, never deferred.
+An entry no prompt defers (the last part, an Objective in one PR) is judged against the code, never deferred.
 
 ## Entries a decision assigns elsewhere
 

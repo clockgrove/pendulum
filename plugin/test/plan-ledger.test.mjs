@@ -1,0 +1,157 @@
+// The plan ledger (lib/ledger.mjs, #852): a work stage's exit checks the plan it leaves and the claim its PR makes
+// against the ledger on the plan comment, as plain values; reconcile.test.mjs covers what a merge then decides.
+import "./temp.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ITEMS_MAX, NO_LEDGER, book, ledgerIn, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
+import { COMMENT_MAX, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
+import { mergeChecked, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
+import { ledgerOf } from "../scripts/lib/reconcile.mjs";
+import { mergeOf } from "./fixtures/merge-steps.mjs";
+
+const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
+const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance });
+const PLAN = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"])] };
+const text = (plan) => JSON.stringify(plan);
+const exitOf = (more) => planExit({ ledger: null, planText: text(PLAN), entries: ENTRIES, claim: ["i1"], exit: "delivered", at: "2026-12-04T00:00:00Z", pr: 40, ...more });
+/** The ledger the first stage leaves, with i1 booked to #40 by its merge. */
+const first = () => book(exitOf().ledger, 40, ["i1"]);
+
+test("a delivery's claim: none, an unknown id or an item a merge already booked Blocks; a valid one goes on the exit's record", () => {
+  const ok = exitOf();
+  assert.deepEqual([ok.fault, ok.delivers, ok.write], ["", ["i1"], true]);
+  assert.deepEqual(ok.ledger.items.map((i) => [i.id, i.pr ?? null]), [["i1", null], ["i2", null], ["i3", null]]);
+  assert.match(exitOf({ claim: undefined }).fault, /claims no plan item/);
+  assert.match(exitOf({ claim: [] }).fault, /claims no plan item/);
+  assert.match(exitOf({ claim: ["i9"] }).fault, /claims item "i9", which the plan does not have/);
+  assert.match(planExit({ ledger: first(), planText: null, entries: ENTRIES, claim: ["i1", "i2"], exit: "delivered", parts: 1 }).fault, /claims item i1, which PR #40 already delivered/);
+  // A Question that leaves a PR claims as a delivery does; a send-back's rebase need not, its PR's claim standing.
+  assert.match(exitOf({ exit: "question", claim: undefined }).fault, /claims no plan item/);
+  assert.equal(planExit({ ledger: first(), planText: null, entries: ENTRIES, claim: undefined, exit: "delivered", parts: 1, claims: false }).fault, "");
+  // A Block keeps its own reason: a claim that stands is still recorded (a person may merge it), one that does not is not.
+  assert.deepEqual([exitOf({ exit: "blocked" }).fault, exitOf({ exit: "blocked" }).delivers], ["", ["i1"]]);
+  assert.deepEqual([exitOf({ exit: "blocked", claim: ["i9"] }).fault, exitOf({ exit: "blocked", claim: ["i9"] }).delivers], ["", null]);
+});
+
+test("a plan that cannot stand Blocks the exit: malformed, an item that serves no entry, an entry no item serves", () => {
+  assert.match(exitOf({ planText: "## Plan" }).fault, /plan\.json\) cannot stand: plan\.json is not JSON/);
+  assert.match(exitOf({ planText: null }).fault, /wrote no \$PENDULUM_OUT\/plan\.json/);
+  assert.match(exitOf({ planText: text({ items: [item("i1", [])] }) }).fault, /item i1 serves no acceptance entry/);
+  assert.match(exitOf({ planText: text({ items: [...PLAN.items, item("i4", ["7"])] }) }).fault, /item i4 names acceptance entry 7, which the issue does not have/);
+  assert.match(exitOf({ planText: text({ items: PLAN.items.slice(0, 2) }) }).fault, /acceptance entry B is served by no plan item/);
+  // An entry named as the issue labels it, in any case, is that entry.
+  assert.deepEqual(exitOf({ planText: text({ items: [item("i1", ["1", "2"]), item("i3", ["b"])] }) }).ledger.items.at(-1).acceptance, ["B"]);
+  // Merged parts and no ledger: nothing says what they delivered, so only a restart goes on.
+  const none = planExit({ ledger: null, planText: text(PLAN), entries: ENTRIES, claim: ["i1"], exit: "delivered", parts: 1 });
+  assert.equal(none.fault, NO_LEDGER);
+  assert.match(none.fix, /pendulum:restart/);
+});
+
+test("plan revision: a part adds items and drops open ones with a reason; a booked item never changes; each revision is recorded", () => {
+  const was = first();
+  const revised = (plan, claim = ["i4"]) => planExit({ ledger: was, planText: text(plan), entries: ENTRIES, claim, exit: "delivered", parts: 1, at: "2026-12-05T00:00:00Z", pr: 41 });
+  // Written back as Pendulum handed it ($PENDULUM_IN/plan.json), the plan changes nothing.
+  const same = revised(JSON.parse(planIn(was)), ["i2"]);
+  assert.deepEqual([same.fault, same.write, same.ledger.revisions.length], ["", false, 1]);
+  const next = revised({ items: [PLAN.items[0], item("i2", ["2", "B"]), item("i4", ["B"])], drop: [{ id: "i3", reason: "i2 covers it" }] });
+  assert.equal(next.fault, "");
+  assert.deepEqual(next.ledger.revisions.at(-1), { at: "2026-12-05T00:00:00Z", pr: 41, added: ["i4"], changed: ["i2"], dropped: [{ id: "i3", reason: "i2 covers it" }] });
+  assert.deepEqual(next.ledger.items.map((i) => [i.id, i.pr ?? i.dropped ?? "open"]), [["i1", 40], ["i2", "open"], ["i3", "i2 covers it"], ["i4", "open"]]);
+  assert.match(revised({ items: PLAN.items.slice(1), drop: [{ id: "i1", reason: "x" }] }).fault, /item i1 is booked by PR #40 and cannot be dropped/);
+  assert.match(revised({ items: [{ ...PLAN.items[0], text: "redo" }, ...PLAN.items.slice(1), item("i4", ["B"])] }).fault, /item i1 is booked by PR #40 and cannot change/);
+  assert.match(revised({ items: [PLAN.items[0], PLAN.items[1], item("i4", ["B"])] }).fault, /item i3 is missing from plan\.json: keep it, or drop it with a reason/);
+  assert.match(revised({ items: PLAN.items, drop: [{ id: "i2", reason: "" }] }).fault, /drops item i2 with no reason/);
+});
+
+test("the plan comment shows the ledger below the plan: its text stays the plan, and the reviewer is told the claim and the deferred entries", () => {
+  setSelf("pendulum[bot]");
+  const ledger = first();
+  const body = `<!-- pendulum:7:plan -->\n${withLedger("## Plan\n- [x] i1", ledger)}`;
+  const posted = planOf([{ id: 1, user: { login: "pendulum[bot]", type: "Bot" }, created_at: "2026-12-04T00:00:00Z", body }], 7);
+  assert.equal(posted.text, "## Plan\n- [x] i1");
+  assert.deepEqual(posted.ledger, ledger);
+  assert.match(body, /\n\| i1 \| do i1 \| 1 \| #40 \|\n\| i2 \| do i2 \| 2 \| open \|\n/);
+  // Part 2 claims i2: entry B, served only by i3, a later part's, is deferred; entry 1 was delivered by #40.
+  const part = partBrief(ledger, ["i2"], { parts: 1 });
+  assert.deepEqual([part.number, part.last, part.claimed.map((i) => i.id), part.deferred], [2, false, ["i2"], ["B"]]);
+  // One PR that delivers the whole plan is no split part.
+  assert.equal(partBrief(exitOf().ledger, ["i1", "i2", "i3"]), null);
+});
+
+test("one home across logins: every write patches the plan comment the ledger is read from, whoever of Pendulum and a writer wrote it", () => {
+  const DEV = "kirk";
+  const APP = "pendulum-app[bot]";
+  // The plan comment a session (`--here`) posted as its developer, a writer, with the ledger the first part left.
+  const dev = { id: 1, user: { login: DEV, type: "User" }, author_association: "OWNER", created_at: "2026-12-04T00:00:00Z", body: `<!-- pendulum:7:plan -->\n${withLedger("## Plan", exitOf().ledger)}` };
+  // The Action, as the App, books #40's merge: on that comment, by its id, never on a second comment of its own.
+  setSelf(APP);
+  const booked = planWrite([dev], 7, planEdits.book(40, ["i1"]));
+  assert.equal(booked.id, 1);
+  const after = [{ ...dev, body: booked.body, updated_at: "2026-12-04T01:00:00Z" }];
+  // A later planSync from the developer keeps the App's booking.
+  setSelf(DEV);
+  const synced = planWrite(after, 7, planEdits.sync("## Plan, ticked", null));
+  assert.deepEqual([synced.id, ledgerIn(synced.body).items[0].pr], [1, 40]);
+  // A planSync from the App, which has no plan comment of its own, keeps the ledger too.
+  setSelf(APP);
+  const appSync = planWrite(after, 7, planEdits.sync("## Plan again", null));
+  assert.deepEqual([appSync.id, ledgerIn(appSync.body).items[0].pr], [1, 40]);
+  // A booking with no ledger to book on throws: the merge is not followed with its claim unbooked.
+  assert.throws(() => planWrite([], 7, planEdits.book(40, ["i1"])), /cannot be booked/);
+});
+
+test("an item's entries compare by key, as a set: another spelling or order is no change to a booked item, nor a revision of an open one", () => {
+  const plan = { items: [item("i1", ["1"]), item("i2", ["2", "B"]), item("i3", ["B"])] };
+  const was = book(exitOf({ planText: text(plan) }).ledger, 40, ["i1"]);
+  const again = planExit({ ledger: was, planText: text({ items: [item("i1", ["Acceptance 1."]), item("i2", ["b", "2"]), item("i3", ["**B**"])] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", parts: 1 });
+  assert.deepEqual([again.fault, again.write], ["", false]);
+});
+
+test("a claim the question check's answer leaves empty keeps the record's", () => {
+  assert.deepEqual(mergeChecked({ exit: "delivered", delivers: ["i1"] }, { exit: "delivered", delivers: [] }).delivers, ["i1"]);
+});
+
+test("a part that claims nothing is told of no deferred entry", () => {
+  assert.deepEqual(partBrief(first(), [], { parts: 1 }).deferred, []);
+});
+
+test("the plan comment never passes GitHub's limit: the plan text is cut, the ledger kept whole; a plan past ITEMS_MAX items Blocks", () => {
+  const long = (n) => item(`i${n}`, ["1", "2", "B"]);
+  const big = exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX }, (_, n) => ({ ...long(n), text: "x".repeat(400) })) }), claim: ["i0"] });
+  assert.equal(big.fault, "");
+  const ledger = { ...big.ledger, revisions: Array.from({ length: 20 }, () => ({ at: "2026-12-04T00:00:00Z", added: big.ledger.items.map((i) => i.id) })) };
+  const w = planWrite([], 7, planEdits.sync("é".repeat(70_000), null));
+  const body = planWrite([{ id: 1, user: { login: "pendulum[bot]" }, created_at: "2026-12-04T00:00:00Z", body: w.body }], 7, planEdits.ledger(ledger)).body;
+  assert.ok(Buffer.byteLength(body) <= COMMENT_MAX, `${Buffer.byteLength(body)} bytes`);
+  assert.deepEqual(ledgerIn(body), ledger);
+  assert.match(exitOf({ planText: text({ items: Array.from({ length: ITEMS_MAX + 1 }, (_, n) => long(n)) }) }).fault, /split the Objective/);
+});
+
+test("after a restart, an item marked done by a merged PR of this Objective is booked to it at once; any other PR is refused", () => {
+  const restarted = (merged, followed = []) => planExit({ ledger: null, planText: text({ items: [{ ...PLAN.items[0], done: 40 }, ...PLAN.items.slice(1)] }), entries: ENTRIES, claim: ["i2"], exit: "delivered", issue: 7, merged, followed });
+  const ok = restarted({ 40: { merged: true, head: "pendulum/7" } });
+  assert.deepEqual([ok.fault, ok.ledger.items[0].pr, ok.ledger.revisions.at(-1).done], ["", 40, ["i1"]]);
+  assert.equal(restarted({ 40: { merged: true, head: "feature" } }, [40]).fault, "");
+  assert.match(restarted({ 40: { merged: true, head: "feature" } }).fault, /PR #40, which is no PR of this Objective/);
+  assert.match(restarted({ 40: { merged: false, head: "pendulum/7" } }).fault, /PR #40, which is not merged/);
+});
+
+test("the merge's squash commit says Refs while the ledger leaves items after the PR's claim, Closes when it leaves none", async () => {
+  setSelf("pendulum-app[bot]");
+  const message = async (more) => (await mergeOf({}, more)).asked.find((s) => s.write === "merge").message;
+  assert.match(await message(), /Refs #2/);
+  assert.match(await message({ ledger: [{ ledger: { items: [item("i1", ["1"])], revisions: [] }, exits: [{ kind: "delivered", pr: 12, delivers: ["i1"] }] }] }), /Closes #2/);
+});
+
+test("a person's process knows Pendulum's App's plan comment by PENDULUM_APP_ID; with the id unknown it posts no second plan comment beside it", () => {
+  const ledger = first();
+  const app = { id: 5, user: { login: "pendulum-app[bot]", type: "Bot" }, performed_via_github_app: { id: 321, slug: "pendulum-app" }, created_at: "2026-12-04T00:00:00Z", body: `<!-- pendulum:7:plan -->\n${withLedger("## Plan", ledger)}` };
+  setSelf("kirk");
+  setPendulumApp(null);
+  assert.throws(() => planWrite([app], 7, planEdits.sync("## Plan, ticked", null)), (e) => /PENDULUM_APP_ID/.test(e.fix));
+  setPendulumApp(321);
+  assert.deepEqual(ledgerOf([app], 7), ledger);
+  const w = planWrite([app], 7, planEdits.sync("## Plan, ticked", null));
+  assert.deepEqual([w.id, ledgerIn(w.body)], [5, ledger]);
+  setPendulumApp(null);
+});

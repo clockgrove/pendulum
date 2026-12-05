@@ -45,7 +45,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_RENEW_MS, closesWith, exitsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { LEASE_RENEW_MS, closesWith, exitsOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -55,8 +55,9 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker } from "./lib/logic.mjs";
-import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, ownRemaining, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost } from "./lib/handoff.mjs";
+import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
+import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { PLAN_FILE, claimOf, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
@@ -68,7 +69,7 @@ import { modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windo
 import { choiceOf } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
-import { appIdSetLine, appIdWhyText, learnAppId, readLocalAppId } from "./lib/app-id.mjs";
+import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
 import { answeredRepos, declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
 import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
 import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
@@ -1765,7 +1766,8 @@ export class Local {
     for (const [k, v] of Object.entries(process.env)) if (k.startsWith("PENDULUM_LOCAL_") && !HOST_ONLY.includes(k)) env[k] = UNION_LOCAL_SETTINGS.includes(k) ? unionList(this.wf[k], v) : v;
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
+    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
@@ -3992,6 +3994,8 @@ export class Local {
     try {
       const ms = this.appIdReadMs ?? APP_ID_READ_MS;
       const r = await learnAppId(this.repo, { listed, token: this.token, fallback, read: { noRateWait: true, deadlineAt: Date.now() + ms, signal: AbortSignal.timeout(ms) } });
+      // This loop knows the App's own records by it (logic.mjs isPendulumApp), the variable's id first, else the copy's.
+      setPendulumApp(appIdOf(process.env.PENDULUM_LOCAL_APP_ID) ?? r.id ?? r.copy ?? null);
       if (r.saved) log(`saved Pendulum's App id ${r.id} (the repository variable ${r.from === "variable-gh" ? "as the gh login reads it" : "PENDULUM_APP_ID"}) for \`pendulum report\` to ${r.file}`);
       if (r.problem) log(`the local copy of Pendulum's App id for \`pendulum report\`: ${r.problem}`);
       if (r.from === "unset") log(`the repository variable PENDULUM_APP_ID ${appIdWhyText(r)}, so \`pendulum report\` cannot tell Pendulum's App's comments from another App's${r.copy ? ` (it takes the local copy, ${r.copy}, meanwhile)` : ""}; set it once: ${appIdSetLine(this.repoFull)}`);
@@ -4861,7 +4865,8 @@ export const givenChanged = (given, issue, issueData) => given !== null && settl
  * body read with their author, last editor and latest title renamer, only when each can push or is a pinned maintainer. Otherwise nothing is
  * written, the reason and its fix go to stderr, and the exit code is 1: the body never reaches the session. Without
  * --out, also plan.md beside it: the plan comment, only when the plan was made from this text (else none, and an
- * earlier one is removed). Writes nothing to GitHub.
+ * earlier one is removed), and plan.json, the plan ledger (ledger.mjs planIn) whenever the plan comment holds one.
+ * Writes nothing to GitHub.
  */
 async function issueForSession(issue, flags) {
   const clone = sessionClone(flags);
@@ -4873,7 +4878,9 @@ async function issueForSession(issue, flags) {
   // (objective-trust.mjs planTextState, as a work stage hands its harness): after an edit the session plans again from
   // the new text. No plan.md from an earlier run stays, even when the plan cannot be read: it goes before anything else.
   const planFile = flags.out ? null : join(dirname(file), "plan.md");
+  const ledgerFile = flags.out ? null : join(dirname(file), PLAN_FILE);
   if (planFile) rmSync(planFile, { force: true });
+  if (ledgerFile) rmSync(ledgerFile, { force: true });
   // An edit since the plan is judged by the edit check on the AI Gateway alone (a session has no stage harness here).
   const { posted, state } = planFile ? await planStateNow(clone.repo, issue, t, clone.opts, {}, () => openEditCheck({ inputs })) : {};
   // The edit check's call, outside any stage: the CLI's decisions comment (decision-spend.mjs).
@@ -4886,6 +4893,8 @@ async function issueForSession(issue, flags) {
   if (!found.ok) log(`#${issue}: ${found.reason}. ${found.fix} Until then post-review posts no review for it.`);
   else if (found.foundation) log(`#${issue}: a foundation Objective (pendulum:foundation): its review runs the foundation pass too`);
   if (!planFile) return 0;
+  // The ledger whatever the text: its booked items stand after any edit, and the session revises it (ledger.mjs revise).
+  if (posted?.ledger) writeFileSync(ledgerFile, planIn(posted.ledger));
   const plan = state === "same" ? (posted.text ?? null) : null;
   if (plan !== null) writeFileSync(planFile, plan);
   log(plan !== null ? `#${issue}: its plan in ${planFile}` : state === "unplanned" ? `#${issue}: no plan yet` : `#${issue}: the plan comment was not made from this text, so no plan.md: plan from the issue`);
@@ -4944,6 +4953,15 @@ async function deliver(issue, flags) {
   const planText = typeof files["plan.md"] === "string" ? files["plan.md"] : await currentPlan(repo, issue, opts).catch(() => null);
   const asking = await findPr(repo, branch, opts).catch(() => null);
   await primeSelf(opts);
+  // Pendulum's App id, so the App's plan comment and records count as Pendulum's here; one that cannot be verified
+  // stops the delivery as a Block, never a second plan comment beside it (ledger.mjs planRefusal).
+  await primePendulumApp(repo, { token: opts.token, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } });
+  const refusedPlan = planRefusal(await listComments(repo, issue, opts), issue);
+  if (refusedPlan) {
+    await applyExit(repo, { issue, pr: asking, exit: "blocked", reason: refusedPlan.reason, cause: "setup", fix: refusedPlan.fix, notify: inputs.notify, stage: "work" }, opts);
+    log(`#${issue}: blocked: ${refusedPlan.reason}`);
+    return 1;
+  }
   const askedAt = planAskedOf(await listComments(repo, issue, opts).catch(() => []), { issue, self: selfLogin() });
   const answered = answeredRepos(askedAt, await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []));
   const named = declaredQuestion(issueData.body, { source: repo, label: inputs.objectiveLabel });
@@ -4989,22 +5007,30 @@ async function deliver(issue, flags) {
     return 1;
   }
   await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
-  const priorExits = exitsOf(await listComments(repo, issue, opts).catch(() => []), issue).records ?? [];
   const open = await findPr(repo, branch, opts).catch(() => null);
-  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closesWith(priorExits, open?.number, ownRemaining([exitFromOut(files)])), pr: open, handover }, opts);
+  let end = deliverExit(record, inputs.ciChecks);
+  // The plan ledger, as on every route (worker.mjs, lib/ledger.mjs planExit): the session's plan.json checked against the
+  // ledger on the plan comment and written there, its claim (`delivers`) recorded on the exit's record for the merge to
+  // book, and the PR's footer from what the ledger leaves. A plan or claim that cannot stand Blocks. One listing of the
+  // issue's comments decides it; a read that fails ends the command, never "no ledger" or "no merged part".
+  const comments = await listComments(repo, issue, opts);
+  const priorExits = exitsOf(comments, issue).records ?? [];
+  const planJson = files[PLAN_FILE] ?? null;
+  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries: acceptanceEntries(issueData.body), claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: open?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits) });
+  if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, comments);
+  if (plan.fault && end.exit !== "blocked") end = { exit: "blocked", reason: plan.fault, cause: plan.fix ? "pendulum" : "work", ...(plan.fix ? { fix: plan.fix, next: "replan" } : {}) };
+  const closes = closesWith(plan.ledger, priorExits, open?.number ?? null, plan.delivers ?? (open ? claimOf(priorExits, open.number) : []));
+  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover }, opts);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
-  const end = deliverExit(record, inputs.ciChecks);
-  // The items this part leaves for the next go on the exit's record (reconcile.mjs writeExit).
-  const remaining = ownRemaining([exitFromOut(files)]);
   if (end.exit === "delivered") {
     pr = await markReady(repo, pr, opts);
     // The label from a person's token fires the Action's review job, as the App's does.
     await removeLabel(repo, pr.number, REVIEW_LABEL, opts).catch(() => {});
     await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
   }
-  const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : null;
-  await applyExit(repo, { issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, notify: inputs.notify, stage: "work", remaining }, opts);
+  const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : (end.fix ?? null);
+  await applyExit(repo, { issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers }, opts);
   log(`#${issue}: ${end.exit}; PR #${pr.number} ${pr.html_url}${replied ? `; ${replied} repl${replied === 1 ? "y" : "ies"} posted` : ""}`);
   return end.exit === "delivered" ? 0 : 1;
 }

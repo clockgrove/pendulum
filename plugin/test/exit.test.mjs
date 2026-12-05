@@ -297,21 +297,22 @@ test("review: a missed pass reruns once on every harness; with no review from ei
   assert.deepEqual([{ ok: false, budgetExceeded: true }, { ok: false, idle: true }, { ok: false, stopped: true }, good].map((r) => reviewCallEnd(r, reviewOf({ finalText: r.finalText }))), ["the dollar cap", "a hang (no output and no progress; killed)", "a stop by Pendulum", "a review"]);
 });
 
-test("review: on a split part an entry judged deferred gets no comment; elsewhere it is not met (#157)", () => {
+test("review: an entry judged deferred gets no comment only when Pendulum deferred it from the plan ledger; elsewhere it is not met (#157, #852)", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const entries = [{ id: "A", text: "a" }, { id: "B", text: "b" }];
   const review = parseReview('{"acceptance": [{"entry": "A", "met": false, "deferred": true, "path": "src/a.ts", "line": 3, "evidence": "Undone: a later part"}, {"entry": "B", "met": false, "path": "src/new.ts", "line": 2, "evidence": "claimed, not done"}], "comments": []}');
   assert.equal(review.acceptance[0].deferred, true);
   assert.equal("deferred" in review.acceptance[1], false);
-  const part = reviewPost({ issue: 7, review, diff, entries, splitPart: true });
+  const part = reviewPost({ issue: 7, review, diff, entries, deferred: ["A"] });
   assert.deepEqual(part.comments.map((c) => c.body), ["acceptance B: not met. claimed, not done"]);
   assert.match(part.body, /\n- A: deferred to a later part \(Undone: a later part\)\n- B: not met \(claimed, not done\)$/);
-  // The last part and a one-PR Objective: a deferred judgment is not honoured, so the entry is a finding as before.
+  // The last part, a one-PR Objective, or an entry a claimed item serves: a deferred judgment is not honoured.
+  assert.equal(reviewPost({ issue: 7, review, diff, entries, deferred: ["B"] }).comments.length, 2);
   const whole = reviewPost({ issue: 7, review, diff, entries });
   assert.deepEqual(whole.comments.map((c) => c.body), ["acceptance A: not met. Undone: a later part", "acceptance B: not met. claimed, not done"]);
   assert.match(whole.body, /\n- A: not met \(Undone: a later part\)\n/);
   // Every entry deferred on a part: nothing to answer, the judgments still on record.
-  const allDeferred = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: false, deferred: true, evidence: "later" }] }, diff, entries: [{ id: "A", text: "a" }], splitPart: true });
+  const allDeferred = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: false, deferred: true, evidence: "later" }] }, diff, entries: [{ id: "A", text: "a" }], deferred: ["A"] });
   assert.equal(allDeferred.placeholder, true);
   assert.deepEqual(allDeferred.unjudged, []);
 });

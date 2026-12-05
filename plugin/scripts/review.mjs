@@ -48,7 +48,9 @@ import { openFenceCheck } from "./lib/fence-check.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
-import { EXIT_KINDS, closesObjective, epochIn, exitsOf, settle, splitPartOf, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
+import { claimOf, partBrief } from "./lib/ledger.mjs";
+import { primePendulumApp } from "./lib/app-id.mjs";
+import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { answerFedHandled, checkAnswers, listedFindings, namedTestRunner, openFindingCheck } from "./lib/finding-check.mjs";
 import {
@@ -174,8 +176,8 @@ export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
  * no such flag, so the prompt names the definition file. The issue's acceptance
  * entries (acceptanceEntries) are listed by id: the answer judges each one, and an
  * entry left unjudged is named on the review (handoff.mjs reviewPost). `part` is set only on a split Objective's part
- * that leaves work for the next (handoff.mjs isSplitPart): the prompt says so, so the reviewer judges the entries the
- * PR body assigns to a later part as deferred; the last part and a one-PR Objective get the prompt without it.
+ * (ledger.mjs partBrief): the prompt names the plan items the PR claims and the entries Pendulum defers to a later
+ * part, which the reviewer judges deferred; a one-PR Objective gets the prompt without it.
  * `decisions`: the stage's trusted decisions, each shown under its key (logic.mjs decisionsSection), which a judgment
  * names for an entry that decision assigns elsewhere (handoff.mjs reviewPost keeps only a key among them).
  */
@@ -291,9 +293,17 @@ export async function foundationReview({ run, model, effort, fallback = null, ov
   return { review: null, recs, stop: "missed" };
 }
 
-/** The reviewer's brief for a split part that is not the last (pendulum-review-pr reference.md, "Split parts"). */
-export const splitPartBrief = (part) =>
-  `This PR is part ${part.number} of this Objective, which is split into sequential PRs, and it is not the last part: a later part delivers the acceptance entries its PR body assigns to one. Judge such an entry \`"met": false, "deferred": true\` with no comment, as the pendulum-review-pr reference says under "Split parts". That changes only those judgments: review every line this part changes, every claim its body makes for this part, and the repository's rules and checklist answers exactly as for any PR. A defect in this part's own lines is a finding on those lines even when the entry it relates to is deferred: a schema, constraint, signature or error this part adds that a later part's entry cannot be built on as it stands (a column that cannot hold a record that entry needs, a call with no way to bound or stop it, a refusal whose reason is lost) is raised now, not left for that part.`;
+/**
+ * The reviewer's brief for a split Objective's part (ledger.mjs partBrief; pendulum-review-pr reference.md, "Split
+ * parts"): the plan items the PR claims with the entries each serves, and the entries Pendulum defers to a later part.
+ */
+export const splitPartBrief = (part) => {
+  const items = part.claimed.map((i) => `- ${i.id}: ${i.text} (acceptance ${i.acceptance.join(", ")})`).join("\n") || "- none";
+  const later = part.deferred.length
+    ? ` Pendulum defers acceptance ${part.deferred.length === 1 ? "entry" : "entries"} ${part.deferred.join(", ")}: only plan items a later part delivers serve ${part.deferred.length === 1 ? "it" : "them"}. Judge each \`"met": false, "deferred": true\` with no comment, as the pendulum-review-pr reference says under "Split parts"; any other entry deferred counts as not met. An entry a claimed item serves is judged on what the claimed items deliver of it.`
+    : " Nothing is left after it: judge every entry, none deferred.";
+  return `This PR is part ${part.number} of this Objective, which is split into sequential PRs by its plan ledger. It claims these plan items, and they are what it delivers:\n${items}\n${later} That changes only those judgments: review every line this part changes, every claim its body makes for this part, and the repository's rules and checklist answers exactly as for any PR. A defect in this part's own lines is a finding on those lines even when the entry it relates to is deferred: a schema, constraint, signature or error this part adds that a later part's entry cannot be built on as it stands (a column that cannot hold a record that entry needs, a call with no way to bound or stop it, a refusal whose reason is lost) is raised now, not left for that part.`;
+};
 
 /**
  * The decisions an answer pass is given to apply, as answerPrompt renders them: those that fit its task card (a fresh
@@ -1022,6 +1032,8 @@ async function main() {
   // This machine's network (lib/network.mjs), as for the worker: a wait in place, PENDULUM_LOCAL_WAIT_MINUTES on the local route
   // (then paused, for serve to resume) and up to the work's deadline elsewhere; GitHub's spent rate limit too, to its reset.
   const local = backend().name === "local";
+  // Locally this stage writes as a person: Pendulum's App id lets it know the App's own records (app-id.mjs primePendulumApp).
+  if (local) await primePendulumApp(repo);
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
   stageLimits(inputs, { local });
   waitOutages({ until: (since) => (local ? Math.min(since + OUTAGE.stageWaitMs, deadlineAt) : deadlineAt) });
@@ -1613,10 +1625,25 @@ async function main() {
     return;
   }
   const passEnv = { ...harnessEnv, ...packShellSecrets(shellSecrets) };
-  // A split part's PR keeps `Refs #N` whatever pr.md the answer pass writes, and its reviewer is told it is a part.
-  const exitsNow = exitsOf(await listComments(repo, issue, token).catch(() => []), issue).records ?? [];
-  const splitPart = !closesObjective(exitsNow, pr.number);
-  const part = splitPartOf(exitsNow, pr.number);
+  // A split part's PR keeps `Refs #N` whatever pr.md the answer pass writes, and its reviewer is told what it claims of
+  // the plan and which entries are deferred: all from the plan ledger and the PR's claim (lib/ledger.mjs).
+  // A read that fails is never "no ledger" (Refs, nothing deferred): an outage ends the stage on it (outageExit), any
+  // other failure Blocks it, as the maintainers' comments' read above does.
+  let commentsNow;
+  try {
+    commentsNow = await listComments(repo, issue, token);
+  } catch (e) {
+    if (outageMet(e)) throw e;
+    const reason = `the issue's comments could not be read, so Pendulum cannot tell what the plan ledger leaves after this PR: ${String(e?.message || e).slice(0, 160)}`;
+    await dropLabel();
+    await applyExit(repo, { issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "review" }, token);
+    await finish("blocked", reason);
+    return;
+  }
+  const exitsNow = exitsOf(commentsNow, issue).records ?? [];
+  const ledgerNow = ledgerOf(commentsNow, issue);
+  const splitPart = !closesWith(ledgerNow, exitsNow, pr.number);
+  const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow).filter((n) => n !== pr.number).length });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
@@ -2017,7 +2044,7 @@ async function main() {
         )
       : [];
   const post = !alreadyReviewed
-    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, splitPart, foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })
+    ? reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })
     : found
       ? reviewPost({ issue, review: null, diff, foundation: found.review, policy: inputs.reviewPolicy })
       : null;

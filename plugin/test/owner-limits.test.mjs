@@ -57,8 +57,9 @@ test("#423: every owner limit is a setting whose default is today's value; a val
 
 test("#423: max_parts is the part cap: six merged parts with work left Block by default, and go on to a seventh under a cap of ten", () => {
   // Six parts merged and followed, the sixth leaving work: what its merge is followed by is reconcile's (lib/reconcile.mjs).
-  const exits = [...[100, 101, 102, 103, 104].map((n) => ({ kind: "followed", stage: "dispatch", followed: n, at: "2026-11-15T00:00:00Z" })), { kind: "delivered", stage: "work", pr: 105, remaining: 2, at: "2026-11-15T01:00:00Z" }];
-  const facts = (maxParts) => ({ now: Date.parse("2026-11-15T02:00:00Z"), issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits, pr: { number: 105, state: "merged", draft: false, head: "a", base: "clean", mergeableState: "clean", review: false }, holder: "run:1", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts, pauseMs: 1 });
+  const exits = [...[100, 101, 102, 103, 104].map((n) => ({ kind: "followed", stage: "dispatch", followed: n, at: "2026-11-15T00:00:00Z" })), { kind: "delivered", stage: "work", pr: 105, delivers: ["i6"], at: "2026-11-15T01:00:00Z" }];
+  const ledger = { items: ["i6", "i7"].map((id) => ({ id, text: id, acceptance: ["1"] })), revisions: [] };
+  const facts = (maxParts) => ({ now: Date.parse("2026-11-15T02:00:00Z"), issue: { number: 7, open: true, objective: true, draft: false, restart: false, local: false }, lease: null, exits, ledger, pr: { number: 105, state: "merged", draft: false, head: "a", base: "clean", mergeableState: "clean", review: false }, holder: "run:1", go: null, answered: null, merge: null, rebase: null, queue: false, wait: null, lost: null, resume: false, autoMerge: true, maxParts, pauseMs: 1 });
   const cap = reconcile(facts(resolveInputs({ env: {} }).maxParts));
   assert.deepEqual([cap.action, cap.cause, cap.followed], ["block", "work", 105]);
   assert.equal(reconcile(facts(resolveInputs({ env: { PENDULUM_MAX_PARTS: "10" } }).maxParts)).action, "next part");

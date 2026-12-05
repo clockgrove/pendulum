@@ -626,8 +626,8 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     ended: endAt,
     reason: other?.reason ? String(other.reason) : null,
     form: other?.form === "pr" || other?.form === "issue" ? other.form : null,
-    // A Block's way on (session.mjs nextStep's code: resume, work, restart, none), when the caller knows it.
-    next: ["resume", "work", "restart", "none"].includes(other?.next) ? other.next : null,
+    // A Block's way on (session.mjs nextStep's code: resume, work, restart, replan, none), when the caller knows it.
+    next: ["resume", "work", "restart", "replan", "none"].includes(other?.next) ? other.next : null,
     closer: login(closer),
     // The run's recorded waits (#589, #614): the issues that blocked it before its first stage, and the time on hold after
     // each Blocked or Question notice and each paused stage until the next stage started, no time in two of them (apart).
@@ -795,7 +795,7 @@ function actionLines(d) {
   const reason = String(d.reason ?? "").replace(/^question:\s*/i, "");
   if (d.end === "blocked") {
     // Its way on (session.mjs nextStep): one that no resume or restart gets past is said so; any other is fixed, then resumed.
-    const todo = d.next === "none" ? "a resume or a restart does not get past this; the Blocked notice on this issue says why." : `fix the cause below, then ${RESUME_OBJECTIVE}. The Blocked notice on this issue has the full steps.`;
+    const todo = d.next === "none" ? "a resume or a restart does not get past this; the Blocked notice on this issue says why." : d.next === "replan" ? "restart it (`pendulum:restart`): a resume meets the same missing plan ledger. The Blocked notice on this issue has the full steps." : `fix the cause below, then ${RESUME_OBJECTIVE}. The Blocked notice on this issue has the full steps.`;
     return [`> **What to do:** ${todo}`, ">", `> **Why:** ${oneLine(reason.split(/(?<=[.!?])\s/)[0])}`];
   }
   if (d.end === "question") {

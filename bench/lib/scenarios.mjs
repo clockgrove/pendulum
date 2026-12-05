@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { ghApi, ghGraphql } from "./gh.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
 import { findingClass, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 
@@ -533,12 +534,12 @@ export const SCENARIOS = [
     name: "split-question",
     issues: "#798",
     minutes: 150,
-    proves: "a split Objective whose first part's work stage ends on a Question keeps `Refs #N`: its exit record names it a part with items left, part 1 merges with the issue still open and closing nothing, and only the last part's PR closes it",
+    proves: "a split Objective whose first part's work stage ends on a Question keeps `Refs #N`: its exit record claims plan items, part 1's merge books them on the plan ledger with items still open, the issue stays open and part 1 closes nothing, and only the last part's PR, whose claim leaves nothing open, closes it",
     cost: "one Objective in two parts (two work and two review stages) and one answer pass",
     changes: "none (answers part 1's Question on its PR and marks the PR ready, as the operator)",
-    covers: [...STATE, "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/stop.mjs", "plugin/scripts/lib/answer-check.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-implement-split/", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-deliver-pr/"],
+    covers: [...STATE, "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/ledger.mjs", "plugin/scripts/lib/stop.mjs", "plugin/scripts/lib/answer-check.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-implement-split/", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-deliver-pr/"],
     bases: ["digitSumOf", "digitSumTotal"],
-    steps: ["merge a setup PR writing src/<a>.mjs, whose export's contract is frozen (no string)", "file the Objective (two parts the issue orders; part 1 has an entry that contradicts a recorded decision, so its work stage ends on a Question)", "at the Question: answer it on part 1's PR and mark the PR ready", "when part 1 merges: assert it closes no issue, the issue is open and Pendulum's parts record is on it", "wait for the Objective to end; assert a second PR merged and closed it", "sweep"],
+    steps: ["merge a setup PR writing src/<a>.mjs, whose export's contract is frozen (no string)", "file the Objective (two parts the issue orders; part 1 has an entry that contradicts a recorded decision, so its work stage ends on a Question)", "at the Question: answer it on part 1's PR and mark the PR ready", "when part 1 merges: assert it closes no issue, the issue is open, an exit record claims plan items for it, and the plan ledger books them to it with items still open", "wait for the Objective to end; assert a second PR merged and closed it", "sweep"],
     objectives: ([a, b]) => [splitObjective(a, b)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -571,18 +572,26 @@ export const SCENARIOS = [
       if (files1.includes(`src/${b}.mjs`)) return c.notExercised(`PR #${part1.number} built both parts (src/${b}.mjs too): the worker did not split`);
       const refs = await c.closingRefs(part1.number);
       const after = await c.waitFor(`#${n}'s state after part 1 merged`, async () => c.issue(n), { every: 10_000 });
-      // Pendulum's exit records on the issue (plugin/scripts/lib/reconcile.mjs): one names part 1's PR with items left for later PRs.
-      const records = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(`<!-- pendulum:${n}:exits -->`)).flatMap((x) => {
+      // Pendulum's exit records on the issue (plugin/scripts/lib/reconcile.mjs): one claims plan items for part 1's PR. Its
+      // plan ledger on the plan comment (plugin/scripts/lib/ledger.mjs): the merge booked them to part 1, and items stay open.
+      const comments = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot");
+      const records = comments.filter((x) => x.body.startsWith(`<!-- pendulum:${n}:exits -->`)).flatMap((x) => {
         try {
           return JSON.parse(/<!-- pendulum:exits (.*) -->/.exec(x.body)?.[1] ?? "[]");
         } catch {
           return [];
         }
       });
-      const parts = records.some((r) => r?.pr === part1.number && r.remaining > 0);
+      const claimed = records.some((r) => r?.pr === part1.number && Array.isArray(r.delivers) && r.delivers.length);
+      const ledger = await c.waitFor(`part 1's claim booked on #${n}'s plan ledger`, async () => {
+        const l = ledgerIn((await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "plan")))?.body);
+        return l?.items.some((i) => i.pr === part1.number) ? l : null;
+      }, { every: 10_000, until: Date.now() + 5 * 60_000, soft: true });
+      const parts = claimed && !!ledger?.items.some((i) => !i.pr && !i.dropped);
       c.evidence.partsRecord = parts;
-      if (refs.includes(n) || after.state === "CLOSED") return c.fail(`part 1's PR #${part1.number} ${refs.includes(n) ? `closes #${n}` : `merged and #${n} closed`} with src/${b}.mjs unbuilt${parts ? "" : ", and no exit record of a part is on the issue"}`);
-      if (!parts) return c.fail(`#${n} has no exit record naming PR #${part1.number} as a part with items left after it merged`);
+      c.evidence.ledger = ledger?.items.map((i) => `${i.id}:${i.pr ?? (i.dropped ? "dropped" : "open")}`) ?? null;
+      if (refs.includes(n) || after.state === "CLOSED") return c.fail(`part 1's PR #${part1.number} ${refs.includes(n) ? `closes #${n}` : `merged and #${n} closed`} with src/${b}.mjs unbuilt${parts ? "" : ", and no plan ledger with items left is on the issue"}`);
+      if (!parts) return c.fail(`#${n} has ${claimed ? "" : "no exit record claiming plan items for PR #" + part1.number + ", and "}no plan ledger booking PR #${part1.number} with items still open after it merged`);
       const end = await c.ended(n);
       const part2 = await c.prOf(n);
       const p2 = part2 && part2.number !== part1.number ? await c.pull(part2.number) : null;

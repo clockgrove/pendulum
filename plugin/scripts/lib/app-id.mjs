@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ghLoginToken, rest } from "./github.mjs";
 import { APP_ID_VARIABLE } from "./inputs.mjs";
+import { setPendulumApp } from "./logic.mjs";
 import { drive } from "./steps.mjs";
 
 /** A GitHub App's id as a number, from the variable's text or the copy's JSON number; null for anything else. */
@@ -214,6 +215,19 @@ export function* appIdReads(repo, { token, fallback = null, take = () => {}, pla
     log(`the gh login's read of the repository variable ${APP_ID_VARIABLE} failed (${e?.status ? `HTTP ${e.status}${e.rateLimited ? ", rate limited" : ""}` : String(e?.message || e).slice(0, 80)}); the first read's answer stands`);
     return first;
   }
+}
+
+/**
+ * Pendulum's App id for a process that writes as a person (local mode), so it knows the App's own comments (logic.mjs
+ * setPendulumApp): PENDULUM_LOCAL_APP_ID, else the id serve read for its stages (PENDULUM_APP_ID_READ), else the local
+ * copy (readLocalAppId), else, with `token`, the repository variable (readAppIdVariable; `read`, its options). Null when
+ * none gives one, a failed read included: the App's comments then stay unverified. Never throws.
+ */
+export async function primePendulumApp(repo, { token = null, env = process.env, home = homedir(), read = {} } = {}) {
+  let id = appIdOf(env.PENDULUM_LOCAL_APP_ID) ?? appIdOf(env.PENDULUM_APP_ID_READ) ?? readLocalAppId(repo.full, home).id ?? null;
+  if (id === null && token) id = (await readAppIdVariable(repo, { token, read }).catch(() => null))?.id ?? null;
+  setPendulumApp(id);
+  return id;
 }
 
 /**

@@ -10,10 +10,10 @@ Read the whole issue (`$PENDULUM_IN/issue.md`), the owner's recorded decisions (
 
 ## The plan
 
-Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves; Pendulum posts it as the plan comment. On a rerun, start from `$PENDULUM_IN/plan.md`. It holds, in order:
+Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves; Pendulum posts it as the plan comment. Write its checklist to `$PENDULUM_OUT/plan.json` as the task card says: the plan ledger. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
 
 1. **Goal in your own words.** Two or three sentences; where they disagree, the issue wins.
-2. **Checklist.** Ordered items, each small enough for one implementer sub-agent and naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has none. Items touching the same file are one item or run in sequence. Map every acceptance entry to a named item. Mark each item done as it lands.
+2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent and naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has none. Items touching the same file are one item or run in sequence. Mark each item done as it lands.
 3. **Assumptions.** Every one, numbered: a default you chose, a behaviour left unsaid, a library, an invented name.
 4. **Design note.** Answer the repository's design checklist, if any. Search the repository, not memory, for the consumers of each contract, invariant, error code, schema or shared test fixture the plan changes; list each in a checklist item's `Files:`. For each new stored record, loop, retry or job, answer: who may write it; its bound or deadline, and what happens there (does a retry reschedule itself?); the sibling module that already does that job (`path:line`), and whether the plan follows it. A gap the issue leaves is an Assumption; the Question rule applies.
 
@@ -23,7 +23,7 @@ Where the issue admits several readings, take the simplest that satisfies every 
 
 ## The Question rule
 
-An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` in the Assumptions list (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr puts the question in pr.md's body and writes a `question` exit record naming each question's test; Pendulum keeps the PR a draft and a human answers there. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open (a placeholder, a default, a label). Raise one only when a test is met.
+An assumption is not yours to make silently when it changes or removes an existing public contract (an exported type, an HTTP or CLI surface, a schema, a documented behaviour, a wire format) so that a use that works on the base commit breaks or behaves differently, contradicts a recorded decision, or grants new access (a permission, a credential, a service newly reachable from outside). Start that item with `QUESTION:` in the Assumptions list (the marker counts only as the item's first word), take the simplest reading anyway, and finish everything else. pendulum-deliver-pr asks it in the PR, which stays a draft until a human answers. Any other addition that leaves every existing use working (a new command, endpoint, export, file or optional field) is an assumption, never a Question, and so is a reversible choice the issue leaves open (a placeholder, a default, a label). Raise one only when a test is met.
 
 ## Another repository or .github/
 
@@ -37,4 +37,4 @@ A mechanism an acceptance entry needs and the base commit lacks (a table, a port
 
 ## Before leaving
 
-Confirm every acceptance entry maps to an item, every changing item has its `Files:` line, consumers included, every assumption is listed and plan.md is written. Then load pendulum-implement-split.
+Confirm every acceptance entry maps to an item, every changing item has its `Files:` line, consumers included, every assumption is listed, and plan.md and plan.json are written. Then load pendulum-implement-split.

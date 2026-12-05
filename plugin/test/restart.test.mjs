@@ -50,7 +50,7 @@ test("restartedAt and the decisions: a comment from before the restart feeds no 
 
 const HEAD7 = "7".repeat(40);
 const PLAN = { id: 11, user: BOT, created_at: "2031-03-02T01:05:00Z", body: "<!-- pendulum:7:plan -->\n## Plan\n- [ ] old item" };
-const EXITS = { id: 12, user: BOT, created_at: "2031-03-02T01:40:00Z", body: '<!-- pendulum:7:exits -->\n<!-- pendulum:exits [{"kind":"delivered","stage":"work","pr":70,"remaining":2}] -->\nexits' };
+const EXITS = { id: 12, user: BOT, created_at: "2031-03-02T01:40:00Z", body: '<!-- pendulum:7:exits -->\n<!-- pendulum:exits [{"kind":"delivered","stage":"work","pr":70,"delivers":["i1"]}] -->\nexits' };
 const kind = (s) => s.read ?? s.write;
 const show = (s) => [kind(s), s.number ?? s.issue ?? s.pr ?? s.id, s.label].filter((x) => x != null).join(" ");
 
@@ -79,7 +79,7 @@ test("restartObjective: the record first; the earlier PR out of the queue, comme
   assert.match(asked.find((s) => s.write === "comment" && s.number === 70).key, /^<!-- pendulum:7:restarted:20310302T020000Z -->/);
   // The restarted run reads no plan and no split; the old texts are still there to read, under markers no reader takes.
   const edits = asked.filter((s) => s.write === "edit").map((s) => s.body);
-  assert.deepEqual(edits, ["<!-- pendulum:7:restarted-plan -->\n## Plan\n- [ ] old item", '<!-- pendulum:7:restarted-exits -->\n<!-- pendulum:exits [{"kind":"delivered","stage":"work","pr":70,"remaining":2}] -->\nexits']);
+  assert.deepEqual(edits, ["<!-- pendulum:7:restarted-plan -->\n## Plan\n- [ ] old item", '<!-- pendulum:7:restarted-exits -->\n<!-- pendulum:exits [{"kind":"delivered","stage":"work","pr":70,"delivers":["i1"]}] -->\nexits']);
   setSelf(BOT.login);
   try {
     assert.equal(planOf([{ ...PLAN, body: edits[0] }], 7), null);

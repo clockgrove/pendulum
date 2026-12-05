@@ -6,6 +6,7 @@ import { getPr, prComment, rest, transientError, updatePrBranch, githubNow } fro
 import { log } from "./inputs.mjs";
 import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
+import { bookLedger } from "./handoff.mjs";
 
 /** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
 const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["start review"]) };
@@ -123,6 +124,8 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
  *  - "block": the Block, with its exit record (session.mjs applyExit).
  *  - "next part": the merged part's branch deleted and its merge recorded as followed, so the next part starts.
  *  - "finish": the Objective's issue closed when its last PR's merge left it open.
+ * A merge followed (a next part, a finish, the split's cap) books its claim on the plan ledger first (`decision.books`,
+ * handoff.mjs bookLedger): only a merge books, and a booking written twice changes nothing.
  * Returns `{action, state, how, report, applied, retry}`: the action finally taken and the state it leaves; `how`, the
  * merge call's answer; `applied`, a Block's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries.
  * `ctx`: `prData` (the PR as GitHub returned it), `notify`, `stage`, `rebase` (`{recent, already, stuck, record,
@@ -131,6 +134,7 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
 export async function act(repo, issue, facts, decision, ctx, opts) {
   const { prData = null, notify = "", stage = "dispatch" } = ctx;
   const out = { action: decision.action, state: decision.state, why: decision.why };
+  if (decision.followed && decision.books?.length) await bookLedger(repo, issue, decision.followed, decision.books, opts);
   const again = (next, more = {}) => act(repo, issue, next, reconcile(next), ctx, opts).then((r) => ({ ...r, ...more }));
   switch (decision.action) {
     case "merge": {
@@ -171,7 +175,7 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
     case "block": {
       const applied = decision.rebase
         ? await applyExit(repo, rebaseBlock({ issue, pr: prData, why: decision.rebase, record: ctx.rebase?.stuck || ctx.rebase?.record, since: ctx.rebase?.since, notify, stage, limit: ctx.rebaseLimit }), opts)
-        : await applyExit(repo, { issue, pr: decision.followed ? null : prData, exit: "blocked", reason: decision.reason ?? facts.merge?.reason ?? decision.why, cause: decision.cause, followed: decision.followed ?? null, notify, stage }, opts);
+        : await applyExit(repo, { issue, pr: decision.followed ? null : prData, exit: "blocked", reason: decision.reason ?? facts.merge?.reason ?? decision.why, cause: decision.cause, followed: decision.followed ?? null, fix: decision.fix ?? null, next: decision.next ?? null, notify, stage }, opts);
       return { ...out, state: "Blocked", applied: { ...applied, cause: decision.cause } };
     }
     case "next part":
