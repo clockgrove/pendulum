@@ -11,7 +11,7 @@ import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
-import { restoreCwd, restoreToHead } from "./local.mjs";
+import { readOnlyRules, restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LEGACY_POINTER_HEAD, SKIP_SMUDGE_ENV, lfsEndpoint, lfsPinArgs, lfsQuotaLine, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
@@ -1600,18 +1600,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const captured = new Map();
   let captureFailed = "";
   /**
-   * Capture what the agent changed on a protected path in its checkout, against the checkout's HEAD: each file added,
-   * changed or deleted there (an untracked one that is not ignored included; Pendulum's own plugin files are ignored),
-   * as {path, mode, content} or {path, deleted: true}, a later capture's of a path replacing an earlier one's. Called at
-   * the end of every harness turn (harness.mjs TURN_END), before anything puts the protected paths back as HEAD has
-   * them (the validation pass's restore, the pre-start clear, the fast-forward onto Pendulum's merge), so an edit wiped
-   * there still reaches the hand-over (handoff.mjs handoverChecker). Read as the agent, in its sandbox, through a scratch
-   * index in its .git: the checkout's own index and files are left as they are, and a symlink is read as a link, never
-   * followed. A capture that fails is kept (captureError): the hand-over then cannot go out.
+   * Capture what the agent changed in place on a protected path it can write in its checkout, against the checkout's
+   * HEAD: each file added, changed or deleted there (an untracked one that is not ignored included; Pendulum's own
+   * plugin files are ignored), as {path, mode, content} or {path, deleted: true}, a later capture's of a path replacing
+   * an earlier one's. With `sandboxed`, the read-only paths (local.mjs readOnlyRules) are left out: the agent cannot
+   * write them, so a difference there is the old bytes a HEAD it moved left (restoreReadOnly's to put back), never an
+   * edit; its change there comes only in handover.patch. Called at the end of every harness turn (harness.mjs
+   * TURN_END), so the hand-over (handoff.mjs handoverChecker) keeps an edit whatever later moves the checkout
+   * (Pendulum's forced checkout of a rebase or of the next stage's branch, the stage-start clean). Read as the agent, in
+   * its sandbox, from restoreCwd as the restore is, through a scratch index in its .git: the checkout's own index and
+   * files are left as they are, and a symlink is read as a link, never followed. A capture that fails is kept
+   * (captureError): the hand-over then cannot go out.
    */
   box.captureHandover = async () => {
     const index = join(checkout, ".git", `pendulum-handover-${process.pid}.index`);
-    const run = (args, opts = {}) => exec(...backend(agentGitEnv).sandbox.git(["env", `GIT_INDEX_FILE=${index}`, ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", checkout, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], agentGitEnv), { env: agentGitEnv, ...opts });
+    const cwd = restoreCwd(checkout, agentGitEnv);
+    const run = (args, opts = {}) => exec(...backend(agentGitEnv).sandbox.git(["env", `GIT_INDEX_FILE=${index}`, ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", checkout, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], agentGitEnv), { env: agentGitEnv, ...(cwd ? { cwd } : {}), ...opts });
     const must = async (args, opts) => {
       const r = await run(args, opts);
       if (r.code !== 0 || r.truncated) throw commandFailed(`git ${args.find((a) => !a.startsWith("-"))} could not read the edits on protected paths`, r);
@@ -1622,7 +1626,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const specs = protectedSpecs(protectedList);
       if (!specs.length) return;
       const list = async (args) => String(await must(args)).split("\0").filter(Boolean);
-      const paths = protectedTouched([...new Set([...(await list(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs])), ...(await list(["ls-files", "-z", "--others", "--exclude-standard", "--", ...specs]))])], protectedList);
+      const paths = protectedTouched([...new Set([...(await list(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs])), ...(await list(["ls-files", "-z", "--others", "--exclude-standard", "--", ...specs]))])], protectedList).filter((p) => !sandboxed || !protectedTouched([p], readOnlyRules({ srt })).length);
       if (!paths.length) return;
       await must(["read-tree", "HEAD"]);
       await must(["--literal-pathspecs", "add", "-A", "--", ...paths]);
@@ -1638,7 +1642,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       captureFailed = String(e?.message || e).slice(0, 200);
       log(`the edits on protected paths could not be captured for the hand-over: ${captureFailed}`);
     } finally {
-      await exec(...backend(agentGitEnv).sandbox.git(["rm", "-f", "--", index], agentGitEnv), { env: agentGitEnv }).catch(() => {});
+      await exec(...backend(agentGitEnv).sandbox.git(["rm", "-f", "--", index], agentGitEnv), { env: agentGitEnv, ...(cwd ? { cwd } : {}) }).catch(() => {});
     }
   };
   /** The captured edits on protected paths (captureHandover), in the order first captured. */

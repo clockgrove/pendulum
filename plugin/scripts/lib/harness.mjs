@@ -1009,15 +1009,15 @@ export async function runHarness(opts) {
   try {
     return await runTurn(opts);
   } finally {
-    // The turn is over: what it left on protected paths is captured before anything puts them back (TURN_END).
+    // The turn is over: what it left on protected paths is captured before anything moves the checkout (TURN_END).
     if (TURN_END.capture) await TURN_END.capture().catch((e) => log(`${opts.label || "run"}: capturing the edits on protected paths failed: ${String(e?.message || e).slice(0, 160)}`));
   }
 }
 
 /**
  * What runs at the end of every harness turn (runHarness), whatever it ended on: the stage's capture of the agent's
- * edits on protected paths for the hand-over (outbox.mjs captureHandover), set by the stage once its outbox is open.
- * It runs before every restore of those paths to HEAD, each of which comes after a turn.
+ * edits on protected paths for the hand-over (outbox.mjs captureHandover), set by the stage once its outbox is open,
+ * so an edit is kept whatever later moves the checkout.
  */
 export const TURN_END = { capture: null };
 

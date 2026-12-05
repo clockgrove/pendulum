@@ -5009,7 +5009,7 @@ async function deliver(issue, flags) {
     // A merge Pendulum makes itself here (the default branch's workflow change, an unsynced checkout) carries the
     // identity of the token that pushes it, as on every other route.
     outbox.author = commitAuthor(await gitIdentity(null, opts.token));
-    // The session's edits on protected paths, captured before the push, whose fast-forward onto a merge puts them back.
+    // The session's in-place edits on protected paths, captured for the hand-over: no harness turn of Pendulum's ends here.
     await outbox.captureHandover();
     if (!(await outbox.push())) throw new Error(`nothing was delivered: ${outbox.error}`);
     const checker = handoverChecker(() => files, outbox, { published: () => handoverPosted(repo, issue, opts).then((p) => p?.patch ?? null) });

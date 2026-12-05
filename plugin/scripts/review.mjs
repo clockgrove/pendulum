@@ -1491,7 +1491,7 @@ async function main() {
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
-  // Every harness turn's edits on protected paths, captured for the hand-over before anything puts them back.
+  // Every harness turn's edits on writable protected paths, captured for the hand-over before anything moves the checkout.
   TURN_END.capture = () => outbox.captureHandover();
   const identity = await gitIdentity(app, keeper.getter);
   // Pendulum's own commits (its rebases, its merge of a default branch that changed a workflow file) carry its identity.

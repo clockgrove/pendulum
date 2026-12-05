@@ -215,30 +215,31 @@ test("hand-over: an edit to a protected path that matches HEAD is no hand-over: 
   assert.doesNotMatch(mixed.patch, /\.agents\//);
 });
 
-test("hand-over: edits a harness turn made in place on protected paths are captured before a restore puts them back, a later turn's replacing an earlier one's (#870)", async () => {
-  const r = protectedRepos({ ".github/workflows/ci.yml": "name: ci\non: push\n", "tools/gen.sh": "echo gen\n" }, {});
-  const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: protectedPaths(["/tools/gen.sh"]), base: r.root });
-  // What a restore to HEAD does (local.mjs restoreToHead): tracked files checked out, untracked ones removed.
-  const restore = () => {
-    git(r.work, "checkout", "-q", "HEAD", "--", ".github", "tools");
-    git(r.work, "clean", "-qfd", "--", ".github", "tools");
-  };
+test("hand-over: in-place edits on writable protected paths are captured at each turn's end and survive the read-only restore, a later turn's replacing an earlier one's; old bytes on a read-only path are never captured (#870)", async () => {
+  const r = protectedRepos({ ".github/workflows/ci.yml": "name: ci\non: push\n", "tools/gen.sh": "echo gen\n", ".claude/settings.json": "{}\n" }, {});
+  const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, sandboxed: true, protectedList: protectedPaths(["/tools/gen.sh"]), base: r.root });
   const ci = join(r.work, ".github", "workflows", "ci.yml");
-  // Turn 1: a workflow edited, an issue form added, the added protected file deleted; then the restore.
+  const settings = join(r.work, ".claude", "settings.json");
+  // Turn 1: a workflow edited, an issue form added, the added protected file deleted; and old bytes on a read-only path,
+  // as a HEAD the agent's sandbox moved leaves them. Then the capture, then the restore before validation (#869).
   writeFileSync(ci, "name: ci\non: [push, pull_request]\n");
   mkdirSync(join(r.work, ".github", "ISSUE_TEMPLATE"));
   writeFileSync(join(r.work, ".github", "ISSUE_TEMPLATE", "bug.yml"), "name: Bug\n");
   execFileSync("rm", [join(r.work, "tools", "gen.sh")]);
+  writeFileSync(settings, '{"old": true}\n');
   await box.captureHandover();
-  restore();
-  // Turn 2: the workflow edited again; then the restore.
+  assert.deepEqual((await box.restoreReadOnly()).restored, [".claude/settings.json"]);
+  // Turn 2: the workflow edited again; the capture, the restore.
   writeFileSync(ci, "name: ci\non: [push, workflow_dispatch]\n");
   await box.captureHandover();
-  restore();
-  assert.equal(git(r.work, "status", "--porcelain"), "", "the checkout is as HEAD has it");
+  await box.restoreReadOnly();
+  assert.equal(readFileSync(settings, "utf8"), "{}\n", "the read-only path is as HEAD has it");
+  // The stage moves the checkout back to HEAD after (a forced checkout, the next stage's clean): the captures stand.
+  git(r.work, "checkout", "-q", "HEAD", "--", ".github", "tools");
+  git(r.work, "clean", "-qfd", "--", ".github");
   assert.equal(await box.push(), true, box.error);
   const got = await handoverChecker(() => ({}), box).now();
-  assert.deepEqual(got.files, [".github/ISSUE_TEMPLATE/bug.yml", ".github/workflows/ci.yml", "tools/gen.sh"]);
+  assert.deepEqual(got.files, [".github/ISSUE_TEMPLATE/bug.yml", ".github/workflows/ci.yml", "tools/gen.sh"], "no read-only path");
   assert.match(got.patch, /^\+on: \[push, workflow_dispatch\]$/m, "the later turn's edit");
   assert.doesNotMatch(got.patch, /pull_request/);
   assert.match(got.patch, /^deleted file mode 100644$/m);
