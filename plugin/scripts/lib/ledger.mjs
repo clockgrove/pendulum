@@ -224,9 +224,9 @@ export function planExit({ ledger = null, planText = null, entries = [], claim, 
  * The ledger's hidden line on the plan comment: `<` and `>` are JSON escapes, so no item text closes the comment, and
  * so are the line separators JSON leaves as they are, so the record stays one line.
  */
-export const ledgerLine = (ledger) => `<!-- pendulum:ledger ${JSON.stringify({ items: ledger.items, revisions: ledger.revisions ?? [] }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->`;
+export const ledgerLine = (ledger) => `<!-- pendulum:plan-ledger ${JSON.stringify({ items: ledger.items, revisions: ledger.revisions ?? [] }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->`;
 // GitHub's web editor saves a comment with CRLF line ends: the `\r` is no part of the record.
-const LINE = /^<!-- pendulum:ledger (\{.*\}) -->\r?$/m;
+const LINE = /^<!-- pendulum:plan-ledger (\{.*\}) -->\r?$/m;
 
 /** The ledger a plan comment's body carries (ledgerLine), or null: none, or one that does not read as a ledger. */
 export function ledgerIn(body) {
