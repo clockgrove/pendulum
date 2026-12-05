@@ -184,10 +184,26 @@ async function runSelected(picked, line, head) {
   const sha = await commitOf(head);
   const refusals = sha ? [] : [`${head} does not resolve to a commit in this checkout; fetch it first`];
   // Beside them, Pendulum's doctor on each (read only): a repository it finds not ready would refuse the first
-  // Objective at runtime, after the check has started.
+  // Objective at runtime, after the check has started. Its clones share one temp directory; a signal meanwhile stops
+  // the clones and doctors, removes the directory and exits (the run's own handler comes after).
   const notRead = (repo) => (e) => `${repo}: not read (${String(e.message).slice(0, 160)}); check gh's access to it`;
-  if (sha)
-    for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([releaseRefusal(repo, { sha, head, read: ghApi, commitOf }).catch(notRead(repo)), doctorRefusal(repo, doctorOf).catch(notRead(repo))])))).flat()) if (r) refusals.push(r);
+  const notRun = (repo) => (e) => `${repo}: doctor did not run (${String(e.message).slice(0, 200)}); run node plugin/scripts/doctor.mjs --repo ${repo} --checkout CLONE`;
+  const clones = mkdtempSync(join(tmpdir(), "pendulum-doctor-"));
+  const abort = new AbortController();
+  const onSignal = (sig) => {
+    abort.abort();
+    rmSync(clones, { recursive: true, force: true });
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, onSignal);
+  try {
+    const doctor = (repo) => doctorOf(repo, { dir: clones, signal: abort.signal });
+    if (sha)
+      for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([releaseRefusal(repo, { sha, head, read: ghApi, commitOf }).catch(notRead(repo)), doctorRefusal(repo, doctor).catch(notRun(repo))])))).flat()) if (r) refusals.push(r);
+  } finally {
+    for (const sig of ["SIGINT", "SIGTERM"]) process.off(sig, onSignal);
+    rmSync(clones, { recursive: true, force: true });
+  }
   if (refusals.length) {
     process.stdout.write(`${values["dry-run"] ? "would not start" : "NOT STARTED"}: ${refusals.join("; ")}\n`);
     process.exit(values["dry-run"] ? 0 : EXIT.notStarted);
@@ -252,22 +268,22 @@ async function runSelected(picked, line, head) {
 
 /**
  * Pendulum's doctor on `repo` (doctorRefusal's runner): `doctor.mjs --json` with `--checkout` a shallow clone of its
- * default branch in a temp directory (doctor's repository checks read the checkout, never GitHub), removed after. Its
- * report's text; doctor exits 1 when not ready, and the report is read all the same.
+ * default branch under `dir` (doctor's repository checks read the checkout, never GitHub), both stopped by `signal`. It
+ * runs as on a hosted runner's view from this machine: none of this shell's PENDULUM_*, GITHUB_ACTIONS, GITHUB_OUTPUT
+ * or RUNNER_* (PENDULUM_LOCAL and its kin would switch it to local mode, which writes; any other PENDULUM_* would
+ * override the workflow's settings). Its report's text; doctor exits 1 when not ready, and the report is read all the same.
  */
-async function doctorOf(repo) {
-  const dir = mkdtempSync(join(tmpdir(), "pendulum-doctor-"));
-  try {
-    const clone = join(dir, "clone");
-    await run("gh", ["repo", "clone", repo, clone, "--", "--depth", "1", "--quiet"]);
-    const opts = { cwd: clone, maxBuffer: 64 * 1024 * 1024 };
-    return await run(process.execPath, [join(here, "..", "plugin", "scripts", "doctor.mjs"), "--repo", repo, "--checkout", clone, "--json"], opts).then(
-      (r) => r.stdout,
-      (e) => (e.stdout ? e.stdout : Promise.reject(new Error(`doctor failed: ${String(e.stderr || e.message).trim().slice(0, 160)}`))),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+async function doctorOf(repo, { dir, signal }) {
+  const clone = join(dir, repo.replace("/", "__"));
+  await run("gh", ["repo", "clone", repo, clone, "--", "--depth", "1", "--quiet"], { signal }).catch((e) => {
+    throw new Error(`the clone failed: ${String(e.stderr || e.message).trim().slice(0, 160)}`);
+  });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(PENDULUM_|RUNNER_)/.test(k) && k !== "GITHUB_ACTIONS" && k !== "GITHUB_OUTPUT"));
+  const opts = { cwd: clone, env, signal, maxBuffer: 64 * 1024 * 1024 };
+  return run(process.execPath, [join(here, "..", "plugin", "scripts", "doctor.mjs"), "--repo", repo, "--checkout", clone, "--json"], opts).then(
+    (r) => r.stdout,
+    (e) => (e.stdout ? e.stdout : Promise.reject(new Error(String(e.stderr || e.message).trim().split("\n").at(-1).slice(0, 200)))),
+  );
 }
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */

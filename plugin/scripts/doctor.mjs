@@ -21,7 +21,7 @@ import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runne
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
 import { COLUMNS, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
-import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
+import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
@@ -2538,13 +2538,15 @@ const DOCTOR_USAGE = "usage: node scripts/doctor.mjs [--repo OWNER/NAME] [--chec
 /**
  * doctor's command line, checked before any check runs: {help} for --help or -h anywhere, else its flags. Throws an
  * error with `usage` set for an unknown flag or an argument, a flag's missing value, or a value given to a flag that
- * takes none.
+ * takes none. With --json, stdout is the report alone: Pendulum's log lines (a GitHub retry, a setting's note) go to
+ * stderr from here on (inputs.mjs logTo).
  */
 export function doctorArgs(argv) {
   if (argv.some((a) => a === "--help" || a === "-h")) return { help: true };
   const fail = (why) => Object.assign(new Error(`${why}\n${DOCTOR_USAGE}`), { usage: true });
   const flags = readFlags(argv, DOCTOR_FLAGS, fail);
   if (flags._.length) throw fail(`unexpected argument ${JSON.stringify(flags._[0])}`);
+  if (flags.json) logTo(process.stderr);
   return flags;
 }
 
