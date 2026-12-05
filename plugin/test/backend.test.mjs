@@ -493,7 +493,7 @@ test("the pre-start clear puts the read-only paths back as HEAD has them after a
   const { join } = await import("node:path");
   const { execFileSync } = await import("node:child_process");
   const { exec } = await import("../scripts/lib/proc.mjs");
-  const { clearHarnessConfig } = await import("../scripts/lib/local.mjs");
+  const { clearHarnessConfig, restoreCwd } = await import("../scripts/lib/local.mjs");
   const root = mkdtempSync(join(tmpdir(), "restore-"));
   const clone = join(root, "repo");
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -522,10 +522,19 @@ test("the pre-start clear puts the read-only paths back as HEAD has them after a
   // The agent's own edit to a read-only path (a hook it planted), and one off them.
   put(".claude/agents/x.md", "planted\n");
   put("app.txt", "mine\n");
-  await clearHarnessConfig(clone, (inner) => exec(inner[0], inner.slice(1), { env }));
+  mkdirSync(join(clone, ".claude/generated"), { recursive: true });
+  writeFileSync(join(clone, ".claude/generated/x.md"), "setup\n");
+  // srt's own write denies are relative to its cwd: the stage's temp directory, never the clone or a directory above it.
+  const stageTmp = join(root, "tmp");
+  mkdirSync(stageTmp);
+  assert.notEqual(restoreCwd(clone, { TMPDIR: root }), root);
+  const cwd = restoreCwd(clone, { TMPDIR: stageTmp });
+  assert.equal(cwd, stageTmp);
+  await clearHarnessConfig(clone, (inner, o = {}) => exec(inner[0], inner.slice(1), { env, ...o }), { cwd });
   assert.equal(readFileSync(join(clone, skill), "utf8"), "trimmed\n", "the merged skill, as HEAD has it");
   assert.equal(readFileSync(join(clone, ".claude/agents/x.md"), "utf8"), "x\n", "the agent's edit is reverted");
-  assert.equal(git("status", "--porcelain", "--", ".agents", ".claude"), "");
+  assert.equal(git("status", "--porcelain", "--untracked-files=no", "--", ".agents", ".claude"), "");
+  assert.equal(readFileSync(join(clone, ".claude/generated/x.md"), "utf8"), "setup\n", "an untracked file setup wrote stays");
   assert.equal(readFileSync(join(clone, "app.txt"), "utf8"), "mine\n");
   rmSync(root, { recursive: true, force: true });
 });

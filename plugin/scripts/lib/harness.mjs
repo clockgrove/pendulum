@@ -26,7 +26,7 @@ import { relayProbeCommand } from "./relay-shim.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
-import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
+import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, restoreCwd, sandboxedVersion, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
 
 export const CLI = {
   claude: { bin: "claude", pkg: "@anthropic-ai/claude-code" },
@@ -712,7 +712,7 @@ export function seedSessionTotal(sessionId, total) {
  */
 export async function runnerClear(harness, runner, env, { relay = null } = {}) {
   await restoreRunnerGit(runner.clone, env);
-  const cleared = await clearHarnessConfig(runner.clone, (inner) => exec(...backend(env).sandbox.git(inner, env), { env })).catch((e) => {
+  const cleared = await clearHarnessConfig(runner.clone, (inner, o = {}) => exec(...backend(env).sandbox.git(inner, env), { env, ...o }), { cwd: restoreCwd(runner.clone, { TMPDIR: runner.agentTmp }) }).catch((e) => {
     throw new GitRefusal("git-clear", e.message);
   });
   if (harness === "codex") {

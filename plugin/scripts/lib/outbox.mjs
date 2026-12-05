@@ -11,7 +11,7 @@ import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
-import { READ_ONLY_RULES, restoreToHead } from "./local.mjs";
+import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LEGACY_POINTER_HEAD, lfsEndpoint, lfsPinArgs, lfsQuotaLine, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
@@ -282,7 +282,8 @@ async function indexBundle(file, git) {
 /**
  * The stage's outbox for pendulum/<issue>. `remote` is the repository's URL (GitHub's https URL; a path in tests),
  * `token()` the current write token (null for a remote that needs none), `agentEnv` the env the agent's commands run
- * with (its sandbox settings ride in it), `local` whether the local media cap applies, `deadlineAt` the stage's end (epoch
+ * with (its sandbox settings ride in it), `local` whether the local media cap applies, `sandboxed` whether the checkout
+ * is an agent's sandboxed clone (the worker's, the reviewer's: box.restoreReadOnly), `deadlineAt` the stage's end (epoch
  * ms), which bounds every Git LFS hand-over, `readMaxBytes` the most Pendulum reads of one listing in its mirror (the
  * hand-over's tree reads; tests lower it). The mirror holds only what
  * GitHub has and what the agent's bundles brought: nothing of any other clone on the machine.
@@ -300,7 +301,7 @@ export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   }
 }
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, protectedList = [], toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote) }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, protectedList = [], toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote) }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -492,12 +493,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const agentMove = (inner) => exec(...backend(agentGitEnv).sandbox.git(noSmudge(inner), agentGitEnv), { env: agentGitEnv });
 
   /**
-   * The checkout's protected paths (the protected list and what every agent sandbox keeps read-only, local.mjs
-   * READ_ONLY_RULES) put back as its HEAD has them now, whatever moved HEAD there (local.mjs restoreToHead, #869): before
-   * each validation pass and before Pendulum moves the checkout itself. The agent's own edits there go; what a merge or
-   * rebase of the default branch brought stays. {restored, removed}; throws when git fails.
+   * With `sandboxed` (an agent's clone, whose sandbox keeps READ_ONLY_RULES read-only: the worker's and the reviewer's,
+   * never a developer's own clone that `pendulum deliver` pushes from): the read-only paths put back as the checkout's
+   * HEAD has them now, whatever moved HEAD there (local.mjs restoreToHead, #869), before each validation pass that reads
+   * the working tree and before Pendulum moves the checkout itself. Null without it. {restored, removed}; throws when git
+   * fails.
    */
-  box.restoreProtected = () => restoreToHead(checkout, [...new Set([...protectedList, ...READ_ONLY_RULES])], (inner) => exec(...backend(agentGitEnv).sandbox.git(inner, agentGitEnv), { env: agentGitEnv }));
+  box.restoreReadOnly = sandboxed ? () => restoreToHead(checkout, (inner, o = {}) => exec(...backend(agentGitEnv).sandbox.git(inner, agentGitEnv), { env: agentGitEnv, ...o }), { cwd: restoreCwd(checkout, agentGitEnv) }) : null;
 
   /**
    * Put the agent's checkout on the Objective's branch at `ref` (a ref feed handed over), exactly as that commit has it.
@@ -1573,8 +1575,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const sync = async (head, from) => {
     try {
       await box.feed({ merged: head });
-      // Old bytes on a protected path (a HEAD the agent's sandbox moved without them) would stop the fast-forward.
-      await box.restoreProtected().catch((e) => log(`the protected paths could not be put back before taking the merge: ${String(e?.message || e).slice(0, 160)}`));
+      // Old bytes on a read-only path (a HEAD the agent's sandbox moved without them) would stop the fast-forward.
+      if (box.restoreReadOnly) await box.restoreReadOnly().catch((e) => log(`the read-only paths could not be put back before taking the merge: ${String(e?.message || e).slice(0, 160)}`));
       box.synced = (await agentMove(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "-q", "refs/pendulum/merged"])).code === 0;
     } catch {
       box.synced = false;

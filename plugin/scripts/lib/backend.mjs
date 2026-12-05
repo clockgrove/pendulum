@@ -3,7 +3,7 @@
 // Two backends implement them: `actions`, a hosted runner (the default), and `local`, a developer's box
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox } from "./local.mjs";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, restoreCwd } from "./local.mjs";
 import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input } from "./inputs.mjs";
@@ -160,7 +160,7 @@ const LOCAL = {
       // The .git Pendulum cloned, by the identity it pinned then (local.mjs gitPinFile), never one read from the clone now.
       const moved = gitDirChanged(s.clone, s.gitId, s.gitPin);
       if (moved) throw new GitRefusal("git-identity", moved);
-      const cleared = await clearHarnessConfig(s.clone, (inner) => exec(...LOCAL.sandbox.git(inner, env), { env })).catch((e) => {
+      const cleared = await clearHarnessConfig(s.clone, (inner, o = {}) => exec(...LOCAL.sandbox.git(inner, env), { env, ...o }), { cwd: restoreCwd(s.clone, env) }).catch((e) => {
         throw new GitRefusal("git-clear", e.message);
       });
       const changed = checkGitState(s.clone);

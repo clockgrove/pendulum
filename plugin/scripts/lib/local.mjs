@@ -6,12 +6,12 @@ import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsS
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { homedir, platform as osPlatform, uptime } from "node:os";
+import { homedir, platform as osPlatform, tmpdir, uptime } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
-import { PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret } from "./inputs.mjs";
+import { PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
 import { exec } from "./proc.mjs";
@@ -631,67 +631,73 @@ export function staleGitLocks(clone, { proc = "/proc", bootMs = Date.now() - upt
 /**
  * Before a harness starts: the clone's git directory its own, no submodule checked out, HARNESS_EXEC_CONFIG back to HEAD
  * (anything untracked there removed), the protected paths remade, and every read-only path (READ_ONLY_RULES) as HEAD
- * has it now (restoreToHead). Returns {submodules}: the names .gitmodules gives.
+ * has it now (restoreToHead). Returns {submodules}: the names .gitmodules gives. `cwd`: where the restore's sandboxed
+ * git starts (restoreCwd).
  */
-export async function clearHarnessConfig(clone, run) {
+export async function clearHarnessConfig(clone, run, { cwd } = {}) {
   const cleared = await prepareClone(clone, [], run, { clear: true });
   // The paths the harness's sandbox keeps read-only, as HEAD has them now (#869): a rebase, reset or merge the agent ran
-  // in its sandbox moved HEAD but could not write them, so the old bytes would otherwise meet this start.
-  await restoreToHead(clone, READ_ONLY_RULES, run);
+  // in its sandbox moved HEAD but could not write them, so the old bytes would otherwise meet this start. The executable
+  // ones are already back to HEAD (prepareClone, whose failure refuses the start); for the rest a failed restore is only
+  // logged, and the next validation's restore (outbox.mjs restoreReadOnly) tries again.
+  await restoreToHead(clone, run, { cwd }).catch((e) => log(`the read-only paths could not be put back as HEAD has them before the harness start: ${String(e?.message || e).slice(0, 200)}`));
   return cleared;
 }
 
 /**
  * The clone's paths every agent sandbox keeps read-only (SRT_PROTECTED, HARNESS_CONFIG), as protected-list rules
  * (logic.mjs protectedCovers: root-anchored, a directory with its trailing `/`). The agent's own git cannot write them,
- * so a HEAD it moves leaves them as they were: restoreToHead puts them back.
+ * so a HEAD it moves leaves them as they were: restoreToHead puts them back. Only these: a writable protected path
+ * (CODEOWNERS, .github/workflows, a repository's additions) follows every HEAD move, and an edit of the agent's there is
+ * the commit guard's and the hand-over's, not this restore's.
  */
-export const READ_ONLY_RULES = Object.freeze([...SRT_PROTECTED.dirs, ...HARNESS_CONFIG.dirs].map((d) => `/${d}/`).concat([...SRT_PROTECTED.files, ...HARNESS_CONFIG.files].map((f) => `/${f}`)));
+export const READ_ONLY_RULES = Object.freeze([...new Set([...SRT_PROTECTED.dirs, ...HARNESS_CONFIG.dirs].map((d) => `/${d}/`).concat([...SRT_PROTECTED.files, ...HARNESS_CONFIG.files].map((f) => `/${f}`)))]);
 
 /**
- * Make the clone's working tree and index match its HEAD, the commit it is on now, on every path one of `rules` covers
- * (logic.mjs protectedTouched; PENDULUM_PROTECTED's form): a tracked file that differs (the agent's edit, or the old
- * bytes a HEAD moved in a sandbox that could not write them left) checked out from HEAD, one HEAD lacks taken out of
- * the index, and an untracked file that is not ignored removed. Ignored files (Pendulum's plugin, the empty files it
- * makes for the sandboxes) stay. Never from a saved base: always the HEAD of the moment, so a merge or rebase of the
- * default branch is kept (#869). `run` runs one command (argv) in the clone's git sandbox (backend.mjs sandbox.git),
- * never a harness's: those cannot write these paths. No Git LFS smudge (lfs.mjs noSmudge), as Pendulum's other moves.
- * Returns {restored, removed}, the paths put back and the paths taken away; throws when git fails. A clone with no
- * commit yet has nothing to restore.
+ * Where a restore's sandboxed git starts: srt applies its own write denies (.mcp.json, .vscode/, .claude/agents/, ...)
+ * relative to its process's directory (on macOS at any depth below it), so never the clone, a directory inside it or
+ * one above it: the stage's TMPDIR (the agent's own temp directory on a runner), else the system's. Undefined when
+ * neither qualifies.
  */
-export async function restoreToHead(clone, rules, run) {
+export function restoreCwd(clone, env = process.env) {
+  const c = resolve(clone);
+  const near = (d) => d === c || d.startsWith(`${c}/`) || c.startsWith(`${d.replace(/\/+$/, "")}/`);
+  for (const d of [env.TMPDIR, tmpdir()].filter(Boolean).map((x) => resolve(x))) if (!near(d) && lstatSync(d, { throwIfNoEntry: false })?.isDirectory()) return d;
+  return undefined;
+}
+
+/**
+ * Make the clone's tracked files on the read-only paths (READ_ONLY_RULES) match its HEAD, the commit it is on now: a
+ * file that differs from HEAD in the working tree or the index (the old bytes a HEAD the agent moved in its sandbox
+ * left) checked out from HEAD, and one the index has but HEAD lacks removed. Never from a saved base: always the HEAD of
+ * the moment, so a merge or rebase of the default branch is kept (#869). Untracked files stay, as the stage-start clean
+ * leaves them there (prepareClone): what the setup command or Pendulum's plugin wrote, and also a file a HEAD move
+ * deleted that the sandbox could not remove. `run(argv, {cwd})` runs one command in the clone's git sandbox (backend.mjs
+ * sandbox.git), never a harness's, which cannot write these paths; `cwd` from restoreCwd. Git LFS files come back as
+ * their pointers (lfs.mjs noSmudge), and their media is not handed over here: as Pendulum's other moves leave them.
+ * Returns {restored, removed}; throws when git fails. A clone with no commit yet has nothing to restore.
+ */
+export async function restoreToHead(clone, run, { cwd } = {}) {
   const none = { restored: [], removed: [] };
-  if (!rules.length) return none;
-  const git = (...a) => run(["env", ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", clone, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.ignoreSubmodules=all", ...a]);
+  const git = (...a) => run(["env", ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", clone, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.ignoreSubmodules=all", ...a], cwd ? { cwd } : {});
   const must = async (...a) => {
     const r = await git(...a);
-    if (r.code !== 0) throw commandFailed(`git ${a.find((x) => !x.startsWith("-"))} could not put the protected paths back as HEAD has them`, r);
+    if (r.code !== 0) throw commandFailed(`git ${a.find((x) => !x.startsWith("-"))} could not put the read-only paths back as HEAD has them`, r);
     return String(r.stdout);
   };
   const list = async (...a) => (await must(...a)).split("\0").filter(Boolean);
   if ((await git("rev-parse", "--verify", "-q", "HEAD^{commit}")).code !== 0) return none;
-  // Git reads only where a rule reaches (a directory or root file literally, a bare file name at any depth); the
-  // rules themselves decide (protectedTouched). Each path found is then named literally.
-  const specs = rules.flatMap((rule) => {
-    const kept = rule.replace(/^\.\//, "");
-    const name = kept.replace(/^\/+/, "");
-    if (!name) return [];
-    return kept.startsWith("/") || name.endsWith("/") ? [`:(top,literal)${name}`] : [`:(top,glob)**/${name.replace(/[*?[\]\\]/g, "\\$&")}`];
-  });
-  if (!specs.length) return none;
-  const covered = (paths) => protectedTouched(paths, rules);
-  const tracked = covered([...new Set([...(await list("diff", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs)), ...(await list("diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs))])]);
-  const untracked = covered(await list("ls-files", "-z", "--others", "--exclude-standard", "--", ...specs));
-  if (!tracked.length && !untracked.length) return none;
+  // Every rule is root-anchored: each is a literal pathspec, and the rules themselves decide (protectedTouched).
+  const specs = READ_ONLY_RULES.map((rule) => `:(top,literal)${rule.replace(/^\/+/, "")}`);
+  const changed = async (...a) => list("diff", ...a, "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs);
+  const tracked = protectedTouched([...new Set([...(await changed()), ...(await changed("--cached"))])], READ_ONLY_RULES);
+  if (!tracked.length) return none;
   const exact = (...a) => must("--literal-pathspecs", ...a);
-  const inHead = tracked.length ? new Set((await exact("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...tracked)).split("\0").filter(Boolean)) : new Set();
+  const inHead = new Set((await exact("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...tracked)).split("\0").filter(Boolean));
   const restored = tracked.filter((p) => inHead.has(p));
-  const dropped = tracked.filter((p) => !inHead.has(p));
+  const removed = tracked.filter((p) => !inHead.has(p));
   if (restored.length) await exact("checkout", "-q", "HEAD", "--", ...restored);
-  if (dropped.length) await exact("rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", ...dropped);
-  // git clean removes only what is untracked and not ignored, and never through a symlink.
-  const removed = [...dropped, ...untracked];
-  if (removed.length) await exact("clean", "-q", "-f", "--", ...removed);
+  if (removed.length) await exact("rm", "-q", "-f", "--ignore-unmatch", "--", ...removed);
   return { restored, removed };
 }
 

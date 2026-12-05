@@ -1593,17 +1593,18 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     let waitStep = null;
     // The commands on this pass: not on a first pass that reads the checks only (checksOnlyFirst).
     const commandsNow = localFirst && !(checksOnlyFirst && passes === 1);
-    // The protected paths as the head under test has them (outbox.mjs restoreProtected, #869): a HEAD the agent's
-    // sandbox moved (its rebase or merge of the default branch) leaves their old bytes, which no fix pass may change, so a
-    // red they caused would loop. One that cannot be put back is no red of the work's: the stage Blocks, no fix pass.
-    if (outbox?.restoreProtected) {
-      const put = await outbox.restoreProtected().then(
+    // The read-only paths as the head under test has them (outbox.mjs restoreReadOnly, #869), when anything here reads
+    // the working tree: a HEAD the agent's sandbox moved (its rebase or merge of the default branch) leaves their old
+    // bytes, which no fix pass can write, so a red they caused would loop. One that cannot be put back is no red of the
+    // work's: the stage Blocks, no fix pass.
+    if (outbox?.restoreReadOnly && (!byChecks || commandsNow || regeneration)) {
+      const put = await outbox.restoreReadOnly().then(
         (x) => x,
         (e) => ({ error: String(e?.message || e) }),
       );
-      if (put.error) return { green: false, stuck: { reason: `the protected paths could not be put back as the branch's HEAD has them before validation: ${put.error.slice(0, 200)}`, cause: "pendulum" }, command: "protected-path restore" };
+      if (put.error) return { green: false, stuck: { reason: `the read-only paths could not be put back as the branch's HEAD has them before validation: ${put.error.slice(0, 200)}`, cause: "pendulum", step: "commands" }, command: "read-only path restore", sha: await checkoutHead() };
       const back = [...put.restored, ...put.removed];
-      if (back.length) log(`${label}: ${back.length} protected path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
+      if (back.length) log(`${label}: ${back.length} read-only path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
     }
     // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output stays in
     // memory and reaches the fix run in $PENDULUM_IN/checks/; the prompt carries each one's tail.
@@ -2033,7 +2034,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (v.stuck) {
       passes -= 1;
       log(`${label}: ${v.stuck.reason}; no fix run`);
-      if (onPhase) await onPhase(`${label}: ${v.stuck.reason}; no fix run`, { step: "ci", crossOs: !!checks?.request, red: "stuck", clause: v.stuck.reason, ...(v.stuck.kind === "cancelled" ? { outcome: "cancelled" } : {}) });
+      if (onPhase) await onPhase(`${label}: ${v.stuck.reason}; no fix run`, { step: v.stuck.step || "ci", crossOs: !!checks?.request, red: "stuck", clause: v.stuck.reason, ...(v.stuck.kind === "cancelled" ? { outcome: "cancelled" } : {}) });
       return { green: false, passes, lastOutput: "", command: v.command, usage, stuck: v.stuck, sha: v.sha };
     }
     // A required job GitHub never started: infrastructure, not this change's, so no fix pass; the stage Blocks quoting GitHub.
