@@ -9,7 +9,7 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
@@ -370,7 +370,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const serverHead = async (ref) => {
     const r = await net("ls-remote", ["ls-remote", "origin", `refs/heads/${ref}`]);
     if (r.code !== 0) throw commandFailed("the branch on GitHub could not be read", r);
-    return /^([0-9a-f]{40,64})\t/m.exec(r.stdout)?.[1] ?? "";
+    // ls-remote matches a pattern by its tail (refs/heads/x/refs/heads/<ref> too): only the exact ref counts.
+    const line = r.stdout.split("\n").map((l) => l.split("\t")).find(([, name]) => name === `refs/heads/${ref}`);
+    return line && /^[0-9a-f]{40,64}$/.test(line[0]) ? line[0] : "";
   };
   // git cannot hold pendulum/<issue> beside pendulum/<issue>/<anything> (a ref is a file or a directory, not both): an
   // earlier tool's branches under that name block every push. Found here, before any harness spend.
@@ -2303,30 +2305,36 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
 }
 
 /**
- * The files of a hand-over `text` whose creation or deletion `tree` already has, exactly: a creation (git's `--summary`
- * `create mode`) when `tree` holds that path as a blob with that mode and the id the patch's `index` line names as
- * the post-image (an abbreviation of at least 7 hex digits, as git writes one, is a prefix of it); a deletion (`delete
- * mode`) when `tree` holds nothing at that path. Only names Pendulum shows (handoverName) are read; any other file goes
- * through the three-way apply.
+ * The sections of a hand-over `text` by the path they name, in order, for the names Pendulum shows (handoverName; any
+ * other file is refused later): whether each creates or deletes its file, and the pre-image its `index` line names (id and mode).
+ * Only a candidate: git checks every hunk against it, and nothing here is taken as what a file becomes.
  */
-async function landedWhole(git, { text, summary, tree, env }) {
-  const whole = new Map([...summary.matchAll(/^ (create|delete) mode (\d{6}) (.+)$/gm)].filter((m) => handoverName(m[3])).map((m) => [m[3], { kind: m[1], mode: m[2] }]));
-  const landed = [];
+function handoverSections(text) {
+  const byPath = new Map();
   for (const section of text.split(/^(?=diff --git )/m)) {
     const path = /^diff --git a\/(\S+) b\/\1$/m.exec(section)?.[1];
-    const want = whole.get(path);
-    if (!want) continue;
-    const at = await git(["ls-tree", "-z", tree, "--", path], { env });
-    if (at.code !== 0) continue;
-    const entry = /^(\d{6}) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(at.stdout.replace(/\0$/, ""));
-    if (want.kind === "delete") {
-      if (at.stdout === "") landed.push(path);
-      continue;
-    }
-    const post = /^index 0+\.\.([0-9a-f]{7,64})$/m.exec(section)?.[1];
-    if (post && entry && entry[4] === path && entry[2] === "blob" && entry[1] === want.mode && entry[3].startsWith(post)) landed.push(path);
+    if (!path || !handoverName(path)) continue;
+    const index = /^index ([0-9a-f]+)\.\.[0-9a-f]+(?: (\d{6}))?$/m.exec(section);
+    const mode = /^(?:old mode|deleted file mode) (\d{6})$/m.exec(section)?.[1] ?? index?.[2] ?? null;
+    if (!byPath.has(path)) byPath.set(path, []);
+    byPath.get(path).push({ section, creates: /^new file mode \d{6}$/m.test(section), deletes: /^deleted file mode \d{6}$/m.test(section), hunks: /^@@ /m.test(section), pre: index && !/^0+$/.test(index[1]) ? index[1] : null, mode });
   }
-  return landed;
+  return byPath;
+}
+
+/**
+ * `git` for checkHandover: every command reads attributes from no tree and no attributes file (`--attr-source` of the
+ * empty tree, git 2.40 or later), so no `.gitattributes` merge driver, text or whitespace rule steers the check, in
+ * Pendulum's mirror or a person's clone.
+ */
+async function attrFreeGit(git) {
+  const plain = ["-c", "core.attributesFile=/dev/null", "-c", "merge.default=text"];
+  const empty = await git([...plain, "hash-object", "-w", "-t", "tree", "--stdin"], { input: "" });
+  if (empty.code !== 0) return null;
+  const pinned = [`--attr-source=${empty.stdout.trim()}`, ...plain];
+  const g = (args, o) => git([...pinned, ...args], o);
+  g.env = git.env;
+  return (await g(["version"])).code === 0 ? g : null;
 }
 
 /** How a hand-over's diff is written, here and where `pendulum handover` reads back its commit (local.mjs). */
@@ -2348,28 +2356,74 @@ export const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", 
  * written to it but objects and the scratch index, which is removed. `against` names the tree in a refusal.
  * {ok: true, patch, files} or {ok: false, problem}.
  */
-export async function checkHandover(git, { patch, tree, index, against, protectedList }) {
+export async function checkHandover(plainGit, { patch, tree, index, against, protectedList }) {
   const text = String(patch ?? "");
   const before = patchTextProblem(text);
   if (before) return { ok: false, problem: before };
+  const git = await attrFreeGit(plainGit);
+  if (!git) {
+    const v = await gitVersion(plainGit);
+    return { ok: false, problem: `could not be checked: ${v && !gitAtLeast(v, MERGE_BASE_GIT) ? `git ${v.join(".")} has no \`--attr-source\` (git ${MERGE_BASE_GIT.join(".")} or later)` : "git could not set up the check"}` };
+  }
   const env = { ...git.env(), GIT_INDEX_FILE: index };
+  const side = `${index}.file`;
+  const sideEnv = { ...env, GIT_INDEX_FILE: side };
   try {
     const summary = await git(["apply", "--summary", "-"], { env, input: text });
     if (summary.code !== 0) return { ok: false, problem: "is no patch git can read" };
     if (/^ (rename|copy) /m.test(summary.stdout)) return { ok: false, problem: "renames or copies a file: hand over the new file whole" };
     if ((await git(["read-tree", tree], { env })).code !== 0) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
-    // git's own three-way merge of the patch onto `tree` (git 2.32 or later tries it first): from the pre-image blobs
-    // its `index` lines name, so a change `tree` has already merges to nothing and one beside `tree`'s later changes
-    // keeps them; where those blobs are missing, a straight apply. Never a reverse apply: a change is never dropped
-    // because its undoing happens to fit. A conflict leaves its file at higher stages of the index.
-    // A creation or deletion `tree` already has is exact: the path with the post-image blob and the new mode, or no
-    // path at all. Each such file is taken out; the rest go on three-way.
-    const landed = await landedWhole(git, { text, summary: summary.stdout, tree, env });
+    const entryIn = async (ixEnv, f, ...treeish) => {
+      const r = treeish.length ? await git(["ls-tree", "-z", ...treeish, "--", f], { env: ixEnv }) : await git(["ls-files", "-s", "-z", "--", f], { env: ixEnv });
+      const m = /^(\d{6}) (?:blob )?([0-9a-f]{40,64})(?: \d)?\t([^\0]*)\0$/.exec(r.stdout);
+      return m && m[3] === f ? `${m[1]} ${m[2]}` : r.stdout === "" ? "" : null;
+    };
+    // The full id of a blob here that an `index` line names (git's abbreviation of it too), or "".
+    const blob = async (id) => {
+      const r = await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${id}^{blob}`]);
+      return r.code === 0 ? r.stdout.trim() : "";
+    };
+    const settled = [];
+    for (const [f, sections] of handoverSections(text)) {
+      const first = sections[0];
+      const pre = first.creates || !first.pre || !first.mode ? "" : await blob(first.pre);
+      const preImage = first.creates || !!pre;
+      // Without the pre-image (no `index` line, or a blob not here) git applies straight, where any context that fits
+      // is taken: a change whose undoing fits `tree` may be there already, so it is refused, never applied again. A
+      // mode alone has no lines to fit: git applies it exactly.
+      if (!preImage) {
+        if (sections.some((x) => x.hunks) && (await git(["apply", "--cached", "--check", "--reverse", `--include=${f}`, "-"], { env, input: text })).code === 0) return { ok: false, problem: `cannot tell whether ${against} already has the change to ${f}; Pendulum needs the file's original blob` };
+        continue;
+      }
+      // A file the patch creates or deletes, or names in more than one section, is judged on its states as git applies
+      // each section in turn to the pre-image they start from (nothing, for a creation). Where `tree` holds one of them
+      // (the same blob and mode, or no file), the result is the last: nothing to hand over when it is the last, the
+      // rest of the sections when `tree` has the start of them. Never the `index` line's post-image: a hand-edited line
+      // makes another blob. Anything else goes three-way.
+      if (sections.length < 2 && !sections.some((x) => x.creates || x.deletes)) continue;
+      if ((await git(["read-tree", "--empty"], { env: sideEnv })).code !== 0) continue;
+      if (!first.creates && (await git([`--work-tree=${dirname(side)}`, "update-index", "--add", "--cacheinfo", `${first.mode},${pre},${f}`], { env: sideEnv })).code !== 0) continue;
+      const states = [await entryIn(sideEnv, f)];
+      for (const x of sections) states.push((await git(["apply", "--cached", "-"], { env: sideEnv, input: x.section })).code === 0 ? await entryIn(sideEnv, f) : null);
+      const last = states.at(-1);
+      const now = await entryIn(env, f, tree);
+      if (last === null || now === null || !states.includes(now)) continue;
+      if (last !== now) {
+        const [mode, id] = last.split(" ");
+        const set = last ? ["update-index", "--add", "--cacheinfo", `${mode},${id},${f}`] : ["update-index", "--force-remove", "--", f];
+        // One git cannot stage (a directory where the file goes) is left to the three-way apply, which refuses it.
+        if ((await git([`--work-tree=${dirname(side)}`, ...set], { env })).code !== 0) continue;
+      }
+      settled.push(f);
+    }
+    // git's own three-way merge of the rest onto `tree` (git 2.32 or later tries it first), from the pre-image blobs the
+    // `index` lines name: a change `tree` has already merges to nothing, one beside `tree`'s later changes keeps them,
+    // and a conflict leaves its file at higher stages of the index. Never a reverse apply that drops a change.
     const stat = await git(["apply", "--numstat", "-z", "-"], { env, input: text });
     if (stat.code !== 0) return { ok: false, problem: "is no patch git can read" };
     const named = new Set(stat.stdout.split("\0").filter(Boolean).map((l) => l.replace(/^[-\d]+\t[-\d]+\t/, "")));
-    const rest = [...named].some((f) => !landed.includes(f));
-    const applied = rest ? await git(["apply", "--cached", "--3way", ...landed.map((f) => `--exclude=${f}`), "-"], { env, input: text }) : { code: 0 };
+    const rest = [...named].some((f) => !settled.includes(f));
+    const applied = rest ? await git(["apply", "--cached", "--3way", ...settled.map((f) => `--exclude=${f}`), "-"], { env, input: text }) : { code: 0 };
     if (applied.code !== 0) {
       const unmerged = await git(["ls-files", "--unmerged", "-z"], { env });
       const conflicted = [...new Set(unmerged.stdout.split("\0").filter(Boolean).map((l) => l.slice(l.indexOf("\t") + 1)))];
@@ -2389,5 +2443,6 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     return { ok: true, patch: diff.stdout, files };
   } finally {
     rmSync(index, { force: true });
+    rmSync(side, { force: true });
   }
 }

@@ -14,7 +14,7 @@ import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/l
 import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverPathsNamed, handoverText, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
-import { openOutbox } from "../scripts/lib/outbox.mjs";
+import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
 import { configureGit } from "../scripts/lib/session.mjs";
 
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -224,18 +224,22 @@ test("hand-over: an edit to a protected path that matches HEAD is no hand-over: 
   assert.doesNotMatch(mixed.patch, /\.agents\//);
 });
 
+// The worker's patch from `base` to `edit` (`mutate`d, as a hand-edit would), checked in Pendulum's mirror once main has
+// moved from `base` to `target`.
+async function mainMoved(base, edit, target = {}, diffArgs, mutate = (p) => p) {
+  const r = protectedRepos(base, edit, diffArgs);
+  git(r.work, "checkout", "-q", "main");
+  for (const [f, v] of Object.entries(target)) put(r.work, f, v);
+  git(r.work, "add", "-A");
+  git(r.work, "commit", "-q", "--allow-empty", "-m", "main moves");
+  git(r.work, "push", "-q", "origin", "HEAD:main");
+  const box = await openOutbox({ branch: "pendulum/9", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
+  const patch = mutate(r.patch);
+  return { box, got: await box.handover(patch), patch };
+}
+
 test("hand-over: the patch goes onto main by git's three-way merge: a change main has drops out, one it lacks is handed over, a clash is refused; never a silent drop (#870)", async () => {
-  // The worker's patch from `base` to `edit`, checked once main has moved from `base` to `target`.
-  const check = async (base, edit, target = {}, diffArgs) => {
-    const r = protectedRepos(base, edit, diffArgs);
-    git(r.work, "checkout", "-q", "main");
-    for (const [f, v] of Object.entries(target)) put(r.work, f, v);
-    git(r.work, "add", "-A");
-    git(r.work, "commit", "-q", "--allow-empty", "-m", "main moves");
-    git(r.work, "push", "-q", "origin", "HEAD:main");
-    const box = await openOutbox({ branch: "pendulum/9", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
-    return { box, got: await box.handover(r.patch), patch: r.patch };
-  };
+  const check = mainMoved;
   const none = { ok: true, patch: "", files: [] };
   const f = ".github/scripts/gen.sh";
   const y = ".github/workflows/ci.yml";
@@ -279,9 +283,65 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
     handed((await check({ [y]: "x\n".repeat(n) }, { [y]: "x\n".repeat(n + 1) })).got);
     assert.deepEqual((await check({ [y]: "x\n".repeat(n) }, { [y]: "x\n".repeat(n + 1) }, { [y]: "x\n".repeat(n + 1) })).got, none);
   }
-  // Pre-image blobs a clone lacks: a straight apply.
-  const blind = twin.got.patch.replace(/^index [0-9a-f]+\.\./m, `index ${"e".repeat(40)}..`);
-  handed(await twin.box.handover(blind));
+});
+
+test("hand-over: a file's landing is judged on what git makes of the patch, never its `index` line: a hand-edited creation main has in its first form is refused (#870)", async () => {
+  const n = ".github/workflows/new.yml";
+  const { got } = await mainMoved({}, { [n]: "on: push\njobs: {}\n" }, { [n]: "on: push\njobs: {}\n" }, undefined, (p) => p.replace("+jobs: {}\n", "+jobs: {build: {}}\n"));
+  assert.equal(got.ok, false);
+  assert.match(got.problem, /^(does not apply to main|conflicts with main's change to)/);
+});
+
+test("hand-over: a path the patch names twice (created, then changed) is judged on its net result: main having the creation leaves the change (#870)", async () => {
+  const n = ".github/workflows/new.yml";
+  const second = protectedRepos({ [n]: "on: push\n" }, { [n]: "on: [push, pull_request]\n" }).patch;
+  const { got } = await mainMoved({}, { [n]: "on: push\n" }, { [n]: "on: push\n" }, undefined, (p) => p + second);
+  assert.equal(got.ok, true, got.problem);
+  assert.deepEqual(got.files, [n]);
+  assert.match(got.patch, /^-on: push\n\+on: \[push, pull_request\]$/m);
+});
+
+test("hand-over: without the file's original blob, a change whose undoing fits main is refused, never applied again; one that cannot be there goes straight on (#870)", async () => {
+  const y = ".github/workflows/ci.yml";
+  const blind = (p) => p.replace(/^index .*\n/gm, "");
+  const job = (n, cache) => `  ${n}:\n    steps:\n      - uses: checkout\n      - uses: setup-node\n${cache ? "        cache: true\n" : ""}      - run: npm ci\n`;
+  const wf = (a, b) => `on: push\njobs:\n${job("a", a)}${job("b", b)}`;
+  const cannot = /^cannot tell whether main already has the change to \.github\/workflows\/ci\.yml; Pendulum needs the file's original blob$/;
+  assert.match((await mainMoved({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, true) }, undefined, blind)).got.problem, cannot, "twin jobs, landed");
+  assert.match((await mainMoved({ [y]: wf(true, false) }, { [y]: wf(true, true) }, {}, undefined, blind)).got.problem, cannot, "twin jobs, the other one fits");
+  assert.match((await mainMoved({ [y]: "x\n".repeat(10) }, { [y]: "x\n".repeat(11) }, { [y]: "x\n".repeat(11) }, undefined, blind)).got.problem, cannot, "a run of lines");
+  const unique = await mainMoved({ [y]: "on: push\n" }, { [y]: "on: [push]\n" }, {}, undefined, (p) => p.replace(/^index [0-9a-f]+\.\./m, `index ${"e".repeat(40)}..`));
+  assert.equal(unique.got.ok, true, unique.got.problem);
+  assert.deepEqual(unique.got.files, [y]);
+});
+
+test("hand-over: no .gitattributes merge driver steers the check, in a person's clone: `merge=ours` there still hands the change over (#870)", async () => {
+  const y = ".github/workflows/ci.yml";
+  const lines = (at = {}) => Array.from({ length: 30 }, (_, k) => at[k] ?? `step ${k}`).join("\n") + "\n";
+  const r = protectedRepos({ [y]: lines(), ".gitattributes": ".github/** merge=ours\n" }, { [y]: lines({ 5: "step 5, cached" }) });
+  git(r.work, "checkout", "-q", "main");
+  put(r.work, y, lines({ 25: "step 25, on main" }));
+  git(r.work, "commit", "-qam", "main moves");
+  git(r.work, "config", "merge.ours.driver", "true");
+  const run = async (args, o = {}) => {
+    try {
+      return { code: 0, stdout: execFileSync("git", ["-C", r.work, ...args], { encoding: "utf8", env: o.env ?? env, input: o.input, stdio: ["pipe", "pipe", "pipe"] }), stderr: "" };
+    } catch (e) {
+      return { code: e.status ?? 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? "") };
+    }
+  };
+  run.env = () => env;
+  const got = await checkHandover(run, { patch: r.patch, tree: "main", index: join(r.root, "check.index"), against: "main", protectedList: PENDULUM_PROTECTED });
+  assert.equal(got.ok, true, got.problem);
+  assert.match(got.patch, /^\+step 5, cached$/m);
+  assert.doesNotMatch(got.patch, /step 25/);
+});
+
+test("hand-over: GitHub's head of pendulum/<issue> is that exact ref, never one whose name ends in it (#870)", async () => {
+  const r = protectedRepos({}, {});
+  git(r.origin, "update-ref", "refs/heads/a/refs/heads/pendulum/7", git(r.origin, "rev-parse", "main"));
+  const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
+  assert.equal(box.expected(), "", "no pendulum/7 on GitHub");
 });
 
 test("hand-over: a handover.patch made before main changed the same file merges with main's change or is refused, never a silent revert (#870)", async () => {
