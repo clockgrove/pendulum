@@ -373,6 +373,13 @@ test("#730: on the runners a review is judged lost from its job's state at once,
 
 // ------------------------------------------------------------- the six bugs
 
+test("#849: a Block's part count on the way is no delivery: the last part's delivery, naming no part, closes the Objective", () => {
+  const exits = [exit("followed", -90, { followed: 829 }), exit("blocked", -60, { pr: 832, remaining: 1 }), exit("delivered", -30, { pr: 832 })];
+  const pr = merged(832);
+  assert.equal(closesObjective(exits, 832), true);
+  assert.equal(is({ exits, pr }, "Done", "finish").followed, 832);
+});
+
 test("#798: a split part that ended in a Question or a Block keeps Refs #N: whether a PR closes the Objective is read from its exit records alone", () => {
   // The part's delivery named two items left; the stage after it (an answer pass that asked a Question) named no part.
   const exits = [exit("delivered", -30, { pr: 40, remaining: 2 }), exit("question", -10, { pr: 40, stage: "review", form: "pr" })];

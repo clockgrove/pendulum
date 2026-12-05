@@ -430,8 +430,12 @@ export function epochOf({ exits = [], restart = null, created = null }) {
 /** epochOf from the issue and its comments as GitHub returned them. */
 export const epochIn = (issue, comments, { writersKnown = true } = {}) => epochOf({ exits: exitsOf(comments, issue.number, { writersKnown }).records ?? [], restart: restartedAt(comments || []), created: issue.created_at ?? null });
 
-/** How many items PR `pr`'s part leaves for the next: its newest exit record that names a part; 0 with none (the last part, or no split). */
-export const remainingOf = (exits, pr) => exits.findLast((x) => x.pr === pr && Number.isInteger(x.remaining))?.remaining ?? 0;
+/**
+ * How many items PR `pr`'s part leaves for the next: its newest delivered record that names a part; 0 with none (the
+ * last part, or no split). A delivery decides its part: a Block's or a Question's count on the way is that stage's
+ * guess, which the delivery after it, naming no part as the last part does, overrides (#849).
+ */
+export const remainingOf = (exits, pr) => exits.findLast((x) => x.pr === pr && x.kind === "delivered" && Number.isInteger(x.remaining))?.remaining ?? 0;
 
 /** The PRs whose merge Pendulum has followed (a next part queued, the split's cap Blocked), oldest first. */
 export const followedOf = (exits) => exits.filter((x) => Number.isInteger(x.followed)).map((x) => x.followed);
