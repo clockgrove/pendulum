@@ -11,8 +11,8 @@ import { parseDecision } from "../scripts/lib/adapters/decider-ai-gateway.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changedPathIn, changeMentions, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
-import { BASE_PROBE_MS, baseFailureReason, baseWaitOf, probeTarget, undecidedOnBase } from "../scripts/lib/reds.mjs";
-import { cappedFreshEnd, freshPassUsd, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, keepProbe, probeJobs, probeTarget, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { cappedFreshEnd, freshPassUsd, probeDeferral, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/red-logs/${name}`, import.meta.url), "utf8");
@@ -996,6 +996,67 @@ test("#727: red the same way on the base's probe, the stage ends waiting for the
   assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait, cause: "work" });
   // validationLoop: the base's red ends the pass with its wait, before any fix pass.
   assert.match(SESSION, /if \(allOnBase\(detail\)\) \{\s*const reason = baseFailureReason\(detail\);\s*const wait = baseWaitOf\(detail\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
+});
+
+test("#862: a red the default branch fails the same way ends waiting for it whatever triage reads; triage only puts the probe after one fix pass, and a green probe is a fix pass", async () => {
+  const sha = "d".repeat(40);
+  const w = github({ jobs: { 41: testFailed }, logs: { 41: failingLog } });
+  const C = "c".repeat(40);
+  // The red on the PR's head as redDetail reads it, with no steady base match: one red run on main is not two of three.
+  const read = () => ({ branch: "main", truncated: false, jobs: [{ name: "quality", id: 41, sig, base: null, aggregate: false, baseUndecided: null, evidence: null }] });
+  // The default branch's probe (redDetail freshBase): its rerun of the job, judged as one independent red.
+  const rerun = (conclusion) => async (j) => {
+    const run = { id: 7, conclusion };
+    return { run, sha: C, how: "probe", sig, match: await baseMatch(j, [{ run, sig }], undefined, 1), runs: [] };
+  };
+  // validationLoop's probe on a red (probeOf): triage's read through probeDeferral, `seen` the reds the stage saw before.
+  const probed = async (t, seen, conclusion = "failure") => {
+    const detail = read();
+    await probeJobs({ jobs: detail.jobs, branch: "main", defer: (j) => probeDeferral({ run: red41.find((r) => r.name === j.name), seen, ask: async (run) => (await on(t.probeBase({ sha, run }), w)).value }), fresh: rerun(conclusion) });
+    return detail;
+  };
+  const handed = [{ jobs: [{ name: "quality" }] }];
+  for (const answer of [change(0.95), flaky(0.99)]) {
+    const t = triage({ decider: asking(answer) });
+    await on(t.red({ sha, failedRuns: red41, required: ["quality"], until: Date.now() + 60_000 }), w);
+    // The first red: a change-caused read puts the probe after one fix pass; any other read probes now.
+    const first = await probed(t, []);
+    assert.equal(allOnBase(first), answer.verdict === "flaky_or_infra", `${answer.verdict}: the first red`);
+    // The red as it stands after a fix pass handed it: probed whatever triage reads, and it ends waiting, never Blocked.
+    const after = await probed(t, handed);
+    const wait = baseWaitOf(after);
+    assert.deepEqual(wait, { branch: "main", sha: C, jobs: ["quality"] });
+    assert.deepEqual(exitOf({ baseFailure: baseFailureReason(after), baseWait: wait }, false).exit, "waiting", answer.verdict);
+    // A green probe: the red is this change's, and the fix pass runs.
+    assert.equal(allOnBase(await probed(t, handed, "success")), false);
+  }
+  // validationLoop: every red's probe passes the stage's reds as `seen`, and a fix pass that committed nothing (#316: no
+  // rerun, triage read it as the change's) reads the red as it stands with the probe, before the fresh pass or the Block.
+  assert.match(SESSION, /const probeOf = \(v\) => \(\{ defer: \(r\) => probeDeferral\(\{ run: r, seen: \[handed, \.\.\.seen\], ask: [^\n]*?probed: probes,/);
+  assert.match(SESSION, /if \(v\.unchanged\) \{[\s\S]{0,1200}?const standing = v\.unchanged\.fresh \? null : \(rerun \?\? \(last\?\.fromChecks && last\.failedRuns\?\.length \? last : null\)\);\s*const now = standing \? await redOf\(standing\) : null;[\s\S]{0,400}?if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,600}?baseFailure: reason, baseWait: wait \};[\s\S]*?freshPassDenied\(/);
+});
+
+test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {
+  const now = Date.parse("2026-11-11T22:30:00Z");
+  const C = "c".repeat(40);
+  const D = "d".repeat(40);
+  const run = (id, started_at, completed_at, more = {}) => ({ id, name: "quality", status: "completed", conclusion: "success", started_at, completed_at, ...more });
+  const old = run(5, "2026-11-11T19:00:00Z", "2026-11-11T19:05:00Z");
+  const probed = new Map();
+  const first = { red: { id: 41, name: "quality", started_at: "2026-11-11T21:55:00Z" }, runs: [{ run: old, sha: C }], branch: "main", head: C, headRuns: [old], until: now + 20 * 60_000, now, probed };
+  assert.equal(probeTarget(first).last, old, "the first red: main@C is rerun");
+  // The rerun passed (redDetail freshBase keeps it); the next red head, newer than that rerun, reads it again.
+  const rerun = run(6, "2026-11-11T21:58:00Z", "2026-11-11T22:03:00Z");
+  const kept = keepProbe(probed, { name: "quality", head: C }, { run: rerun, sha: C, how: "probe" });
+  const second = { ...first, red: { id: 51, name: "quality", started_at: "2026-11-11T22:20:00Z" }, runs: [{ run: rerun, sha: C }, { run: old, sha: C }], headRuns: [old, rerun] };
+  assert.deepEqual(probeTarget(second), { reused: kept });
+  assert.deepEqual(probeTarget({ ...second, probed: new Map() }).last, rerun, "without the stage's results it would be rerun again");
+  // main moved to D: probed again.
+  const onD = run(8, "2026-11-11T22:10:00Z", "2026-11-11T22:14:00Z");
+  assert.equal(probeTarget({ ...second, head: D, runs: [{ run: onD, sha: D }, { run: rerun, sha: C }], headRuns: [onD] }).last, onD);
+  // Only a run on the head is kept.
+  keepProbe(probed, { name: "quality", head: D }, { run: rerun, sha: C, how: "newer" });
+  assert.equal(probed.size, 1);
 });
 
 // ------------------------------------------------------------------ a cancel a newer run replaced (#519)

@@ -1541,6 +1541,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   // after the passes that committed since, which is no progress; any other goes to its fix pass, no decision model asked.
   let handed = handedIn;
   const seen = progressCheck?.seen ?? [];
+  // The default branch's probes this stage made, by job and base head (reds.mjs keepProbe), kept beside `seen` for all
+  // the stage's loops: a probe is not made again while the base head stands (#862).
+  const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
   const judgeProgress = progressCheck?.judge ?? exactJudge;
@@ -1807,10 +1810,12 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (u?.limited) throw new UsageLimitReached(u.limited, { since: Date.now(), label: "same-failure check" });
     return u;
   };
-  // The default branch's probe (reds.mjs redDetail `probe`, #727): for a failing job triage does not read as the change's
-  // and whose failure names nothing the PR changes, a base run older than the red is rerun once, within the stage's
-  // wall clock less CHECKS_WAIT_GUARD_MS (at most reds.mjs BASE_PROBE_MS), and its fresh run decides.
-  const probeOf = (v) => (triage?.probeBase ? { eligible: (r) => triage.probeBase({ sha: v.sha, run: r }), until: Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), signal, ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}) } : null);
+  // The default branch's probe (reds.mjs redDetail `probe`, #727) of every failing job, with or without triage: a base
+  // run older than the red is rerun once, within the stage's wall clock less CHECKS_WAIT_GUARD_MS (at most reds.mjs
+  // BASE_PROBE_MS), and its fresh run decides. Triage may put a job's probe off past one fix pass (probeDeferral), never
+  // skip it: a job the stage saw fail before (`seen`, `handed`) is probed now. A probe's base run is reused while the
+  // default branch's head stands (`probes`, reds.mjs keepProbe).
+  const probeOf = (v) => ({ defer: (r) => probeDeferral({ run: r, seen: [handed, ...seen], ask: triage?.probeBase ? (x) => triage.probeBase({ sha: v.sha, run: x }) : null }), probed: probes, until: Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), signal, ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}) });
   const redOf = async (v) => {
     const failed = v.failed;
     const read = v.fromChecks && v.failedRuns?.length && !failed.timedOut;
@@ -1933,35 +1938,44 @@ export async function validationLoop({ checkout, commands, harness, model, effor
       let block = unchangedBlock(v.unchanged, lastLead);
       // A fresh pass that committed nothing hands the stage back the worker's own thread, the one that carries the work.
       if (v.unchanged.fresh && freshHeads.get(head)?.session) session.id = freshHeads.get(head).session;
+      // The red as it stands after the fix pass that changed nothing (the head's rerun's, when one was made: it can fail
+      // another way than the red the fix pass had), read with the default branch probed for each failing job whatever
+      // triage read (#862: the fix pass was handed them, probeOf), before the fresh worker pass or the Block. One the
+      // default branch fails the same way ends the stage waiting for it (#727), as any red does. A fresh pass's own
+      // unchanged red follows that same reading of this head.
+      const rerun = v.rerunRed?.failedRuns?.length ? v.rerunRed : null;
+      const standing = v.unchanged.fresh ? null : (rerun ?? (last?.fromChecks && last.failedRuns?.length ? last : null));
+      const now = standing ? await redOf(standing) : null;
+      if (now) {
+        const after = rerun ? "red after its rerun" : "red, unchanged by its fix pass";
+        const output = String(standing.failed?.output || "").slice(-6000);
+        if (allOnBase(now.detail)) {
+          const reason = baseFailureReason(now.detail);
+          const wait = baseWaitOf(now.detail);
+          log(`${label} pass ${passes} ${after}: ${reason}`);
+          if (onPhase) await onPhase(`${label} pass ${passes} ${after}: ${reason}; no fresh worker pass: ${baseWaitText(wait)}`, { step: "ci", red: "base", ...baseWaitStep(wait) });
+          return { green: false, passes, lastOutput: output, command: v.command, usage, baseFailure: reason, baseWait: wait };
+        }
+        const unjudged = unjudgedBase(now.detail);
+        if (unjudged) {
+          log(`${label} pass ${passes} ${after}: ${unjudged.why}`);
+          if (onPhase) await onPhase(`${label} pass ${passes} ${after}: ${unjudged.why}; no fresh worker pass`, { step: "ci", red: "unjudged" });
+          return { green: false, passes, lastOutput: output, command: v.command, usage, stalled: unjudged.why, stalledCause: unjudged.cause };
+        }
+      }
       // A red that is the work's gets one fresh worker pass, a new session, before the Block: once per head, when what
       // is left of max_usd and the wall clock carries a whole pass. An outage or a setup gap Blocks at once, as no code
       // can fix it.
       if (block.cause === "work" && !v.unchanged.fresh && lastFix && !freshHeads.has(head)) {
-        // The red as it stands after the head's rerun, when one was made: it can fail another way than the red the fix
-        // pass had, and the fresh pass and the Block quote that one. One the default branch fails the same way is
-        // handed back, as any red is.
+        // The fresh pass and the Block quote the red as it stands after the head's rerun, when one was made.
         let red = lastFix;
-        if (v.rerunRed?.failedRuns?.length) {
-          const now = await redOf(v.rerunRed);
-          if (allOnBase(now.detail)) {
-            const reason = baseFailureReason(now.detail);
-            const wait = baseWaitOf(now.detail);
-            log(`${label} pass ${passes} red after its rerun: ${reason}`);
-            if (onPhase) await onPhase(`${label} pass ${passes} red after its rerun: ${reason}; no fresh worker pass: ${baseWaitText(wait)}`, { step: "ci", red: "base", ...baseWaitStep(wait) });
-            return { green: false, passes, lastOutput: String(v.rerunRed.failed.output || "").slice(-6000), command: v.command, usage, baseFailure: reason, baseWait: wait };
-          }
-          const unjudged = unjudgedBase(now.detail);
-          if (unjudged) {
-            log(`${label} pass ${passes} red after its rerun: ${unjudged.why}`);
-            if (onPhase) await onPhase(`${label} pass ${passes} red after its rerun: ${unjudged.why}; no fresh worker pass`, { step: "ci", red: "unjudged" });
-            return { green: false, passes, lastOutput: String(v.rerunRed.failed.output || "").slice(-6000), command: v.command, usage, stalled: unjudged.why, stalledCause: unjudged.cause };
-          }
-          red = { ...lastFix, ...now, command: v.rerunRed.failed.command, rec: lastFix.rec };
+        if (rerun && now) {
+          red = { ...lastFix, ...now, command: rerun.failed.command, rec: lastFix.rec };
           // The fresh pass is judged against the red it is handed.
-          handed = redShape(v.rerunRed, now);
+          handed = redShape(rerun, now);
           seen.push(handed);
           lastLead = now.lead || lastLead;
-          last = { ...last, failed: v.rerunRed.failed };
+          last = { ...last, failed: rerun.failed };
           block = unchangedBlock(v.unchanged, lastLead);
         }
         // Read after the rerun's red (its reads can wait on a rate limit): what is left now.
@@ -2115,7 +2129,7 @@ export async function workValidation(args, cross = null) {
   const spent = () => (args.spentUsd || 0) + sumSpend(usage).usd;
   // One list of the stage's reds for every loop (the recurrence check reads it): the caller's progress check's, else,
   // with cross-OS CI on, the exact checks' own.
-  if (cross && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [] } };
+  if (cross && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [], probes: new Map() } };
   for (;;) {
     const v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: !!cross }));
     if (!cross || v.aborted || !(v.green || v.handedOff)) return v;
@@ -4061,6 +4075,22 @@ export async function baseJudge(triage, { sha, failedRuns }) {
   if (m?.ok) return triage.same;
   log(`base-failure check on ${String(sha).slice(0, 7)}: by failure signature only, as ${m?.why || "nothing was said"}`);
   return null;
+}
+
+/**
+ * Why the default branch's probe of failing job `run` waits (reds.mjs probeJobs `defer`, #862), else null. The probe is
+ * the fact; triage's read only orders it after one fix pass. A job triage reads as the change's at the floor, or whose
+ * failure names a file or test the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
+ * stage was handed with that job failing, is probed after that pass. A job in any red the stage saw before (`seen`, red
+ * shapes: validationLoop redShape, the one the last fix pass was handed among them) is probed now, whatever triage
+ * reads. No triage, or a read that fails, defers nothing.
+ */
+export async function probeDeferral({ run, seen = [], ask = null }) {
+  if (!ask || seen.some((red) => red?.jobs?.some((j) => j.name === run.name))) return null;
+  const a = await Promise.resolve()
+    .then(() => ask(run))
+    .catch(() => null);
+  return a && !a.ok ? a.why || "triage gave no reason" : null;
 }
 
 /**

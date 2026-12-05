@@ -1837,7 +1837,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     return { ok: true, why: "" };
   };
 
-  // Whether a failing job of a red on `sha` may have the default branch probed for it (reds.mjs redDetail `probe`, #727):
+  // Whether a failing job of a red on `sha` has the default branch probed for it before its first fix pass (reds.mjs
+  // probeJobs, #727), rather than after it (session.mjs probeDeferral, #862: triage orders the probe, never skips it):
   // triage gave it no change-caused verdict at the floor on this head, and its failure names no file or test the PR
   // changes (namesChange). Unlike modelBase, a job with no verdict (triage off, an error, not asked) qualifies. {ok, why}.
   const probeBase = function* ({ sha, run }) {

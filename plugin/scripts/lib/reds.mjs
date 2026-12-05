@@ -30,14 +30,18 @@ const newestFirst = (a, b) => String(b.completed_at).localeCompare(String(a.comp
  * started at or after the red `red` did, read rather than made again; else `{going, last, until}`, the run on the
  * branch's head (`head`, its check runs `headRuns`) to wait for (`going`) or rerun (`last`), by `until` (the stage's
  * `until`, at most BASE_PROBE_MS from `now`). No probe when what is left by then is under what `last` took (or
- * PROBE_FLOOR_MS). A skipped run is no evidence: never read as the fresh run, never rerun.
+ * PROBE_FLOOR_MS). A skipped run is no evidence: never read as the fresh run, never rerun. `{reused}`: the run this
+ * stage's own probe of the job already read on `head` (`probed`, keepProbe), read again rather than rerun while the
+ * branch's head has not moved (#862), so a stage pays one probe per job and base head, however many reds it sees.
  */
-export function probeTarget({ red, runs, branch, head, headRuns, until: stageUntil, now }) {
+export function probeTarget({ red, runs, branch, head, headRuns, until: stageUntil, now, probed = null }) {
   const short = (s) => String(s).slice(0, 7);
   const redAt = Date.parse(red.started_at);
   if (!Number.isFinite(redAt)) return { no: "the red run's start is not known" };
   // GitHub's own state first: a base run that started at or after the red (another stage's probe) is read, not made again.
   if (runs[0] && Date.parse(runs[0].run.started_at) >= redAt) return runs[0].run.conclusion === "skipped" ? { no: `${branch}'s newest run of it was skipped` } : { newer: runs[0] };
+  const kept = head ? (probed?.get(probeKey(red.name, head)) ?? null) : null;
+  if (kept) return { reused: kept };
   const mine = head ? headRuns.filter((x) => x.name === red.name) : [];
   const going = mine.find((x) => x.status !== "completed");
   const last = mine.filter((x) => x.status === "completed").sort(newestFirst)[0];
@@ -48,6 +52,19 @@ export function probeTarget({ red, runs, branch, head, headRuns, until: stageUnt
   const need = Math.max(0, Date.parse(last?.completed_at) - Date.parse(last?.started_at)) || PROBE_FLOOR_MS;
   if (until - now < need) return { no: `${Math.max(0, Math.round((until - now) / 60_000))} min of the stage is left, under the ${Math.round(need / 60_000)} min its run takes` };
   return { going, last, until };
+}
+
+/** A stage's probe results (keepProbe, probeTarget `probed`): by job name and the default branch's head the probe read. */
+export const probeKey = (name, head) => `${name}\n${head}`;
+
+/**
+ * Keep the base run a probe read (`fresh`, redDetail freshBase: {run, sha, how}) in the stage's results (`probed`, a
+ * Map: validationLoop `probes`), by job `name` and the default branch's `head`, for probeTarget to reuse while that head
+ * stands. Only a run on that head is kept: a run on an older commit says nothing of it.
+ */
+export function keepProbe(probed, { name, head }, fresh) {
+  if (probed && head && fresh?.sha === head) probed.set(probeKey(name, head), fresh);
+  return fresh;
 }
 
 /** `text` within `cap` characters: the tail kept, with a first line that says what was cut. */
@@ -158,8 +175,8 @@ export function evidenceText({ branch, job, evidence, lines }) {
  * it, GitHub's compare; `diffError` says why there is none.
  * With `sinceGreen` false (a merge queue commit, no head of the PR) neither is read: `green` and `diff` are null.
  * `token` reads the repository and the PR; `actionsToken` the job logs and jobs, and reruns the probe's job.
- * `probe` ({eligible(r), until, signal, pollMs?}, #727): for a failing job `eligible` lets (triage.mjs openTriage
- * `probeBase`: no change-caused verdict at the floor, no failure naming what the PR changes), the default branch is
+ * `probe` ({defer(r), until, signal, pollMs?, probed?}, #727; `probed` the stage's probe results, keepProbe): for each failing job (probeJobs; `defer` may put it off past
+ * one fix pass, session.mjs probeDeferral, never skip it), the default branch is
  * read beside the red rather than steadily (freshBase): its newest run of the job, when that started at or after the red
  * did (another stage's probe, a later push: GitHub's own state, so no second probe), else that job on the branch's head
  * rerun once (triage.mjs rerunJob) and waited for until `until` (at most BASE_PROBE_MS) or `signal`. That one run decides:
@@ -207,9 +224,14 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
   const freshBase = async (r, runs) => {
     const head = baseCommits[0];
     // The head's runs were read with the base's newest runs (baseRunsOf starts at the head), so this reads no more.
-    const t = probeTarget({ red: r, runs, branch, head, headRuns: head ? await onCommit(head) : [], until: probe.until, now: Date.now() });
+    const t = probeTarget({ red: r, runs, branch, head, headRuns: head ? await onCommit(head) : [], until: probe.until, now: Date.now(), probed: probe.probed });
     if (t.no) return no(r, t.no);
-    if (t.newer) return { ...t.newer, how: "newer" };
+    // Kept with what readSide reads of it, so a reuse reads no log again.
+    if (t.newer) return keepProbe(probe.probed, { name: r.name, head }, { ...t.newer, how: "newer" });
+    if (t.reused) {
+      logLine(`base probe of ${r.name}: ${branch}@${short(head)} has not moved since this stage's probe of it read job ${t.reused.run.id}, so that run is read again, not rerun`);
+      return { ...t.reused, reused: true };
+    }
     let going = t.going;
     const { last, until } = t;
     const waitFor = { token: actionsToken, until, signal: probe.signal, ...(probe.pollMs !== undefined ? { pollMs: probe.pollMs } : {}) };
@@ -229,7 +251,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     const after = (await onCommit(head)).filter((x) => x.name === r.name && x.status === "completed" && x.id !== last?.id).sort(newestFirst)[0];
     if (!after) return no(r, `no new run of it on ${branch}@${short(head)} could be read`);
     if (after.conclusion === "skipped") return no(r, `its run on ${branch}@${short(head)} was skipped`);
-    return { run: after, sha: head, how: "probe" };
+    return keepProbe(probe.probed, { name: r.name, head }, { run: after, sha: head, how: "probe" });
   };
   const jobs = [];
   // Each job's base reads and its own side, for the probe after the steady rule (#727).
@@ -254,30 +276,21 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     kept.set(j, { r, runs, side });
     jobs.push(j);
   }
-  // The probe (#727), only where it can make the red the default branch's: no job was left out, and every failing job
-  // not already a steady base match (an aggregate aside) qualifies (`probe.eligible`). The jobs are probed in order, up to
-  // the first whose fresh run says the red is not all the base's (or that could not be read), and each fresh run decides
-  // its job alone: one independent red beside the PR's.
-  const open = probe && branch && !truncated ? jobs.filter((j) => !j.base && !j.aggregate) : [];
-  let fit = open.length > 0;
-  for (const j of open) {
-    const ok = await Promise.resolve(probe.eligible(kept.get(j).r)).catch((e) => ({ ok: false, why: `its check failed (${String(e?.message || e).slice(0, 80)})` }));
-    if (ok?.ok) continue;
-    no(j, `not probed, as ${ok?.why || "nothing was said"}`);
-    fit = false;
-    break;
-  }
-  for (const j of fit ? open : []) {
-    const { r, runs, side } = kept.get(j);
-    const fresh = await freshBase(r, runs);
-    if (!fresh) break;
-    await readSide(fresh, r.name);
-    const match = await baseMatch(side, [fresh], same ?? sameBySignature, 1);
-    logLine(`base probe of ${r.name}: ${branch}@${short(fresh.sha)}'s ${fresh.how === "probe" ? "rerun" : "run newer than this red"} ${PASSED.includes(fresh.run.conclusion) ? "passed: the red is this change's" : match.base ? "fails the same way: a base failure" : "fails another way, or could not be judged"}`);
-    j.base = match.base ? { sha: fresh.sha, said: match.said, exact: match.exact, fresh: fresh.how } : null;
-    j.baseUndecided = undecidedOf(match);
-    if (!runs.some((x) => x.run.id === fresh.run.id)) j.evidence = baseEvidence([fresh, ...runs].slice(0, BASE_RUNS));
-    if (!j.base && (!j.baseUndecided || j.baseUndecided.limited)) break;
+  // The probe (#727, #862): probeJobs, each job's fresh base run read (freshBase) and judged as one independent red.
+  if (probe && branch) {
+    await probeJobs({
+      jobs,
+      branch,
+      truncated,
+      defer: (j) => probe.defer?.(kept.get(j).r) ?? null,
+      fresh: async (j) => {
+        const { r, runs, side } = kept.get(j);
+        const fresh = await freshBase(r, runs);
+        if (!fresh) return null;
+        await readSide(fresh, r.name);
+        return { ...fresh, match: await baseMatch(side, [fresh], same ?? sameBySignature, 1), runs };
+      },
+    });
   }
   // A red required check whose run has other failing jobs: its workflow file at the run's head says which of them it
   // needs and which may fail without failing the run (triage.mjs workflowJobs), so the Block's lead (leadJobs) quotes a
@@ -297,6 +310,46 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     }
   }
   return { jobs, truncated, branch, green, diff, diffError };
+}
+
+/**
+ * The default branch's probe over a red's read jobs (redDetail's `jobs`, #727): only where it can make the red the
+ * base's, so no job was left out (`truncated`) and every failing job not already a steady base match (an aggregate
+ * aside) is probed now. `defer(j)` says why a job's probe waits (session.mjs probeDeferral: triage reads it as the
+ * change's on a red no fix pass was handed yet, #862), else null; one deferred job defers them all, as the red cannot be
+ * all the base's without it. A deferral is never a veto: the stage probes again, with nothing deferred, before any fix
+ * pass, fresh worker pass or Block that follows a fix pass handed that job. The jobs are probed in order, up to the
+ * first whose fresh run says the red is not all the base's (or that could not be read); `fresh(j)` is that one base
+ * run ({run, sha, how, match, runs}: redDetail freshBase, `match` its baseMatch with `need` 1, `runs` the steady rule's),
+ * or null when there is none (the steady rule decides, and freshBase said why). Each fresh run decides its job alone:
+ * one independent red beside the PR's. Sets each probed job's `base`, `baseUndecided` and `evidence`.
+ */
+export async function probeJobs({ jobs, branch, truncated = false, defer = () => null, fresh }) {
+  const open = branch && !truncated ? jobs.filter((j) => !j.base && !j.aggregate) : [];
+  const deferred = [];
+  for (const j of open) {
+    // A deferral that cannot be read is no reason to wait: the job is probed now.
+    const why = await Promise.resolve()
+      .then(() => defer(j))
+      .catch(() => null);
+    if (why) deferred.push({ name: j.name, why });
+  }
+  if (deferred.length) {
+    for (const d of deferred) logLine(`base probe of ${d.name} on ${branch}: deferred, as ${d.why}; the fix pass goes first, and ${branch} is probed before any later fix pass, fresh worker pass or Block on a red where ${d.name} still fails; the steady rule (${BASE_MATCHES} of ${BASE_RUNS} runs) decides for now`);
+    return;
+  }
+  const short = (s) => String(s).slice(0, 7);
+  for (const j of open) {
+    const f = await fresh(j);
+    if (!f) break;
+    const { match } = f;
+    logLine(`base probe of ${j.name}: ${branch}@${short(f.sha)}'s ${f.reused ? "run this stage's probe read" : f.how === "probe" ? "rerun" : "run newer than this red"} ${PASSED.includes(f.run.conclusion) ? "passed: the red is this change's" : match.base ? "fails the same way: a base failure" : "fails another way, or could not be judged"}`);
+    j.base = match.base ? { sha: f.sha, said: match.said, exact: match.exact, fresh: f.how } : null;
+    j.baseUndecided = undecidedOf(match);
+    const runs = f.runs || [];
+    if (!runs.some((x) => x.run.id === f.run.id)) j.evidence = baseEvidence([f, ...runs].slice(0, BASE_RUNS));
+    if (!j.base && (!j.baseUndecided || j.baseUndecided.limited)) break;
+  }
 }
 
 /** A baseMatch's judgement with no answer, as a job's `baseUndecided` ({cause, said, limited?}), else null. */
