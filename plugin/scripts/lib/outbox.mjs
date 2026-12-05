@@ -11,10 +11,10 @@ import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
-import { readOnlyRules, restoreCwd, restoreToHead } from "./local.mjs";
+import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
-import { LEGACY_POINTER_HEAD, SKIP_SMUDGE_ENV, lfsEndpoint, lfsPinArgs, lfsQuotaLine, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, lfsEndpoint, lfsPinArgs, lfsQuotaLine, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -22,7 +22,7 @@ import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
-import { HIDDEN, entriesProblem, handoverName, patchTextProblem, protectedSpecs, rawEntries } from "./handover.mjs";
+import { entriesProblem, handoverName, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
@@ -1596,66 +1596,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return { paths: differ, own: own.filter((f) => differ.includes(f)) };
   };
 
-  // The edits on protected paths the agent made in its checkout, by path, as each harness turn left them (captureHandover).
-  const captured = new Map();
-  let captureFailed = "";
   /**
-   * Capture what the agent changed in place on a protected path it can write in its checkout, against the checkout's
-   * HEAD: each file added, changed or deleted there (an untracked one that is not ignored included; Pendulum's own
-   * plugin files are ignored), as {path, mode, content} or {path, deleted: true}, a later capture's of a path replacing
-   * an earlier one's. With `sandboxed`, the read-only paths (local.mjs readOnlyRules) are left out: the agent cannot
-   * write them, so a difference there is the old bytes a HEAD it moved left (restoreReadOnly's to put back), never an
-   * edit; its change there comes only in handover.patch. Called at the end of every harness turn (harness.mjs
-   * TURN_END), so the hand-over (handoff.mjs handoverChecker) keeps an edit whatever later moves the checkout
-   * (Pendulum's forced checkout of a rebase or of the next stage's branch, the stage-start clean). Read as the agent, in
-   * its sandbox, from restoreCwd as the restore is, through a scratch index in its .git: the checkout's own index and
-   * files are left as they are, and a symlink is read as a link, never followed. A capture that fails is kept
-   * (captureError): the hand-over then cannot go out.
+   * The worker's hand-over of protected paths as Pendulum publishes it (checkHandover), checked against the tree of the
+   * branch as GitHub has it (the default branch's when there is none): {ok: true, patch, files} or {ok: false, problem}.
    */
-  box.captureHandover = async () => {
-    const index = join(checkout, ".git", `pendulum-handover-${process.pid}.index`);
-    const cwd = restoreCwd(checkout, agentGitEnv);
-    const run = (args, opts = {}) => exec(...backend(agentGitEnv).sandbox.git(["env", `GIT_INDEX_FILE=${index}`, ...Object.entries(SKIP_SMUDGE_ENV).map(([k, v]) => `${k}=${v}`), "git", "-C", checkout, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], agentGitEnv), { env: agentGitEnv, ...(cwd ? { cwd } : {}), ...opts });
-    const must = async (args, opts) => {
-      const r = await run(args, opts);
-      if (r.code !== 0 || r.truncated) throw commandFailed(`git ${args.find((a) => !a.startsWith("-"))} could not read the edits on protected paths`, r);
-      return r.stdout;
-    };
-    try {
-      if ((await run(["rev-parse", "--verify", "-q", "HEAD^{commit}"])).code !== 0) return;
-      const specs = protectedSpecs(protectedList);
-      if (!specs.length) return;
-      const list = async (args) => String(await must(args)).split("\0").filter(Boolean);
-      const paths = protectedTouched([...new Set([...(await list(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--", ...specs])), ...(await list(["ls-files", "-z", "--others", "--exclude-standard", "--", ...specs]))])], protectedList).filter((p) => !sandboxed || !protectedTouched([p], readOnlyRules({ srt })).length);
-      if (!paths.length) return;
-      await must(["read-tree", "HEAD"]);
-      await must(["--literal-pathspecs", "add", "-A", "--", ...paths]);
-      const entries = rawEntries(await must(["--literal-pathspecs", "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "HEAD", "--", ...paths]));
-      if (!entries) throw new Error("git's list of them could not be read");
-      for (const e of entries) {
-        if (e.status === "D") captured.set(e.path, { path: e.path, deleted: true });
-        else {
-          captured.set(e.path, { path: e.path, mode: e.newMode, content: await must(["cat-file", "blob", e.newId], { encoding: "buffer", maxBytes: readMaxBytes }) });
-        }
-      }
-    } catch (e) {
-      captureFailed = String(e?.message || e).slice(0, 200);
-      log(`the edits on protected paths could not be captured for the hand-over: ${captureFailed}`);
-    } finally {
-      await exec(...backend(agentGitEnv).sandbox.git(["rm", "-f", "--", index], agentGitEnv), { env: agentGitEnv, ...(cwd ? { cwd } : {}) }).catch(() => {});
-    }
-  };
-  /** The captured edits on protected paths (captureHandover), in the order first captured. */
-  box.captured = () => [...captured.values()];
-  /** Why a capture failed, or "". */
-  box.captureError = () => captureFailed;
-
-  /**
-   * The hand-over as Pendulum publishes it (checkHandover): the worker's `patch` with the captured edits (`overlay`) on
-   * top, checked against the tree of the branch as GitHub has it (the default branch's when there is none): {ok: true,
-   * patch, files} or {ok: false, problem}.
-   */
-  box.handover = async (patch, overlay = []) => checkHandover(git, { patch, overlay, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
+  box.handover = async (patch) => checkHandover(git, { patch, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
 
   /** How many commits the default branch has that the Objective's branch (as GitHub has it) lacks. */
   box.behind = async () => (expected ? Number(await must(["rev-list", "--count", `${expected}..${base}`])) || 0 : 0);
@@ -2359,49 +2304,37 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
 
 /**
  * A hand-over (handover.mjs) as Pendulum publishes it: the worker's `patch` really applied (`git apply --cached`) to
- * `tree` on a scratch `index`, then the edits Pendulum captured in the checkout (`overlay`, outbox captureHandover:
- * {path, mode, content} or {path, deleted}) put on top of it, the later standing, the changes read back from git
- * (`diff-index --raw -z --no-renames`) and held to entriesProblem (`protectedList`: every file under a protected path),
- * and then git's own diff of those files (no renames, no external diff or textconv, no colour) held to patchTextProblem.
- * Only that regenerated diff is ever published or applied, never the worker's text, so whatever the worker's patch says
- * (a rename or copy from outside, a mode, a garbage or header-only line) the published one shows exactly the files and
- * changes it makes. A rename or copy in the worker's patch (git's own summary of it) is refused outright. A file of the
- * patch whose change `tree` already has (its reverse applies there: the same edit landed on the default branch and the
- * branch took it) is left out, and a captured file `tree` has as captured changes nothing; when nothing is left, the
- * hand-over is none: {ok: true, patch: "", files: []}. `git(args, {env, input})` runs git in a repository holding
- * `tree`, with `git.env()` its environment; nothing is written to it but objects and the scratch index, which is
- * removed. `against` names the tree in a refusal. {ok: true, patch, files} or {ok: false, problem}.
+ * `tree` on a scratch `index`, the changes read back from git (`diff-index --raw -z --no-renames`) and held to
+ * entriesProblem (`protectedList`: every file under a protected path), and then git's own diff of those files (no
+ * renames, no external diff or textconv, no colour) held to patchTextProblem. Only that regenerated diff is ever
+ * published or applied, never the worker's text, so whatever the worker's patch says (a rename or copy from outside, a
+ * mode, a garbage or header-only line) the published one shows exactly the files and changes it makes. A rename or copy
+ * in the worker's patch (git's own summary of it) is refused outright. A file whose change `tree` already has (its
+ * reverse applies there: the same edit landed on the default branch and the branch took it) is left out, and when every
+ * file's is, the hand-over is none: {ok: true, patch: "", files: []}. Every other file's hunks must apply to `tree` as
+ * git applies them, with the default branch's own later changes kept around them, or the patch is refused: never a
+ * silent revert. `git(args, {env, input})` runs git in a repository holding `tree`, with `git.env()` its environment;
+ * nothing is written to it but objects and the scratch index, which is removed. `against` names the tree in a refusal.
+ * {ok: true, patch, files} or {ok: false, problem}.
  */
-export async function checkHandover(git, { patch, tree, index, against, protectedList, overlay = [] }) {
+export async function checkHandover(git, { patch, tree, index, against, protectedList }) {
   const text = String(patch ?? "");
-  const before = text.trim() || !overlay.length ? patchTextProblem(text) : "";
+  const before = patchTextProblem(text);
   if (before) return { ok: false, problem: before };
   const env = { ...git.env(), GIT_INDEX_FILE: index };
   try {
+    const summary = await git(["apply", "--summary", "-"], { env, input: text });
+    if (summary.code !== 0) return { ok: false, problem: "is no patch git can read" };
+    if (/^ (rename|copy) /m.test(summary.stdout)) return { ok: false, problem: "renames or copies a file: hand over the new file whole" };
     if ((await git(["read-tree", tree], { env })).code !== 0) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
-    if (text.trim()) {
-      const summary = await git(["apply", "--summary", "-"], { env, input: text });
-      if (summary.code !== 0) return { ok: false, problem: "is no patch git can read" };
-      if (/^ (rename|copy) /m.test(summary.stdout)) return { ok: false, problem: "renames or copies a file: hand over the new file whole" };
-      // The files the patch names (git's own reading, `--numstat -z`), each checked on its own for a change `tree` has.
-      const stat = await git(["apply", "--numstat", "-z", "-"], { env, input: text });
-      if (stat.code !== 0) return { ok: false, problem: "is no patch git can read" };
-      const named = [...new Set(stat.stdout.split("\0").filter(Boolean).map((f) => f.replace(/^[-\d]+\t[-\d]+\t/, "")))];
-      // --include and --exclude take a glob: only a name Pendulum shows (handoverName: no glob character) is checked.
-      const landed = [];
-      for (const f of named.filter(handoverName)) if ((await git(["apply", "--cached", "--check", "--reverse", `--include=${f}`, "-"], { env, input: text })).code === 0) landed.push(f);
-      if (landed.length < named.length && (await git(["apply", "--cached", ...landed.map((f) => `--exclude=${f}`), "-"], { env, input: text })).code !== 0) return { ok: false, problem: `does not apply to ${against} as GitHub has it` };
-    }
-    for (const e of overlay) {
-      if (!handoverName(e.path) || HIDDEN.test(e.path)) return { ok: false, problem: "names a file with characters other than letters, digits, `_`, `.`, `-` and `/`, or an empty, `.` or `..` segment" };
-      if (e.deleted) {
-        if ((await git(["--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", e.path], { env })).code !== 0) return { ok: false, problem: `could not be put together: git could not take \`${e.path}\` out` };
-        continue;
-      }
-      const blob = await git(["hash-object", "-w", "--stdin"], { env, input: e.content });
-      const id = String(blob.stdout).trim();
-      if (blob.code !== 0 || !/^[0-9a-f]{40,64}$/.test(id) || (await git(["update-index", "--add", "--cacheinfo", `${e.mode},${id},${e.path}`], { env })).code !== 0) return { ok: false, problem: `could not be put together: git could not take \`${e.path}\` as captured` };
-    }
+    // The files the patch names (git's own reading, `--numstat -z`), each checked on its own for a change `tree` has.
+    const stat = await git(["apply", "--numstat", "-z", "-"], { env, input: text });
+    if (stat.code !== 0) return { ok: false, problem: "is no patch git can read" };
+    const named = [...new Set(stat.stdout.split("\0").filter(Boolean).map((f) => f.replace(/^[-\d]+\t[-\d]+\t/, "")))];
+    // --include and --exclude take a glob: only a name Pendulum shows (handoverName: no glob character) is checked.
+    const landed = [];
+    for (const f of named.filter(handoverName)) if ((await git(["apply", "--cached", "--check", "--reverse", `--include=${f}`, "-"], { env, input: text })).code === 0) landed.push(f);
+    if (landed.length < named.length && (await git(["apply", "--cached", ...landed.map((f) => `--exclude=${f}`), "-"], { env, input: text })).code !== 0) return { ok: false, problem: `does not apply to ${against} as GitHub has it` };
     const raw = await git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", tree], { env });
     const entries = raw.code === 0 ? rawEntries(raw.stdout) : null;
     if (entries && !entries.length) return { ok: true, patch: "", files: [] };

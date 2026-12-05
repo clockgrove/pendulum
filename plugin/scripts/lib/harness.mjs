@@ -1006,22 +1006,6 @@ export const passesRunning = () => RUNNING;
  * worker's own background command was still running runs once more, resumed, told so (JOBS).
  */
 export async function runHarness(opts) {
-  try {
-    return await runTurn(opts);
-  } finally {
-    // The turn is over: what it left on protected paths is captured before anything moves the checkout (TURN_END).
-    if (TURN_END.capture) await TURN_END.capture().catch((e) => log(`${opts.label || "run"}: capturing the edits on protected paths failed: ${String(e?.message || e).slice(0, 160)}`));
-  }
-}
-
-/**
- * What runs at the end of every harness turn (runHarness), whatever it ended on: the stage's capture of the agent's
- * edits on protected paths for the hand-over (outbox.mjs captureHandover), set by the stage once its outbox is open,
- * so an edit is kept whatever later moves the checkout.
- */
-export const TURN_END = { capture: null };
-
-async function runTurn(opts) {
   const startedAt = Date.now();
   // A fresh first pass's own prompt is the full prompt a fresh try of its resumed reruns needs.
   if (!opts.resume && typeof opts.freshPrompt !== "string") opts = { ...opts, freshPrompt: opts.prompt };

@@ -42,18 +42,6 @@ export function handoverName(path) {
   return p.split("/").every((s) => s && s !== "." && s !== "..");
 }
 
-/**
- * git pathspecs that reach every path a protected list covers (logic.mjs protectedCovers): a root-anchored entry or a
- * directory literally from the top, a bare file name at any depth. What they find is then held to protectedTouched.
- */
-export const protectedSpecs = (protectedList) =>
-  protectedList.flatMap((rule) => {
-    const kept = rule.replace(/^\.\//, "");
-    const name = kept.replace(/^\/+/, "");
-    if (!name) return [];
-    return kept.startsWith("/") || name.endsWith("/") ? [`:(top,literal)${name}`] : [`:(top,glob)**/${name.replace(/[*?[\]\\]/g, "\\$&")}`];
-  });
-
 /** Whether `path` is a file Pendulum hands over: a name it shows (handoverName) under a protected path (`protectedList`). */
 export const handedOver = (path, protectedList) => handoverName(path) && protectedTouched([path], protectedList).length > 0;
 
@@ -90,7 +78,7 @@ export function plannedHandovers(plan, protectedList) {
  * A control character other than a newline or a tab, a format character (bidi controls, zero-width ones), or a line or
  * paragraph separator (U+2028, U+2029: a JavaScript `m` regex and some renderers end a line there).
  */
-export const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /**
  * Why a patch's text cannot be handed over, or "" when it may be: the worker's (before Pendulum applies it) and git's
@@ -108,16 +96,16 @@ export function patchTextProblem(text) {
 }
 
 /**
- * git's raw diff entries (`git diff-index --raw -z --no-renames --no-abbrev`): [{oldMode, newMode, oldId, newId, status, path}]. Each entry is
+ * git's raw diff entries (`git diff-index --raw -z --no-renames`): [{oldMode, newMode, status, path}]. Each entry is
  * `:<old mode> <new mode> <old id> <new id> <status>` then its path, NUL-separated.
  */
 export function rawEntries(z) {
   const fields = String(z ?? "").split("\0");
   const out = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const m = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])\d*$/.exec(fields[i]);
+    const m = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(fields[i]);
     if (!m) return null;
-    out.push({ oldMode: m[1], newMode: m[2], oldId: m[3], newId: m[4], status: m[5], path: fields[i + 1] });
+    out.push({ oldMode: m[1], newMode: m[2], status: m[3], path: fields[i + 1] });
   }
   return out;
 }
@@ -194,13 +182,13 @@ export function handoverText({ issue, named = [], from = "issue", pr = null, pat
   return [
     `Pendulum: the hand-over for #${issue}: ${list(names)}. ${why(names)} ${pr ? `${pr === true ? "This Objective's pull request" : prName} leaves this change for a person; its Undone section says why.` : `The whole change is this hand-over, so there is no pull request; the plan comment's Needs-Handover lines say why. Close this issue once it is applied.`}`,
     "",
-    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did, puts it on a new branch \`${branch}\` from \`${defaultBranch}\` and shows you the diff, then stops. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it, pushes the branch and opens its pull request. Then remove the \`${HANDOVER_LABEL}\` label from #${issue}.`,
+    `**Apply it ${when}**, in a clone of this repository, with Pendulum's command \`pendulum handover ${issue}\`. ${SIGNAL(issue)} It reads this comment again, checks the change as Pendulum did and shows you the diff, then stops; nothing in your clone changes. ${RISK} When you have read it, \`pendulum handover ${issue} --push\` commits it on \`${defaultBranch}\` without checking anything out, pushes it as \`${branch}\` and opens its pull request. Then remove the \`${HANDOVER_LABEL}\` label from #${issue}.`,
     "",
-    "By hand, the same steps:",
+    "By hand:",
     "",
-    `1. \`git fetch origin ${shellQuote(defaultBranch)}\` and \`git switch -c ${shellQuote(branch)} ${shellQuote(`origin/${defaultBranch}`)}\``,
-    `2. Save the patch below as \`${HANDOVER_FILE}\`, then \`git apply --index ${HANDOVER_FILE}\`.`,
-    "3. Read `git diff --cached`. Push only once you have.",
+    "1. Read the patch below before it is in any clone: a handed-over file can act as soon as it is there.",
+    `2. \`git fetch origin ${shellQuote(defaultBranch)}\` and \`git switch -c ${shellQuote(branch)} ${shellQuote(`origin/${defaultBranch}`)}\``,
+    `3. Save the patch below as \`${HANDOVER_FILE}\`, then \`git apply --index ${HANDOVER_FILE}\`; \`git diff --cached\` must be what you read.`,
     `4. \`git commit -m ${shellQuote(`#${issue}: the change Pendulum handed over`)}\`, \`git push -u origin HEAD\`, and open a pull request.`,
     "",
     `${fence}diff`,
