@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
 import { runValidation } from "./checkout.mjs";
+import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
 import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
 import {
@@ -787,7 +788,7 @@ export function fixClosingText({ commands = [], setupGuard = null } = {}) {
 
 export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined }) {
   const template = readFileSync(templatePath, "utf8");
-  const card = renderTaskCard(template, taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, ciChecks, setupGuard, maxParts }));
+  const card = renderTaskCard(template, taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, ciChecks, setupGuard, maxParts, issueBody }));
   // What the backend's sandbox asks of the model (local: scratch files under TMPDIR, databases through pendulum-db).
   const recorded = decisionsSection(decisions);
   return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;
@@ -3243,6 +3244,51 @@ export function outageFirst(decision) {
 }
 
 /**
+ * One more harness call at a stage's exit (the exit record's ask, the plan ledger's re-ask, #858): `ask(prompt, label)`
+ * runs it resumed in the stage's session where it can, else fresh, and answers `{text}`, or a short refusal code
+ * (`{refused}`: "time" or "budget" when none is left, the known dollars only, a run of unknown cost adding none;
+ * "provider" with its `refusal`). `usage`: the records of the calls it ran.
+ */
+export function harnessAsker({ harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0 }) {
+  const usage = [];
+  const ask = async (prompt, label) => {
+    if (remainingMs(deadlineAt) < EXIT_ASK_MIN_MS) return { refused: "time" };
+    const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd) : 0;
+    if (maxUsd > 0 && left <= 0) return { refused: "budget" };
+    const resume = session?.canResume ? session.id : null;
+    const rec = await runHarness({ harness, model, effort, prompt, maxUsd: left, resume, cwd, env, timeoutMs: Math.min(10 * 60_000, remainingMs(deadlineAt)), eventsFile, label });
+    usage.push(rec);
+    return rec.refusal ? { refused: "provider", refusal: rec.refusal } : { text: rec.finalText };
+  };
+  return { ask, usage };
+}
+
+/** Why a work stage's exit Blocks when the plan ledger's GitHub reads or write fail (exitStep). */
+export const PLAN_LEDGER_FAILED = "the plan ledger could not be read or written";
+
+/**
+ * The plan ledger's check at a work stage's exit with its one re-ask (ledger.mjs planExitAsked, #858). Each `check()`
+ * (its GitHub reads and planExit) is an exit step: a read that fails Blocks `decision` as the ledger's and answers null.
+ * The re-ask `ask` runs outside any exit step, as the exit record's ask does: what it throws (a usage limit, an outage,
+ * a harness start refused) ends the stage on that (worker.mjs), never as the ledger's Block.
+ */
+export const planCheckAtExit = (decision, check, entries, ask) => planExitAsked(() => exitStep(decision, PLAN_LEDGER_FAILED, check), entries, ask);
+
+/** The checkout as a plan-fix pass found and left it: its HEAD and `git status --porcelain`, or null when unreadable. */
+export async function checkoutState(agentGit) {
+  const head = await agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
+  const status = await agentGit(["status", "--porcelain", "-z", "--untracked-files=all"]).catch(() => null);
+  return head?.code === 0 && status?.code === 0 ? { head: String(head.stdout).trim(), status: String(status.stdout) } : null;
+}
+
+/**
+ * Why a plan-fix pass's checkout cannot stand (#858), or "": the pass may change only $PENDULUM_OUT's plan.json and
+ * exit.json, so a HEAD or working tree other than before it (or one that cannot be read) Blocks, and nothing of it is
+ * pushed (no push follows the exit's checks).
+ */
+export const planFixChanged = (before, after) => (before && after && before.head === after.head && before.status === after.status ? "" : "the plan-fix pass changed the checkout (a commit or a file); it may change only plan.json and exit.json in $PENDULUM_OUT, and nothing it changed is pushed");
+
+/**
  * The harness's exit record: `text`, the exit.json it left in $PENDULUM_OUT (handoff.mjs readOut),
  * else one more harness call answering EXIT_PROMPT (resumed where the harness can), parsed as
  * JSON. Neither reads the PR body or the plan comment. Returns {record, usage: [records], basis, checked};
@@ -3253,18 +3299,7 @@ export function outageFirst(decision) {
  * plan.md. `checked` is true when that call ran, so the caller re-reads $PENDULUM_OUT and updates the PR body.
  */
 export async function exitRecord({ text, harness, model, effort = null, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd = 0 }) {
-  const usage = [];
-  // One more harness call, resumed where it can; a short refusal code when no time or budget is left (the known
-  // dollars: a run of unknown cost adds none).
-  const ask = async (prompt, label) => {
-    if (remainingMs(deadlineAt) < EXIT_ASK_MIN_MS) return { refused: "time" };
-    const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd) : 0;
-    if (maxUsd > 0 && left <= 0) return { refused: "budget" };
-    const resume = session?.canResume ? session.id : null;
-    const rec = await runHarness({ harness, model, effort, prompt, maxUsd: left, resume, cwd, env, timeoutMs: Math.min(10 * 60_000, remainingMs(deadlineAt)), eventsFile, label });
-    usage.push(rec);
-    return rec.refusal ? { refused: "provider", refusal: rec.refusal } : { text: rec.finalText };
-  };
+  const { ask, usage } = harnessAsker({ harness, model, effort, session, cwd, env, eventsFile, deadlineAt, maxUsd, spentUsd });
   let record = null;
   let basis = "exit file";
   if (typeof text === "string") record = parseExitRecord(text);

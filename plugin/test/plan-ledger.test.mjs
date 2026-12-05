@@ -3,9 +3,11 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ITEMS_MAX, NO_LEDGER, book, ledgerIn, ledgerLine, partBrief, planExit, planIn } from "../scripts/lib/ledger.mjs";
-import { COMMENT_MAX, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
-import { mergeChecked, setPendulumApp, setSelf } from "../scripts/lib/logic.mjs";
+import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBrief, planExit, planExitAsked, planIn } from "../scripts/lib/ledger.mjs";
+import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
+import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
+import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
+import { acceptanceEntries, mergeChecked, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
 import { ledgerOf } from "../scripts/lib/reconcile.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 
@@ -163,4 +165,75 @@ test("the plan ledger and the per-pass cost ledger never read each other's line"
   assert.equal(ledgerOfComment(`### Plan\n${plan}`), null);
   assert.equal(ledgerIn(cost), null);
   assert.equal(ledgerIn(plan).items[0].id, "i1");
+});
+
+// #706's shape: bullets with bold lead-ins and no labels, so the ids are their positions.
+const BOLD = "## Goal\n\nTidy.\n\n## Acceptance\n\n- **The closed plans leave.** `docs/waves/` holds no plan for waves 0 to 5.\n- **Checks that guard behaviour keep guarding it.** Each reads its own data.\n- `pnpm check` passes.\n";
+
+test("#858: the stage is handed the acceptance entries by id with their text, in $PENDULUM_IN/acceptance.json and on the task card", () => {
+  assert.deepEqual(JSON.parse(inFiles({ issue: 706, issueTitle: "t", issueBody: BOLD })["acceptance.json"]), [
+    { id: "1", text: "**The closed plans leave.** `docs/waves/` holds no plan for waves 0 to 5." },
+    { id: "2", text: "**Checks that guard behaviour keep guarding it.** Each reads its own data." },
+    { id: "3", text: "`pnpm check` passes." },
+  ]);
+  const card = taskCardValues({ issue: 706, maxUsd: 1, timeoutMinutes: 60, validation: [], budgetCommand: "", protectedPaths: [], issueBody: BOLD }).acceptance;
+  assert.equal(card, "The issue's acceptance entries, by id: 1 — **The closed plans leave.** `docs/waves/` holds no plan for waves 0 to 5.; 2 — **Checks that guard behaviour keep guarding it.** Each reads its own data.; 3 — `pnpm check` passes.");
+});
+
+test("#858: a plan fault at exit is put back to the session once; a fixed plan then stands, a second fault Blocks listing each id with its text", async () => {
+  const entries = acceptanceEntries(BOLD);
+  const guessed = text({ items: [item("i1", ["1"]), item("i2", ["Checks that guard behaviour keep guarding it.", "3"])] });
+  const fixed = text({ items: [item("i1", ["1"]), item("i2", ["2", "3"])] });
+  const run = async (answer) => {
+    let planText = guessed;
+    const asked = [];
+    const end = await planExitAsked(() => planExit({ ledger: null, planText, entries, claim: ["i1", "i2"], exit: "delivered" }), entries, async (prompt) => {
+      asked.push(prompt);
+      planText = answer;
+      return true;
+    });
+    return { end, asked };
+  };
+  const ok = await run(fixed);
+  assert.equal(ok.asked.length, 1);
+  assert.match(ok.asked[0], /names acceptance entry Checks that guard behaviour keep guarding it\., which the issue does not have[\s\S]*- 2: \*\*Checks that guard behaviour keep guarding it\.\*\* Each reads its own data\./);
+  assert.deepEqual([ok.end.fault, ok.end.delivers, ok.end.ledger.items[1].acceptance], ["", ["i1", "i2"], ["2", "3"]]);
+  const again = await run(guessed);
+  assert.equal(again.asked.length, 1);
+  assert.match(again.end.fault, /^the plan \(plan\.json\) cannot stand: item i2 names acceptance entry Checks that guard behaviour keep guarding it\., .*\. The issue's acceptance entries, by id: 1 — \*\*The closed plans leave\.\*\* `docs\/waves\/` holds no plan for waves 0 to 5\.; 2 — \*\*Checks that guard behaviour keep guarding it\.\*\* Each reads its own data\.; 3 — `pnpm check` passes\.$/);
+});
+
+test("#858: acceptance ids are unique: a position a label took goes to the next free one, a label an earlier one took is dropped", () => {
+  assert.deepEqual(acceptanceEntries("## Acceptance\n- **2:** x\n- y\n").map((e) => e.id), ["2", "3"]);
+  assert.deepEqual(acceptanceEntries("## Acceptance\n- **A:** x\n- **A:** y\n").map((e) => e.id), ["A", "2"]);
+});
+
+test("#858: the re-ask is skipped when it cannot run or the fault is Pendulum's; a claim fault lists the plan's open items", async () => {
+  const entries = acceptanceEntries(BOLD);
+  const bad = { ledger: null, planText: text({ items: [item("i1", ["1", "2"]), item("i2", ["x"])] }), entries, claim: ["i1"], exit: "delivered" };
+  let asks = 0;
+  const refused = await planExitAsked(() => planExit(bad), entries, async () => (asks++, false));
+  assert.equal(asks, 1);
+  assert.match(refused.fault, /names acceptance entry x, .* The issue's acceptance entries, by id: 1 — /);
+  assert.match((await planExitAsked(() => planExit(bad), entries, null)).fault, /The issue's acceptance entries, by id: 1 — /);
+  const mine = await planExitAsked(() => planExit({ ...bad, parts: 1 }), entries, async () => assert.fail("a fault with a fix is Pendulum's: not asked"));
+  assert.deepEqual([mine.fault, mine.fix], [NO_LEDGER, NO_LEDGER_FIX]);
+  const prompts = [];
+  const claim = await planExitAsked(() => planExit({ ...bad, planText: text({ items: [item("i1", ["1", "2"]), item("i2", ["3"])] }), claim: ["i9"] }), entries, async (p) => (prompts.push(p), false));
+  assert.match(prompts[0], /claims item "i9", which the plan does not have[\s\S]*The plan's open items, by id:\n- i1: do i1\n- i2: do i2/);
+  assert.match(claim.fault, /The plan's open items, by id: i1 — do i1; i2 — do i2\.$/);
+});
+
+test("#858: a usage limit the re-ask meets ends the stage on it, never as the ledger's Block; a pass that changed the checkout cannot stand", async () => {
+  const entries = acceptanceEntries(BOLD);
+  const decision = { exit: "delivered" };
+  const limit = Object.assign(new Error("usage limit"), { code: USAGE_LIMIT });
+  const check = async () => planExit({ ledger: null, planText: "## Plan", entries, claim: ["i1"], exit: "delivered" });
+  await assert.rejects(planCheckAtExit(decision, check, entries, async () => { throw limit; }), (e) => e.code === USAGE_LIMIT);
+  assert.equal(decision.exit, "delivered");
+  // A read that fails is the ledger's Block, and no re-ask follows.
+  assert.equal(await planCheckAtExit(decision, async () => { throw new Error("502"); }, entries, async () => assert.fail("not asked")), null);
+  assert.match(decision.reason, /the plan ledger could not be read or written: 502/);
+  const at = { head: "a1", status: "" };
+  assert.deepEqual([planFixChanged(at, { ...at }), !!planFixChanged(at, { head: "b2", status: "" }), !!planFixChanged(at, { head: "a1", status: " M src/x.ts\0" }), !!planFixChanged(at, null)], ["", true, true, true]);
 });

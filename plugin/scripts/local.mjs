@@ -57,7 +57,7 @@ import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, 
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, inFiles, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
+import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
@@ -4864,7 +4864,7 @@ export const givenChanged = (given, issue, issueData) => given !== null && settl
  * to --out (default $PENDULUM_IN/issue.md, else <git dir>/pendulum-in/issue.md) as the worker writes it: the title and
  * body read with their author, last editor and latest title renamer, only when each can push or is a pinned maintainer. Otherwise nothing is
  * written, the reason and its fix go to stderr, and the exit code is 1: the body never reaches the session. Without
- * --out, also plan.md beside it: the plan comment, only when the plan was made from this text (else none, and an
+ * --out, also acceptance.json beside it (the acceptance entries by id, as the worker writes it), and plan.md: the plan comment, only when the plan was made from this text (else none, and an
  * earlier one is removed), and plan.json, the plan ledger (ledger.mjs planIn) whenever the plan comment holds one.
  * Writes nothing to GitHub.
  */
@@ -4886,7 +4886,10 @@ async function issueForSession(issue, flags) {
   // The edit check's call, outside any stage: the CLI's decisions comment (decision-spend.mjs).
   await flushDecisionSpend(clone.repo, clone.opts, { role: "cli" });
   mkdirSync(resolve(file, ".."), { recursive: true });
-  writeFileSync(file, inFiles({ issue, issueTitle: t.issueData.title, issueBody: t.issueData.body })["issue.md"]);
+  const given = inFiles({ issue, issueTitle: t.issueData.title, issueBody: t.issueData.body });
+  writeFileSync(file, given["issue.md"]);
+  // The acceptance entries by the ids the plan ledger names them by (ledger.mjs entriesIn), beside the issue.
+  if (!flags.out) writeFileSync(join(dirname(file), ENTRIES_FILE), given[ENTRIES_FILE]);
   log(`#${issue}: written by ${t.people.map(([role, login]) => `${role} ${login}`).join(", ")}; ${file}`);
   // A foundation Objective (`pendulum:foundation`, vouched for as the review job vouches for it): its review has two passes.
   const found = await foundationTrusted(clone.repo, issue, t.labels, clone.opts);
@@ -4978,6 +4981,19 @@ async function deliver(issue, flags) {
   }
   // A Question that names no test of the Question rule is checked in the session before anything is delivered.
   if (record.unfounded?.length) throw new Error(`nothing was delivered: ${questionCheckPrompt(record, { file: true })} Then run deliver again.`);
+  // The plan ledger, as on every route (worker.mjs, lib/ledger.mjs planExit): the session's plan.json checked against the
+  // ledger on the plan comment, its claim (`delivers`) recorded on the exit's record for the merge to book, and the PR's
+  // footer from what the ledger leaves. Checked before anything is pushed: a plan or claim fault the session made is its
+  // own to fix here, as the worker's harness gets one re-ask (#858), so nothing is delivered and the fault is printed with
+  // the ids; only one with a `fix` (Pendulum's own) Blocks. One listing of the issue's comments decides it; a read that
+  // fails ends the command, never "no ledger" or "no merged part".
+  let end = deliverExit(record, inputs.ciChecks);
+  const entries = acceptanceEntries(issueData.body);
+  const comments = await listComments(repo, issue, opts);
+  const priorExits = exitsOf(comments, issue).records ?? [];
+  const planJson = files[PLAN_FILE] ?? null;
+  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries, claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: asking?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits) });
+  if (plan.fault && !plan.fix) throw new Error(`nothing was delivered: ${faultText(plan, entries)} Fix plan.json, or "delivers" in exit.json, in ${out}, naming entries and items only by these ids, then run deliver again.`);
   // Pendulum's push (lib/outbox.mjs): checked in its own mirror (protected paths, Git LFS), leased, read back.
   const tmp = privateTmp({ ...process.env });
   // The session's hand-over (handoff.mjs handoverChecker), checked in Pendulum's mirror once the branch is up.
@@ -5008,16 +5024,8 @@ async function deliver(issue, flags) {
   }
   await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
   const open = await findPr(repo, branch, opts).catch(() => null);
-  let end = deliverExit(record, inputs.ciChecks);
-  // The plan ledger, as on every route (worker.mjs, lib/ledger.mjs planExit): the session's plan.json checked against the
-  // ledger on the plan comment and written there, its claim (`delivers`) recorded on the exit's record for the merge to
-  // book, and the PR's footer from what the ledger leaves. A plan or claim that cannot stand Blocks. One listing of the
-  // issue's comments decides it; a read that fails ends the command, never "no ledger" or "no merged part".
-  const comments = await listComments(repo, issue, opts);
-  const priorExits = exitsOf(comments, issue).records ?? [];
-  const planJson = files[PLAN_FILE] ?? null;
-  const plan = planExit({ ledger: planOf(comments, issue)?.ledger ?? null, planText: planJson, entries: acceptanceEntries(issueData.body), claim: record.delivers, exit: end.exit, parts: mergedPartsOf(priorExits).length, pr: open?.number ?? null, issue, merged: await donePrs(repo, planJson, opts), followed: mergedPartsOf(priorExits) });
-  if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, comments);
+  // The ledger goes on the plan comment as it stands now, which planSync may have just posted.
+  if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, await listComments(repo, issue, opts));
   if (plan.fault && end.exit !== "blocked") end = { exit: "blocked", reason: plan.fault, cause: plan.fix ? "pendulum" : "work", ...(plan.fix ? { fix: plan.fix, next: "replan" } : {}) };
   const closes = closesWith(plan.ledger, priorExits, open?.number ?? null, plan.delivers ?? (open ? claimOf(priorExits, open.number) : []));
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover }, opts);

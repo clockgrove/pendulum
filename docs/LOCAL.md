@@ -230,6 +230,7 @@ It reads `$PENDULUM_IN` and leaves its plan, PR text, replies, note and exit rec
 - A session reads the issue only through `pendulum issue`.
 - They refuse an issue that someone who cannot push wrote, last edited or last renamed.
 - `deliver` refuses when the issue changed after `pendulum issue` wrote it; read it again and plan from the new text.
+- `deliver` refuses a plan.json or exit record `delivers` that cannot stand, printing the fault with each acceptance entry's id; fix the file and run it again.
 
 ### GitHub holds all state
 

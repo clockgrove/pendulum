@@ -72,10 +72,34 @@ export function setupFilesNote(guard, max = 25, width = 80) {
 }
 
 /**
- * The values the task card needs, from the job's inputs. `setupGuard`: what the setup command runs (setupFilesNote).
- * `maxParts`: the repository's max_parts (6 by default, handoff.mjs MAX_PARTS).
+ * The task card's list of the issue's acceptance entries (acceptanceEntries, #858): each by the id plan.json names it
+ * by, with the start of its text (its whole text is in $PENDULUM_IN/acceptance.json). Placeholder-like braces and angle
+ * brackets are spaced out, as setupFilesNote does.
  */
-export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, ciChecks = [], setupGuard = null, maxParts = 6 }) {
+export function acceptanceNote(body) {
+  const entries = acceptanceEntries(body);
+  if (!entries.length) return "The issue has no Acceptance entries.";
+  const plain = (t) => String(t).replace(/\{(?=\{)/g, "{ ").replace(/\}(?=\})/g, "} ").replace(/[<>]/g, " ");
+  return `The issue's acceptance entries, by id: ${idList(entries.map((e) => ({ id: plain(e.id), text: plain(e.text) })))}`;
+}
+
+/** Each of `list` ({id, text}) as `id — ` and the first `width` characters of its text, joined by "; ", as a sentence (#858). */
+export const idList = (list, width = 80) => {
+  const s = list
+    .map((x) => {
+      const t = String(x.text ?? "").replace(/\s+/g, " ").trim();
+      return `${x.id} — ${t.length > width ? `${t.slice(0, width - 1)}…` : t}`;
+    })
+    .join("; ");
+  return /[.!?…]$/.test(s) ? s : `${s}.`;
+};
+
+/**
+ * The values the task card needs, from the job's inputs. `setupGuard`: what the setup command runs (setupFilesNote).
+ * `maxParts`: the repository's max_parts (6 by default, handoff.mjs MAX_PARTS). `issueBody`: its acceptance entries
+ * (acceptanceNote).
+ */
+export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, ciChecks = [], setupGuard = null, maxParts = 6, issueBody = "" }) {
   const hours = Math.round((Number(timeoutMinutes) / 60) * 10) / 10;
   const checks = (ciChecks || []).filter(Boolean);
   const budget = budgetCommand && budgetCommand.trim() ? budgetCommand.trim() : "";
@@ -92,6 +116,7 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     protected_paths: protectedPaths.join(", "),
     setup_files: setupFilesNote(setupGuard) ? ` ${setupFilesNote(setupGuard)}` : "",
     branch: `pendulum/${issue}`,
+    acceptance: acceptanceNote(issueBody),
   };
 }
 
@@ -1993,7 +2018,8 @@ export const entryKey = (id) =>
  * The acceptance entries an issue states, so the reviewer judges each one: the top-level list items in the section the
  * pendulum-file skill writes, a Markdown heading whose text is exactly `Acceptance` (any level, any case), down to the
  * next heading of its level or above; items under its sub-headings are entries too. Each is {id, text}: the id is the
- * item's own label ("- **B:** ..." is B) or else its 1-based position; nested items and continuation lines join their
+ * item's own label ("- **B:** ..." is B) or else its 1-based position, unique (a label an earlier label took is
+ * dropped; a position a label or an earlier entry took gives way to the next free one); nested items and continuation lines join their
  * entry's text. [] when the issue has no such section: the reviewer then names the entries from the issue text itself.
  */
 export function acceptanceEntries(body) {
@@ -2027,10 +2053,17 @@ export function acceptanceEntries(body) {
       current = null;
     }
   }
+  // Every id is unique, so acceptance.json, the task card and the ledger's check name one entry each: a label an earlier
+  // entry's label already took is dropped, and an entry with no label takes its position, else the next one no entry has.
   const seen = new Set();
+  const labels = entries.map((e) => {
+    if (e.id === null || seen.has(entryKey(e.id))) return null;
+    seen.add(entryKey(e.id));
+    return e.id;
+  });
   return entries.map((e, i) => {
-    let id = e.id ?? String(i + 1);
-    if (seen.has(entryKey(id))) id = String(i + 1);
+    let id = labels[i];
+    for (let n = i + 1; id === null; n += 1) if (!seen.has(entryKey(String(n)))) id = String(n);
     seen.add(entryKey(id));
     return { id, text: e.text };
   });

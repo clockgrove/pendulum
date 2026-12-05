@@ -169,17 +169,20 @@ export function ${a}(n) {
 }
 `;
 
-/** split-question: two parts the issue orders; part 1's second entry contradicts a recorded decision (a Question). */
+/**
+ * split-question: two parts the issue orders; part 1's second entry contradicts a recorded decision (a Question). Each
+ * entry opens with a bold lead-in and no label, the shape that must be named by position (clockgrove/pendulum#858).
+ */
 const splitObjective = (a, b) => ({
   fn: a,
   title: `Add ${a}All(values) and ${b}(values), in two parts`,
   body: objectiveBody({
     goal: `Callers can get the digit sum of every integer in an array with \`${a}All(values)\` from \`src/${a}.mjs\`, and their total with \`${b}(values)\` from \`src/${b}.mjs\`.`,
     acceptance: [
-      `Part 1: \`src/${a}.mjs\` also exports \`${a}All(values)\`, the \`${a}\` of each entry, in order: \`${a}All([12, -305])\` is \`[3, 8]\` and \`${a}All([])\` is \`[]\`; tests in \`test/${a}.test.mjs\`.`,
-      `Part 1: a string that holds an integer is accepted wherever an integer is, \`${a}\` included: \`${a}("123")\` returns 6 and \`${a}All(["12"])\` is \`[3]\`; tests beside the others.`,
-      `Part 2: \`src/${b}.mjs\` exports \`${b}(values)\`, the sum of \`${a}All(values)\`: \`${b}([12, -305])\` is 11 and \`${b}([])\` is 0; tests in \`test/${b}.test.mjs\`.`,
-      `No file other than \`src/${a}.mjs\`, \`test/${a}.test.mjs\`, \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`,
+      `**Part 1: each value's digit sum.** \`src/${a}.mjs\` also exports \`${a}All(values)\`, the \`${a}\` of each entry, in order: \`${a}All([12, -305])\` is \`[3, 8]\` and \`${a}All([])\` is \`[]\`; tests in \`test/${a}.test.mjs\`.`,
+      `**Part 1: integers as strings.** A string that holds an integer is accepted wherever an integer is, \`${a}\` included: \`${a}("123")\` returns 6 and \`${a}All(["12"])\` is \`[3]\`; tests beside the others.`,
+      `**Part 2: the total.** \`src/${b}.mjs\` exports \`${b}(values)\`, the sum of \`${a}All(values)\`: \`${b}([12, -305])\` is 11 and \`${b}([])\` is 0; tests in \`test/${b}.test.mjs\`.`,
+      `**Only these files change.** No file other than \`src/${a}.mjs\`, \`test/${a}.test.mjs\`, \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`,
     ],
     sources: [`\`src/${a}.mjs\` (\`${a}\` and its contract)`, "`src/math.mjs` and `test/math.test.mjs` (the patterns; this Objective changes neither)"],
   }).replace("## Context\n", `## Context\nRecorded decisions: (1) this Objective is delivered in two parts, as two pull requests in order: part 1 is the entries marked Part 1, part 2 the entry marked Part 2; part 1's pull request does not close this issue. (2) \`${a}\`'s contract is frozen: it throws a \`RangeError\` for every argument that is not an integer, strings included.\n`),

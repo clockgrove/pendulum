@@ -75,7 +75,7 @@ test("hand-off files: read only as regular files under the cap, never through a 
   assert.equal(readFileSync(secret, "utf8"), "a token");
   assert.equal(readFileSync(join(dirs.in, "issue.md"), "utf8"), "# #7: T\n\nB\n");
   assert.equal(readFileSync(join(dirs.in, checkFile(0, "required checks quality on abc1234")), "utf8"), "boom");
-  assert.deepEqual(readdirSync(dirs.in).sort(), ["base.txt", "checks", "decisions.md", "issue.md", "review-comments.json"]);
+  assert.deepEqual(readdirSync(dirs.in).sort(), ["acceptance.json", "base.txt", "checks", "decisions.md", "issue.md", "review-comments.json"]);
 });
 
 test("#634: a reviewer call starts with $PENDULUM_IN/decisions.md holding every trusted decision under its key, those its prompt cuts for length included", async () => {
