@@ -70,7 +70,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { EXIT, runScenario, scenarioRepoAllowed, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
+import { EXIT, pinsOff, runScenario, scenarioRepoAllowed, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -117,7 +117,7 @@ if (range !== undefined) {
     for (const p of picked) process.stdout.write(`${line(p)}\n`);
     process.exit(0);
   }
-  await runSelected(picked, line);
+  await runSelected(picked, line, range.split(/\.\.\.?/)[1]);
 }
 if (!values.repo || !/^[^/]+\/[^/]+$/.test(values.repo)) usage("Give --repo OWNER/NAME");
 if (/^clockgrove\/(pendulum|clockgrove)$/.test(values.repo)) usage("the drill runs only on a scratch repository");
@@ -165,7 +165,7 @@ if (values.scenario !== undefined) {
  * those that change nothing shared at once, then the `shared` ones (rulesets, auto-merge, variables, main's state) one
  * at a time, so none changes a setting under another. One PASS or FAIL line each; never returns.
  */
-async function runSelected(picked, line) {
+async function runSelected(picked, line, head) {
   const target = values.repo ?? SCRATCH;
   const allowRepo = values["allow-repo"] ?? null;
   if (!scenarioRepoAllowed(target, allowRepo)) usage(`scenarios run only on ${SCRATCH} (or the exact repository --allow-repo names)`);
@@ -178,6 +178,14 @@ async function runSelected(picked, line) {
   const open = { issues: (await ghApi(`repos/${target}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length, prs: (await ghApi(`repos/${target}/pulls?state=open&per_page=100`, { paginate: true })).length };
   if (open.issues || open.prs) {
     process.stdout.write(`NOT STARTED: ${target} is not idle (${open.issues} open issue(s), ${open.prs} open PR(s)); the release check starts only from zero\n`);
+    process.exit(EXIT.notStarted);
+  }
+  // The scratch workflow must pin the commit under test (the range's HEAD): a check on another pin proves nothing.
+  const sha = (await run("git", ["-C", join(here, ".."), "rev-parse", `${head}^{commit}`])).stdout.trim();
+  const wf = await ghApi(`repos/${target}/contents/.github/workflows/pendulum.yml`);
+  const off = pinsOff(Buffer.from(wf.content || "", "base64").toString("utf8"), sha);
+  if (off.length) {
+    process.stdout.write(`NOT STARTED: ${target}'s pendulum.yml does not pin ${head} (${sha}): ${[...new Set(off)].join(", ")}; pin it on ${target}'s default branch first\n`);
     process.exit(EXIT.notStarted);
   }
   // A signal stops the release check: it goes to every scenario still running (each restores and sweeps as it ends,

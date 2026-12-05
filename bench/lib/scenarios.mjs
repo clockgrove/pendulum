@@ -52,6 +52,15 @@ export const EXIT = Object.freeze({ pass: 0, fail: 1, notStarted: 2, notExercise
 /** The scratch adopter, the one repository a scenario runs on unless --allow-repo names another exactly. */
 export const SCRATCH = "clockgrove/pendulum-scratch";
 /** Whether a scenario may run on `repo`: the scratch adopter (any case), or exactly the repository `allowRepo` names. */
+/**
+ * The pins in a scratch workflow (its text) that are not the commit under test (`sha`, full): every `uses:
+ * clockgrove/pendulum@REF` must name it, so a release check never runs another release's code. None found is a mismatch.
+ */
+export function pinsOff(text, sha) {
+  const pins = [...String(text ?? "").matchAll(/uses:\s*clockgrove\/pendulum@([^\s#]+)/g)].map((m) => m[1]);
+  return pins.length ? pins.filter((p) => p !== sha) : ["no clockgrove/pendulum pin"];
+}
+
 export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (repo.toLowerCase() === SCRATCH || (!!allowRepo && repo === allowRepo));
 
 /**

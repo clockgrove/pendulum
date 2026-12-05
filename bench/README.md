@@ -142,7 +142,7 @@ node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     #
 
 What GitHub itself does (a merge, a refusal, a queue, a review thread) is proven by these real runs, never by a stand-in for GitHub (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
 
-- **Guard.** It runs only on `clockgrove/pendulum-scratch` or the exact `--allow-repo OWNER/NAME`, and only when scratch has no open issue or PR.
+- **Guard.** It runs only on `clockgrove/pendulum-scratch` or the exact `--allow-repo OWNER/NAME`, and only when scratch has no open issue or PR. `--run-selected` also starts only when scratch's `pendulum.yml` pins the range's HEAD commit at every `uses:`.
 - **Bound.** It counts from Pendulum's first pick, which itself has 180 minutes.
 - **Cleanup.** On every exit it finishes writes in flight, restores every setting it changed and closes what it opened. A changed ruleset is saved to a temp file first; a failed restore prints the `gh` command that puts it back.
 - **Verdict.** The last line is `PASS`, `FAIL` or `NOT EXERCISED`, with the issue, PR, merge time and dollars.
