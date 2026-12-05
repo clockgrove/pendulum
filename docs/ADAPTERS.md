@@ -114,6 +114,7 @@ Rules:
 
 - **No vendor-side state.** Each question is one stateless call.
 - **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers decide on the verdict and the code, never a message.
+- **An unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never another code. The second call is checked against the reserve and counted like the first; a second `no_answer` is the answer, so checks still fail closed.
 - **The gateway key never leaves Pendulum's process.** `scrubbedEnv` keeps it out of every child.
 - **Doctor names the decider** (`decision calls`): the gateway's models, the stage's harness, or off. A refused local key file is a warning.
 

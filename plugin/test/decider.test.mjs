@@ -15,7 +15,7 @@ import { cacheSummary } from "../scripts/lib/usage.mjs";
 import { TRIAGE_QUESTION } from "../scripts/lib/triage.mjs";
 import { DRIFT_QUESTION } from "../scripts/lib/drift.mjs";
 import { sumSpend } from "../scripts/lib/logic.mjs";
-import { holdSecrets } from "../scripts/lib/inputs.mjs";
+import { holdSecrets, logTo } from "../scripts/lib/inputs.mjs";
 import { setAgent } from "../scripts/lib/proc.mjs";
 import { KEPT_QUESTION, openKeptCheck } from "../scripts/lib/kept.mjs";
 
@@ -131,10 +131,14 @@ test("#379: an answer that is not one JSON object naming one of the choices, wit
   for (const bad of ['{"choice":"rerun","confidence":0.9}', '{"choice":"change_caused","confidence":1.5}', '{"choice":"change_caused"}', '{"choice":"change_caused","confidence":"0.9"}', 'I think {"choice":"change_caused","confidence":0.9}', '{"choice":"change_caused","confidence":0.9,"note":"x"}', "[]", ""]) {
     assert.deepEqual(parseAnswer(bad, q), { verdict: null, confidence: null, error: "no_answer" }, bad);
   }
-  // Through a real call: the harness's prose is no verdict.
-  const { bin } = fakeHarness("claude", claudeSays("It looks flaky to me."));
-  const { stage } = stageOf(bin, "claude");
+  // Through a real call: the harness's prose is no verdict, asked once more (#866), and two no answers are no answer,
+  // both calls in the stage's one decision record.
+  const { bin, calls } = fakeHarness("claude", claudeSays("It looks flaky to me."));
+  const { stage, kept } = stageOf(bin, "claude");
   assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage }).decide(INPUT, TRIAGE_QUESTION), { verdict: null, confidence: null, error: "no_answer" });
+  assert.equal(calls().length, 2);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].calls, 2);
 });
 
 test("#379: a fence marker the input happens to hold cannot close the fence", () => {
@@ -426,5 +430,44 @@ test("#479: the drift reserve: 10% of max_usd, at least one call's cap, none wit
     assert.equal(passMaxUsd(1), 0.7);
   } finally {
     carveDriftReserve(0);
+  }
+});
+
+test("#866: an unreadable answer is asked once more on the one seam, each call counted; budget and a refused gateway are not", async () => {
+  const lines = [];
+  logTo({ write: (l) => lines.push(l) });
+  try {
+    // The gateway in a stage: no answer, then a verdict. The verdict stands, and the stage's record counts both calls.
+    let posts = 0;
+    const answer = (answers) => new Response(JSON.stringify({ answers, provider_metadata: { gateway: { cost: "0.001" } } }), { status: 200, headers: { "content-type": "application/json" } });
+    await withFetch(async () => ((posts += 1) === 1 ? answer([]) : answer([{ type: "choice", choice: "kept", confidence: 0.9 }])), async () => {
+      const { records, stage } = gatewayStage();
+      const d = openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m", stage });
+      assert.deepEqual(await d.decide(INPUT, KEPT_QUESTION), { verdict: "kept", confidence: 0.9 });
+      await settleDecisionCosts();
+      assert.equal(posts, 2);
+      assert.equal(records[0].calls, 2);
+      assert.equal(records[0].usd, 0.002);
+    });
+    assert.ok(lines.includes("[pendulum] decision call (m): no readable answer; asking once more\n"), lines.join(""));
+    // `budget` (and every code but no_answer) is the answer at once.
+    let asked = 0;
+    const budget = { verdict: null, confidence: null, error: "budget" };
+    assert.deepEqual(await openDecider({ decider: { decide: async () => (asked += 1, budget) } }).decide(INPUT, KEPT_QUESTION), budget);
+    assert.equal(asked, 1);
+    // A refused key is not asked again: on the gateway route its code is the answer; on `auto` the stage's harness takes
+    // the question first, and only its unreadable answer is asked once more.
+    const refused = fakeGateway({ status: 401, type: "authentication_error" });
+    await withFetch(refused.fetch, async () => {
+      assert.equal((await openDecider({ inputs: { ...KEY_INPUTS, decisionRoute: "gateway" }, env: ON_ACTIONS, model: "m" }).decide(INPUT, KEPT_QUESTION)).error, "auth");
+      assert.equal(refused.seen.decisions, 1);
+      const { bin, calls } = fakeHarness("claude", claudeSays("Hard to say."));
+      const { stage } = stageOf(bin, "claude");
+      assert.equal((await openDecider({ inputs: KEY_INPUTS, env: ON_ACTIONS, model: "m", stage }).decide(INPUT, KEPT_QUESTION)).error, "no_answer");
+      assert.equal(refused.seen.decisions, 2, "the gateway asked once");
+      assert.equal(calls().length, 2, "the harness asked twice");
+    });
+  } finally {
+    logTo(null);
   }
 });

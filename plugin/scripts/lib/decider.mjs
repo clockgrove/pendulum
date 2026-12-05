@@ -221,10 +221,38 @@ const answerOf = (a) => {
  * `decide`'s `issue` and `repo` options name. `essential` false marks a call nothing waits on (the drift advisory: advice
  * only): the drift reserve pays it (harness.mjs carveDriftReserve), and once what is left of the reserve is under one
  * decision call's own cap (harness.mjs DECISION_RUN `maxUsd`) it is not asked on either route: it answers `budget` at
- * once, said once per stage. Every other call runs.
+ * once, said once per stage. Every other call runs. An unreadable answer (`no_answer`) is asked once more, on any
+ * route (askedAgain), the second call checked and counted as the first.
  * `decider` stands in for the vendor (tests). The vendor module opens at the first question.
  */
-export function openDecider({ inputs = {}, env = process.env, home = homedir(), model, stage = null, decider = null, essential = true } = {}) {
+export function openDecider(options = {}) {
+  const d = routedDecider(options);
+  return d.off ? d : { ...d, decide: askedAgain(d) };
+}
+
+/**
+ * The answer codes asked once more (#866): `no_answer` only, an answer the vendor gave that names none of the question's
+ * choices or is not one readable object (adapters/decider-ai-gateway.mjs parseDecision; decider-harness.mjs parseAnswer,
+ * an empty reply included). Never asked again: `budget` (the reserve said no), `rate_limited` (a usage limit or a 429,
+ * which the gateway already tried twice), `auth` and `billing` (a refused key or credits: on `auto` the stage's harness
+ * already took the question, GATEWAY_REFUSED), `unavailable` and `vendor` (an outage, a failed run or a body that did
+ * not parse, each with its own handling), `invalid` and `refused` (the request or the model said no).
+ */
+const ASK_AGAIN = new Set(["no_answer"]);
+
+/**
+ * `d.decide` that asks a question once more when its answer is unreadable (ASK_AGAIN), so one bad answer is not a Block.
+ * The second call goes through the same route as the first: the reserve is checked again before it, its spend is
+ * booked as the first's is (gatewayCall, the stage harness's one record), and a second `no_answer` is the answer.
+ */
+const askedAgain = (d) => async (input, question, opts) => {
+  const a = await d.decide(input, question, opts);
+  if (!ASK_AGAIN.has(a?.error) || opts?.signal?.aborted) return a;
+  log(`decision call (${d.asked().model ?? d.name}): no readable answer; asking once more`);
+  return d.decide(input, question, opts);
+};
+
+function routedDecider({ inputs = {}, env = process.env, home = homedir(), model, stage = null, decider = null, essential = true } = {}) {
   const fixed = (name, label) => () => ({ name, model: label });
   if (decider) return { name: decider.name ?? "given", model, off: null, asked: fixed(decider.name ?? "given", model), limited: () => null, decide: (input, question, opts) => decider.decide(input, question, opts) };
   const route = DECISION_ROUTES.includes(inputs?.decisionRoute) ? inputs.decisionRoute : "auto";
