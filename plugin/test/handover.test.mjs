@@ -42,7 +42,7 @@ function repos() {
   writeFileSync(join(work, ".github", "workflows", "ci.yml"), "name: ci\non: [push, pull_request]\n");
   writeFileSync(join(work, ".github", "workflows", "release.yml"), "name: release\non: workflow_dispatch\n");
   git(work, "add", "--intent-to-add", "--", ".github/workflows");
-  const patch = execFileSync("git", ["-C", work, "diff", "HEAD", "--", ".github/workflows"], { encoding: "utf8", env });
+  const patch = execFileSync("git", ["-C", work, "diff", "--full-index", "HEAD", "--", ".github/workflows"], { encoding: "utf8", env });
   git(work, "reset", "-q", "--", ".github/workflows");
   git(work, "checkout", "HEAD", "--", ".github/workflows");
   git(work, "clean", "-qfd", "--", ".github/workflows");
@@ -50,7 +50,10 @@ function repos() {
 }
 
 const openBox = (r) => openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: [".github/"], base: r.root });
-const ci = (from, to) => `diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1,2 +1,2 @@\n name: ci\n-${from}\n+${to}\n`;
+// git's full blob id of `text`, as the recipe's `index` lines carry it.
+const blobId = (text) => execFileSync("git", ["hash-object", "--stdin"], { input: text, encoding: "utf8", env }).trim();
+const ci = (from, to) => `diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex ${blobId(`name: ci\n${from}\n`)}..${blobId(`name: ci\n${to}\n`)} 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1,2 +1,2 @@\n name: ci\n-${from}\n+${to}\n`;
+const RECIPE = /write it with the recipe in pendulum-deliver-pr's reference$/;
 
 test("hand-over: the protected paths an issue names and a plan's Needs-Handover lines", () => {
   assert.deepEqual(handoverPathsNamed("Add a macOS leg to .github/workflows/ci.yml and a new `.github/workflows/release.yml`.", PENDULUM_PROTECTED), [".github/workflows/ci.yml", ".github/workflows/release.yml"]);
@@ -92,13 +95,11 @@ test("hand-over: Pendulum applies the worker's patch and publishes git's own dif
   assert.equal(ok.ok, true, ok.problem);
   assert.deepEqual(ok.files, [".github/workflows/ci.yml", ".github/workflows/release.yml"]);
   assert.deepEqual(patchFiles(ok.patch), ok.files);
-  // A patch git reads with junk around it and no index lines: what goes out is git's own diff, the same as for the clean one.
-  const junky = `Why: the macOS leg.\n${r.patch.replace(/^index .*\n/gm, "")}trailing words\n`;
-  const fromJunk = await box.handover(junky);
-  assert.equal(fromJunk.ok, true, fromJunk.problem);
-  assert.equal(fromJunk.patch, ok.patch);
-  // A patch made against another version of the file does not apply.
-  assert.match((await box.handover(r.patch.replace("-on: push", "-on: schedule"))).problem, /does not apply to pendulum\/7 as GitHub has it/);
+  // Only the recipe's form is read: junk around it, or no index lines, is refused, never guessed.
+  assert.match((await box.handover(`Why: the macOS leg.\n${r.patch}`)).problem, RECIPE);
+  assert.match((await box.handover(r.patch.replace(/^index .*\n/gm, ""))).problem, RECIPE);
+  // A section that does not fit the pre-image its own index line names is refused.
+  assert.match((await box.handover(r.patch.replace("-on: push", "-on: schedule"))).problem, /^does not apply to its own pre-image of \.github\/workflows\/ci\.yml; write it with the recipe/);
   // With nothing pushed, the default branch's tree is the one it must apply to.
   const fresh = repos();
   assert.equal((await (await openBox(fresh)).handover(fresh.patch)).ok, true);
@@ -116,10 +117,10 @@ test("hand-over: every crafted bypass is refused in Pendulum's mirror (rename or
   await refused("diff --git a/app.txt b/.github/workflows/x.yml\nsimilarity index 100%\ncopy from app.txt\ncopy to .github/workflows/x.yml\n", /renames or copies/);
   await refused("diff --git a/.github/workflows/ci.yml b/ci.yml\nsimilarity index 100%\nrename from .github/workflows/ci.yml\nrename to ci.yml\n", /renames or copies/);
   const link = (mode) => `diff --git a/.github/workflows/l.yml b/.github/workflows/l.yml\nnew file mode ${mode}\n--- /dev/null\n+++ b/.github/workflows/l.yml\n@@ -0,0 +1 @@\n+../../app.txt\n\\ No newline at end of file\n`;
-  for (const mode of ["120000", "120000 ", "0120000"]) await refused(link(mode), /symlink, submodule or type change|is no patch git can read|does not apply/);
-  await refused(`diff --git a/.github/workflows/sub b/.github/workflows/sub\nnew file mode 160000\nindex 0000000..${"a".repeat(40)}\n--- /dev/null\n+++ b/.github/workflows/sub\n@@ -0,0 +1 @@\n+Subproject commit ${"a".repeat(40)}\n`, /symlink, submodule or type change|is no patch git can read|does not apply/);
-  await refused(`diff --git a/.github/workflows/sub b/.github/workflows/sub\nnew file mode 0160000\nindex 0000000..${"a".repeat(40)}\n--- /dev/null\n+++ b/.github/workflows/sub\n@@ -0,0 +1 @@\n+Subproject commit ${"a".repeat(40)}\n`, /symlink, submodule or type change|is no patch git can read|does not apply/);
-  await refused("diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nold mode 100644\nnew mode 120000\n", /symlink, submodule or type change|is no patch git can read|does not apply/);
+  for (const mode of ["120000", "120000 ", "0120000"]) await refused(link(mode), /symlink, submodule or type change|is no patch git can read|does not apply|write it with the recipe/);
+  await refused(`diff --git a/.github/workflows/sub b/.github/workflows/sub\nnew file mode 160000\nindex 0000000..${"a".repeat(40)}\n--- /dev/null\n+++ b/.github/workflows/sub\n@@ -0,0 +1 @@\n+Subproject commit ${"a".repeat(40)}\n`, /symlink, submodule or type change|is no patch git can read|does not apply|write it with the recipe/);
+  await refused(`diff --git a/.github/workflows/sub b/.github/workflows/sub\nnew file mode 0160000\nindex 0000000..${"a".repeat(40)}\n--- /dev/null\n+++ b/.github/workflows/sub\n@@ -0,0 +1 @@\n+Subproject commit ${"a".repeat(40)}\n`, /symlink, submodule or type change|is no patch git can read|does not apply|write it with the recipe/);
+  await refused("diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nold mode 100644\nnew mode 120000\n", /symlink, submodule or type change|is no patch git can read|does not apply|write it with the recipe/);
   const named = "diff --git a/.github/workflows/[x](https:/e.example).yml b/.github/workflows/[x](https:/e.example).yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/[x](https:/e.example).yml\n@@ -0,0 +1 @@\n+name: x\n";
   await refused(named, /characters other than letters/);
   await refused(r.patch.replace("name: release", "name: re\u202elease"), /control or format character/);
@@ -129,7 +130,7 @@ test("hand-over: every crafted bypass is refused in Pendulum's mirror (rename or
 test("hand-over: any file under .github/ goes through it, an issue form beside a workflow, while a symlink there and a file outside .github/ are still refused (#691)", async () => {
   const r = repos();
   const box = await openBox(r);
-  const form = "diff --git a/.github/ISSUE_TEMPLATE/bug.yml b/.github/ISSUE_TEMPLATE/bug.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/ISSUE_TEMPLATE/bug.yml\n@@ -0,0 +1 @@\n+name: Bug\n";
+  const form = `diff --git a/.github/ISSUE_TEMPLATE/bug.yml b/.github/ISSUE_TEMPLATE/bug.yml\nnew file mode 100644\nindex ${"0".repeat(40)}..${blobId("name: Bug\n")}\n--- /dev/null\n+++ b/.github/ISSUE_TEMPLATE/bug.yml\n@@ -0,0 +1 @@\n+name: Bug\n`;
   const got = await box.handover(`${r.patch}${form}`);
   assert.equal(got.ok, true, got.problem);
   assert.deepEqual(got.files, [".github/ISSUE_TEMPLATE/bug.yml", ".github/workflows/ci.yml", ".github/workflows/release.yml"]);
@@ -250,21 +251,20 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   // A mode alone: handed over until main has it.
   handed((await check({ [f]: "echo\n" }, { [f]: { text: "echo\n", x: true } })).got, [f]);
   assert.deepEqual((await check({ [f]: "echo\n" }, { [f]: { text: "echo\n", x: true } }, { [f]: { text: "echo\n", x: true } })).got, none);
-  // A (review): a new executable file main has as 100644 is never dropped.
-  const a = (await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" })).got;
-  handed(a, [f]);
-  assert.match(a.patch, /^old mode 100644\nnew mode 100755\n$/m);
+  // A (review): a new executable file main has as 100644 is a creation main made otherwise: refused, never dropped.
+  assert.match((await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" })).got.problem, /^conflicts with main's change to \.github\/scripts\/gen\.sh$/);
   // A new file and a deletion main lacks are handed over; one main has is refused, never dropped.
   handed((await check({}, { [y]: "on: push\n" })).got);
   handed((await check({ [y]: "on: push\n" }, { [y]: null })).got);
-  // A creation or deletion main has is none (a pass sending the patch again after a person applied it), exactly: the
-  // post-image blob and mode, a full id or git's abbreviation of it; the path gone.
+  // A creation or deletion main has is none (a pass sending the patch again after a person applied it): main holds
+  // exactly what git makes of the section, or no file.
   assert.deepEqual((await check({}, { [y]: "on: push\n" }, { [y]: "on: push\n" })).got, none);
-  assert.deepEqual((await check({}, { [y]: "on: push\n" }, { [y]: "on: push\n" }, [])).got, none, "an abbreviated id");
   assert.deepEqual((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: null })).got, none);
-  // The same path with other content, or another mode, on main is no landing.
-  assert.match((await check({}, { [y]: "on: push\n" }, { [y]: "on: pull_request\n" })).got.problem, /^(conflicts with main's change to|does not apply to main)/);
-  handed((await check({}, { [f]: { text: "echo\n", x: true } }, { [f]: "echo\n" })).got, [f]);
+  // The same path with other content on main is no landing (F3, single-section form).
+  assert.match((await check({}, { [y]: "on: push\n" }, { [y]: "on: pull_request\n" })).got.problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
+  // An edit to a file main deleted, and a deletion of a file main changed, clash.
+  assert.match((await check({ [y]: "on: push\n" }, { [y]: "on: [push]\n" }, { [y]: null })).got.problem, /^conflicts with main's change/);
+  assert.match((await check({ [y]: "on: push\n" }, { [y]: null }, { [y]: "on: [push]\n" })).got.problem, /^conflicts with main's change/);
   // One landed creation beside an edit main lacks: only the edit is handed over.
   const mixedWhole = (await check({ [y]: "on: push\n" }, { [y]: "on: [push, pull_request]\n", [f]: "echo\n" }, { [f]: "echo\n" })).got;
   handed(mixedWhole, [y]);
@@ -275,7 +275,11 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   const twin = await check({ [y]: wf(true, false) }, { [y]: wf(true, true) });
   handed(twin.got);
   assert.deepEqual(await twin.box.handover(twin.got.patch), twin.got, "the published patch, checked again, is the same hand-over");
-  assert.match(twin.got.patch, /^index [0-9a-f]{40}\.\.[0-9a-f]{40} 100644$/m, "full blob ids, for a clone's three-way merge");
+  assert.match(twin.got.patch, /^index [0-9a-f]{40}\.\.[0-9a-f]{40} 100644$/m, "full blob ids, so a clone finds the pre-image");
+  // main changed a line far from the patch's: both kept; the same line its own way: refused.
+  const far = (await check({ [y]: wf(false, false) }, { [y]: wf(false, true) }, { [y]: wf(false, false).replace("name: ci", "name: build") })).got;
+  handed(far);
+  assert.doesNotMatch(far.patch, /^-name: build$/m, "main's change is kept, not reverted");
   assert.deepEqual((await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, true) })).got, none);
   assert.match((await check({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, false, "@v4") })).got.problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
   // A line added in a run of the same lines, and in a run longer than any context: landed or not, as main has it.
@@ -285,34 +289,29 @@ test("hand-over: the patch goes onto main by git's three-way merge: a change mai
   }
 });
 
-test("hand-over: a file's landing is judged on what git makes of the patch, never its `index` line: a hand-edited creation main has in its first form is refused (#870)", async () => {
+test("hand-over: what a file becomes is git's application of its section, never its `index` line: a hand-edited creation main has in its first form is refused (D1) (#870)", async () => {
   const n = ".github/workflows/new.yml";
   const { got } = await mainMoved({}, { [n]: "on: push\njobs: {}\n" }, { [n]: "on: push\njobs: {}\n" }, undefined, (p) => p.replace("+jobs: {}\n", "+jobs: {build: {}}\n"));
-  assert.equal(got.ok, false);
-  assert.match(got.problem, /^(does not apply to main|conflicts with main's change to)/);
+  assert.match(got.problem, /^conflicts with main's change to \.github\/workflows\/new\.yml$/);
 });
 
-test("hand-over: a path the patch names twice (created, then changed) is judged on its net result: main having the creation leaves the change (#870)", async () => {
-  const n = ".github/workflows/new.yml";
-  const second = protectedRepos({ [n]: "on: push\n" }, { [n]: "on: [push, pull_request]\n" }).patch;
-  const { got } = await mainMoved({}, { [n]: "on: push\n" }, { [n]: "on: push\n" }, undefined, (p) => p + second);
-  assert.equal(got.ok, true, got.problem);
-  assert.deepEqual(got.files, [n]);
-  assert.match(got.patch, /^-on: push\n\+on: \[push, pull_request\]$/m);
-});
-
-test("hand-over: without the file's original blob, a change whose undoing fits main is refused, never applied again; one that cannot be there goes straight on (#870)", async () => {
+test("hand-over: only the recipe's form is read: a path in two sections, no or abbreviated `index` ids, a pre-image not here or that the section does not fit, each refused by name (#870)", async () => {
   const y = ".github/workflows/ci.yml";
-  const blind = (p) => p.replace(/^index .*\n/gm, "");
-  const job = (n, cache) => `  ${n}:\n    steps:\n      - uses: checkout\n      - uses: setup-node\n${cache ? "        cache: true\n" : ""}      - run: npm ci\n`;
-  const wf = (a, b) => `on: push\njobs:\n${job("a", a)}${job("b", b)}`;
-  const cannot = /^cannot tell whether main already has the change to \.github\/workflows\/ci\.yml; Pendulum needs the file's original blob$/;
-  assert.match((await mainMoved({ [y]: wf(true, false) }, { [y]: wf(true, true) }, { [y]: wf(true, true) }, undefined, blind)).got.problem, cannot, "twin jobs, landed");
-  assert.match((await mainMoved({ [y]: wf(true, false) }, { [y]: wf(true, true) }, {}, undefined, blind)).got.problem, cannot, "twin jobs, the other one fits");
-  assert.match((await mainMoved({ [y]: "x\n".repeat(10) }, { [y]: "x\n".repeat(11) }, { [y]: "x\n".repeat(11) }, undefined, blind)).got.problem, cannot, "a run of lines");
-  const unique = await mainMoved({ [y]: "on: push\n" }, { [y]: "on: [push]\n" }, {}, undefined, (p) => p.replace(/^index [0-9a-f]+\.\./m, `index ${"e".repeat(40)}..`));
-  assert.equal(unique.got.ok, true, unique.got.problem);
-  assert.deepEqual(unique.got.files, [y]);
+  const n = ".github/workflows/new.yml";
+  const refused = async (problem, ...args) => assert.match((await mainMoved(...args)).got.problem, problem);
+  const twice = (f) => new RegExp(`^names ${f.replaceAll(".", "\\.")} in more than one section; write it with the recipe`);
+  // F1, D2, F3: a path named twice (changed twice, created then changed, created then deleted).
+  const again = (from, to) => (p) => p + protectedRepos(from, to).patch;
+  await refused(twice(y), { [y]: "a\n" }, { [y]: "b\n" }, {}, undefined, again({ [y]: "b\n" }, { [y]: "c\n" }));
+  await refused(twice(n), {}, { [n]: "x\n" }, { [n]: "x\n" }, undefined, again({ [n]: "x\n" }, { [n]: "y\n" }));
+  await refused(twice(n), {}, { [n]: "x\n" }, { [n]: "other\n" }, undefined, again({ [n]: "x\n" }, { [n]: null }));
+  // D4: no `index` line (x-run and twin jobs, landed), or git's abbreviated ids.
+  const noIndex = /^has no full `index` line for \.github\/workflows\/ci\.yml; write it with the recipe/;
+  await refused(noIndex, { [y]: "x\n".repeat(10) }, { [y]: "x\n".repeat(11) }, { [y]: "x\n".repeat(11) }, undefined, (p) => p.replace(/^index .*\n/gm, ""));
+  await refused(noIndex, { [y]: "a:\n  s\nb:\n  s\n" }, { [y]: "a:\n  s\nb:\n  c\n  s\n" }, {}, []);
+  // A pre-image this repository lacks (a shallow clone), or one it has that the section does not fit (F2).
+  await refused(/^starts \.github\/workflows\/ci\.yml from blob e{12}, which this repository does not have/, { [y]: "on: push\n" }, { [y]: "on: [push]\n" }, {}, undefined, (p) => p.replace(/^index [0-9a-f]+\.\./m, `index ${"e".repeat(40)}..`));
+  await refused(/^does not apply to its own pre-image of \.github\/workflows\/ci\.yml; write it with the recipe/, { [y]: "x\n".repeat(10), ".github/other": "zzz\n" }, { [y]: "x\n".repeat(11) }, { [y]: "x\n".repeat(11) }, undefined, (p) => p.replace(/^index [0-9a-f]+\.\./m, `index ${blobId("zzz\n")}..`));
 });
 
 test("hand-over: no .gitattributes merge driver steers the check, in a person's clone: `merge=ours` there still hands the change over (#870)", async () => {
@@ -331,10 +330,25 @@ test("hand-over: no .gitattributes merge driver steers the check, in a person's 
     }
   };
   run.env = () => env;
-  const got = await checkHandover(run, { patch: r.patch, tree: "main", index: join(r.root, "check.index"), against: "main", protectedList: PENDULUM_PROTECTED });
-  assert.equal(got.ok, true, got.problem);
-  assert.match(got.patch, /^\+step 5, cached$/m);
-  assert.doesNotMatch(got.patch, /step 25/);
+  const checked = () => checkHandover(run, { patch: r.patch, tree: "main", index: join(r.root, "check.index"), against: "main", protectedList: PENDULUM_PROTECTED });
+  const handedOver = async () => {
+    const got = await checked();
+    assert.equal(got.ok, true, got.problem);
+    assert.match(got.patch, /^\+step 5, cached$/m);
+    assert.doesNotMatch(got.patch, /step 25/);
+  };
+  await handedOver();
+  // F4: nor the clone's info/attributes, its attributes file or merge.default, nor its apply settings.
+  writeFileSync(join(r.work, ".git", "info", "attributes"), "* merge=ours -merge\n");
+  writeFileSync(join(r.root, "attrs"), "* merge=ours\n");
+  git(r.work, "config", "core.attributesFile", join(r.root, "attrs"));
+  git(r.work, "config", "merge.default", "ours");
+  git(r.work, "config", "apply.whitespace", "fix");
+  await handedOver();
+  // Main's own change on the patch's line still clashes, whatever drivers the clone names.
+  put(r.work, y, lines({ 5: "step 5, main's", 25: "step 25, on main" }));
+  git(r.work, "commit", "-qm", "main takes line 5", "--", y);
+  assert.match((await checked()).problem, /^conflicts with main's change to \.github\/workflows\/ci\.yml$/);
 });
 
 test("hand-over: GitHub's head of pendulum/<issue> is that exact ref, never one whose name ends in it (#870)", async () => {
@@ -345,19 +359,14 @@ test("hand-over: GitHub's head of pendulum/<issue> is that exact ref, never one 
 });
 
 test("hand-over: a handover.patch made before main changed the same file merges with main's change or is refused, never a silent revert (#870)", async () => {
+  const y = ".github/workflows/ci.yml";
   const lines = (n, at = {}) => Array.from({ length: n }, (_, k) => at[k] ?? `step ${k}`).join("\n") + "\n";
-  // The worker's patch changes line 1 of the workflow, made against main as it was.
-  const made = protectedRepos({ ".github/workflows/ci.yml": lines(12) }, { ".github/workflows/ci.yml": lines(12, { 1: "step 1, cached" }) });
-  // main then changed line 10 (far from the patch's) or line 1 itself (the patch's own line).
-  const box = async (at) => {
-    const r = protectedRepos({ ".github/workflows/ci.yml": lines(12, at) }, {});
-    return openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
-  };
-  const merged = await (await box({ 10: "step 10, on main" })).handover(made.patch);
+  // The worker's patch changes line 1 of the workflow; main then changed line 10, or line 1 itself.
+  const merged = (await mainMoved({ [y]: lines(12) }, { [y]: lines(12, { 1: "step 1, cached" }) }, { [y]: lines(12, { 10: "step 10, on main" }) })).got;
   assert.equal(merged.ok, true, merged.problem);
   assert.match(merged.patch, /^\+step 1, cached$/m);
   assert.doesNotMatch(merged.patch, /^-step 10, on main$/m, "main's change is kept");
-  assert.match((await (await box({ 1: "step 1, on main" })).handover(made.patch)).problem, /does not apply to main as GitHub has it/);
+  assert.match((await mainMoved({ [y]: lines(12) }, { [y]: lines(12, { 1: "step 1, cached" }) }, { [y]: lines(12, { 1: "step 1, on main" }) })).got.problem, /^conflicts with main's change to/);
 });
 
 test("hand-over: Pendulum's push refuses a commit on any protected path, made past the commit hook, and the branch on GitHub does not move (#870)", async () => {

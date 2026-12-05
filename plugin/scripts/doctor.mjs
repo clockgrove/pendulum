@@ -1867,7 +1867,7 @@ export function gitCheck(present, version) {
   if (!version) return WARN("git", "present; its version could not be read", `use git ${min} or later`);
   const v = version.join(".");
   if (gitAtLeast(version, MERGE_BASE_GIT)) return PASS("git", v);
-  return WARN("git", `git ${v} is older than ${min} and has no \`git merge-tree --merge-base\`: with a decider (the AI Gateway's model, or the stage's harness) every send-back's conflict pass Blocks (with decision_route off its commits are matched), a review after a rebase reads the whole PR again, and every hand-over of protected paths is refused, as its check needs \`--attr-source\``, `install git ${min} or later`);
+  return WARN("git", `git ${v} is older than ${min} and has no \`git merge-tree --merge-base\`: with a decider (the AI Gateway's model, or the stage's harness) every send-back's conflict pass Blocks (with decision_route off its commits are matched), and a review after a rebase reads the whole PR again`, `install git ${min} or later`);
 }
 
 export { srtVersion };

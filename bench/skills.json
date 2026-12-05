@@ -2,7 +2,7 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "8245e7aee162cda8a1c0adb22dd8778820e9a1b1738f48c4e99f7992062d86d3",
+      "sha256": "12b93b08664a93b6cef1d6c0eeef985bcc340bfacea912a0a3f496edc1ffb04e",
       "lines": 42,
       "words": 700,
       "files": {
@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "0d35f1a58080544ec4545f7cf8fce0cfe7a38dc65ed0ab6e28aa5a8bf04aa84f",
+          "sha256": "1b5c54b24534a5c810956fa91839350e7bbdbeef8f375ad8cb6e61e14f0a3064",
           "lines": 23,
-          "words": 1250
+          "words": 1279
         }
       }
     },
