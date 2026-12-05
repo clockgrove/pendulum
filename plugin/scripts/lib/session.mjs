@@ -1541,6 +1541,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   // after the passes that committed since, which is no progress; any other goes to its fix pass, no decision model asked.
   let handed = handedIn;
   const seen = progressCheck?.seen ?? [];
+  // The default branch's probes this stage made, by job and base head (reds.mjs keepProbe), kept beside `seen` for all
+  // the stage's loops: a probe is not made again while the base head stands (#862).
+  const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
   const judgeProgress = progressCheck?.judge ?? exactJudge;
@@ -1810,8 +1813,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   // The default branch's probe (reds.mjs redDetail `probe`, #727) of every failing job, with or without triage: a base
   // run older than the red is rerun once, within the stage's wall clock less CHECKS_WAIT_GUARD_MS (at most reds.mjs
   // BASE_PROBE_MS), and its fresh run decides. Triage may put a job's probe off past one fix pass (probeDeferral), never
-  // skip it: a job the stage saw fail before (`seen`, `handed`) is probed now.
-  const probeOf = (v) => ({ defer: (r) => probeDeferral({ run: r, seen: [handed, ...seen], ask: triage?.probeBase ? (x) => triage.probeBase({ sha: v.sha, run: x }) : null }), until: Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), signal, ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}) });
+  // skip it: a job the stage saw fail before (`seen`, `handed`) is probed now. A probe's base run is reused while the
+  // default branch's head stands (`probes`, reds.mjs keepProbe).
+  const probeOf = (v) => ({ defer: (r) => probeDeferral({ run: r, seen: [handed, ...seen], ask: triage?.probeBase ? (x) => triage.probeBase({ sha: v.sha, run: x }) : null }), probed: probes, until: Date.now() + remainingMs(deadlineAt) - (checks.guardMs ?? CHECKS_WAIT_GUARD_MS), signal, ...(checks.pollMs !== undefined ? { pollMs: checks.pollMs } : {}) });
   const redOf = async (v) => {
     const failed = v.failed;
     const read = v.fromChecks && v.failedRuns?.length && !failed.timedOut;
@@ -2125,7 +2129,7 @@ export async function workValidation(args, cross = null) {
   const spent = () => (args.spentUsd || 0) + sumSpend(usage).usd;
   // One list of the stage's reds for every loop (the recurrence check reads it): the caller's progress check's, else,
   // with cross-OS CI on, the exact checks' own.
-  if (cross && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [] } };
+  if (cross && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [], probes: new Map() } };
   for (;;) {
     const v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: !!cross }));
     if (!cross || v.aborted || !(v.green || v.handedOff)) return v;

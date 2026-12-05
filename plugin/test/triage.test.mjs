@@ -11,7 +11,7 @@ import { parseDecision } from "../scripts/lib/adapters/decider-ai-gateway.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changedPathIn, changeMentions, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, probeJobs, probeTarget, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, keepProbe, probeJobs, probeTarget, undecidedOnBase } from "../scripts/lib/reds.mjs";
 import { cappedFreshEnd, freshPassUsd, probeDeferral, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -1030,6 +1030,33 @@ test("#862: a red the default branch fails the same way ends waiting for it what
     // A green probe: the red is this change's, and the fix pass runs.
     assert.equal(allOnBase(await probed(t, handed, "success")), false);
   }
+  // validationLoop: every red's probe passes the stage's reds as `seen`, and a fix pass that committed nothing (#316: no
+  // rerun, triage read it as the change's) reads the red as it stands with the probe, before the fresh pass or the Block.
+  assert.match(SESSION, /const probeOf = \(v\) => \(\{ defer: \(r\) => probeDeferral\(\{ run: r, seen: \[handed, \.\.\.seen\], ask: [^\n]*?probed: probes,/);
+  assert.match(SESSION, /if \(v\.unchanged\) \{[\s\S]{0,1200}?const standing = v\.unchanged\.fresh \? null : \(rerun \?\? \(last\?\.fromChecks && last\.failedRuns\?\.length \? last : null\)\);\s*const now = standing \? await redOf\(standing\) : null;[\s\S]{0,400}?if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,600}?baseFailure: reason, baseWait: wait \};[\s\S]*?freshPassDenied\(/);
+});
+
+test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {
+  const now = Date.parse("2026-11-11T22:30:00Z");
+  const C = "c".repeat(40);
+  const D = "d".repeat(40);
+  const run = (id, started_at, completed_at, more = {}) => ({ id, name: "quality", status: "completed", conclusion: "success", started_at, completed_at, ...more });
+  const old = run(5, "2026-11-11T19:00:00Z", "2026-11-11T19:05:00Z");
+  const probed = new Map();
+  const first = { red: { id: 41, name: "quality", started_at: "2026-11-11T21:55:00Z" }, runs: [{ run: old, sha: C }], branch: "main", head: C, headRuns: [old], until: now + 20 * 60_000, now, probed };
+  assert.equal(probeTarget(first).last, old, "the first red: main@C is rerun");
+  // The rerun passed (redDetail freshBase keeps it); the next red head, newer than that rerun, reads it again.
+  const rerun = run(6, "2026-11-11T21:58:00Z", "2026-11-11T22:03:00Z");
+  const kept = keepProbe(probed, { name: "quality", head: C }, { run: rerun, sha: C, how: "probe" });
+  const second = { ...first, red: { id: 51, name: "quality", started_at: "2026-11-11T22:20:00Z" }, runs: [{ run: rerun, sha: C }, { run: old, sha: C }], headRuns: [old, rerun] };
+  assert.deepEqual(probeTarget(second), { reused: kept });
+  assert.deepEqual(probeTarget({ ...second, probed: new Map() }).last, rerun, "without the stage's results it would be rerun again");
+  // main moved to D: probed again.
+  const onD = run(8, "2026-11-11T22:10:00Z", "2026-11-11T22:14:00Z");
+  assert.equal(probeTarget({ ...second, head: D, runs: [{ run: onD, sha: D }, { run: rerun, sha: C }], headRuns: [onD] }).last, onD);
+  // Only a run on the head is kept.
+  keepProbe(probed, { name: "quality", head: D }, { run: rerun, sha: C, how: "newer" });
+  assert.equal(probed.size, 1);
 });
 
 // ------------------------------------------------------------------ a cancel a newer run replaced (#519)

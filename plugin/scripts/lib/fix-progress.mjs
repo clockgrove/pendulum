@@ -139,7 +139,7 @@ export function progressInput({ before, after, diff }, tag = randomBytes(8).toSt
  * The progress check: `{model, off, judge, seen}`, through the one decision interface (decider.mjs openDecider): the AI
  * Gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off` is why (the key's code
  * or `route-off`). `seen`: the stage's reds, one list for every validation loop the check is passed to (validationLoop
- * adds each red it reads). judge({before, after, seen, diff}) resolves {progress, why} and never throws: the exact
+ * adds each red it reads); `probes`: the stage's default-branch probes, kept beside it (reds.mjs keepProbe). judge({before, after, seen, diff}) resolves {progress, why} and never throws: the exact
  * checks (redProgress) first, then the question; with the check off, `not_closer`, or `closer` under the floor (`min`), no
  * progress. No answer is `undecided`, with the Block's `cause` (`outage` for the vendor's outage, else `pendulum`); the
  * stage harness's usage limit that stopped the question is `limited` too: the caller ends the stage on it
@@ -165,5 +165,5 @@ export function openProgressCheck({ inputs = {}, env = process.env, home = homed
     const error = a?.error || "no_answer";
     return { progress: false, undecided: true, cause: OUTAGE_ERRORS.has(error) && !limited ? "outage" : "pendulum", why: `the decision model (${model}) gave no answer (${error})`, ...(limited ? { limited } : {}) };
   };
-  return { model, off: ask.off, judge, seen: [] };
+  return { model, off: ask.off, judge, seen: [], probes: new Map() };
 }
