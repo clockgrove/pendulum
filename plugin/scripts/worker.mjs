@@ -341,9 +341,9 @@ async function main() {
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, remaining = null) => {
     watch?.stop();
     if (!claimExit()) return parked();
-    return finishNow(exit, reason, outage, usageLimit, wait);
+    return finishNow(exit, reason, outage, usageLimit, wait, remaining);
   };
-  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
+  const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, remaining = null) => {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
