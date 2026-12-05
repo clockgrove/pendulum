@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { jobsSince, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, jobsSince, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -138,4 +138,14 @@ test("a release check: the rest side by side on scratch, each settings-changing 
   const scenarios = ["a", "b", "c", "d", "e", "f"].map((name) => ({ name, shared: true })).concat({ name: "z" });
   assert.deepEqual(releasePlan(["z", "a", "c", "d", "e", "f"], { scenarios }), { together: [{ name: "z", repo: scratch }], alone: [{ name: "a", repo: s2 }, { name: "c", repo: s4 }, { name: "d", repo: s5 }, { name: "e", repo: s3 }], queued: ["f"], repos: [scratch, s2, s4, s5, s3] });
   assert.deepEqual(releasePlan(["a", "b", "c", "d", "e", "f"], { scenarios }).queued, ["e", "f"]);
+});
+
+test("a release check refuses a repository doctor finds not ready, naming each FAIL check; WARNs refuse nothing", async () => {
+  const repo = "clockgrove/pendulum-scratch-4";
+  const report = (ready, checks) => async (r) => (assert.equal(r, repo), JSON.stringify({ ready, failures: checks.filter((c) => c.status === "FAIL").length, checks }));
+  const warn = { name: "codex tier", status: "WARN", detail: "Standard assumed", fix: "x" };
+  const fail = { name: "merge commit message", status: "FAIL", detail: "squash merges default to the PR title", fix: "set it" };
+  assert.match(await doctorRefusal(repo, report(false, [warn, fail])), /^clockgrove\/pendulum-scratch-4: doctor is not ready \(1 failure\(s\)\): merge commit message: squash merges default to the PR title; /);
+  assert.equal(await doctorRefusal(repo, report(true, [warn, { name: "app token", status: "PASS", detail: "" }])), null);
+  assert.match(await doctorRefusal(repo, async () => "doctor: usage"), /doctor gave no report/);
 });

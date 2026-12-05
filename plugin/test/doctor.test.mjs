@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, jobTokenCheck, nodeCheck, reviewGuardCheck, srtCheck, srtVersion, workflowText } from "../scripts/doctor.mjs";
+import { credentialChecks, doctorArgs, jobTokenCheck, nodeCheck, reviewGuardCheck, srtCheck, srtVersion, workflowText } from "../scripts/doctor.mjs";
+import { log, logTo } from "../scripts/lib/inputs.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const repo = { full: "o/r", owner: "o", name: "r" };
@@ -176,4 +177,22 @@ test("doctor and serve FAIL an srt below 0.0.83, naming the update (#657)", () =
   assert.equal(srtCheck(true, srtVersion(() => ({ status: 0, stdout: "0.0.83\n" }))).status, "PASS");
   const old = srtCheck(true, srtVersion(() => ({ status: 0, stdout: "0.0.81\n" })));
   assert.deepEqual([old.status, old.detail, old.fix], ["FAIL", "srt 0.0.81 is older than 0.0.83, the least local mode runs on", "npm i -g @anthropic-ai/sandbox-runtime@latest"]);
+});
+
+test("doctor --json: Pendulum's log lines go to stderr, so stdout is the report alone", () => {
+  const out = [];
+  const err = [];
+  const [stdout, stderr] = [process.stdout.write, process.stderr.write];
+  process.stdout.write = (s) => out.push(String(s));
+  process.stderr.write = (s) => err.push(String(s));
+  try {
+    doctorArgs(["--repo", "o/r", "--json"]);
+    log("GitHub answered 502; retrying in 2s");
+    process.stdout.write(`${JSON.stringify({ ready: true, failures: 0, checks: [] })}\n`);
+  } finally {
+    [process.stdout.write, process.stderr.write] = [stdout, stderr];
+    logTo(null);
+  }
+  assert.deepEqual(err, ["[pendulum] GitHub answered 502; retrying in 2s\n"]);
+  assert.equal(JSON.parse(out.join("")).ready, true);
 });

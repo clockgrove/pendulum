@@ -62,7 +62,8 @@
  *                            releasePlan): those that change nothing shared on clockgrove/pendulum-scratch, each that
  *                            changes settings or main (`shared`) alone on its own spare, -2 to -5, in a fixed order; one
  *                            past the spares waits for the first to come free. It starts only when every repository it
- *                            uses is idle and pins the range's HEAD (bench/repin.mjs pins them). One PASS or FAIL line
+ *                            uses is idle, pins the range's HEAD (bench/repin.mjs pins them) and is ready by Pendulum's
+ *                            doctor (run on a shallow clone; its WARNs refuse nothing). One PASS or FAIL line
  *                            each (not exercised, not started and cannot run are FAIL). Exit 0 when all pass, 1 otherwise,
  *                            2 not started. With --dry-run: the plan and those read-only checks
  *   --help                   this text
@@ -74,7 +75,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
+import { doctorRefusal, EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { mediumObjectives } from "./lib/medium.mjs";
@@ -169,7 +170,7 @@ if (values.scenario !== undefined) {
  * the repository releasePlan gives it: those that change nothing shared side by side on SCRATCH (`--shared`: only what
  * each opened counts), each settings-changing one alone on its own spare (no `--shared`: everything open there is its
  * own); one past the spares waits for the first spare to come free. Before anything starts, every repository the run
- * uses must be idle and pin the range's HEAD. One PASS or FAIL line each; never returns.
+ * uses must be idle, pin the range's HEAD and be ready by doctor. One PASS or FAIL line each; never returns.
  */
 async function runSelected(picked, line, head) {
   if (values.repo !== undefined || values["allow-repo"] !== undefined || values.out !== undefined) usage("--run-selected runs on the scratch set (bench/lib/scenarios.mjs SCRATCH_SET) and prints its verdicts; --repo, --allow-repo and --out do not apply");
@@ -182,14 +183,33 @@ async function runSelected(picked, line, head) {
   const commitOf = async (ref) => (await run("git", ["-C", join(here, ".."), "rev-parse", "--verify", "-q", `${ref}^{commit}`]).catch(() => ({ stdout: "" }))).stdout.trim();
   const sha = await commitOf(head);
   const refusals = sha ? [] : [`${head} does not resolve to a commit in this checkout; fetch it first`];
-  if (sha)
-    for (const r of await Promise.all(plan.repos.map((repo) => releaseRefusal(repo, { sha, head, read: ghApi, commitOf }).catch((e) => `${repo}: not read (${String(e.message).slice(0, 160)}); check gh's access to it`)))) if (r) refusals.push(r);
+  // Beside them, Pendulum's doctor on each (read only): a repository it finds not ready would refuse the first
+  // Objective at runtime, after the check has started. Its clones share one temp directory; a signal meanwhile stops
+  // the clones and doctors, removes the directory and exits (the run's own handler comes after).
+  const notRead = (repo) => (e) => `${repo}: not read (${String(e.message).slice(0, 160)}); check gh's access to it`;
+  const notRun = (repo) => (e) => `${repo}: doctor did not run (${String(e.message).slice(0, 200)}); run node plugin/scripts/doctor.mjs --repo ${repo} --checkout CLONE`;
+  const clones = mkdtempSync(join(tmpdir(), "pendulum-doctor-"));
+  const abort = new AbortController();
+  const onSignal = (sig) => {
+    abort.abort();
+    rmSync(clones, { recursive: true, force: true });
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, onSignal);
+  try {
+    const doctor = (repo) => doctorOf(repo, { dir: clones, signal: abort.signal });
+    if (sha)
+      for (const r of (await Promise.all(plan.repos.map((repo) => Promise.all([releaseRefusal(repo, { sha, head, read: ghApi, commitOf }).catch(notRead(repo)), doctorRefusal(repo, doctor).catch(notRun(repo))])))).flat()) if (r) refusals.push(r);
+  } finally {
+    for (const sig of ["SIGINT", "SIGTERM"]) process.off(sig, onSignal);
+    rmSync(clones, { recursive: true, force: true });
+  }
   if (refusals.length) {
     process.stdout.write(`${values["dry-run"] ? "would not start" : "NOT STARTED"}: ${refusals.join("; ")}\n`);
     process.exit(values["dry-run"] ? 0 : EXIT.notStarted);
   }
   if (values["dry-run"]) {
-    process.stdout.write(`would start: every repository is idle and pins ${head} (${sha.slice(0, 8)})\n`);
+    process.stdout.write(`would start: every repository is idle, pins ${head} (${sha.slice(0, 8)}) and is ready by doctor\n`);
     process.exit(0);
   }
   // A signal stops the release check: it goes to every scenario still running (each restores and sweeps as it ends,
@@ -244,6 +264,26 @@ async function runSelected(picked, line, head) {
   await Promise.all([...plan.together.map((x) => one(x.name, x.repo, true)), ...plan.alone.map(lane)]);
   process.stderr.write(`release check: ${results.filter((r) => r.ok).length}/${results.length} passed\n`);
   process.exit(results.every((r) => r.ok) ? 0 : 1);
+}
+
+/**
+ * Pendulum's doctor on `repo` (doctorRefusal's runner): `doctor.mjs --json` with `--checkout` a shallow clone of its
+ * default branch under `dir` (doctor's repository checks read the checkout, never GitHub), both stopped by `signal`. It
+ * runs as on a hosted runner's view from this machine: none of this shell's PENDULUM_*, GITHUB_ACTIONS, GITHUB_OUTPUT
+ * or RUNNER_* (PENDULUM_LOCAL and its kin would switch it to local mode, which writes; any other PENDULUM_* would
+ * override the workflow's settings). Its report's text; doctor exits 1 when not ready, and the report is read all the same.
+ */
+async function doctorOf(repo, { dir, signal }) {
+  const clone = join(dir, repo.replace("/", "__"));
+  await run("gh", ["repo", "clone", repo, clone, "--", "--depth", "1", "--quiet"], { signal }).catch((e) => {
+    throw new Error(`the clone failed: ${String(e.stderr || e.message).trim().slice(0, 160)}`);
+  });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(PENDULUM_|RUNNER_)/.test(k) && k !== "GITHUB_ACTIONS" && k !== "GITHUB_OUTPUT"));
+  const opts = { cwd: clone, env, signal, maxBuffer: 64 * 1024 * 1024 };
+  return run(process.execPath, [join(here, "..", "plugin", "scripts", "doctor.mjs"), "--repo", repo, "--checkout", clone, "--json"], opts).then(
+    (r) => r.stdout,
+    (e) => (e.stdout ? e.stdout : Promise.reject(new Error(String(e.stderr || e.message).trim().split("\n").at(-1).slice(0, 200)))),
+  );
 }
 
 /** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */
