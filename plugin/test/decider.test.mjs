@@ -135,10 +135,20 @@ test("#379: an answer that is not one JSON object naming one of the choices, wit
   // both calls in the stage's one decision record.
   const { bin, calls } = fakeHarness("claude", claudeSays("It looks flaky to me."));
   const { stage, kept } = stageOf(bin, "claude");
-  assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage }).decide(INPUT, TRIAGE_QUESTION), { verdict: null, confidence: null, error: "no_answer" });
+  const logged = [];
+  logTo({ write: (l) => logged.push(l) });
+  try {
+    assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage }).decide(INPUT, TRIAGE_QUESTION), { verdict: null, confidence: null, error: "no_answer" });
+  } finally {
+    logTo(null);
+  }
   assert.equal(calls().length, 2);
   assert.equal(kept.length, 1);
   assert.equal(kept[0].calls, 2);
+  // #878: the re-ask says the first answer was unreadable; the first ask does not. Each unreadable answer is logged.
+  assert.doesNotMatch(calls()[0].prompt, /Your previous reply to this question could not be read/);
+  assert.match(calls()[1].prompt, /Your previous reply to this question could not be read/);
+  assert.equal(logged.filter((l) => l.includes('an unreadable answer: "It looks flaky to me."')).length, 2, logged.join(""));
 });
 
 test("#379: a fence marker the input happens to hold cannot close the fence", () => {
