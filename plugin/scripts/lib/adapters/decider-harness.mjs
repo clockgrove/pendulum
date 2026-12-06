@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { DECIDER_ERRORS, errorOf } from "./decider.mjs";
 import { refusalCause } from "../usage.mjs";
-import { log } from "../inputs.mjs";
+import { log, redactSecrets } from "../inputs.mjs";
 
 /** The JSON Schema an answer to `question` must match. */
 export const answerSchema = (question) => ({
@@ -145,8 +145,9 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     if (error === "auth" || error === "rate_limited") quiet = error;
     if (error) return no(DECIDER_ERRORS.includes(error) ? error : "vendor");
     const a = parseAnswer(rec.answer, question);
-    // What came back, so an unreadable answer can be told apart from an empty one in the log (#878); log redacts secrets.
-    if (a.error === "no_answer") log(`decision call (${harness}${model ? ` ${model}` : ""}): an unreadable answer: ${JSON.stringify(String(rec.answer ?? "").slice(0, 400))}`);
+    // What came back, so an unreadable answer can be told apart from an empty one in the log (#878): redacted before it is
+    // cut, so a cut never leaves part of a held secret.
+    if (a.error === "no_answer") log(`decision call (${harness}${model ? ` ${model}` : ""}): an unreadable answer: ${JSON.stringify(redactSecrets(String(rec.answer ?? "")).slice(0, 400))}`);
     return a;
   };
   return {
