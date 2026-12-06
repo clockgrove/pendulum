@@ -1219,10 +1219,7 @@ async function main() {
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   const publish = async (current) =>
-    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow() }, token).then((p) => {
-      handover.kept();
-      return p;
-    }, (e) => {
+    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow(), written: handover.written() }, token).catch((e) => {
       log(`PR could not be ${current ? "updated" : "opened"}: ${e.message.slice(0, 200)}`);
       if (e.code === "closing-refs") publishRefused = e.message;
       // No PR to deliver on because of an outage (network.mjs outageMet): the stage ends on that outage, not on a Block

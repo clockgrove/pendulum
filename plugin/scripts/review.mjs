@@ -1648,10 +1648,7 @@ async function main() {
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept);
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now() }, token).then((p) => {
-    handover.kept();
-    return p;
-  }, (e) => {
+  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now(), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;

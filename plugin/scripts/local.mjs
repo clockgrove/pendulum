@@ -4916,8 +4916,9 @@ async function issueForSession(issue, flags) {
  */
 export function sessionHandoverDir(dir, env = process.env) {
   const gitDir = sh("git", ["-C", dir, "rev-parse", "--absolute-git-dir"]);
-  const hd = resolve(env.PENDULUM_HANDOVER || join(gitDir, "pendulum-handover"));
-  if (!hd.startsWith(`${gitDir}/`)) throw new Error(`PENDULUM_HANDOVER is ${hd}, outside this clone's git directory (${gitDir}); unset it, and \`pendulum handover-dir\` uses ${join(gitDir, "pendulum-handover")}`);
+  const own = join(gitDir, "pendulum-handover");
+  const hd = resolve(env.PENDULUM_HANDOVER || own);
+  if (hd !== own) throw new Error(`PENDULUM_HANDOVER is ${hd}, not this clone's ${own}; unset it, and \`pendulum handover-dir\` uses ${own}`);
   return hd;
 }
 
@@ -4931,14 +4932,14 @@ const handoverRecord = (hd) => {
   }
 };
 const cloneGit = (dir) => (args, o = {}) => exec("git", ["-C", dir, ...args], { maxBytes: 64 * 1024 * 1024, ...o });
-/** Which hand-over Pendulum published, as a record keeps it: its text's digest, or null for none. */
-const publishedDigest = (patch) => (String(patch ?? "").trim() ? createHash("sha256").update(patch).digest("hex") : null);
+/** Which hand-over a directory was laid from, as its record keeps it: the published text's digest; null for none, or one applied. */
+const laidFrom = (patch, applied) => (!applied && String(patch ?? "").trim() ? createHash("sha256").update(patch).digest("hex") : null);
 
 /**
  * `pendulum handover-dir <issue>`: the session's hand-over directory (/pendulum:pendulum-run --here), its path printed on
  * stdout: an existing one for this issue named, never laid again over the session's edits, else made (sessionHandoverDir)
- * from the hand-over Pendulum published on the issue. One laid from a hand-over Pendulum has published anew since is
- * laid again, unless the session has edited it (then it is refused, naming both). No GitHub write.
+ * from the hand-over Pendulum published on the issue. One laid before Pendulum published anew, or before someone applied
+ * it, is laid again, unless the session has edited it (then it is refused, naming both). No GitHub write.
  */
 async function handoverDirForSession(issue, flags) {
   const clone = sessionClone(flags);
@@ -4954,16 +4955,19 @@ async function handoverDirForSession(issue, flags) {
 
 /**
  * `pendulum handover-dir`'s decision in clone `dir`: the directory as it stands for `issue` when it was laid from
- * `published`; laid again when Pendulum published another since and the session has not edited it; else made.
+ * `published` as it stands (`applied`: someone who can write took its label off); laid again when that has changed
+ * and the session has not edited it; else made.
  */
 export async function sessionHandoverFor(dir, issue, { published = null, applied = false, protectedList, env = process.env }) {
   const hd = sessionHandoverDir(dir, env);
   const rec = handoverRecord(hd);
-  if (rec?.issue === issue && existsSync(hd) && rec.published !== publishedDigest(published)) {
+  if (rec?.issue === issue && existsSync(hd) && rec.published !== laidFrom(published, applied)) {
     const tmp = mkdtempSync(join(tmpdir(), "pendulum-handover-dir-"));
     try {
-      const now = await sessionHandover(dir, issue, { protectedList, env, scratch: tmp });
-      if (now !== undefined) throw new Error(`Pendulum has published another hand-over for #${issue} since ${hd} was laid, and this session has edited it; deliver it first, or remove ${hd} and ${hd}.json to lay it afresh`);
+      // Edited: what it holds is no longer what was laid (a pending conflict, untouched, is no edit).
+      const read = await readHandover(hd, env, rec.state);
+      const built = await handoverBuild(cloneGit(dir), { base: rec.state.base, ...read, index: join(tmp, "handover.index"), protectedList });
+      if (!built.ok || built.patch !== rec.state.current) throw new Error(`#${issue}'s hand-over on the issue has changed since ${hd} was laid (published anew, or applied), and this session has edited it; deliver it first, or remove ${hd} and ${hd}.json to lay it afresh`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -4994,7 +4998,7 @@ export async function makeSessionHandover(dir, issue, { published = null, applie
       writeFileSync(`${hd}.patch`, published);
       log(`#${issue}: the hand-over Pendulum published ${lay.conflict}, so it is not in ${hd}: redo it there, with ${hd}.patch as reference`);
     }
-    writeFileSync(`${hd}.json`, `${JSON.stringify({ issue, state: handoverState(lay), published: publishedDigest(published) })}\n`);
+    writeFileSync(`${hd}.json`, `${JSON.stringify({ issue, state: handoverState(lay), published: laidFrom(published, applied) })}\n`);
     return hd;
   } finally {
     rmSync(tmp, { recursive: true, force: true });

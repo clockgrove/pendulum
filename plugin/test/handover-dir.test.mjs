@@ -62,7 +62,7 @@ const box = (r) => openOutbox({ branch: "pendulum/7", defaultBranch: "main", che
 /**
  * One stage's hand-over, as worker.mjs and review.mjs run it: dirs, laid at the first render, checked at publish;
  * `applied`, whether a person has applied `published` (took the label off: handoff.mjs handoverApplied).
- * `publish()`: what a publish carries (checker.now()), then kept, as a publish that went out keeps it.
+ * `publish()`: what a publish carries (checker.now()), its comment then written (checker.written()).
  */
 async function stage(r, published = null, { applied = false } = {}) {
   const outbox = await box(r);
@@ -71,7 +71,7 @@ async function stage(r, published = null, { applied = false } = {}) {
   const checker = handoverChecker(() => handoverIn(outbox, dirs.handover, laid, env), outbox, () => handoverKept(laid));
   const publish = async () => {
     const now = await checker.now();
-    checker.kept();
+    checker.written()(now === "" ? "" : now?.patch);
     return now;
   };
   return { outbox, dirs, laid, dir: dirs.handover, checker, publish };
@@ -158,7 +158,7 @@ test("hand-over dir: main changed the file since: a clean merge is laid merged, 
   const handed = inFiles({ issue: 7, issueTitle: "t", issueBody: "b", handover: published, handoverConflict: clash.laid.conflict });
   assert.match(handed[HANDOVER_CONFLICT_FILE], /^The hand-over Pendulum published \(`\$PENDULUM_IN\/handover\.patch`\) conflicts with pendulum\/7's change to \.github\/workflows\/ci\.yml, so it is not in `\$PENDULUM_HANDOVER`.*Redo the change there/);
   assert.equal(await clash.checker.now(), undefined, "not redone: never silently dropped");
-  assert.equal(clash.checker.refused(), "the hand-over ($PENDULUM_HANDOVER) leaves undone the published hand-over of .github/workflows/ci.yml, which conflicts with pendulum/7: redo it under $PENDULUM_HANDOVER, or a person takes the pendulum:handover label off the issue to drop it; Pendulum did not publish it");
+  assert.equal(clash.checker.refused(), "the hand-over ($PENDULUM_HANDOVER) leaves undone the published hand-over of .github/workflows/ci.yml, which conflicts with pendulum/7: redo it under $PENDULUM_HANDOVER, or someone who can write takes the pendulum:handover label off the issue to drop it; Pendulum did not publish it");
   put(clash.dir, ci, lines({ 3: "step 3, main", 25: "step 25, cached and main" }));
   assert.match((await clash.checker.now()).patch, /^-step 25, main\n\+step 25, cached and main$/m, "redone against B");
 });
@@ -297,7 +297,7 @@ test("hand-over dir: a session's directory is kept per issue, inside the clone's
   const sessionEnv = { ...env, PENDULUM_HANDOVER: "" };
   const opts = { protectedList: PENDULUM_PROTECTED, env: sessionEnv };
   const outside = mkdtempSync(join(r.root, "outside-"));
-  await assert.rejects(sessionHandoverFor(r.work, 7, { ...opts, env: { ...env, PENDULUM_HANDOVER: outside } }), /outside this clone's git directory/);
+  await assert.rejects(sessionHandoverFor(r.work, 7, { ...opts, env: { ...env, PENDULUM_HANDOVER: outside } }), /not this clone's /);
   const hd = await sessionHandoverFor(r.work, 7, { ...opts, published: null });
   put(hd, ci, lines({ 25: "step 25, cached" }));
   await assert.rejects(makeSessionHandover(r.work, 8, opts), new RegExp(`${hd.replace(/[/.]/g, "\\$&")} holds #7's hand-over; deliver #7 first`));
@@ -308,7 +308,7 @@ test("hand-over dir: a session's directory is kept per issue, inside the clone's
   const other = await stage(r);
   put(other.dir, ci, lines({ 2: "two" }));
   const published = (await other.checker.now()).patch;
-  await assert.rejects(sessionHandoverFor(r.work, 7, { ...opts, published }), /published another hand-over for #7 since .* this session has edited it; deliver it first/);
+  await assert.rejects(sessionHandoverFor(r.work, 7, { ...opts, published }), /#7's hand-over on the issue has changed since .* was laid \(published anew, or applied\), and this session has edited it; deliver it first/);
   put(hd, ci, lines());
   assert.equal(await sessionHandoverFor(r.work, 7, { ...opts, published }), hd);
   assert.equal(readFileSync(join(hd, ci), "utf8"), lines({ 2: "two" }), "laid again with the newer one");
@@ -345,4 +345,71 @@ test("hand-over dir: a published hand-over a person applied is history: its conf
   assert.match(handoff, /laid = await prepareHandover\(outbox, dirs\.handover, handover, env, \{ applied: !!handover && \(await handoverApplied\(repo, issue, opts\)\) \}\);/);
   const local = readFileSync(join(import.meta.dirname, "../scripts/local.mjs"), "utf8");
   assert.match(local, /const applied = !!published && \(await handoverApplied\(clone\.repo, issue, clone\.opts\)\);\n\s+const hd = await sessionHandoverFor\(clone\.dir, issue, \{ published, applied,/);
+});
+
+test("hand-over dir: S moves only when Pendulum's comment is written: a failed write sends it again, a write before a failed publish counts (#875)", async () => {
+  const r = repos({ [ci]: lines() });
+  const first = await stage(r);
+  put(first.dir, ci, lines({ 25: "A" }));
+  const p1 = (await first.publish()).patch;
+  // (a) The comment write fails (syncHandover reports nothing) though the publish resolves: the next publish sends it again.
+  const a = await stage(r, p1);
+  put(a.dir, ci, lines({ 25: "C" }));
+  const c = await a.checker.now();
+  a.checker.written();
+  assert.match((await a.checker.now()).patch, /^\+C$/m, "the edit is not lost");
+  a.checker.written()("an older patch");
+  assert.match((await a.checker.now()).patch, /^\+C$/m, "a write of something else moves nothing");
+  a.checker.written()(c.patch);
+  assert.equal(await a.checker.now(), undefined, "written: it stands");
+  // (b) The comment is written with P2, then the publish throws: P2 is S, so going back to P1's content is a change.
+  const b = await stage(r, p1);
+  put(b.dir, ci, lines({ 25: "B" }));
+  const p2 = await b.checker.now();
+  const written = b.checker.written();
+  written(p2.patch);
+  put(b.dir, ci, lines({ 25: "A" }));
+  assert.equal((await b.checker.now()).patch, p1, "P1 goes out again over the comment's P2");
+});
+
+test("hand-over dir: a session's directory laid while a conflict was pending is laid again once it is applied, and Blocks no more (#875)", async () => {
+  const r = repos({ [ci]: lines() });
+  const sessionEnv = { ...env, PENDULUM_HANDOVER: "" };
+  const opts = { protectedList: PENDULUM_PROTECTED, env: sessionEnv };
+  const first = await stage(r);
+  put(first.dir, ci, lines({ 25: "worker" }));
+  const published = (await first.checker.now()).patch;
+  mainMoves(r, { [ci]: lines({ 25: "worker, tweaked" }) });
+  git(r.work, "pull", "-q", "--no-rebase", "origin", "main");
+  const scratch = mkdtempSync(join(r.root, "scratch-"));
+  await sessionHandoverFor(r.work, 7, { ...opts, published, applied: false });
+  assert.match((await sessionHandover(r.work, 7, { ...opts, scratch })).problem, /^leaves undone the published hand-over/);
+  // Someone who can write took the label off: handover-dir lays it again from B alone, and deliver has nothing to decide.
+  await sessionHandoverFor(r.work, 7, { ...opts, published, applied: true });
+  assert.equal(await sessionHandover(r.work, 7, { ...opts, scratch }), undefined);
+});
+
+test("hand-over dir: what was laid survives gc: only B's blobs are named by id, a laid change is read back as bytes (#875)", async () => {
+  const r = repos({ [ci]: lines() });
+  const sessionEnv = { ...env, PENDULUM_HANDOVER: "" };
+  const opts = { protectedList: PENDULUM_PROTECTED, env: sessionEnv };
+  const first = await stage(r);
+  put(first.dir, ci, lines({ 25: "worker" }));
+  const published = (await first.checker.now()).patch;
+  const hd = await sessionHandoverFor(r.work, 7, { ...opts, published });
+  assert.equal(readFileSync(join(hd, ci), "utf8"), lines({ 25: "worker" }));
+  git(r.work, "-c", "gc.reflogExpire=now", "gc", "-q", "--prune=now");
+  const scratch = mkdtempSync(join(r.root, "scratch-"));
+  assert.equal(await sessionHandover(r.work, 7, { ...opts, scratch }), undefined, "untouched after gc: nothing to decide");
+  put(hd, ci, lines({ 25: "worker", 3: "more" }));
+  assert.match((await sessionHandover(r.work, 7, { ...opts, scratch })), /^\+more$/m);
+});
+
+test("hand-over dir: a session's PENDULUM_HANDOVER is the clone's own pendulum-handover or nothing; applied, $PENDULUM_IN carries no patch to redo (#875)", async () => {
+  const r = repos({ [ci]: lines() });
+  const gitDir = git(r.work, "rev-parse", "--absolute-git-dir");
+  for (const elsewhere of [join(gitDir, "refs"), gitDir, join(r.root, "x")]) assert.throws(() => sessionHandoverDir(r.work, { ...env, PENDULUM_HANDOVER: elsewhere }), /not this clone's .*pendulum-handover/);
+  assert.equal(sessionHandoverDir(r.work, { ...env, PENDULUM_HANDOVER: join(gitDir, "pendulum-handover") }), join(gitDir, "pendulum-handover"));
+  const handoff = readFileSync(join(import.meta.dirname, "../scripts/lib/handoff.mjs"), "utf8");
+  assert.match(handoff, /inFiles\(\{[^\n]*handover: laid\.applied \? null : handover, handoverConflict: laid\.conflict,/);
 });

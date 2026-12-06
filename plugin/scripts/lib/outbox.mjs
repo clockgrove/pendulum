@@ -2600,11 +2600,11 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
 /**
  * A stage's hand-over directory as Pendulum lays it ($PENDULUM_HANDOVER, handoff.mjs): `tree`'s regular files on the
  * protected paths, base B, with the hand-over Pendulum published (`published`) laid onto them as checkHandover decides
- * it on exact blobs. Returns {base: B's tree id, files: {path: {mode, id, bytes}}, laid: whether `published` is in
+ * it on exact blobs. Returns {base: B's tree id, files: {path: {mode, bytes, id: B's blob for a file as B has it}}, laid: whether `published` is in
  * them, current: the hand-over the files make, git's diff from B ("" for none: handoverBuild's form, for the stage to
  * compare its own against), pending: when `published` conflicts with `tree`, its files (it is not laid, and conflict
- * says why), conflict, against, applied}; {problem} when the tree cannot be read. A blob of the result that `git`'s
- * repository lacks (a merge's) is written there, so every id in `files` is one handoverBuild finds. `applied`: a person
+ * says why), conflict, against, applied}; {problem} when the tree cannot be read. Nothing is written to `git`'s
+ * repository: a laid file is read back from the directory as bytes. `applied`: someone who can write
  * has applied `published` (handoff.mjs handoverApplied: took its label off), so it is history: never laid, never
  * pending, B alone.
  */
@@ -2620,14 +2620,10 @@ export async function handoverLay(git, { tree, published = null, applied = false
     if (applied || !String(published ?? "").trim()) return none;
     const c = await checkHandover(git, { patch: published, tree: scratch.treeId, index, against, protectedList, keep: true });
     if (!c.ok) return { ...none, pending: patchFiles(published), conflict: c.problem };
+    // A laid file carries no id: only B's blobs, which B's tree keeps from gc, are ever named by id after this.
     for (const [f, e] of Object.entries(c.kept)) {
-      if (!e) {
-        delete files[f];
-        continue;
-      }
-      const w = await git(["hash-object", "-w", "--no-filters", "--stdin"], { input: e.bytes });
-      if (w.code !== 0) return { problem: `could not be checked: git could not write ${f}` };
-      files[f] = { ...e, id: w.stdout.trim() };
+      if (e) files[f] = { mode: e.mode, bytes: e.bytes };
+      else delete files[f];
     }
     return { ...none, laid: true, current: c.patch };
   } finally {
