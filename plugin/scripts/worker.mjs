@@ -1214,7 +1214,7 @@ async function main() {
   const priorComments = await listComments(repo, issue, token).catch(() => null);
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, exitFromOut(io.files())?.delivers ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
-  const handover = handoverChecker(() => io.files(), outbox);
+  const handover = handoverChecker(io.handover, outbox);
   const handoverNow = handover.now;
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
