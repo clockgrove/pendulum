@@ -5153,8 +5153,12 @@ async function deliver(issue, flags) {
   if (plan.write) await writeLedger(repo, issue, plan.ledger, opts, await listComments(repo, issue, opts));
   if (plan.fault && end.exit !== "blocked") end = { exit: "blocked", reason: plan.fault, cause: plan.fix ? "pendulum" : "work", ...(plan.fix ? { fix: plan.fix, next: "replan" } : {}) };
   const closes = closesWith(plan.ledger, priorExits, open?.number ?? null, plan.delivers ?? (open ? claimOf(priorExits, open.number) : []));
-  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover }, opts);
-  dropSessionHandover(dir, issue);
+  // The session's directory goes only once the issue's comment holds what it built: a refused comment write keeps it,
+  // so the next deliver sends it again rather than laying the stale one over the session's edit (#875).
+  let held;
+  let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover, written: (v) => { held = v; } }, opts);
+  if (handover === undefined || held === handover) dropSessionHandover(dir, issue);
+  else log(`#${issue}: the hand-over comment was not written; ${sessionHandoverDir(dir)} is kept: run \`pendulum deliver\` again to send it`);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {

@@ -648,8 +648,8 @@ test("hand-over: every route's work stage says it before any harness, and every 
   const deliver = local.slice(local.indexOf("async function deliver("));
   assert.match(deliver, /const checker = handoverChecker\(\(\) => sessionHandover\(dir, issue, \{ protectedList, scratch: tmp\.pendulum \}\), outbox\);/);
   assert.match(deliver, /if \(!ahead && !openNow && handover === ""\) await handoverOnIssue\(/, "a session's withdrawal with no PR, on the issue (#875 finding 8)");
-  assert.match(deliver, /dropSessionHandover\(dir, issue\);/);
-  assert.match(deliver, /publishPr\(repo, \{[^\n]*pr: open, handover \}, opts\)/);
+  assert.match(deliver, /publishPr\(repo, \{[^\n]*pr: open, handover, written: \(v\) => \{ held = v; \} \}, opts\)/);
+  assert.match(deliver, /if \(handover === undefined \|\| held === handover\) dropSessionHandover\(dir, issue\);/, "the session's directory goes only once the comment holds it (#875)");
   assert.match(deliver, /if \(only\?\.handoverOnly\) \{/);
 });
 
