@@ -300,7 +300,7 @@ test("hand-over dir: a session's directory is kept per issue, inside the clone's
   await assert.rejects(sessionHandoverFor(r.work, 7, { ...opts, env: { ...env, PENDULUM_HANDOVER: outside } }), /not this clone's /);
   const hd = await sessionHandoverFor(r.work, 7, { ...opts, published: null });
   put(hd, ci, lines({ 25: "step 25, cached" }));
-  await assert.rejects(makeSessionHandover(r.work, 8, opts), new RegExp(`${hd.replace(/[/.]/g, "\\$&")} holds #7's hand-over; deliver #7 first`));
+  await assert.rejects(makeSessionHandover(r.work, 8, opts), (e) => e.message.includes(`${hd} holds #7's hand-over; deliver #7 first`));
   assert.equal(readFileSync(join(hd, ci), "utf8"), lines({ 25: "step 25, cached" }), "#7's edit kept");
   assert.equal(await sessionHandoverFor(r.work, 7, { ...opts, published: null }), hd, "named again, not laid over");
   assert.equal(readFileSync(join(hd, ci), "utf8"), lines({ 25: "step 25, cached" }));
