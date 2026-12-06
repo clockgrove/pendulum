@@ -1647,8 +1647,8 @@ async function main() {
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
-  const handover = handoverChecker(() => io.files(), outbox);
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now() }, token).catch((e) => {
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept);
+  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now(), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;
@@ -2143,9 +2143,9 @@ async function main() {
   const checkFound = [];
   const findingRules = async (head) => {
     const agents = head ? await outbox.git(["show", `${head}:AGENTS.md`], { maxBytes: 64 * 1024 }).catch(() => null) : null;
-    return [agents?.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (never committed: a change to one is handed over, in the hand-over patch): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
+    return [agents?.code === 0 ? `AGENTS.md:\n${agents.stdout}` : "", `Protected paths (never committed: a change to one is handed over, made in the hand-over directory): ${protectedList.join(", ")}`, inputs.validation.length ? `Validation commands: ${inputs.validation.join("; ")}` : ""].filter(Boolean).join("\n\n");
   };
-  // The hand-over patch as the answer pass left it (#705): the one it wrote (handoverChecker), else the one Pendulum's
+  // The hand-over as the answer pass left it (#705): the one its hand-over directory holds (handoverChecker), else the one Pendulum's
   // comment on the issue carries (handoverPosted); null for none. A fix to a protected file is only there.
   const handoverNow = async () => {
     const now = await handover.now();

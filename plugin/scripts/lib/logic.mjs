@@ -171,10 +171,10 @@ export function protectedCovers(rule, path) {
 }
 
 /**
- * The Blocked reason for commits on protected paths: the fix is the hand-over (handover.mjs), the change in
- * $PENDULUM_OUT/handover.patch, never in a commit.
+ * The Blocked reason for commits on protected paths: the fix is the hand-over (handover.mjs), the change made in
+ * $PENDULUM_HANDOVER, never in a commit.
  */
-export const protectedReason = (hits) => `touched protected path ${hits.join(", ")}; Pendulum never pushes a protected path: the worker hands the change over in $PENDULUM_OUT/handover.patch (pendulum-deliver-pr), so resume through Draft to rerun`;
+export const protectedReason = (hits) => `touched protected path ${hits.join(", ")}; Pendulum never pushes a protected path: the worker makes the change in $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr), so resume through Draft to rerun`;
 
 /**
  * The push refusal for what the `setup` command runs (setupGuard) that a branch changed (`hits`: paths, or `<path>
@@ -721,7 +721,7 @@ export const fixScopeReason = (files, unknown = [], judged = []) =>
  */
 export const workflowScopeReason = ({ branch, defaultBranch, paths = [], own = [] }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
-  if (own.length) return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker hands a workflow change over in $PENDULUM_OUT/handover.patch instead (pendulum-deliver-pr), so resume through Draft to rerun`;
+  if (own.length) return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker makes a workflow change in $PENDULUM_HANDOVER instead, which Pendulum hands over (pendulum-deliver-pr), so resume through Draft to rerun`;
   if (paths.length) return `push rejected (workflow scope): GitHub refused ${branch} because its ${list(paths)} is not the version ${defaultBranch} has, and Pendulum's token may not create or update workflow files; bring the branch up to date with ${defaultBranch} (resume through Draft to rerun)`;
   // The branch's workflow files match the default branch as Pendulum last read it: it moved again before the push.
   return `push rejected (workflow scope): GitHub refused ${branch} for a workflow file Pendulum's token may not create or update, though its workflow files matched ${defaultBranch} when Pendulum read it; ${defaultBranch} likely changed one again during the push (resume through Draft to rerun)`;

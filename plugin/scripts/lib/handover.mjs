@@ -2,9 +2,10 @@
 // `.agents/skills/`, `.claude/`, `.codex/` and the repository's additions), on any route: the commit hook and Pendulum's
 // push refuse one, so the worker's commits never carry it. Under `.github/workflows/` GitHub also refuses a file from a
 // token without the Workflows permission, which the Pendulum App and local mode's token do not have. So the worker
-// keeps every change to a protected path out of its commits and leaves it as a patch in $PENDULUM_OUT/handover.patch.
-// Pendulum applies that patch in its own mirror and publishes git's own diff of the result, never the worker's text
-// (outbox.mjs checkHandover), in its own comment on the issue, with a fixed command that applies it
+// keeps every change to a protected path out of its commits and makes it in $PENDULUM_HANDOVER, a directory outside
+// the checkout that Pendulum lays at the stage's start with the branch's protected files and the hand-over it last
+// published (outbox.mjs handoverLay). The worker writes no patch: Pendulum builds git's own diff of that directory
+// (handoverBuild), checks it in its own mirror (checkHandover) and publishes git's diff of the result in its own comment on the issue, with a fixed command that applies it
 // (`pendulum handover <issue>`) and stops for a person to read it before anything is pushed. The PR body gets one line
 // of Pendulum's, first, pointing to that comment. Up front, before any harness runs, an issue that names a protected
 // path gets a notice in the same comment, and so does a plan with a Needs-Handover line.
@@ -13,7 +14,7 @@ import { WORKFLOWS_DIR, marker, protectedTouched } from "./logic.mjs";
 import { keyedLines } from "./one-repo.mjs";
 
 export { WORKFLOWS_DIR };
-/** The hand-off file the worker leaves its change to protected paths in ($PENDULUM_OUT), and gets it back in ($PENDULUM_IN). */
+/** The hand-over Pendulum published, as the worker reads it in $PENDULUM_IN; a file a person saves to apply it by hand. */
 export const HANDOVER_FILE = "handover.patch";
 /** The issue label while a hand-over waits for a person: a PR carries one, applied or not yet. */
 export const HANDOVER_LABEL = "pendulum:handover";
@@ -132,7 +133,7 @@ export function entriesProblem(entries, protectedList) {
 }
 
 /** The Blocked reason for a refused hand-over (`problem`: patchTextProblem's, entriesProblem's or git's refusal). */
-export const handoverRefusedReason = (problem) => `the hand-over ($PENDULUM_OUT/${HANDOVER_FILE}) ${problem}; Pendulum did not publish it`;
+export const handoverRefusedReason = (problem) => `the hand-over ($PENDULUM_HANDOVER) ${problem}; Pendulum did not publish it`;
 
 /** A word for a POSIX shell, single-quoted: what a person types, whatever the value holds. */
 export const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;

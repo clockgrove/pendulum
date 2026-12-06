@@ -22,7 +22,7 @@ import { UsageLimitReached } from "./harness.mjs";
 import { NetworkDown, OUTAGE, downFor, gitProxyEnv, networkBack, originOf, stoppedWaiting, unreachableNow, waitingOutages } from "./network.mjs";
 import { commandFailed, gitError, heldSecrets, log, logName, redactSecrets, secretForms } from "./inputs.mjs";
 import { untarAsAgent } from "./untar.mjs";
-import { entriesProblem, patchTextProblem, rawEntries } from "./handover.mjs";
+import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
@@ -1604,6 +1604,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    */
   box.handover = async (patch) => checkHandover(git, { patch, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
 
+  /** The stage's hand-over directory laid on the branch as GitHub has it (handoverLay), the published hand-over on it. */
+  box.handoverLay = async (published, { applied = false } = {}) => handoverLay(git, { tree: expected || base, published, applied, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
+
+  /** The hand-over the directory holds now (handoverBuild), as git's diff from the base it was laid on. */
+  box.handoverBuild = async (laid, read) => handoverBuild(git, { base: laid, ...read, index: join(scratch, `handover-${Date.now()}.index`), protectedList });
+
   /** How many commits the default branch has that the Objective's branch (as GitHub has it) lacks. */
   box.behind = async () => (expected ? Number(await must(["rev-list", "--count", `${expected}..${base}`])) || 0 : 0);
 
@@ -2304,8 +2310,8 @@ export async function scratchHistory({ remote, token = () => null, objects = nul
   return { git, close };
 }
 
-/** What every refusal of a hand-over's form tells the worker. */
-const HANDOVER_RECIPE = "write it with the recipe in pendulum-deliver-pr's reference";
+/** What every refusal of a hand-over's form says: Pendulum builds one (handoverBuild); anything else is crafted. */
+const HANDOVER_RECIPE = "Pendulum reads only git's own diff";
 
 /**
  * Whether a section's body is git's own form for `path`: its header lines, then (unless it is a header alone: a mode,
@@ -2339,7 +2345,7 @@ function sectionShaped(section, { path, creates, deletes }) {
 }
 
 /**
- * A hand-over's sections as the recipe writes them (`git diff --cached --no-renames --full-index`), or {problem}: one
+ * A hand-over's sections as git writes them (handoverBuild: `git diff-tree -p --no-renames --full-index`), or {problem}: one
  * section per path, each opening `diff --git a/<path> b/<path>` on a name Pendulum shows under a protected path, with
  * its mode lines exact and regular-file modes only, and an `index` line of full ids (`hash` hex digits; all zeros for a
  * creation's pre-image), or a mode alone (its two mode lines only). [{path, text, creates, deletes, modeOnly, pre,
@@ -2381,8 +2387,9 @@ function handoverSections(text, { hash, protectedList }) {
 const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 /**
- * A hand-over (handover.mjs) as Pendulum publishes it, decided on exact blobs. The worker's `patch` must be in the
- * recipe's form (handoverSections); anything else is refused, never guessed. For each path, O is its pre-image (the
+ * A hand-over (handover.mjs) as Pendulum publishes it, decided on exact blobs. The `patch` (built from the worker's
+ * hand-over directory, or the one Pendulum published) must be in the form handoverBuild gives it (handoverSections);
+ * anything else is refused, never guessed. For each path, O is its pre-image (the
  * blob and mode its `index` line names, which must be here, or none for a creation), P what git makes of the section
  * applied exactly (`git apply --cached`, no three-way, no fuzz) to O alone, and T the entry in `tree`. T equal to P: the
  * change has landed, and the path is left as it is. T equal to O: P. Otherwise a three-way merge of the content
@@ -2396,22 +2403,25 @@ const HANDOVER_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--no-c
  * no work tree, that borrows the objects of the repository `git(args, {input})` runs in (Pendulum's mirror, or a
  * person's clone): no config, attributes (its own, the trees' or a file's), merge driver or hook steers it. `tree` is
  * resolved there. `against` names the tree in a refusal. {ok: true, patch, files, tree} (none: patch "", `tree` the
- * result tree's id, for a clone to build the same) or {ok: false, problem}.
+ * result tree's id, for a clone to build the same) or {ok: false, problem}; with `keep`, also `kept`, each changed
+ * file's {mode, bytes} in the result (null for a deletion), for handoverLay.
  */
-export async function checkHandover(git, { patch, tree, index, against, protectedList }) {
-  const text = String(patch ?? "");
-  const before = patchTextProblem(text);
-  if (before) return { ok: false, problem: before };
+/**
+ * A fresh bare git directory beside `index`, with no system or global configuration or attributes and no work tree,
+ * that borrows the objects of the repository `git(args)` runs in (Pendulum's mirror, or a person's clone): no config,
+ * attributes (its own, a tree's or a file's), merge driver or hook of that repository steers what runs in it. `tree` is
+ * resolved there. {dir, run, entry, treeId, done} (`done` removes it), or {problem}.
+ */
+async function scratchGit(git, { tree, index }) {
   const objects = (await git(["rev-parse", "--path-format=absolute", "--git-path", "objects"])).stdout.trim();
   const treeId = (await git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${tree}^{tree}`])).stdout.trim();
-  if (!objects || !/^[0-9a-f]{40,64}$/.test(treeId)) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
-  const parsed = handoverSections(text, { hash: treeId.length, protectedList });
-  if (parsed.problem) return { ok: false, problem: parsed.problem };
+  if (!objects || !/^[0-9a-f]{40,64}$/.test(treeId)) return { problem: "could not be checked: git could not read the tree to apply it to" };
   const dir = mkdtempSync(`${index}-`);
+  const done = () => rmSync(dir, { recursive: true, force: true });
   const env = { PATH: process.env.PATH, HOME: dir, LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ATTR_NOSYSTEM: "1", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
   const gd = join(dir, "git");
   // No work tree, so no `.gitattributes` from one or from an index (update-index alone takes one, and reads none).
-  const run = (args, { input, at = join(dir, "index"), bytes = false } = {}) => exec("git", ["--git-dir", gd, ...(args[0] === "update-index" ? ["--work-tree", dir] : []), ...args], { env: { ...env, GIT_INDEX_FILE: at }, input, maxBytes: 64 * 1024 * 1024, ...(bytes ? { encoding: "buffer" } : {}) });
+  const run = (args, { input, at = join(dir, "index"), bytes = false, maxBytes = 64 * 1024 * 1024 } = {}) => exec("git", ["--git-dir", gd, ...(args[0] === "update-index" ? ["--work-tree", dir] : []), ...args], { env: { ...env, GIT_INDEX_FILE: at }, input, maxBytes, ...(bytes ? { encoding: "buffer" } : {}) });
   // An entry (`mode id`, "" for none, null for anything but a regular file's blob) in `at`'s index, or in `treeish`.
   const entry = async (f, { at, treeish } = {}) => {
     const r = treeish ? await run(["ls-tree", "-z", treeish, "--", f]) : await run(["ls-files", "-s", "-z", "--", f], { at });
@@ -2419,16 +2429,86 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     const m = /^(100644|100755) (?:blob )?([0-9a-f]{40,64})(?: 0)?\t([^\0]*)\0$/.exec(r.stdout);
     return m && m[3] === f ? `${m[1]} ${m[2]}` : null;
   };
+  if ((await exec("git", ["init", "-q", "--bare", gd], { env })).code !== 0) {
+    done();
+    return { problem: "could not be checked: git could not make a scratch repository" };
+  }
+  mkdirSync(join(gd, "objects", "info"), { recursive: true });
+  writeFileSync(join(gd, "objects", "info", "alternates"), `${objects}\n`);
+  return { dir, run, entry, treeId, done };
+}
+
+/**
+ * What `treeish` holds on protected paths: `files`, its regular files (100644, 100755) by path ({mode, id, size}), and
+ * `others`, the paths of everything else there (a symlink, a submodule), which no hand-over directory holds.
+ */
+async function protectedFiles(run, treeish, protectedList) {
+  const r = await run(["ls-tree", "-r", "-l", "-z", "--full-tree", treeish]);
+  if (r.code !== 0 || r.truncated) return null;
+  const files = {};
+  const others = [];
+  for (const line of r.stdout.split("\0")) {
+    const m = /^(\d{6}) (\w+) ([0-9a-f]{40,64}) +(\d+|-)\t(.+)$/s.exec(line);
+    if (!m || !protectedTouched([m[5]], protectedList).length) continue;
+    if (/^100(644|755)$/.test(m[1]) && m[2] === "blob") files[m[5]] = { mode: m[1], id: m[3], size: Number(m[4]) };
+    else others.push(m[5]);
+  }
+  return { files, others };
+}
+
+/**
+ * The bytes of the blobs `ids` names ({id: Buffer}), sized by `cat-file --batch-check` and read by `cat-file --batch`
+ * in runs of at most 32 MB, each read whole; null when git fails or a read comes back short (never a part taken as
+ * the file).
+ */
+async function blobBytes(run, ids) {
+  if (!ids.length) return {};
+  const check = await run(["cat-file", "--batch-check"], { input: `${ids.join("\n")}\n` });
+  const sizes = check.code === 0 && !check.truncated ? check.stdout.trim().split("\n").map((l) => /^([0-9a-f]+) blob (\d+)$/.exec(l)) : [];
+  if (sizes.length !== ids.length || sizes.some((m, k) => !m || m[1] !== ids[k])) return null;
+  const blobs = sizes.map((m) => ({ id: m[1], size: Number(m[2]) }));
+  const out = {};
+  for (let i = 0; i < blobs.length; ) {
+    const batch = [];
+    let total = 0;
+    while (i < blobs.length && (!batch.length || total + blobs[i].size <= 32 * 1024 * 1024)) {
+      total += blobs[i].size;
+      batch.push(blobs[i]);
+      i += 1;
+    }
+    const r = await run(["cat-file", "--batch"], { input: `${batch.map((b) => b.id).join("\n")}\n`, bytes: true, maxBytes: total + batch.length * 128 + 1024 });
+    if (r.code !== 0 || r.truncated) return null;
+    let at = 0;
+    for (const { id } of batch) {
+      const eol = r.stdout.indexOf(10, at);
+      const head = /^([0-9a-f]+) blob (\d+)$/.exec(r.stdout.subarray(at, eol).toString());
+      if (!head || head[1] !== id || eol + 1 + Number(head[2]) > r.stdout.length) return null;
+      out[id] = r.stdout.subarray(eol + 1, eol + 1 + Number(head[2]));
+      at = eol + 1 + Number(head[2]) + 1;
+    }
+  }
+  return out;
+}
+
+export async function checkHandover(git, { patch, tree, index, against, protectedList, keep = false }) {
+  const text = String(patch ?? "");
+  const before = patchTextProblem(text);
+  if (before) return { ok: false, problem: before };
+  const scratch = await scratchGit(git, { tree, index });
+  if (scratch.problem) return { ok: false, problem: scratch.problem };
+  const { dir, run, entry, treeId } = scratch;
   try {
-    if ((await exec("git", ["init", "-q", "--bare", gd], { env })).code !== 0) return { ok: false, problem: "could not be checked: git could not make a scratch repository" };
-    mkdirSync(join(gd, "objects", "info"), { recursive: true });
-    writeFileSync(join(gd, "objects", "info", "alternates"), `${objects}\n`);
+    const parsed = handoverSections(text, { hash: treeId.length, protectedList });
+    if (parsed.problem) return { ok: false, problem: parsed.problem };
     if ((await run(["apply", "--summary", "-"], { input: text })).code !== 0) return { ok: false, problem: "is no patch git can read" };
     // git reads exactly the sections parsed, each once: nothing else in the text is a patch to it.
     const read = await run(["apply", "--numstat", "-z", "-"], { input: text });
     const named = read.stdout.split("\0").filter(Boolean).map((l) => l.replace(/^[-\d]+\t[-\d]+\t/, ""));
     if (read.code !== 0 || named.join("\0") !== parsed.sections.map((x) => x.path).join("\0")) return { ok: false, problem: `has more patch in it than its sections; ${HANDOVER_RECIPE}` };
     const outcomes = [];
+    // A change of type, named as one: a file where `tree` has a directory, or one under a file of its.
+    const dirAt = async (f) => (await run(["ls-tree", "-r", "-z", "--name-only", treeId, "--", f])).stdout.split("\0").some((p) => p.startsWith(`${f}/`));
+    const intoFile = (f) => ({ ok: false, problem: `turns ${f}, a directory on ${against}, into a file: a person makes that change of type by hand` });
     for (const x of parsed.sections) {
       const f = x.path;
       const clash = { ok: false, problem: `conflicts with ${against}'s change to ${f}` };
@@ -2454,6 +2534,7 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
       const P = await entry(f, { at: side });
       if (P === null || (P && P.split(" ")[0] !== x.newMode)) return { ok: false, problem: `does not apply to its own pre-image of ${f}; ${HANDOVER_RECIPE}` };
       const T = await entry(f, { treeish: treeId });
+      if (T === null && (await dirAt(f))) return intoFile(f);
       if (T === P) continue;
       if (T === O) {
         outcomes.push([f, P]);
@@ -2484,8 +2565,8 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     if ((await run(["read-tree", treeId])).code !== 0) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
     for (const [f, e] of outcomes) {
       const set = e ? ["update-index", "--add", "--cacheinfo", `${e.replace(" ", ",")},${f}`] : ["update-index", "--force-remove", "--", f];
-      // One git cannot place (a file where `tree` has a directory, or the other way) clashes with `tree`.
-      if ((await run(set)).code !== 0) return { ok: false, problem: `conflicts with ${against}'s change to ${f}` };
+      // One git cannot place is a change of type: a file where `tree` has a directory, or one under its file.
+      if ((await run(set)).code !== 0) return (await dirAt(f)) ? intoFile(f) : { ok: false, problem: `puts ${f} under a path ${against} has as a file: a person makes that change of type by hand` };
     }
     const result = (await run(["write-tree"])).stdout.trim();
     if (!/^[0-9a-f]{40,64}$/.test(result)) return { ok: false, problem: "could not be checked: git could not write the result" };
@@ -2493,7 +2574,7 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     const bare = { at: join(dir, "no-index") };
     const raw = await run(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", treeId, result], bare);
     const entries = raw.code === 0 ? rawEntries(raw.stdout) : null;
-    if (entries && !entries.length) return { ok: true, patch: "", files: [], tree: result };
+    if (entries && !entries.length) return { ok: true, patch: "", files: [], tree: result, ...(keep ? { kept: {} } : {}) };
     const problem = entriesProblem(entries, protectedList);
     if (problem) return { ok: false, problem };
     const files = entries.map((e) => e.path);
@@ -2504,8 +2585,107 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
     if (!Buffer.from(patch, "utf8").equals(diff.stdout)) return { ok: false, problem: `touches lines that are not UTF-8 in ${files.join(", ")}; a person adds that change by hand` };
     const after = patchTextProblem(patch);
     if (after) return { ok: false, problem: after };
-    return { ok: true, patch, files, tree: result };
+    if (!keep) return { ok: true, patch, files, tree: result };
+    // `keep`: the result's files as bytes ({path: {mode, bytes}}, null for a deletion), before this directory goes.
+    const now = Object.fromEntries(await Promise.all(files.map(async (f) => [f, await entry(f, { treeish: result })])));
+    const bytes = await blobBytes(run, [...new Set(Object.values(now).filter(Boolean).map((e) => e.split(" ")[1]))]);
+    if (!bytes) return { ok: false, problem: "could not be read back from git" };
+    const kept = Object.fromEntries(files.map((f) => [f, now[f] ? { mode: now[f].split(" ")[0], bytes: bytes[now[f].split(" ")[1]] } : null]));
+    return { ok: true, patch, files, tree: result, kept };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    scratch.done();
+  }
+}
+
+/**
+ * A stage's hand-over directory as Pendulum lays it ($PENDULUM_HANDOVER, handoff.mjs): `tree`'s regular files on the
+ * protected paths, base B, with the hand-over Pendulum published (`published`) laid onto them as checkHandover decides
+ * it on exact blobs. Returns {base: B's tree id, files: {path: {mode, bytes, id: B's blob for a file as B has it}}, laid: whether `published` is in
+ * them, current: the hand-over the files make, git's diff from B ("" for none: handoverBuild's form, for the stage to
+ * compare its own against), pending: when `published` conflicts with `tree`, its files (it is not laid, and conflict
+ * says why), conflict, against, applied}; {problem} when the tree cannot be read. Nothing is written to `git`'s
+ * repository: a laid file is read back from the directory as bytes. `applied`: someone who can write
+ * has applied `published` (handoff.mjs handoverApplied: took its label off), so it is history: never laid, never
+ * pending, B alone.
+ */
+export async function handoverLay(git, { tree, published = null, applied = false, index, against, protectedList }) {
+  const scratch = await scratchGit(git, { tree, index });
+  if (scratch.problem) return { problem: scratch.problem };
+  try {
+    const base = await protectedFiles(scratch.run, scratch.treeId, protectedList);
+    const bytes = base && (await blobBytes(scratch.run, [...new Set(Object.values(base.files).map((e) => e.id))]));
+    if (!bytes) return { problem: "could not be checked: git could not read the tree to apply it to" };
+    const files = Object.fromEntries(Object.entries(base.files).map(([f, e]) => [f, { mode: e.mode, id: e.id, bytes: bytes[e.id] }]));
+    const none = { base: scratch.treeId, files, laid: false, current: "", pending: null, conflict: null, against, applied: !!applied };
+    if (applied || !String(published ?? "").trim()) return none;
+    const c = await checkHandover(git, { patch: published, tree: scratch.treeId, index, against, protectedList, keep: true });
+    if (!c.ok) return { ...none, pending: patchFiles(published), conflict: c.problem };
+    // A laid file carries no id: only B's blobs, which B's tree keeps from gc, are ever named by id after this.
+    for (const [f, e] of Object.entries(c.kept)) {
+      if (e) files[f] = { mode: e.mode, bytes: e.bytes };
+      else delete files[f];
+    }
+    return { ...none, laid: true, current: c.patch };
+  } finally {
+    scratch.done();
+  }
+}
+
+/** A blob's id as git computes it, for the hash `like` (a 40- or 64-digit id) names: no object is written. */
+const blobId = (bytes, like) => createHash(like.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+
+/**
+ * The hand-over in a stage's hand-over directory, as git's own diff from base B (`base`, the tree handoverLay laid) to
+ * B with its protected regular files replaced by the directory's (`files`, {path: {x, bytes} or {x, id}}: every file
+ * there, `id` for one whose bytes are a blob the repository has, as handoverLay laid it; a file of B's gone from it is
+ * a deletion): `--full-index`, no renames, external diff or textconv, the bytes hashed as they are (no filter or
+ * attribute). `odd`: what the directory holds that is no regular file, refused by name, as is a file on no protected
+ * path, or one that turns a directory of B's into a file or the other way. {ok: true, patch} ("" when nothing differs
+ * from B) or {ok: false, problem}.
+ */
+export async function handoverBuild(git, { base, files = {}, odd = [], index, protectedList }) {
+  if (odd.length) return { ok: false, problem: `holds ${odd.join(", ")}: only regular files are handed over` };
+  const outside = Object.keys(files).filter((f) => !protectedTouched([f], protectedList).length);
+  if (outside.length) return { ok: false, problem: `holds ${outside.join(", ")}, on no protected path: commit a change there, never hand it over` };
+  const scratch = await scratchGit(git, { tree: base, index });
+  if (scratch.problem) return { ok: false, problem: scratch.problem };
+  const { run, treeId } = scratch;
+  try {
+    const tree = await protectedFiles(run, treeId, protectedList);
+    if (!tree) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
+    const was = tree.files;
+    // A change of type, named: a file where the branch has a directory, or one under its symlink or submodule.
+    const all = [...Object.keys(was), ...tree.others];
+    for (const f of Object.keys(files).filter((p) => !was[p])) {
+      if (all.some((q) => q.startsWith(`${f}/`))) return { ok: false, problem: `turns ${f}, a directory on the branch, into a file: a person makes that change of type by hand` };
+      const under = tree.others.find((q) => f.startsWith(`${q}/`));
+      if (under) return { ok: false, problem: `puts ${f} under ${under}, which the branch has as a symlink or submodule: a person makes that change of type by hand` };
+    }
+    const lines = Object.keys(was)
+      .filter((f) => !files[f])
+      .map((f) => `0 ${"0".repeat(treeId.length)}\t${f}`);
+    for (const [f, { bytes, id: given, x }] of Object.entries(files)) {
+      const mode = x ? "100755" : "100644";
+      let id = bytes ? blobId(bytes, treeId) : given;
+      if (bytes && id !== was[f]?.id) {
+        const w = await run(["hash-object", "-w", "--no-filters", "--stdin"], { input: bytes });
+        if (w.code !== 0) return { ok: false, problem: `could not be checked: git could not write ${f}` };
+        id = w.stdout.trim();
+      }
+      if (id !== was[f]?.id || mode !== was[f]?.mode) lines.push(`${mode} ${id}\t${f}`);
+    }
+    if (!lines.length) return { ok: true, patch: "" };
+    if ((await run(["read-tree", treeId])).code !== 0) return { ok: false, problem: "could not be checked: git could not read the tree to apply it to" };
+    // A file where B has a directory, or the other way, is one git cannot place.
+    if ((await run(["update-index", "-z", "--index-info"], { input: `${lines.join("\0")}\0` })).code !== 0) return { ok: false, problem: "puts a file where the branch has a directory, or a directory where it has a file" };
+    const result = (await run(["write-tree"])).stdout.trim();
+    if (!/^[0-9a-f]{40,64}$/.test(result)) return { ok: false, problem: "could not be checked: git could not write the result" };
+    const diff = await run(["diff-tree", "-r", "-p", "--full-index", ...HANDOVER_DIFF, treeId, result], { at: join(scratch.dir, "no-index"), bytes: true });
+    if (diff.code !== 0) return { ok: false, problem: "could not be read back from git" };
+    const patch = diff.stdout.toString("utf8");
+    if (!Buffer.from(patch, "utf8").equals(diff.stdout)) return { ok: false, problem: "changes lines that are not UTF-8; a person adds that change by hand" };
+    return { ok: true, patch };
+  } finally {
+    scratch.done();
   }
 }
