@@ -385,8 +385,10 @@ if (op === "write") {
     try { fs.writeSync(fd, Buffer.from(f.b64, "base64")); fs.fchmodSync(fd, f.x ? 0o755 : 0o644); } finally { fs.closeSync(fd); }
   }
 } else if (op === "snap") {
-  // Everything the hand-over directory holds: each regular file's bytes and executable bit by relative path, and by
-  // name anything else (a link, a pipe, a file it cannot read): no link is followed and nothing is skipped unnamed.
+  // Everything the hand-over directory holds: each regular file by relative path, its executable bit and either the
+  // blob id it was laid with (its bytes hash to it: input {algo, ids}) or its bytes; by name anything else (a link, a
+  // pipe, a file it cannot read): no link is followed and nothing is skipped unnamed. The cap counts changed bytes.
+  const { algo, ids } = JSON.parse(fs.readFileSync(0, "utf8"));
   const files = {}, odd = [];
   let total = 0;
   const walk = (rel) => {
@@ -398,14 +400,19 @@ if (op === "write") {
       try { fd = fs.openSync(path.join(dir, r), C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); } catch (err) { odd.push(r + " (" + err.code + ")"); continue; }
       try {
         const st = fs.fstatSync(fd);
-        total += st.size;
-        if (!st.isFile()) odd.push(r + " (not a regular file)");
-        else if (total > 48 * 1024 * 1024) odd.push(r + " (past 48 MB in all)");
-        else files[r] = { b64: fs.readFileSync(fd).toString("base64"), x: (st.mode & 0o100) !== 0 };
+        if (!st.isFile()) { odd.push(r + " (not a regular file)"); continue; }
+        const bytes = fs.readFileSync(fd);
+        const x = (st.mode & 0o100) !== 0;
+        const id = require("crypto").createHash(algo).update("blob " + bytes.length + "\0").update(bytes).digest("hex");
+        if (ids[r] === id) { files[r] = { id, x }; continue; }
+        total += bytes.length;
+        if (total > 48 * 1024 * 1024) odd.push(r + " (past 48 MB of changes in all)");
+        else files[r] = { b64: bytes.toString("base64"), x };
       } finally { fs.closeSync(fd); }
     }
   };
-  if (isDir(dir)) walk("");
+  out.gone = !isDir(dir);
+  if (!out.gone) walk("");
   out.files = files;
   out.odd = odd;
 } else if (op === "mkdir") {
@@ -498,39 +505,82 @@ export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
  */
 export const layHandover = (dir, lay, env) => agentIo("lay", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(lay.files).map(([f, e]) => [f, { b64: e.bytes.toString("base64"), x: e.mode === "100755" }]))));
 
-/** What a hand-over directory holds, read as the agent: {files: {path: {bytes, x}}, odd: [what is no regular file]}. */
-export async function readHandover(dir, env) {
-  const r = await agentIo("snap", dir, [], env, undefined, "command", 96 * 1024 * 1024);
-  return { files: Object.fromEntries(Object.entries(r.files || {}).map(([f, e]) => [f, { bytes: Buffer.from(e.b64, "base64"), x: !!e.x }])), odd: r.odd || [] };
+/**
+ * What a hand-over directory laid as `laid` (handoverState) holds, read as the agent: {gone, files: {path: {x, id}
+ * for a file still as laid, {x, bytes} for any other}, odd: [what is no regular file, or past the cap]}.
+ */
+export async function readHandover(dir, env, laid) {
+  const r = await agentIo("snap", dir, [], env, JSON.stringify({ algo: laid.base.length === 64 ? "sha256" : "sha1", ids: laid.ids }), "command", 96 * 1024 * 1024);
+  const files = Object.fromEntries(Object.entries(r.files || {}).map(([f, e]) => [f, e.b64 === undefined ? { id: e.id, x: !!e.x } : { bytes: Buffer.from(e.b64, "base64"), x: !!e.x }]));
+  return { gone: !!r.gone, files, odd: r.odd || [] };
 }
 
 /**
- * The hand-over a directory laid on base B (`laid`: layHandover's {base, laid, conflict}) holds now, from `built`
- * (outbox.mjs handoverBuild): the patch, {problem}, "" when the published hand-over was laid on and is gone from it (the
- * worker reverted it: dropped), or undefined when nothing differs from B and none was laid (none, or the published one
- * that conflicts with the branch: it stands until the worker redoes it).
+ * What a stage (or a session) keeps of a hand-over directory it laid (outbox.mjs handoverLay `lay`): its base B, the
+ * blob id of each file as laid, and S: `current`, the hand-over as this stage knows it published (the laid one at
+ * first, as git's diff from B), and `pending`, the files of a published hand-over that conflicts with the branch and
+ * was not laid (null for none).
  */
-export const handoverOutcome = (laid, built) => (!built.ok ? { problem: built.problem } : built.patch || (laid.laid ? "" : undefined));
+export const handoverState = (lay) => ({ base: lay.base, laid: lay.laid, ids: Object.fromEntries(Object.entries(lay.files).map(([f, e]) => [f, e.id])), current: lay.current, pending: lay.pending, conflict: lay.conflict, against: lay.against });
+
+/**
+ * The hand-over a directory holds now, from `built` (outbox.mjs handoverBuild: R, git's diff from B) against S
+ * (`state`, handoverState): {problem} for a build refused, or while a pending conflict (published, not laid) is not
+ * redone for each of its files, untouched included: no worker drops one, a person takes its label off; undefined for
+ * R that is S (the published one stands, not checked again); "" for R empty while S is not (the worker withdrew it:
+ * dropped); else R.
+ */
+export function handoverOutcome(state, built) {
+  if (!built.ok) return { problem: built.problem };
+  if (state.pending?.length) {
+    const redone = new Set(patchFiles(built.patch));
+    const left = state.pending.filter((f) => !redone.has(f));
+    if (left.length) return { problem: `leaves undone the published hand-over of ${left.join(", ")}, which conflicts with ${state.against}: redo it under $PENDULUM_HANDOVER, or a person takes the ${HANDOVER_LABEL} label off the issue to drop it` };
+    return built.patch;
+  }
+  if (built.patch === state.current) return undefined;
+  return built.patch || (state.current ? "" : undefined);
+}
+
+/** The hand-over directory gone: nothing in it can be read, which is no withdrawal of what was laid there. */
+export const HANDOVER_GONE = "is gone: the directory Pendulum laid at the stage's start was removed, so nothing in it could be read";
 
 /**
  * Lay a stage's $PENDULUM_HANDOVER (`dir`) on the branch as `outbox` has it (outbox.mjs handoverLay), with `published`
- * (the hand-over Pendulum published, or null) laid onto it: {base, laid, conflict}, what handoverIn builds from.
+ * (the hand-over Pendulum published, or null) laid onto it: handoverState, what handoverIn builds from.
  */
 export async function prepareHandover(outbox, dir, published, env) {
   const lay = await outbox.handoverLay(published);
   if (lay.problem) throw new Error(`the hand-over directory could not be laid: ${lay.problem}`);
   await layHandover(dir, lay, env);
   if (lay.conflict) log(`the published hand-over was not laid in $PENDULUM_HANDOVER: it ${lay.conflict}`);
-  return { base: lay.base, laid: lay.laid, conflict: lay.conflict };
+  return handoverState(lay);
 }
 
-/** The hand-over `dir` holds now (handoverOutcome), built in `outbox`'s mirror from what prepareHandover laid (`laid`). */
-export const handoverIn = async (outbox, dir, laid, env) => handoverOutcome(laid, await outbox.handoverBuild(laid.base, await readHandover(dir, env)));
+/**
+ * The hand-over `dir` holds now (handoverOutcome), built in `outbox`'s mirror from what prepareHandover laid (`state`).
+ * A result that may go out is kept as `state.candidate`, which handoverKept makes S once it has been published.
+ */
+export async function handoverIn(outbox, dir, state, env) {
+  const read = await readHandover(dir, env, state);
+  if (read.gone) return { problem: HANDOVER_GONE };
+  const built = await outbox.handoverBuild(state.base, read);
+  const outcome = handoverOutcome(state, built);
+  if (built.ok && !outcome?.problem) state.candidate = built.patch;
+  return outcome;
+}
+
+/** After a publish carried what handoverIn last gave: that is S now, and no conflict is pending. */
+export const handoverKept = (state) => {
+  if (state?.candidate === undefined) return;
+  state.current = state.candidate;
+  state.pending = null;
+};
 
 /** $PENDULUM_IN's note when the published hand-over could not be laid in $PENDULUM_HANDOVER (handoverLay `conflict`). */
 export const HANDOVER_CONFLICT_FILE = "handover-conflict.md";
 const handoverConflictText = (conflict) =>
-  `The hand-over Pendulum published (\`$PENDULUM_IN/${HANDOVER_FILE}\`) ${conflict}, so it is not in \`$PENDULUM_HANDOVER\`, which holds the branch's files as they are. Redo the change there against them, with that patch as reference; until you do, the published one stands.\n`;
+  `The hand-over Pendulum published (\`$PENDULUM_IN/${HANDOVER_FILE}\`) ${conflict}, so it is not in \`$PENDULUM_HANDOVER\`, which holds the branch's files as they are. Redo the change there against them, with that patch as reference: until you do, the stage Blocks. To drop it instead, say so under \`## Undone\` in pr.md, and the Block asks a person to take the ${HANDOVER_LABEL} label off.\n`;
 
 /** Recreate $PENDULUM_IN with `files` ({relative path: text}); a name Pendulum did not choose never reaches a path. */
 export const writeIn = (dirs, files, env) => agentIo("write", dirs.in, [], env, JSON.stringify(files));
@@ -997,11 +1047,15 @@ async function syncHandover(repo, { issue, posted, text, label }, opts) {
  * and the files git read back; undefined too for one that cannot go out, which `refused()` then names
  * (handoverRefusedReason): its stage Blocks.
  */
-export function handoverChecker(read, outbox) {
+export function handoverChecker(read, outbox, kept = () => {}) {
   const seen = new Map();
   let refused = "";
   return {
     refused: () => refused,
+    /** Call after a publish that carried what `now()` last gave (handoverKept): skipped after a refusal. */
+    kept: () => {
+      if (!refused) kept();
+    },
     async now() {
       refused = "";
       const text = await Promise.resolve()
@@ -1046,8 +1100,17 @@ export const upFrontText = ({ issue, named, from = "issue" }, posted) => (named.
  * pendulum:handover label.
  */
 export async function handoverOnIssue(repo, { issue, handover, defaultBranch }, opts) {
-  await syncHandover(repo, { issue, posted: await handoverPosted(repo, issue, opts), text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch }), label: true }, opts);
+  const posted = await handoverPosted(repo, issue, opts);
+  // "": the worker withdrew the hand-over Pendulum published, with no PR to say so: the comment says so, the label goes.
+  if (!handover) {
+    if (posted?.patch) await syncHandover(repo, { issue, posted, text: handoverWithdrawnText(issue), label: false }, opts);
+    return;
+  }
+  await syncHandover(repo, { issue, posted, text: handoverText({ issue, patch: handover.patch, files: handover.files, defaultBranch }), label: true }, opts);
 }
+
+/** The hand-over comment once a stage with no PR has withdrawn it: no patch, nothing to apply. */
+export const handoverWithdrawnText = (issue) => `Pendulum: the hand-over for #${issue} was withdrawn; there is nothing to apply.`;
 
 /** Repository permissions whose holders may hand a change to a protected path over, or mark one applied: they could push it themselves. */
 export const HANDOVER_WRITERS = new Set(["admin", "maintain", "write"]);
@@ -1259,6 +1322,8 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     plan: () => planOut ?? plan,
     /** The hand-over $PENDULUM_HANDOVER holds now (handoverOutcome); undefined before it is laid (no pass ran). */
     handover: async () => (laid ? handoverIn(outbox, dirs.handover, laid, env) : undefined),
+    /** After a publish that carried the hand-over `handover()` last gave (handoverKept). */
+    handoverKept: () => handoverKept(laid),
     /** What this stage feeds the harness: the maintainers' decisions, the review comments to answer, the PR. */
     set({ decisions: d, reviewComments: c, prNumber: n } = {}) {
       if (d) decisions = d;

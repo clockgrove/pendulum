@@ -1214,12 +1214,15 @@ async function main() {
   const priorComments = await listComments(repo, issue, token).catch(() => null);
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, exitFromOut(io.files())?.delivers ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
-  const handover = handoverChecker(io.handover, outbox);
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept);
   const handoverNow = handover.now;
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   const publish = async (current) =>
-    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow() }, token).catch((e) => {
+    publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: io.files()["pr.md"], fallbackBody: lastMessage(inputs.harness, rec), splitPart: splitNow(), pr: current, handover: await handoverNow() }, token).then((p) => {
+      handover.kept();
+      return p;
+    }, (e) => {
       log(`PR could not be ${current ? "updated" : "opened"}: ${e.message.slice(0, 200)}`);
       if (e.code === "closing-refs") publishRefused = e.message;
       // No PR to deliver on because of an outage (network.mjs outageMet): the stage ends on that outage, not on a Block
@@ -1392,7 +1395,8 @@ async function main() {
   await beforeExit?.(true);
   // The harness's account of what blocked it, posted on the issue.
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
-  if (decision.handoverOnly) await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
+  // A hand-over the stage withdrew ("") with no PR to say so: the issue's comment and label say it.
+  if (decision.handoverOnly || handoverLeft === "") await handoverOnIssue(repo, { issue, handover: handoverLeft, defaultBranch }, token).catch((e) => log(`hand-over on the issue: ${e.message.slice(0, 120)}`));
   // The ledger this exit leaves, on the plan comment as it stands now (the re-ask's plan.md may have updated it).
   let delivers = null;
   const writeNow = async () => {

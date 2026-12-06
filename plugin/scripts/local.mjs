@@ -56,7 +56,7 @@ import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
-import { HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
@@ -4910,44 +4910,78 @@ async function issueForSession(issue, flags) {
   return 0;
 }
 
-/** A session's hand-over directory: $PENDULUM_HANDOVER, else <git dir>/pendulum-handover; `<dir>.json` records its base. */
-export const sessionHandoverDir = (dir, env = process.env) => resolve(env.PENDULUM_HANDOVER || join(sh("git", ["-C", dir, "rev-parse", "--absolute-git-dir"]), "pendulum-handover"));
-const handoverRecordOf = (hd, issue) => {
+/**
+ * A session's hand-over directory: $PENDULUM_HANDOVER, else <git dir>/pendulum-handover; `<dir>.json` records what it
+ * was laid as. Refused outside the clone's git directory, where nothing in it could be committed or swept by mistake.
+ */
+export function sessionHandoverDir(dir, env = process.env) {
+  const gitDir = sh("git", ["-C", dir, "rev-parse", "--absolute-git-dir"]);
+  const hd = resolve(env.PENDULUM_HANDOVER || join(gitDir, "pendulum-handover"));
+  if (!hd.startsWith(`${gitDir}/`)) throw new Error(`PENDULUM_HANDOVER is ${hd}, outside this clone's git directory (${gitDir}); unset it, and \`pendulum handover-dir\` uses ${join(gitDir, "pendulum-handover")}`);
+  return hd;
+}
+
+/** The record of a session's hand-over directory `hd` ({issue, state, published}), whichever issue it is for; null for none. */
+const handoverRecord = (hd) => {
   try {
     const r = JSON.parse(readFileSync(`${hd}.json`, "utf8"));
-    return r?.issue === issue && /^[0-9a-f]{40,64}$/.test(r.base) && existsSync(hd) ? r : null;
+    return Number.isSafeInteger(r?.issue) && /^[0-9a-f]{40,64}$/.test(r.state?.base) ? r : null;
   } catch {
     return null;
   }
 };
 const cloneGit = (dir) => (args, o = {}) => exec("git", ["-C", dir, ...args], { maxBytes: 64 * 1024 * 1024, ...o });
+/** Which hand-over Pendulum published, as a record keeps it: its text's digest, or null for none. */
+const publishedDigest = (patch) => (String(patch ?? "").trim() ? createHash("sha256").update(patch).digest("hex") : null);
 
 /**
  * `pendulum handover-dir <issue>`: the session's hand-over directory (/pendulum:pendulum-run --here), its path printed on
  * stdout: an existing one for this issue named, never laid again over the session's edits, else made (sessionHandoverDir)
- * from the hand-over Pendulum published on the issue. No GitHub write.
+ * from the hand-over Pendulum published on the issue. One laid from a hand-over Pendulum has published anew since is
+ * laid again, unless the session has edited it (then it is refused, naming both). No GitHub write.
  */
 async function handoverDirForSession(issue, flags) {
   const clone = sessionClone(flags);
-  if (!handoverRecordOf(sessionHandoverDir(clone.dir), issue)) {
-    const { inputs } = await sessionInputs(clone);
-    await primeSelf(clone.opts);
-    await primePendulumApp(clone.repo, { token: clone.opts.token });
-    const published = (await handoverPosted(clone.repo, issue, clone.opts))?.patch ?? null;
-    await makeSessionHandover(clone.dir, issue, { published, protectedList: protectedPaths(inputs.protectedAdditions) });
-  }
-  process.stdout.write(`${sessionHandoverDir(clone.dir)}\n`);
+  const { inputs } = await sessionInputs(clone);
+  await primeSelf(clone.opts);
+  await primePendulumApp(clone.repo, { token: clone.opts.token });
+  const published = (await handoverPosted(clone.repo, issue, clone.opts))?.patch ?? null;
+  const hd = await sessionHandoverFor(clone.dir, issue, { published, protectedList: protectedPaths(inputs.protectedAdditions) });
+  process.stdout.write(`${hd}\n`);
   return 0;
+}
+
+/**
+ * `pendulum handover-dir`'s decision in clone `dir`: the directory as it stands for `issue` when it was laid from
+ * `published`; laid again when Pendulum published another since and the session has not edited it; else made.
+ */
+export async function sessionHandoverFor(dir, issue, { published = null, protectedList, env = process.env }) {
+  const hd = sessionHandoverDir(dir, env);
+  const rec = handoverRecord(hd);
+  if (rec?.issue === issue && existsSync(hd) && rec.published !== publishedDigest(published)) {
+    const tmp = mkdtempSync(join(tmpdir(), "pendulum-handover-dir-"));
+    try {
+      const now = await sessionHandover(dir, issue, { protectedList, env, scratch: tmp });
+      if (now !== undefined) throw new Error(`Pendulum has published another hand-over for #${issue} since ${hd} was laid, and this session has edited it; deliver it first, or remove ${hd} and ${hd}.json to lay it afresh`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    dropSessionHandover(dir, issue, env);
+  }
+  if (handoverRecord(hd)?.issue === issue && existsSync(hd)) return hd;
+  return makeSessionHandover(dir, issue, { published, protectedList, env });
 }
 
 /**
  * A session's hand-over directory made in clone `dir` for `issue`, as a stage's $PENDULUM_HANDOVER is (handoff.mjs):
  * HEAD's files on the protected paths, base B, with `published` (the hand-over Pendulum published) laid onto them
  * (outbox.mjs handoverLay). One that conflicts with HEAD is not laid; it is saved beside it as `<dir>.patch`, for the
- * session to redo. Returns the directory.
+ * session to redo. Another issue's directory there is refused, never laid over. Returns the directory.
  */
 export async function makeSessionHandover(dir, issue, { published = null, protectedList, env = process.env }) {
   const hd = sessionHandoverDir(dir, env);
+  const other = handoverRecord(hd);
+  if (other && other.issue !== issue && existsSync(hd)) throw new Error(`${hd} holds #${other.issue}'s hand-over; deliver #${other.issue} first, or remove ${hd} and ${hd}.json`);
   const tmp = mkdtempSync(join(tmpdir(), "pendulum-handover-dir-"));
   try {
     const lay = await handoverLay(cloneGit(dir), { tree: "HEAD", published, index: join(tmp, "lay.index"), against: "HEAD", protectedList });
@@ -4959,7 +4993,7 @@ export async function makeSessionHandover(dir, issue, { published = null, protec
       writeFileSync(`${hd}.patch`, published);
       log(`#${issue}: the hand-over Pendulum published ${lay.conflict}, so it is not in ${hd}: redo it there, with ${hd}.patch as reference`);
     }
-    writeFileSync(`${hd}.json`, `${JSON.stringify({ issue, base: lay.base, laid: lay.laid, conflict: lay.conflict })}\n`);
+    writeFileSync(`${hd}.json`, `${JSON.stringify({ issue, state: handoverState(lay), published: publishedDigest(published) })}\n`);
     return hd;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -4968,19 +5002,22 @@ export async function makeSessionHandover(dir, issue, { published = null, protec
 
 /**
  * The hand-over a session left in its hand-over directory (handoverDirForSession), as handoff.mjs handoverOutcome
- * gives it: built in the clone (`dir`, whose objects hold its base) from what the directory holds. undefined when the
- * session made none for `issue`.
+ * gives it: built in the clone (`dir`, whose objects hold what was laid) from what the directory holds. undefined when
+ * the session made none for `issue`; {problem} when its record stands and the directory is gone.
  */
 export async function sessionHandover(dir, issue, { protectedList, env = process.env, scratch }) {
   const hd = sessionHandoverDir(dir, env);
-  const rec = handoverRecordOf(hd, issue);
-  if (!rec) return undefined;
-  return handoverOutcome(rec, await handoverBuild(cloneGit(dir), { base: rec.base, ...(await readHandover(hd, env)), index: join(scratch, "handover.index"), protectedList }));
+  const rec = handoverRecord(hd);
+  if (rec?.issue !== issue) return undefined;
+  const read = await readHandover(hd, env, rec.state);
+  if (read.gone) return { problem: HANDOVER_GONE };
+  return handoverOutcome(rec.state, await handoverBuild(cloneGit(dir), { base: rec.state.base, ...read, index: join(scratch, "handover.index"), protectedList }));
 }
 
-/** After a delivery, the session's hand-over directory goes: the next session lays it afresh from what Pendulum published. */
-export const dropSessionHandover = (dir, env = process.env) => {
+/** After `issue`'s delivery, its session hand-over directory goes (another issue's stays): the next session lays it afresh. */
+export const dropSessionHandover = (dir, issue, env = process.env) => {
   const hd = sessionHandoverDir(dir, env);
+  if (handoverRecord(hd)?.issue !== issue) return;
   for (const f of [hd, `${hd}.json`, `${hd}.patch`]) rmSync(f, { recursive: true, force: true });
 };
 
@@ -5103,6 +5140,8 @@ async function deliver(issue, flags) {
     log(`#${issue}: blocked: ${only.reason}`);
     return 1;
   }
+  // A hand-over the session withdrew ("") with no PR to say so: the issue's comment and label say it.
+  if (!ahead && !openNow && handover === "") await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
   await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
   const open = await findPr(repo, branch, opts).catch(() => null);
   // The ledger goes on the plan comment as it stands now, which planSync may have just posted.
@@ -5110,7 +5149,7 @@ async function deliver(issue, flags) {
   if (plan.fault && end.exit !== "blocked") end = { exit: "blocked", reason: plan.fault, cause: plan.fix ? "pendulum" : "work", ...(plan.fix ? { fix: plan.fix, next: "replan" } : {}) };
   const closes = closesWith(plan.ledger, priorExits, open?.number ?? null, plan.delivers ?? (open ? claimOf(priorExits, open.number) : []));
   let pr = await publishPr(repo, { branch, base: defaultBranch, issue, issueTitle: issueData.title, prText: files["pr.md"], splitPart: !closes, pr: open, handover }, opts);
-  dropSessionHandover(dir);
+  dropSessionHandover(dir, issue);
   const replied = await deliverReplies(repo, pr.number, issue, files["replies.json"], opts);
   await postNote(repo, issue, files["note.md"], opts);
   if (end.exit === "delivered") {
