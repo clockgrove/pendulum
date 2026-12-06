@@ -252,7 +252,8 @@ const askedAgain = (d) => async (input, question, opts) => {
   if (!ASK_AGAIN.has(a?.error) || opts?.signal?.aborted || d.limited()) return a;
   if ((await import("./stop.mjs")).stageStopped()) return a;
   log(`decision call (${d.asked().model ?? d.name}): no readable answer; asking once more`);
-  return d.decide(input, question, opts);
+  // Asked as it was, the same material drew the same unreadable answer twice (#878): the second ask says the first was.
+  return d.decide(input, question, { ...opts, again: true });
 };
 
 function routedDecider({ inputs = {}, env = process.env, home = homedir(), model, stage = null, decider = null, essential = true } = {}) {

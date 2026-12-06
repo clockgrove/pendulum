@@ -114,7 +114,7 @@ Rules:
 
 - **No vendor-side state.** Each question is one stateless call.
 - **Errors are codes** from `DECIDER_ERRORS`: `auth`, `billing`, `rate_limited`, `unavailable`, `invalid`, `refused`, `no_answer`, `vendor`, `budget`. Callers decide on the verdict and the code, never a message.
-- **An essential call's unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never another code, never the drift advisory, and not after a stop or a usage limit. The second call is counted like the first; a second `no_answer` is the answer, so checks still fail closed.
+- **An essential call's unreadable answer is asked once more** (`decider.mjs` `askedAgain`, both routes): `no_answer` only, never another code, never the drift advisory, and not after a stop or a usage limit. On the harness route the second ask says the first answer could not be read, and each unreadable answer's text goes to the log. The second call is counted like the first; a second `no_answer` is the answer, so checks still fail closed.
 - **The gateway key never leaves Pendulum's process.** `scrubbedEnv` keeps it out of every child.
 - **Doctor names the decider** (`decision calls`): the gateway's models, the stage's harness, or off. A refused local key file is a warning.
 

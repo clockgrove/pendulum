@@ -7,6 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { DECIDER_ERRORS, errorOf } from "./decider.mjs";
 import { refusalCause } from "../usage.mjs";
+import { log, redactSecrets } from "../inputs.mjs";
 
 /** The JSON Schema an answer to `question` must match. */
 export const answerSchema = (question) => ({
@@ -16,8 +17,11 @@ export const answerSchema = (question) => ({
   properties: { choice: { enum: question.choices.map((c) => c.value) }, confidence: { type: "number", minimum: 0, maximum: 1 } },
 });
 
-/** The prompt for one question about `input`, fenced by a marker made of `nonce` (16 random bytes by default). */
-export function decisionPrompt(input, question, nonce = randomBytes(16).toString("hex")) {
+/**
+ * The prompt for one question about `input`, fenced by a marker made of `nonce` (16 random bytes by default). `again`: the
+ * question asked once more after an unreadable answer (decider.mjs askedAgain), which says so (#878).
+ */
+export function decisionPrompt(input, question, nonce = randomBytes(16).toString("hex"), { again = false } = {}) {
   const mark = `===== ${nonce} =====`;
   // A marker the input happens to hold could close the fence early: it is taken out.
   const body = String(input ?? "").split(nonce).join("");
@@ -34,6 +38,7 @@ export function decisionPrompt(input, question, nonce = randomBytes(16).toString
     body,
     mark,
     "",
+    ...(again ? ["Your previous reply to this question could not be read: it was not exactly one JSON object with only `choice` and `confidence`. Reply with that object alone."] : []),
     "Reply with exactly one JSON object and nothing else (no code fence, no other text), matching this JSON Schema:",
     JSON.stringify(answerSchema(question)),
     "`choice` is your answer; `confidence` is how likely it is right, from 0 to 1.",
@@ -123,12 +128,12 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
       record?.(kept);
     } else h.foldDecision(kept, one);
   };
-  const ask = async (input, question, signal, reserve) => {
+  const ask = async (input, question, signal, reserve, again) => {
     if (quiet) return no(quiet);
     let rec;
     try {
       const h = await import("../harness.mjs");
-      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question), env: typeof env === "function" ? env() : env, effort, signal, reserve });
+      rec = await h.runDecision({ harness, model, prompt: decisionPrompt(input, question, undefined, { again }), env: typeof env === "function" ? env() : env, effort, signal, reserve });
       if (rec?.effortRefused) effort = null;
       if (rec?.earlier) keep(h, rec.earlier);
       if (rec && !rec.noRun) keep(h, rec);
@@ -139,18 +144,22 @@ export function harnessDecider({ harness, model = null, env = process.env, recor
     if (error === "rate_limited") limit ??= rec.refusal;
     if (error === "auth" || error === "rate_limited") quiet = error;
     if (error) return no(DECIDER_ERRORS.includes(error) ? error : "vendor");
-    return parseAnswer(rec.answer, question);
+    const a = parseAnswer(rec.answer, question);
+    // What came back, so an unreadable answer can be told apart from an empty one in the log (#878): redacted before it is
+    // cut, so a cut never leaves part of a held secret.
+    if (a.error === "no_answer") log(`decision call (${harness}${model ? ` ${model}` : ""}): an unreadable answer: ${JSON.stringify(redactSecrets(String(rec.answer ?? "")).slice(0, 400))}`);
+    return a;
   };
   return {
     name: "harness",
     model: `${harness}${model ? ` ${model}` : ""}`,
     limited: () => limit,
-    async decide(input, question, { signal = null, reserve = false } = {}) {
+    async decide(input, question, { signal = null, reserve = false, again = false } = {}) {
       if (quiet) return no(quiet);
       await slot();
       try {
         if (signal?.aborted) return no("unavailable");
-        return await ask(input, question, signal, reserve);
+        return await ask(input, question, signal, reserve, again);
       } finally {
         free();
       }

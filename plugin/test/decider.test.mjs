@@ -135,10 +135,39 @@ test("#379: an answer that is not one JSON object naming one of the choices, wit
   // both calls in the stage's one decision record.
   const { bin, calls } = fakeHarness("claude", claudeSays("It looks flaky to me."));
   const { stage, kept } = stageOf(bin, "claude");
-  assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage }).decide(INPUT, TRIAGE_QUESTION), { verdict: null, confidence: null, error: "no_answer" });
+  const logged = [];
+  logTo({ write: (l) => logged.push(l) });
+  try {
+    assert.deepEqual(await openDecider({ inputs: {}, env: {}, stage }).decide(INPUT, TRIAGE_QUESTION), { verdict: null, confidence: null, error: "no_answer" });
+  } finally {
+    logTo(null);
+  }
   assert.equal(calls().length, 2);
   assert.equal(kept.length, 1);
   assert.equal(kept[0].calls, 2);
+  // #878: the re-ask says the first answer was unreadable; the first ask does not. Each unreadable answer is logged.
+  assert.doesNotMatch(calls()[0].prompt, /Your previous reply to this question could not be read/);
+  assert.match(calls()[1].prompt, /Your previous reply to this question could not be read/);
+  assert.equal(logged.filter((l) => l.includes('an unreadable answer: "It looks flaky to me."')).length, 2, logged.join(""));
+});
+
+test("#878: an unreadable answer is logged redacted before it is cut, and no `##[` in a log line can reach the runner as a command", async () => {
+  const secret = "held-answer-value-0123456789";
+  holdSecrets([secret]);
+  const { bin } = fakeHarness("claude", claudeSays(`##[stop-commands]tok ${"x".repeat(369)}${secret}`));
+  const logged = [];
+  logTo({ write: (l) => logged.push(l) });
+  try {
+    await openDecider({ inputs: {}, env: {}, stage: stageOf(bin, "claude").stage }).decide(INPUT, TRIAGE_QUESTION);
+  } finally {
+    logTo(null);
+  }
+  const lines = logged.filter((l) => l.includes("an unreadable answer"));
+  assert.equal(lines.length, 2, logged.join(""));
+  for (const l of lines) {
+    assert.ok(!l.includes("held-ans"), l);
+    assert.ok(!l.includes("##["), l);
+  }
 });
 
 test("#379: a fence marker the input happens to hold cannot close the fence", () => {

@@ -887,7 +887,9 @@ let LOG_STREAM = null;
 export const logTo = (stream) => {
   LOG_STREAM = stream;
 };
-export const log = (...parts) => (LOG_STREAM ?? process.stdout).write(`[pendulum] ${redactSecrets(parts.join(" "))}\n`);
+// The Actions runner honours a `##[command]` anywhere in a line (actions/runner ActionCommand.TryParse), and a log line can
+// carry text Pendulum did not write (a model's answer, a command's stderr): a zero-width space keeps it from parsing (#878).
+export const log = (...parts) => (LOG_STREAM ?? process.stdout).write(`[pendulum] ${redactSecrets(parts.join(" ")).replace(/##\[/g, "##\u200b[")}\n`);
 
 /**
  * A thrown error as a Blocked reason may carry it, which `log` (this process's log: the local loop's, or a stage's) has
