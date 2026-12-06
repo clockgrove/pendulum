@@ -1605,7 +1605,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.handover = async (patch) => checkHandover(git, { patch, tree: expected || base, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
 
   /** The stage's hand-over directory laid on the branch as GitHub has it (handoverLay), the published hand-over on it. */
-  box.handoverLay = async (published) => handoverLay(git, { tree: expected || base, published, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
+  box.handoverLay = async (published, { applied = false } = {}) => handoverLay(git, { tree: expected || base, published, applied, index: join(scratch, `handover-${Date.now()}.index`), against: expected ? branch : defaultBranch, protectedList });
 
   /** The hand-over the directory holds now (handoverBuild), as git's diff from the base it was laid on. */
   box.handoverBuild = async (laid, read) => handoverBuild(git, { base: laid, ...read, index: join(scratch, `handover-${Date.now()}.index`), protectedList });
@@ -2603,10 +2603,12 @@ export async function checkHandover(git, { patch, tree, index, against, protecte
  * it on exact blobs. Returns {base: B's tree id, files: {path: {mode, id, bytes}}, laid: whether `published` is in
  * them, current: the hand-over the files make, git's diff from B ("" for none: handoverBuild's form, for the stage to
  * compare its own against), pending: when `published` conflicts with `tree`, its files (it is not laid, and conflict
- * says why), conflict, against}; {problem} when the tree cannot be read. A blob of the result that `git`'s repository
- * lacks (a merge's) is written there, so every id in `files` is one handoverBuild finds.
+ * says why), conflict, against, applied}; {problem} when the tree cannot be read. A blob of the result that `git`'s
+ * repository lacks (a merge's) is written there, so every id in `files` is one handoverBuild finds. `applied`: a person
+ * has applied `published` (handoff.mjs handoverApplied: took its label off), so it is history: never laid, never
+ * pending, B alone.
  */
-export async function handoverLay(git, { tree, published = null, index, against, protectedList }) {
+export async function handoverLay(git, { tree, published = null, applied = false, index, against, protectedList }) {
   const scratch = await scratchGit(git, { tree, index });
   if (scratch.problem) return { problem: scratch.problem };
   try {
@@ -2614,8 +2616,8 @@ export async function handoverLay(git, { tree, published = null, index, against,
     const bytes = base && (await blobBytes(scratch.run, [...new Set(Object.values(base.files).map((e) => e.id))]));
     if (!bytes) return { problem: "could not be checked: git could not read the tree to apply it to" };
     const files = Object.fromEntries(Object.entries(base.files).map(([f, e]) => [f, { mode: e.mode, id: e.id, bytes: bytes[e.id] }]));
-    const none = { base: scratch.treeId, files, laid: false, current: "", pending: null, conflict: null, against };
-    if (!String(published ?? "").trim()) return none;
+    const none = { base: scratch.treeId, files, laid: false, current: "", pending: null, conflict: null, against, applied: !!applied };
+    if (applied || !String(published ?? "").trim()) return none;
     const c = await checkHandover(git, { patch: published, tree: scratch.treeId, index, against, protectedList, keep: true });
     if (!c.ok) return { ...none, pending: patchFiles(published), conflict: c.problem };
     for (const [f, e] of Object.entries(c.kept)) {

@@ -56,7 +56,7 @@ import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
-import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
+import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
@@ -4946,7 +4946,8 @@ async function handoverDirForSession(issue, flags) {
   await primeSelf(clone.opts);
   await primePendulumApp(clone.repo, { token: clone.opts.token });
   const published = (await handoverPosted(clone.repo, issue, clone.opts))?.patch ?? null;
-  const hd = await sessionHandoverFor(clone.dir, issue, { published, protectedList: protectedPaths(inputs.protectedAdditions) });
+  const applied = !!published && (await handoverApplied(clone.repo, issue, clone.opts));
+  const hd = await sessionHandoverFor(clone.dir, issue, { published, applied, protectedList: protectedPaths(inputs.protectedAdditions) });
   process.stdout.write(`${hd}\n`);
   return 0;
 }
@@ -4955,7 +4956,7 @@ async function handoverDirForSession(issue, flags) {
  * `pendulum handover-dir`'s decision in clone `dir`: the directory as it stands for `issue` when it was laid from
  * `published`; laid again when Pendulum published another since and the session has not edited it; else made.
  */
-export async function sessionHandoverFor(dir, issue, { published = null, protectedList, env = process.env }) {
+export async function sessionHandoverFor(dir, issue, { published = null, applied = false, protectedList, env = process.env }) {
   const hd = sessionHandoverDir(dir, env);
   const rec = handoverRecord(hd);
   if (rec?.issue === issue && existsSync(hd) && rec.published !== publishedDigest(published)) {
@@ -4969,7 +4970,7 @@ export async function sessionHandoverFor(dir, issue, { published = null, protect
     dropSessionHandover(dir, issue, env);
   }
   if (handoverRecord(hd)?.issue === issue && existsSync(hd)) return hd;
-  return makeSessionHandover(dir, issue, { published, protectedList, env });
+  return makeSessionHandover(dir, issue, { published, applied, protectedList, env });
 }
 
 /**
@@ -4978,13 +4979,13 @@ export async function sessionHandoverFor(dir, issue, { published = null, protect
  * (outbox.mjs handoverLay). One that conflicts with HEAD is not laid; it is saved beside it as `<dir>.patch`, for the
  * session to redo. Another issue's directory there is refused, never laid over. Returns the directory.
  */
-export async function makeSessionHandover(dir, issue, { published = null, protectedList, env = process.env }) {
+export async function makeSessionHandover(dir, issue, { published = null, applied = false, protectedList, env = process.env }) {
   const hd = sessionHandoverDir(dir, env);
   const other = handoverRecord(hd);
   if (other && other.issue !== issue && existsSync(hd)) throw new Error(`${hd} holds #${other.issue}'s hand-over; deliver #${other.issue} first, or remove ${hd} and ${hd}.json`);
   const tmp = mkdtempSync(join(tmpdir(), "pendulum-handover-dir-"));
   try {
-    const lay = await handoverLay(cloneGit(dir), { tree: "HEAD", published, index: join(tmp, "lay.index"), against: "HEAD", protectedList });
+    const lay = await handoverLay(cloneGit(dir), { tree: "HEAD", published, applied, index: join(tmp, "lay.index"), against: "HEAD", protectedList });
     if (lay.problem) throw new Error(`no hand-over directory: ${lay.problem}`);
     rmSync(`${hd}.json`, { force: true });
     rmSync(`${hd}.patch`, { force: true });

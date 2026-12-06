@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PENDULUM_PROTECTED } from "../scripts/lib/logic.mjs";
-import { HANDOVER_CONFLICT_FILE, OUT_FILES, handoffDirs, handoverChecker, handoverIn, handoverKept, inFiles, prepareHandover, readOut } from "../scripts/lib/handoff.mjs";
+import { HANDOVER_CONFLICT_FILE, OUT_FILES, carriedHandover, handoffDirs, handoverChecker, handoverIn, handoverKept, handoverLabel, inFiles, prepareHandover, readOut } from "../scripts/lib/handoff.mjs";
 import { applyHandover, dropSessionHandover, makeSessionHandover, sessionHandover, sessionHandoverDir, sessionHandoverFor } from "../scripts/local.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 
@@ -60,13 +60,14 @@ function mainMoves(r, files) {
 const box = (r) => openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: env, protectedList: PENDULUM_PROTECTED, base: r.root });
 
 /**
- * One stage's hand-over, as worker.mjs and review.mjs run it: dirs, laid at the first render, checked at publish.
+ * One stage's hand-over, as worker.mjs and review.mjs run it: dirs, laid at the first render, checked at publish;
+ * `applied`, whether a person has applied `published` (took the label off: handoff.mjs handoverApplied).
  * `publish()`: what a publish carries (checker.now()), then kept, as a publish that went out keeps it.
  */
-async function stage(r, published = null) {
+async function stage(r, published = null, { applied = false } = {}) {
   const outbox = await box(r);
   const dirs = await handoffDirs(env, mkdtempSync(join(r.root, "tmp-")));
-  const laid = await prepareHandover(outbox, dirs.handover, published, env);
+  const laid = await prepareHandover(outbox, dirs.handover, published, env, { applied });
   const checker = handoverChecker(() => handoverIn(outbox, dirs.handover, laid, env), outbox, () => handoverKept(laid));
   const publish = async () => {
     const now = await checker.now();
@@ -314,4 +315,34 @@ test("hand-over dir: a session's directory is kept per issue, inside the clone's
   put(hd, ci, lines({ 2: "two", 4: "four" }));
   await sessionHandoverFor(r.work, 7, { ...opts, published });
   assert.equal(readFileSync(join(hd, ci), "utf8"), lines({ 2: "two", 4: "four" }), "the same one: never laid over the session's edits");
+});
+
+test("hand-over dir: a published hand-over a person applied is history: its conflict with main is not laid, asks no redo and Blocks nothing; unapplied it Blocks (#875)", async () => {
+  const r = repos({ [ci]: lines() });
+  const first = await stage(r);
+  put(first.dir, ci, lines({ 25: "step 25, cached" }));
+  const published = (await first.checker.now()).patch;
+  // The person applied it with a tweak of their own, merged, and took the label off.
+  mainMoves(r, { [ci]: lines({ 25: "step 25, cached (tweaked)" }) });
+  git(r.work, "pull", "-q", "--no-rebase", "origin", "main");
+  git(r.work, "push", "-q", "origin", "HEAD:pendulum/7");
+  const posted = { patch: published, text: "comment" };
+  const done = await stage(r, published, { applied: true });
+  assert.deepEqual([done.laid.laid, done.laid.pending, done.laid.conflict], [false, null, null]);
+  assert.equal(readFileSync(join(done.dir, ci), "utf8"), lines({ 25: "step 25, cached (tweaked)" }), "B alone");
+  assert.equal(inFiles({ issue: 7, issueTitle: "t", issueBody: "b", handover: published, handoverConflict: done.laid.conflict })[HANDOVER_CONFLICT_FILE], undefined, "no redo note");
+  const now = await done.publish();
+  assert.equal(now, undefined, "no edit: nothing to decide");
+  assert.equal(done.checker.refused(), "", "no Block");
+  assert.equal(handoverLabel({ handover: now, current: carriedHandover(now, posted), applied: true, posted }), null, "the comment stands and the label stays off");
+  // Unapplied (the label still on), the same conflict must be redone.
+  const open = await stage(r, published);
+  assert.deepEqual(open.laid.pending, [ci]);
+  assert.equal(await open.checker.now(), undefined);
+  assert.match(open.checker.refused(), /leaves undone the published hand-over of \.github\/workflows\/ci\.yml/);
+  // Every route asks whether it was applied before laying it.
+  const handoff = readFileSync(join(import.meta.dirname, "../scripts/lib/handoff.mjs"), "utf8");
+  assert.match(handoff, /laid = await prepareHandover\(outbox, dirs\.handover, handover, env, \{ applied: !!handover && \(await handoverApplied\(repo, issue, opts\)\) \}\);/);
+  const local = readFileSync(join(import.meta.dirname, "../scripts/local.mjs"), "utf8");
+  assert.match(local, /const applied = !!published && \(await handoverApplied\(clone\.repo, issue, clone\.opts\)\);\n\s+const hd = await sessionHandoverFor\(clone\.dir, issue, \{ published, applied,/);
 });

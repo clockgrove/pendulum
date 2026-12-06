@@ -521,7 +521,7 @@ export async function readHandover(dir, env, laid) {
  * first, as git's diff from B), and `pending`, the files of a published hand-over that conflicts with the branch and
  * was not laid (null for none).
  */
-export const handoverState = (lay) => ({ base: lay.base, laid: lay.laid, ids: Object.fromEntries(Object.entries(lay.files).map(([f, e]) => [f, e.id])), current: lay.current, pending: lay.pending, conflict: lay.conflict, against: lay.against });
+export const handoverState = (lay) => ({ base: lay.base, laid: lay.laid, applied: !!lay.applied, ids: Object.fromEntries(Object.entries(lay.files).map(([f, e]) => [f, e.id])), current: lay.current, pending: lay.pending, conflict: lay.conflict, against: lay.against });
 
 /**
  * The hand-over a directory holds now, from `built` (outbox.mjs handoverBuild: R, git's diff from B) against S
@@ -547,10 +547,11 @@ export const HANDOVER_GONE = "is gone: the directory Pendulum laid at the stage'
 
 /**
  * Lay a stage's $PENDULUM_HANDOVER (`dir`) on the branch as `outbox` has it (outbox.mjs handoverLay), with `published`
- * (the hand-over Pendulum published, or null) laid onto it: handoverState, what handoverIn builds from.
+ * (the hand-over Pendulum published, or null) laid onto it: handoverState, what handoverIn builds from. `applied`: a
+ * person has applied it (handoverApplied), so it is not laid and no conflict of it is pending.
  */
-export async function prepareHandover(outbox, dir, published, env) {
-  const lay = await outbox.handoverLay(published);
+export async function prepareHandover(outbox, dir, published, env, { applied = false } = {}) {
+  const lay = await outbox.handoverLay(published, { applied });
   if (lay.problem) throw new Error(`the hand-over directory could not be laid: ${lay.problem}`);
   await layHandover(dir, lay, env);
   if (lay.conflict) log(`the published hand-over was not laid in $PENDULUM_HANDOVER: it ${lay.conflict}`);
@@ -1287,7 +1288,8 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     plan = planHanded(posted, record);
     const handover = (await handoverPosted(repo, issue, opts).catch(() => null))?.patch ?? null;
     // Once a stage: the branch's protected files, the published hand-over laid onto them; a later pass keeps its edits.
-    if (!laid) laid = await prepareHandover(outbox, dirs.handover, handover, env);
+    // Pending only while unapplied: one a person has applied (took the label off) is history, laid no more.
+    if (!laid) laid = await prepareHandover(outbox, dirs.handover, handover, env, { applied: !!handover && (await handoverApplied(repo, issue, opts)) });
     await writeIn(dirs, inFiles({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions, plan, ledger: posted?.ledger ?? null, pr, handover, handoverConflict: laid.conflict, reviewComments, checks, diff, parts, base }), env);
   };
   const collect = async () => {
