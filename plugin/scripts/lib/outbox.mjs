@@ -565,6 +565,39 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return r.code === 0 ? { head, paths: r.stdout.split("\0").filter(Boolean) } : null;
   };
 
+  /** Save only committed source for a fresh validation; all agent reads run inside its sandbox. No push or passing receipt. */
+  box.keepInterruptedSource = async (anchor, bundle) => {
+    const on = await box.agentGit(["symbolic-ref", "-q", "HEAD"]);
+    if (on.code !== 0 || on.stdout.trim() !== `refs/heads/${branch}`) return null;
+    const progress = await box.inProgress();
+    if (progress.code || progress.ops.length) return null;
+    const state = await box.agentGit(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+    if (state.code !== 0 || state.truncated || state.readError) throw commandFailed("could not check the interrupted source", state);
+    const dirty = state.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3));
+    const generated = await box.generated(dirty, base);
+    if (dirty.some((path) => !generated.has(path))) return null;
+    const head = await take();
+    if (head === anchor || (await git(["merge-base", "--is-ancestor", anchor, head])).code !== 0) return null;
+    const change = await git(["diff", "--name-only", "--no-renames", "-z", anchor, head]);
+    if (change.code !== 0 || change.truncated || change.readError) throw commandFailed("could not read the interrupted commit", change);
+    const changed = change.stdout.split("\0").filter(Boolean);
+    if (protectedTouched(changed, protectedList).length) return null;
+    const guard = await box.setupFiles();
+    if (guard) {
+      const links = await guardLinks(guard.files, await treeIo(head));
+      if (guard.unresolved.length || links.unresolved.length) return null;
+      if (changed.some((path) => [...guard.files, ...links.paths].some((entry) => guardCovers(entry, path)))) return null;
+      if ((await scriptsMoved(changed, anchor, head, guard.scripts)).length) return null;
+    }
+    const artifacts = await box.generated(changed, base);
+    if (!changed.some((path) => !artifacts.has(path))) return null;
+    // take() installed this exact commit in the fsck-checked private mirror. The private bundle survives its cleanup.
+    if (!existsSync(bundle)) await must(["bundle", "create", bundle, "refs/heads/incoming", `^${anchor}`]);
+    const pinned = await must(["bundle", "list-heads", bundle, "refs/heads/incoming"]);
+    if (pinned !== `${head} refs/heads/incoming`) return null;
+    return { head, tree: await must(["rev-parse", `${head}^{tree}`]) };
+  };
+
   /**
    * What a send-back's conflict pass left in the checkout, read before anything of it is pushed: why it is not the
    * branch at `from` rebased onto `onto` (the default branch's head Pendulum's own rebase conflicted on), or "" when it

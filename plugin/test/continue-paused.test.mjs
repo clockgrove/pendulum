@@ -4,16 +4,17 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONTINUE_GUARDS, checkoutHolds, continueDecision, continuePrompt, enterStage, keptPrompt, lastStage, loginOf, pauseRecord } from "../scripts/lib/continue.mjs";
+import { CONTINUE_GUARDS, checkoutHolds, continueDecision, continuePrompt, enterStage, interruptedSource, keptPrompt, lastStage, loginOf, pauseRecord, recordSourceAttempt } from "../scripts/lib/continue.mjs";
 import { UsageLimitReached, runHarness } from "../scripts/lib/harness.mjs";
 import { claudeProject, gitPinFile, pinGitDir, prepareClone } from "../scripts/lib/local.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { restoreTranscript, saveTranscript, usageLimitExit, writeUsage } from "../scripts/lib/session.mjs";
 import { Local } from "../scripts/local.mjs";
+import { open, repos } from "./fixtures/outbox.mjs";
 
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const STAMP = (n) => `2026-11-14T0${n}-00-00-000Z`;
@@ -178,6 +179,46 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
+});
+
+test("an interrupted local qualification restarts on precisely its clean source commit, with no passing result", async () => {
+  const r = repos();
+  r.put(r.work, ".gitattributes", "golden.json pendulum-generated\n");
+  r.run(r.work, "commit", "-qm", "mark generated output");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main", "HEAD:pendulum/1");
+  const box = await open(r);
+  const stage = join(r.root, `usage-work-${STAMP(1)}`);
+  const own = join(r.root, `usage-work-${STAMP(2)}`);
+  mkdirSync(stage);
+  writeFileSync(join(stage, "stage.log"), "interrupted before the command reported an exit");
+  const guards = { ...guardsNow({ branch: box.expected() }), base: box.base };
+  recordSourceAttempt(r.root, stage, guards);
+  r.put(r.work, "app.txt", "committed feature\n");
+  r.run(r.work, "commit", "-qm", "candidate source");
+  const head = r.run(r.work, "rev-parse", "HEAD");
+  const tree = r.run(r.work, "rev-parse", "HEAD^{tree}");
+  writeFileSync(join(r.work, "golden.json"), "incomplete generator output");
+  const { name, result } = lastStage(r.root, own);
+  assert.equal(result, null);
+  assert.equal(await interruptedSource(r.root, { name, result }, async () => ({ ...guards, branch: head }), box.keepInterruptedSource), null);
+  assert.equal(await interruptedSource(r.root, { name, result }, async () => ({ ...guards, text: "edited" }), box.keepInterruptedSource), null);
+  writeFileSync(join(r.work, "incomplete.txt"), "unfinished source");
+  assert.equal(await interruptedSource(r.root, { name, result }, async () => guards, box.keepInterruptedSource), null);
+  unlinkSync(join(r.work, "incomplete.txt"));
+  const recovery = await enterStage({
+    ws: r.root, own,
+    recover: (last) => interruptedSource(r.root, last, async () => guards, box.keepInterruptedSource),
+    putOn: async (candidate) => assert.equal((await box.putOn(candidate || "origin/pendulum/1")).code, 0),
+    clean: () => prepareClone(r.work, [], (inner) => exec(inner[0], inner.slice(1), { env: GIT_ENV }), { fresh: true, strict: true }),
+  });
+  assert.deepEqual(recovery.source, { head, tree });
+  assert.equal(recovery.continue, false);
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), head);
+  assert.equal(r.run(r.work, "status", "--porcelain"), "");
+  assert.equal(r.run(r.origin, "rev-parse", "refs/heads/pendulum/1"), guards.branch);
+  const bundle = join(r.root, ".private", "qualification-source", name + ".bundle");
+  assert.equal(r.run(r.work, "bundle", "list-heads", bundle), head + " refs/heads/incoming");
+  assert.equal(existsSync(join(stage, "result.json")), false);
 });
 
 test("any guard changed since the pause: the stage starts fresh, says which, and cleans the abandoned pass's untracked files; ignored files stay", async () => {

@@ -60,7 +60,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { answeredRepos, declaredQuestion, planNeeds as planNeedsOf, plannedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, keptPrompt, loginOf, pauseRecord } from "./lib/continue.mjs";
+import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, keptPrompt, loginOf, pauseRecord, recordSourceAttempt } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -770,8 +770,9 @@ async function main() {
   // Objective's text are all as the pause recorded them; else start fresh, its untracked leftovers cleaned in the clone's
   // sandbox (lib/local.mjs prepareClone).
   // Whatever an earlier stage or run left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
-  const putOn = async () => {
-    const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`);
+  const sourceGuards = async () => ({ base: outbox.base, branch: outbox.expected() || "", ...(await runGuards()), text: planText });
+  const putOn = async (sourceHead) => {
+    const onBranch = await outbox.putOn(sourceHead || (resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`));
     if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error });
   };
   // What an abandoned pass left untracked, once the checkout is on the branch: a clean that fails leaves it, and a
@@ -788,6 +789,7 @@ async function main() {
           ws: join(usageDir, ".."),
           own: usageDir,
           now: async () => ({ branch: outbox.expected() || "", ...(await runGuards()), text: planText, harness: inputs.harness, login: loginOf(inputs.harness) }),
+          recover: inputs.harness === "codex" ? (last) => interruptedSource(join(usageDir, ".."), last, sourceGuards, outbox.keepInterruptedSource) : null,
           holds: (pause) => checkoutHolds((args) => outbox.agentGit(args), branch, pause),
           putOn,
           clean,
@@ -802,6 +804,7 @@ async function main() {
     return;
   }
   const continued = entry?.continue ? entry : null;
+  if (entry?.source) log(`restored committed source ${entry.source.head} from the interrupted work pass; validation must run again`);
   if (entry?.reason) log(`the paused work pass in ${entry.from} is not continued: ${entry.reason}; starting fresh from the branch`);
   if (continued) log(`continuing the work pass paused in ${continued.from} on its kept checkout${continued.carry ? `, in a fresh session (${continued.carry})` : ""}`);
   log(`branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
@@ -1030,7 +1033,7 @@ async function main() {
   const conflictPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate });
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
-  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : prompt;
+  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : entry?.source ? `${prompt}\n\nThe interrupted work pass committed candidate source ${entry.source.head} (tree ${entry.source.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
   // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
@@ -1046,6 +1049,7 @@ async function main() {
   };
   // The work pass's pause, while it runs (not a send-back's conflict pass): the four guards as they stand when it ends on
   // its usage limit, which the next work stage here weighs (lib/continue.mjs).
+  if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
   if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
   for (let attempt = 1; attempt <= 2 && !(rebaseMode && !rebaseConflict); attempt += 1) {

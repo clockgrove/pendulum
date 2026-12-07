@@ -6,10 +6,11 @@
 // continuing and starting fresh, and when it starts fresh it cleans the abandoned pass's untracked files itself. Review
 // stages, fix passes and rebase send-backs never record a pause to continue: they start fresh, as every stage did.
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { decisionsShown } from "./logic.mjs";
+import { writeOwn } from "./fsafe.mjs";
 
 /** Why a fresh work stage Blocks (cause setup) when its clone's untracked leftovers could not be removed: no local path. */
 export const CLEAN_REFUSED = "local mode: the untracked files an earlier stage left in the Objective's clone could not be removed, so the work stage does not run on them; the local loop's log has the error. Fix it on that machine, then resume through Draft.";
@@ -133,6 +134,30 @@ export async function checkoutHolds(git, branch, pause) {
   return "";
 }
 
+/** Private, per-attempt source recovery. No command, result or transcript is accepted from this record. */
+const sourceDirectory = (ws) => join(ws, ".private", "qualification-source");
+
+export function recordSourceAttempt(ws, own, guards) {
+  const directory = sourceDirectory(ws);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeOwn(join(directory, basename(own) + ".json"), JSON.stringify(guards));
+}
+
+/** Only a cancelled or abruptly ended ordinary work pass can supply provisional source to its immediate successor. */
+export async function interruptedSource(ws, last, now, keep) {
+  if (!last?.name.startsWith("usage-work-") || (last.result && last.result.exit !== "cancelled")) return null;
+  if (!last.result && lstatSync(join(ws, last.name, "result.json"), { throwIfNoEntry: false })) return null;
+  const directory = sourceDirectory(ws);
+  const file = join(directory, last.name + ".json");
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  const prior = JSON.parse(readFileSync(file, "utf8"));
+  const current = await now();
+  if (!prior.base || !prior.text || !prior.running || typeof prior.branch !== "string") return null;
+  const retained = await keep(prior.branch || prior.base, join(directory, last.name + ".bundle"));
+  if (["base", ...Object.keys(CONTINUE_GUARDS)].some((key) => prior[key] !== current[key])) return null;
+  return retained;
+}
+
 /**
  * The one decision a local work stage makes as it enters, before its checkout is put on the branch: continue the pause
  * the newest earlier stage recorded, or start fresh. `ws` the Objective's directory and `own` this stage's usage
@@ -144,7 +169,7 @@ export async function checkoutHolds(git, branch, pause) {
  * restoreTranscript) and returns {id, from, reason}. Returns continueDecision's answer, with `session` (restore's) when it
  * continues and the session carries.
  */
-export async function enterStage({ ws, own, now, holds, putOn, clean, restore }) {
+export async function enterStage({ ws, own, now, holds, putOn, clean, restore, recover = null }) {
   const last = lastStage(ws, own);
   let d = { continue: false, from: null, changed: [], reason: null };
   if (pauseOf(last)) {
@@ -161,9 +186,10 @@ export async function enterStage({ ws, own, now, holds, putOn, clean, restore })
     }
   }
   if (!d.continue) {
-    await putOn();
+    const source = recover && !pauseOf(last) ? await recover(last) : null;
+    await putOn(source?.head);
     await clean();
-    return d;
+    return source ? { ...d, source } : d;
   }
   if (d.carry) return d;
   const session = await restore(d.from).catch(() => ({ id: null, reason: "the saved session could not be put back" }));
