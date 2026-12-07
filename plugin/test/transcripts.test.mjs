@@ -57,6 +57,8 @@ async function workJob({ payload, given: asked = {}, job = {}, before = null }) 
   // `runner.temp`, `inputs.<name>`, and `steps.run.outputs.<x> || inputs.<name>` (a work job's run step outputs no issue).
   const expr = (v) =>
     String(v)
+      .replace("${{ inputs.github_token || github.token }}", given.github_token ?? "")
+      .replace("${{ inputs.github_token && 'override' || 'job' }}", given.github_token ? "override" : "job")
       .replace(/\$\{\{\s*runner\.temp\s*\}\}/g, temp)
       .replace(/\$\{\{\s*steps\.run\.outputs\.[a-z_]+\s*\|\|\s*inputs\.([a-z_]+)\s*\}\}/g, (_, n) => given[n] ?? "")
       .replace(/\$\{\{\s*inputs\.([a-z_]+)\s*\}\}/g, (_, n) => given[n] ?? "");

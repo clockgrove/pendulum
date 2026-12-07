@@ -130,6 +130,12 @@ Each job uploads `pendulum-usage-<issue>` (`-review` for a review job):
 
 `bench/score.mjs` turns these, the progress comments and the PR into the scorecard. A cancelled job still uploads `result.json` (`exit` `cancelled`) and stops the harness's processes. A job killed with no stop signal leaves none, and counts as one run of unknown cost.
 
+### GitHub API traffic in hosted logs
+
+A hosted controller writes one `Hosted GitHub HTTP responses` JSON line to its job log on exit. Its `routes` group GitHub client responses by credential role, method and route family. `job` identifies the default workflow token, `app` an installation token minted by that process, and `other` an override or unrecognized credential. For each route, `n` counts responses other than 304 and `free` counts 304s. The last available `quotas` headers show shared bucket limit, used, remaining and reset by resource. Response counts measure traffic; individual requests can consume different quota amounts.
+
+These figures cover the controller's shared GitHub client. App token minting, external actions, CLI subprocesses, failed connections and redirected downloads fall outside that measurement. A hard cancellation or lost log can prevent the final line. Local service logs retain their hourly summary.
+
 ## Inputs that tune cost
 
 A repository variable may set every input in this section except those marked "File" ([Settings in layers](#settings-in-layers)).
