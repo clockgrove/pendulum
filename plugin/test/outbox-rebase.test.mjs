@@ -399,6 +399,8 @@ test("#619: a declared generated file both sides changed takes the base's side u
   // No Block (nothing judged); the check is red on the head that holds main's golden.json, naming it.
   assert.equal(await t.box.rebaseLeft({ from: t.from, onto: t.onto, judge, regenerate: true }), "");
   assert.deepEqual([asked, t.box.regenerated], [[], ["golden.json"]]);
+  // Only ordinary, non-generated paths differ from main here. The recorded conflict is what requires regeneration.
+  assert.equal(await stage("exit 23"), null);
   const stale = await stage("sh gen.sh", t.box.regenerated);
   assert.ok(stale.green === false && stale.failed.output.includes("golden.json"), stale.failed?.output);
   t.go("commit", "-q", "-am", "regenerate");
