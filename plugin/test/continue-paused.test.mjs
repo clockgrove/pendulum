@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONTINUE_GUARDS, checkoutHolds, continueDecision, continuePrompt, enterStage, interruptedSource, keptPrompt, lastStage, loginOf, pauseRecord, recordSourceAttempt } from "../scripts/lib/continue.mjs";
+import { CONTINUE_GUARDS, checkoutHolds, continueDecision, continuePrompt, enterStage, inheritSourceAttempt, interruptedSource, keptPrompt, lastStage, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "../scripts/lib/continue.mjs";
 import { UsageLimitReached, runHarness } from "../scripts/lib/harness.mjs";
 import { claudeProject, gitPinFile, pinGitDir, prepareClone } from "../scripts/lib/local.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
@@ -205,20 +205,36 @@ test("an interrupted local qualification restarts on precisely its clean source 
   writeFileSync(join(r.work, "incomplete.txt"), "unfinished source");
   assert.equal(await interruptedSource(r.root, { name, result }, async () => guards, box.keepInterruptedSource), null);
   unlinkSync(join(r.work, "incomplete.txt"));
-  const recovery = await enterStage({
-    ws: r.root, own,
-    recover: (last) => interruptedSource(r.root, last, async () => guards, box.keepInterruptedSource),
-    putOn: async (candidate) => assert.equal((await box.putOn(candidate || "origin/pendulum/1")).code, 0),
-    clean: () => prepareClone(r.work, [], (inner) => exec(inner[0], inner.slice(1), { env: GIT_ENV }), { fresh: true, strict: true }),
-  });
-  assert.deepEqual(recovery.source, { head, tree });
-  assert.equal(recovery.continue, false);
+  const restart = async (directory) => {
+    mkdirSync(directory);
+    inheritSourceAttempt(r.root, directory);
+    writeFileSync(join(directory, "stage.log"), "new stage started");
+    return enterStage({
+      ws: r.root, own: directory,
+      recover: (last) => interruptedSource(r.root, last, async () => guards, box.keepInterruptedSource),
+      putOn: async () => assert.equal((await box.putOn("origin/pendulum/1")).code, 0),
+      clean: () => prepareClone(r.work, [], (inner) => exec(inner[0], inner.slice(1), { env: GIT_ENV }), { fresh: true, strict: true }),
+    });
+  };
+  const first = await restart(own);
+  assert.deepEqual(first.source, { head, tree });
+  assert.equal(first.continue, false);
+  assert.equal(r.run(r.work, "rev-parse", "HEAD"), guards.branch);
+  assert.equal(await restoreWorkSource(first.source, true, () => assert.fail("native rebase owns this checkout")), null);
+  // A second abrupt stop, after the reset but before work began. Its fresh checkout no longer has the source at HEAD.
+  const again = await restart(join(r.root, `usage-work-${STAMP(3)}`));
+  assert.deepEqual(again.source, { head, tree });
+  const moved = await restoreWorkSource(again.source, false, async (sha) => assert.equal((await box.putOnFromMirror("qualification-source", sha)).code, 0));
+  assert.deepEqual(moved, { head, tree });
   assert.equal(r.run(r.work, "rev-parse", "HEAD"), head);
   assert.equal(r.run(r.work, "status", "--porcelain"), "");
   assert.equal(r.run(r.origin, "rev-parse", "refs/heads/pendulum/1"), guards.branch);
   const bundle = join(r.root, ".private", "qualification-source", name + ".bundle");
   assert.equal(r.run(r.work, "bundle", "list-heads", bundle), head + " refs/heads/incoming");
   assert.equal(existsSync(join(stage, "result.json")), false);
+  r.put(r.work, "golden.json", "committed partial output\n");
+  r.run(r.work, "commit", "-qm", "mixed source and output");
+  assert.equal(await box.keepInterruptedSource(guards.branch, join(r.root, "mixed.bundle")), null);
 });
 
 test("any guard changed since the pause: the stage starts fresh, says which, and cleans the abandoned pass's untracked files; ignored files stay", async () => {

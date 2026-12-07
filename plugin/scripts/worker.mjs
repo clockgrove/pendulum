@@ -60,7 +60,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { answeredRepos, declaredQuestion, planNeeds as planNeedsOf, plannedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, keptPrompt, loginOf, pauseRecord, recordSourceAttempt } from "./lib/continue.mjs";
+import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -771,8 +771,8 @@ async function main() {
   // sandbox (lib/local.mjs prepareClone).
   // Whatever an earlier stage or run left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
   const sourceGuards = async () => ({ base: outbox.base, branch: outbox.expected() || "", ...(await runGuards()), text: planText });
-  const putOn = async (sourceHead) => {
-    const onBranch = await outbox.putOn(sourceHead || (resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`));
+  const putOn = async () => {
+    const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`);
     if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error });
   };
   // What an abandoned pass left untracked, once the checkout is on the branch: a clean that fails leaves it, and a
@@ -783,6 +783,7 @@ async function main() {
       throw Object.assign(new Error(CLEAN_REFUSED), { code: "clone-clean" });
     });
   let entry = null;
+  if (local && inputs.harness !== "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, {});
   try {
     entry = local
       ? await enterStage({
@@ -804,7 +805,6 @@ async function main() {
     return;
   }
   const continued = entry?.continue ? entry : null;
-  if (entry?.source) log(`restored committed source ${entry.source.head} from the interrupted work pass; validation must run again`);
   if (entry?.reason) log(`the paused work pass in ${entry.from} is not continued: ${entry.reason}; starting fresh from the branch`);
   if (continued) log(`continuing the work pass paused in ${continued.from} on its kept checkout${continued.carry ? `, in a fresh session (${continued.carry})` : ""}`);
   log(`branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
@@ -850,6 +850,7 @@ async function main() {
     const behind = await outbox.behind();
     if (behind > 0) {
       rebaseMode = true;
+      if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
       rebasedTo = await outbox.rebase(botWho);
       rebaseConflict = !rebasedTo;
       rebaseStage = { conflict: rebaseConflict };
@@ -860,8 +861,8 @@ async function main() {
         // workflow file meanwhile, if any), and the checkout is put on it for validation.
         await outbox.push({ sha: rebasedTo });
         if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the rebase: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
-        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnRebased).
-        const moved = await outbox.putOnRebased(outbox.head || rebasedTo);
+        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
+        const moved = await outbox.putOnFromMirror("rebased", outbox.head || rebasedTo);
         if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the rebased ${branch}`, { code: moved.code, stderr: moved.error });
         if (moved.warning) log(`warning: ${moved.warning}`);
       }
@@ -877,6 +878,13 @@ async function main() {
       }
     }
   }
+  const recovered = await restoreWorkSource(entry?.source, rebaseMode, async (head) => {
+    const moved = await outbox.putOnFromMirror("qualification-source", head);
+    if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error });
+    if (moved.warning) log(moved.warning);
+    log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
+  });
+  if (entry?.source && rebaseMode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
   const written = await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await holdIfStopped();
@@ -1033,7 +1041,7 @@ async function main() {
   const conflictPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate });
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
-  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : entry?.source ? `${prompt}\n\nThe interrupted work pass committed candidate source ${entry.source.head} (tree ${entry.source.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
+  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
   // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.

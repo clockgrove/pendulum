@@ -566,7 +566,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /** Save only committed source for a fresh validation; all agent reads run inside its sandbox. No push or passing receipt. */
-  box.keepInterruptedSource = async (anchor, bundle) => {
+  box.keepInterruptedSource = async (anchor, bundle, inherited = false) => {
     const on = await box.agentGit(["symbolic-ref", "-q", "HEAD"]);
     if (on.code !== 0 || on.stdout.trim() !== `refs/heads/${branch}`) return null;
     const progress = await box.inProgress();
@@ -576,6 +576,16 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const dirty = state.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3));
     const generated = await box.generated(dirty, base);
     if (dirty.some((path) => !generated.has(path))) return null;
+    if (inherited && existsSync(bundle)) {
+      const saved = await must(["bundle", "list-heads", bundle, "refs/heads/incoming"]);
+      const [head, ref] = saved.split(" ");
+      if (!SHA.test(head) || ref !== "refs/heads/incoming") return null;
+      const here = await box.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]);
+      if (here.code !== 0 || ![head, anchor].includes(here.stdout.trim())) return null;
+      await must(["fetch", "-q", "--no-tags", bundle, "+refs/heads/incoming:refs/pendulum/qualification-source"]);
+      if ((await git(["merge-base", "--is-ancestor", anchor, head])).code !== 0) return null;
+      return { head, tree: await must(["rev-parse", `${head}^{tree}`]) };
+    }
     const head = await take();
     if (head === anchor || (await git(["merge-base", "--is-ancestor", anchor, head])).code !== 0) return null;
     const change = await git(["diff", "--name-only", "--no-renames", "-z", anchor, head]);
@@ -590,7 +600,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if ((await scriptsMoved(changed, anchor, head, guard.scripts)).length) return null;
     }
     const artifacts = await box.generated(changed, base);
-    if (!changed.some((path) => !artifacts.has(path))) return null;
+    if (!changed.length || artifacts.size) return null;
     // take() installed this exact commit in the fsck-checked private mirror. The private bundle survives its cleanup.
     if (!existsSync(bundle)) await must(["bundle", "create", bundle, "refs/heads/incoming", `^${anchor}`]);
     const pinned = await must(["bundle", "list-heads", bundle, "refs/heads/incoming"]);
@@ -1538,9 +1548,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * Put the checkout on Pendulum's own rebase `sha` (rebase mode, once pushed) with its media: pointer files first
    * (putOn), then the hand-over (lfsHandOver). {code, error, warning}.
    */
-  box.putOnRebased = async (sha, opts = {}) => {
-    await box.feed({ rebased: sha });
-    const on = await box.putOn("refs/pendulum/rebased");
+  box.putOnFromMirror = async (name, sha, opts = {}) => {
+    await box.feed({ [name]: sha });
+    const on = await box.putOn(`refs/pendulum/${name}`);
     if (on.code !== 0) return { ...on, warning: "" };
     return { ...on, warning: (await box.lfsHandOver(sha, opts)).warning };
   };

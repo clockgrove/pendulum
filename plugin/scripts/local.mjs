@@ -86,7 +86,7 @@ import { baseWaitRecord } from "./lib/base-wait.mjs";
 import { reviewNow, reviewWaitOf } from "./lib/overlap.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { AUTO_ACCOUNT_ENV, HARNESS_NAMES, STAGE_AUTO_ENV, accountEnv, accountLabels, accountPin, accountReason, accountToken, autoAccountSetting, chooseAccount, defaultAccount, harnessAccounts, implicitAccount, loadAccounts, pinLabelText, pinnedAccount, sandboxRoots, validAccountName } from "./lib/accounts.mjs";
-import { lastStage } from "./lib/continue.mjs";
+import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
 import { PROBE_EVERY_MS, accountHolds, holdsDir, windowOf } from "./lib/holds.mjs";
 import { personHolds, releaseRouteHold } from "./lib/route-holds.mjs";
 import { WAIT_KINDS, WAIT_POLL_MS, WAIT_TIMEOUT_EXIT, jsonLine, parseCursor, parseKinds, waitQueue } from "./lib/wait.mjs";
@@ -2047,6 +2047,7 @@ export class Local {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const usageDir = join(this.ws(issue), `usage-${name}-${stamp}`);
     mkdirSync(usageDir, { recursive: true });
+    if (name === "work") inheritSourceAttempt(this.ws(issue), usageDir);
     const logFile = join(usageDir, "stage.log");
     const clone = await this.ensureClone(issue);
     // Every stage: the clone's .git is the one Pendulum cloned, or nothing runs in it. The Objective is Blocked rather than
