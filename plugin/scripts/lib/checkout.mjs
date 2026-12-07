@@ -381,6 +381,13 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   return { green: true, results: [{ command, ...r, full: "" }], failed: null, failures: [], head: await headNow() };
 }
 
+/** The generated paths a change touches or the rebase met, using only the base's declarations. */
+export async function regenerationPaths(changed, conflicts, generated) {
+  const candidates = [...new Set([...changed, ...conflicts])];
+  const declared = await generated(candidates);
+  return candidates.filter((path) => declared.has(path));
+}
+
 /**
  * The regeneration check of a stage (validationLoop's `regeneration`), for a repository with a `regenerate` command.
  * Whether it runs is read from git alone, in every stage: `check(checkout, opts)` runs the command (runRegeneration)
@@ -402,9 +409,7 @@ export function openRegeneration({ command, generated, touched, also = () => [] 
       return { green: false, results: [failed], failed, failures: [failed], head: "" };
     }
     if (change.head === passed) return null;
-    const all = [...new Set([...change.paths, ...also()])];
-    const declared = await generated(all);
-    const paths = all.filter((p) => declared.has(p));
+    const paths = await regenerationPaths(change.paths, also(), generated);
     if (!paths.length) return null;
     log(`regeneration: the branch's change touches ${paths.length} declared generated path(s); running \`${command}\``);
     const r = await runRegeneration(checkout, command, { ...opts, generated, paths });

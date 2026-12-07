@@ -375,6 +375,12 @@ test("#515: a long doc table both sides edited, over 32 KiB of the branch's diff
   assert.deepEqual(alone, group);
 });
 
+test("a rebase conflict on ordinary source schedules no unconditional generator", async () => {
+  const t = await sentBack({ base: { ".gitattributes": "golden.json pendulum-generated\n", "source.txt": "start\n" }, commits: [{ "source.txt": "feature\n" }], main: { "source.txt": "sibling\n" } });
+  const { conflictRegeneration } = await import("../scripts/worker.mjs");
+  assert.deepEqual(await conflictRegeneration(t.box, "exit 23"), { command: "exit 23", paths: [], required: [] });
+});
+
 test("#619: a declared generated file both sides changed takes the base's side unjudged, and the regeneration check passes only on the command's own output with nothing written outside the declared paths", async () => {
   // golden.json is one line of over 64 KiB that gen.sh writes from a.txt and b.txt; the branch changes a.txt, main b.txt.
   const pad = "x".repeat(100_000);
@@ -387,6 +393,8 @@ test("#619: a declared generated file both sides changed takes the base's side u
     main: { "b.txt": "b1\n", "golden.json": golden("a0", "b1") },
   });
   assert.deepEqual([...(await t.box.generated([...t.box.conflicts, "a.txt"]))], ["golden.json"]);
+  const { conflictRegeneration } = await import("../scripts/worker.mjs");
+  assert.deepEqual(await conflictRegeneration(t.box, "sh gen.sh"), { command: "sh gen.sh", paths: ["golden.json"], required: ["golden.json"] });
   // The conflict pass: the base's golden.json, then the rebase finished.
   assert.throws(() => t.go("rebase", "-q", "origin/main"));
   t.go("checkout", "-q", "origin/main", "--", "golden.json");
