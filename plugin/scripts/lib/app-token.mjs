@@ -2,6 +2,7 @@
 // Node's crypto signs the RS256 JWT, so no dependency and no extra action is
 // needed; the same code serves the Action and `/pendulum doctor` on a laptop.
 // Only setup's app step creates an App (lib/app-manifest.mjs); everything here verifies and uses the one it is given.
+import { hosted } from "./hosted-calls.mjs";
 import { createSign } from "node:crypto";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, downFor, networkBack, quotaNow, spentCandidate, spentResetOf, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
@@ -173,6 +174,7 @@ export async function mintInstallationToken({ appId, privateKey, owner, repo, pe
   if (narrowTo) permissions = narrowPermissions(narrowTo, granted);
   // `permissions`: a subset of the installation's, for a narrower token (the agent's read-only one, token-keeper.mjs).
   const tok = await api(`app/installations/${inst.id}/access_tokens`, { token: jwt, method: "POST", body: { repositories: [repo], ...(permissions ? { permissions } : {}) } });
+  hosted?.minted(tok.token);
   if (permissions) return { token: tok.token, expiresAt: tok.expires_at, permissions: tok.permissions || {}, repositories: (tok.repositories || []).map((r) => r.full_name), installationPermissions: granted, installationId: inst.id, appSlug: app.slug, appName: app.name, extra: [], missing: [] };
   const perms = tok.permissions || granted;
   const userAccount = inst.account?.type === "User";

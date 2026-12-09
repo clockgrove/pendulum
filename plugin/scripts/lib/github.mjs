@@ -11,6 +11,7 @@ import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuth
 import { addBilling } from "./usage.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
+import { countResponse, hosted } from "./hosted-calls.mjs";
 import { drive } from "./steps.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, causeCode, clearSpent, downFor, networkBack, noteSpent, outageOn, quotaKey, quotaNow, quotaResource, spentCandidate, spentOn, spentResetOf, spentUntil, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
@@ -68,6 +69,7 @@ const tokenOf = (token) => {
   return LOGIN;
 };
 const API = () => (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
+const graphqlUrl = () => process.env.GITHUB_GRAPHQL_URL || `${API()}/graphql`;
 
 /** gh's env for the few calls still made through gh (artifact downloads): the token for that one child, no job token. */
 function env(token) {
@@ -151,16 +153,17 @@ const tokenTag = (t) => (t ? createHash("sha256").update(String(t)).digest("hex"
  */
 export function noteCall({ by, left }, key, status, headers, token) {
   const c = by.get(key) ?? { n: 0, free: 0 };
-  if (status === 304) c.free += 1;
-  else c.n += 1;
+  countResponse(c, status);
   by.set(key, c);
   const remaining = Number.parseInt(headers?.get?.("x-ratelimit-remaining") ?? "", 10);
   // Per token: the App's quota is not the account's.
   if (Number.isFinite(remaining)) left.set(`${headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`, remaining);
 }
 
-function countCall(url, method, r, token) {
-  noteCall(CALLS, callPurpose(url, method), r.status, r.headers, token);
+export function countCall(url, method, r, token) {
+  const purpose = callPurpose(url, method);
+  noteCall(CALLS, purpose, r.status, r.headers, token);
+  if (hosted && (r.url.startsWith(API() + "/") || r.url === graphqlUrl())) hosted.response(purpose, method, r.status, r.headers, token);
 }
 
 /** The calls counted since the last take (`{by, left, since}`), and the count started again; the quota left stays known. */
@@ -790,7 +793,7 @@ export function graphqlError(status, headers, data, text) {
  * create (createAgain, with the caller's optional `landed`). `deadlineAt`, `noRateWait` and a 401's refresh as for rest.
  */
 export async function graphql(query, variables = {}, { token, deadlineAt = Infinity, landed = null, noRateWait = false } = {}) {
-  const url = process.env.GITHUB_GRAPHQL_URL || `${API()}/graphql`;
+  const url = graphqlUrl();
   const quota = quotaKey(url, tokenOf(token));
   let sent = { token: null, at: 0 };
   const one = async () => {

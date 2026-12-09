@@ -263,7 +263,7 @@ inputs:
   github_token:
     description: 'The job''s GITHUB_TOKEN; Pendulum reads usage artifacts and the workflow list with it, and it never reaches the harness. Defaults to `github.token`.'
     required: false
-    default: ${{ github.token }}
+    # Resolve the default at the consuming steps so an explicit override is distinguishable.
 
 outputs:
   issues:
@@ -383,6 +383,7 @@ runs:
       if: inputs.mode == 'work' || inputs.mode == 'review'
       shell: bash
       env:
+        PENDULUM_HOSTED_TOKEN_SOURCE: job-env
         GITHUB_TOKEN: ${{ github.token }}
         PENDULUM_INPUT_ISSUE: ${{ inputs.issue }}
       # A review job's issue is its PR's branch's (GITHUB_HEAD_REF on a pull_request event): no API call for the PR.
@@ -523,7 +524,8 @@ runs:
         PENDULUM_INPUT_TRIAGE_MODEL: ${{ inputs.triage_model }}
         PENDULUM_INPUT_TRIAGE_MIN_CONFIDENCE: ${{ inputs.triage_min_confidence }}
         PENDULUM_INPUT_DRIFT_MODEL: ${{ inputs.drift_model }}
-        PENDULUM_INPUT_GITHUB_TOKEN: ${{ inputs.github_token }}
+        PENDULUM_HOSTED_TOKEN_SOURCE: ${{ inputs.github_token && 'override' || 'job' }}
+        PENDULUM_INPUT_GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
         # The repository's variables (lib/inputs.mjs applyVariables lays them over the env block, then drops this).
         PENDULUM_INPUT_VARS: ${{ inputs.vars }}
         PENDULUM_INPUT_SANDBOX: ${{ inputs.sandbox }}
@@ -591,7 +593,8 @@ runs:
       env:
         PENDULUM_INPUT_APP_PRIVATE_KEY: ${{ inputs.app_private_key }}
         PENDULUM_INPUT_PUBLISH_TRANSCRIPTS: ${{ inputs.publish_transcripts }}
-        PENDULUM_INPUT_GITHUB_TOKEN: ${{ inputs.github_token }}
+        PENDULUM_HOSTED_TOKEN_SOURCE: ${{ inputs.github_token && 'override' || 'job' }}
+        PENDULUM_INPUT_GITHUB_TOKEN: ${{ inputs.github_token || github.token }}
         # What the sealed file is bound to: the Objective (the review job's, from its PR's branch) and the stage.
         PENDULUM_INPUT_ISSUE: ${{ steps.run.outputs.issue || inputs.issue }}
         PENDULUM_INPUT_MODE: ${{ inputs.mode }}
