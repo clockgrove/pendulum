@@ -555,7 +555,7 @@ export const SCENARIOS = [
     cost: "one small Objective with up to two answer passes; the Codex connector's review is the connector's own",
     changes: "none (posts one `@codex review` comment on the PR as the operator; the Codex connector must be installed on the scratch repository)",
     bases: ["digitProductOf"],
-    steps: ["file the Objective; once Pendulum's review is on its PR, comment `@codex review` on the PR as the operator", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end; assert each App thread is resolved, answered by Pendulum, named on a Block, or named on the finish card"],
+    steps: ["file the Objective; once Pendulum's review is on its PR, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end; assert each App thread is resolved, answered by Pendulum, named on a Block, or named on the finish card"],
     objectives: ([fn]) => [mathObjective(fn, "the product of an integer's decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-234)\` returns 24 and \`${fn}(1105)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -563,7 +563,7 @@ export const SCENARIOS = [
       const n = f.number;
       const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
       await c.waitFor(`Pendulum's review on PR #${pr.number}`, () => c.reviewed(pr.number, n), { every: 20_000 });
-      const asked = await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: "@codex review" } });
+      const asked = await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: "@codex review. This PR is a drill of how its author answers review threads: leave at least one inline comment on a changed line, naming the smallest improvement you see, even a minor one." } });
       c.evidence.asked = asked.id;
       c.log(`asked the Codex connector for a review on PR #${pr.number} (comment ${asked.id})`);
       // Each thread an App other than Pendulum and the job token opened, with whether Pendulum answered it, and whether
