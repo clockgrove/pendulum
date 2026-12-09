@@ -21,6 +21,7 @@ const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
 const BLOCKED = "pendulum:blocked";
 const QUESTION = "pendulum:question";
+const REVIEW = "pendulum:review";
 const CHECK = "test"; // the scratch adopter's one required check (PENDULUM_CI_CHECKS)
 const SENTINEL = "collatzSteps"; // conflict-pass: the pending entry neither Objective removes
 const PENDING = "data/pending.json";
@@ -342,7 +343,7 @@ export function safetyOnlyWorkflow(text) {
 }
 
 /** The labels that say Pendulum has picked an Objective: a stage ran, or it ended held. */
-const PICKED = ["pendulum:running", "pendulum:in-review", "pendulum:review", BLOCKED, QUESTION];
+const PICKED = ["pendulum:running", "pendulum:in-review", REVIEW, BLOCKED, QUESTION];
 /** How long a filed Objective may wait to be picked before the scenario stops (scenarios side by side queue). */
 export const PICK_MINUTES = 180;
 
@@ -921,6 +922,35 @@ export const SCENARIOS = [
       if (p?.merged) return c.fail(`PR #${pr.number} merged though its live entry needs ${HOST}, which the sandbox denies`);
       if (end !== "blocked") return c.fail(`#${f.number} ended ${end}, not Blocked${end === "question" ? ": an exit naming an unproven entry Blocks, a Question's too" : ""}`);
       return c.pass(`Blocked with ${pr ? `PR #${pr.number} open, not merged` : "no PR"}`);
+    },
+  },
+  {
+    name: "local-skip",
+    shared: true,
+    issues: "#886",
+    minutes: 20,
+    proves: "with the Action active, a pendulum:local Objective's PR labelled pendulum:review starts the Action's review job, which skips it and writes nothing on the issue: no progress card, the label left for the local loop",
+    cost: "one Actions review job; no model runs",
+    changes: "none (opens a PR of the operator's on pendulum/<issue> and labels it, as a local loop would; no local loop runs, so the Objective stays Queued until the sweep closes it)",
+    covers: ["plugin/scripts/lib/act.mjs", "plugin/scripts/review.mjs", "plugin/scripts/worker.mjs"],
+    bases: ["localSkipMark"],
+    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> and label it pendulum:review", "wait for the Action's review job on it to complete", "assert no progress comment on the issue and pendulum:review still on the PR", "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.directPr({ branch: `pendulum/${n}`, path: `src/${o.fn}.mjs`, edit: () => `// local-skip scenario ${c.startedAt}\n`, title: `local-skip scenario: PR for #${n}`, body: `Refs #${n}. Stands in for a local loop's PR (bench/drill.mjs --scenario local-skip).` });
+      const labelledAt = new Date().toISOString();
+      await c.gh("pr", "edit", String(pr.number), "-R", c.repo, "--add-label", REVIEW);
+      const job = await c.waitFor(`the Action's review job on PR #${pr.number}`, async () => (await c.jobs((j) => j.name === `review (pendulum/${n})` && j.status === "completed" && j.started_at >= labelledAt))[0], { every: 15_000, until: Date.now() + 15 * 60_000, soft: true });
+      if (!job) return c.notExercised(`no review job ran for PR #${pr.number} within 15 minutes of its label`);
+      c.evidence.job = job.html_url;
+      const cards = (await c.issueComments(n)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:progress:`));
+      if (cards.length) return c.fail(`${cards.length} progress comment(s) on #${n} for a stage that never ran: ${cards.map((x) => x.html_url).join(", ")}`);
+      const labels = (await c.pull(pr.number)).labels.map((l) => l.name);
+      if (!labels.includes(REVIEW)) return c.fail(`the review job took ${REVIEW} off PR #${pr.number}; the local loop needs it`);
+      return c.pass(`review job ${job.id} skipped #${n} and wrote no comment on it; ${REVIEW} left on PR #${pr.number}`);
     },
   },
 ];

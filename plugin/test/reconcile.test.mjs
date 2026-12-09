@@ -304,6 +304,12 @@ test("M3, M4 and #730 for reviews: a review stage lost with its lease is relaunc
   assert.equal(startVerdict({ facts: busy, decision: reconcile(busy), stage: "work" }).holder, "run:1:work:7");
 });
 
+test("#886: a stage on another route than a pendulum:local Objective's skips quietly, writing nothing on its issue; the local loop's stage starts", () => {
+  const f = facts({ issue: { ...facts().issue, local: true }, exits: [exit("delivered", -10, { pr: 40 })], pr: open({ review: true }) });
+  assert.deepEqual(startVerdict({ facts: f, decision: reconcile(f), stage: "review", route: "actions" }), { skip: "a pendulum:local Objective: its local loop runs it", quiet: true });
+  assert.equal(startVerdict({ facts: f, decision: reconcile(f), stage: "review", route: "local" }), "go");
+});
+
 test("H4 and M5: the Done pass and the redraw read reconcile's facts: a finish is due by the records, and the projection is written only when it differs", () => {
   const closed = (number, labels = []) => ({ number, state: "closed", labels: labels.map((name) => ({ name })) });
   // The review stage's own merge drew Done (no state label left): its finish is still due, by its records.

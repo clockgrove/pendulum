@@ -15,9 +15,13 @@ const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["s
  * Whether a `stage` ("work", "review") starts on the Objective, from its facts and reconcile's decision: "go" when this
  * pass's own lease names the start (the pass that picked it holds the lease for it: the dispatcher's job, a local
  * loop's stage), or when reconcile names this stage's start; `{wait}` while another holder's lease runs out (its
- * expiry, ms); else `{skip}` with why. The one check a stage makes of who owns the Objective.
+ * expiry, ms); else `{skip}` with why. The one check a stage makes of who owns the Objective. `route`: the stage's
+ * (reconcile.mjs self). A stage on another route than the Objective's skips `quiet`: it writes nothing on the Objective,
+ * so its issue shows only the stages that ran.
  */
-export function startVerdict({ facts, decision, stage }) {
+export function startVerdict({ facts, decision, stage, route }) {
+  // Routing is a person's (the pendulum:local label): another route's stage starts nothing on a local loop's Objective.
+  if (route !== "local" && facts.issue.local) return { skip: "a pendulum:local Objective: its local loop runs it", quiet: true };
   const { lease } = facts;
   // A pick's lease naming this stage's start is the stage's to take over, whoever picked it and whenever (a launch a
   // later run named again, a job that waited long for its runner): takeLease adopts it, keeping its `since`.
@@ -44,7 +48,8 @@ const LEASE_WAIT_MS = 60_000;
  * say whether this stage starts or has nothing to do. At the deadline with the lease still held it ends `waiting`
  * (`{skip, waiting}`: the wait its exit record carries, over at once), so reconcile starts the stage again when the
  * lease is free and the Objective is never left with no stage and no record. Returns `{ok, facts, decision, who}` or
- * `{skip}` (why the stage does nothing). `read`: what the stage has read already (readFacts).
+ * `{skip, quiet}` (why the stage does nothing; `quiet`, it writes nothing on the Objective: startVerdict). `read`: what
+ * the stage has read already (readFacts).
  */
 export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = githubNow, left = () => Infinity } = {}) {
   const who = self();
@@ -55,9 +60,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
     // What the stage read before it waited is stale by its next look: only the label is kept.
     given = { label: read.label };
     const decision = reconcile(facts);
-    // Routing is a person's (the pendulum:local label): another route's stage starts nothing on a local loop's Objective.
-    if (who.route !== "local" && facts.issue.local) return { skip: "a pendulum:local Objective: its local loop runs it" };
-    let verdict = startVerdict({ facts, decision, stage });
+    let verdict = startVerdict({ facts, decision, stage, route: who.route });
     let held = facts.lease;
     if (verdict === "go") {
       const took = await takeLease(repo, issue, { ...who, action: stage }, opts, { adopt: (l) => l.action === `start ${stage}` });
@@ -69,7 +72,7 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
       held = took.other;
       verdict = { wait: held.expires, holder: held.holder };
     }
-    if (verdict.skip) return { skip: verdict.skip };
+    if (verdict.skip) return { skip: verdict.skip, ...(verdict.quiet ? { quiet: true } : {}) };
     if (left() <= 0) return { skip: `${held.holder} held it for ${held.action} to this stage's deadline`, waiting: { event: "lease", on: held.holder, until: new Date(now()).toISOString() } };
     if (seen?.holder !== held.holder || seen.action !== held.action) log(`#${issue}: ${held.holder} holds it for ${held.action}; waiting for its release`);
     // The first looks come quickly (a pass's short lease), later ones once a minute (a stage's long one).

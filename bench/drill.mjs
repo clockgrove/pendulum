@@ -138,14 +138,14 @@ const type = values.type ?? "Feature";
 const gh = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. */
+/** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. `o.labels`: more labels a scenario files it with. */
 async function fileObjective(o, { onFiled = () => {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
   const file = join(dir, "body.md");
   writeFileSync(file, o.body);
   let url;
   try {
-    url = await gh("issue", "create", "-R", repo, "--title", o.title, "--body-file", file, "--label", "pendulum:objective", "--label", DRAFT_LABEL, "--label", "P1", ...(values.local ? ["--label", "pendulum:local"] : []));
+    url = await gh("issue", "create", "-R", repo, "--title", o.title, "--body-file", file, "--label", "pendulum:objective", "--label", DRAFT_LABEL, "--label", "P1", ...(values.local ? ["--label", "pendulum:local"] : []), ...(o.labels ?? []).flatMap((l) => ["--label", l]));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
