@@ -369,7 +369,7 @@ test("finish card (#885): an App's review thread still open on the merged PR is 
   const body = written(three.steps);
   assert.deepEqual([body.includes("pull/4#discussion_r7041"), body.includes("#discussion_r7042")], [true, false]);
   // After the merge: the App's review event names the merged PR; the card standing gets the new thread, in place.
-  assert.deepEqual(lateReviewOf("pull_request_review", { repository: { full_name: "acme/app" }, pull_request: { number: 4, merged: true, head: { ref: "pendulum/3", repo: { full_name: "acme/app" } } } }), { issue: 3, pr: 4 });
+  assert.deepEqual(lateReviewOf("pull_request_review", { repository: { full_name: "acme/app" }, pull_request: { number: 4, merged_at: real.pr.merged_at, head: { ref: "pendulum/3", repo: { full_name: "acme/app" } } } }), { issue: 3, pr: 4 });
   const clean = written((await card3(world3())).steps);
   let late = null;
   const said = await asSelf(() => drive(lateThreadSteps(repoOf("acme/app"), 3, { prNumber: 4 }), (s) => (s.read === "comments" ? [{ id: 77, user: bot, created_at: real.issue.closed_at, body: clean }] : s.read === "pr" ? real.pr : s.read === "threads" ? [thread(7043, false)] : (late = s))));

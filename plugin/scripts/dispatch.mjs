@@ -2279,7 +2279,8 @@ export function firedByWake(eventName, payload) {
  */
 export function lateReviewOf(eventName, payload) {
   const pr = payload?.pull_request;
-  if (eventName !== "pull_request_review" || pr?.merged !== true || pr.head?.repo?.full_name !== payload?.repository?.full_name) return null;
+  // The review event's PR is GitHub's short form: `merged_at` says it merged, and it has no `merged`.
+  if (eventName !== "pull_request_review" || !pr?.merged_at || pr.head?.repo?.full_name !== payload?.repository?.full_name) return null;
   const m = /^pendulum\/([1-9]\d{0,9})$/.exec(String(pr.head?.ref ?? ""));
   return m && Number.isInteger(pr.number) ? { issue: Number(m[1]), pr: pr.number } : null;
 }
