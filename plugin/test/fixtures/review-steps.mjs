@@ -38,7 +38,6 @@ export function findingsOf(w, reviewerLogin, o = {}) {
     lineComments: w.fail?.lineComments ?? w.lineComments ?? [],
     reviews: w.fail?.reviews ?? w.reviews ?? [],
     threads: () => threadsOf(w.threads ?? [], { issue: 0, thirdParty: o.thirdParty ?? [], unlisted: true }),
-    unlisted: w.unlisted ?? false,
     comments: w.comments ?? [],
   });
 }

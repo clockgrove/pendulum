@@ -336,7 +336,7 @@ const card3 = (w, o) => asSelf(() => cardSteps(closedIssue(3), w, o));
 test("finish card: the Done pass's card for each closed Objective Pendulum ran, merged or not (#589): the PR body first, then the card; a later write posts none", async () => {
   const three = await card3(world3());
   assert.equal(three.result, "posted");
-  assert.deepEqual(stepNames(three.steps), ["branch", "comments", "timeline", "pull", "checks", "required", "comments", "pr", "pr-body", "post"], "every stage has a spend line: no usage record is read; the PR body first, then the card");
+  assert.deepEqual(stepNames(three.steps), ["branch", "comments", "timeline", "pull", "checks", "required", "threads", "comments", "pr", "pr-body", "post"], "every stage has a spend line: no usage record is read; the PR body first, then the card");
   assert.match(written(three.steps), /\n### ✅ Merged in 3 min 54 s · \$0\.52\n/, "its dollars from the stages' spend lines");
   assert.ok(three.steps.find((s) => s.write === "pr-body").body.startsWith("<!-- pendulum:3:finish-pr -->\n### ✅ Merged"));
   // Under a person's login (prBody false), no finish block on the PR.
@@ -360,6 +360,13 @@ test("finish card: the Done pass's card for each closed Objective Pendulum ran, 
   assert.deepEqual([again.result, stepNames(again.steps)], ["had", ["branch", "comments", "timeline"]], "posted once: a merge is final");
   const closedPosted = { ...posted, body: written(eight.steps) };
   assert.equal((await asSelf(() => cardSteps(closedIssue(8), { branch: [pr80], pulls: { 80: whole(pr80) }, comments: [closedPosted] }))).result, "had", "and a close for the same close");
+});
+
+test("finish card (#885): an App's review thread still open on the merged PR is named on the card, linked; an answered one is not", async () => {
+  const thread = (rootId, answered) => ({ id: `T${rootId}`, rootId, resolved: false, author: "chatgpt-codex-connector[bot]", path: "src/store.ts", line: 41, by: "unlisted", writer: false, judged: false, answered });
+  const three = await card3(world3([], { threads: { 4: [thread(7041, false), thread(7042, true)] } }));
+  const body = written(three.steps);
+  assert.deepEqual([body.includes("pull/4#discussion_r7041"), body.includes("#discussion_r7042")], [true, false]);
 });
 
 test("finish card (#607): a read-only member's forged stage comment changes nothing on the card; a writer's stage is still a run of unknown cost", async () => {

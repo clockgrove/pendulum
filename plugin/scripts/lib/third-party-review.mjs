@@ -10,7 +10,7 @@
 // exists or the bound has passed (waitState), and the label starts the review stage again as it always does. That stage
 // finds Pendulum's own review already posted, so no reviewer pass runs again, and goes on to the answer pass.
 import { project } from "./reconcile.mjs";
-import { addLabels, listComments, listReviews, objectiveLabeledAt, removeLabel, resolutionRule, rest } from "./github.mjs";
+import { addLabels, listComments, listReviews, objectiveLabeledAt, removeLabel, rest } from "./github.mjs";
 import { sanitize } from "./handoff.mjs";
 import { THIRD_PARTY_WAIT_MAX_MINUTES, log } from "./inputs.mjs";
 import { clockText } from "./clock.mjs";
@@ -58,24 +58,6 @@ export { CODE_SCANNING };
  */
 export const answeredReviewers = (names = []) => [...new Set([...thirdPartyReviewers(names).logins, CODE_SCANNING])];
 
-/**
- * Whether the answer pass takes the open threads of reviewers nobody named on a PR into `base` (#595), as an async
- * function that reads at most once: when the base's rules require every review conversation resolved before a merge
- * (github.mjs resolutionRule), a thread by someone who can push or by an App (logic.mjs answerableReviewer) would hold
- * the merge, so the answer pass takes it as a named reviewer's. Rules that cannot be read are none here: the merge pass
- * reads them again, and GitHub's own rule decides the merge. `rule` reads the base's rule (resolutionRule).
- */
-export function unlistedRule(repo, base, opts, rule = () => resolutionRule(repo, base, opts)) {
-  let read = null;
-  return () =>
-    (read ??= Promise.resolve()
-      .then(rule)
-      .then(
-        (found) => !!found,
-        (e) => (log(`third-party review: the rules on ${base} could not be read (${e?.status ?? e?.code ?? "error"}); the answer pass takes no unlisted reviewer's thread`), false),
-      ));
-}
-
 /** The named reviewer who wrote a review or comment (its `user.login`, matched exactly), or null. */
 export const namedReviewer = (item, logins = []) => (logins.length ? (logins.find((l) => l === key(item?.user?.login)) ?? null) : null);
 
@@ -86,7 +68,7 @@ export const namedReviewer = (item, logins = []) => (logins.length ? (logins.fin
 export const thirdPartyComment = (c, from) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line ?? null, body: sanitize(c.body, { max: THIRD_PARTY_TEXT_MAX }), from });
 
 /**
- * A writer's own line comment as the answer pass gets it (#595, under a rule that requires resolved conversations): as
+ * A writer's own line comment as the answer pass gets it (#595, #885): as
  * thirdPartyComment shapes it, but `writer` (its author) in place of `from`. It is a maintainer's decision, never framed
  * as untrusted review input; the answer pass's prompt names it as such and gives its text once.
  */

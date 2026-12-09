@@ -13,7 +13,8 @@ export const refusal = (status, more = {}) => Object.assign(new Error(`HTTP ${st
  * - `branch`: the PRs on its branch, newest first; `pulls`: each PR read whole, by number ({pr, timeline, reviews,
  *   reviewComments});
  * - `comments`: the issue's comments, or a function of the read's count (1: the first read, 2: the one before the write);
- * - `timeline`, the issue's (`onTimeline`, called as it is read); `checks`, `required`, `records`;
+ * - `timeline`, the issue's (`onTimeline`, called as it is read); `checks`, `required`, `records`; `threads`: each merged
+ *   PR's review threads (github.mjs threadsOf's), by number, none when not given;
  * - `blockers`: each blocking issue's answer by `repo#number` (an issue, or a refusal); one not there is a 404;
  * - `fail`: by step name (`read` or `write`), the refusal thrown in at that step.
  * Returns {result, steps}: postFinishCard's answer and each step as it was yielded.
@@ -44,6 +45,8 @@ export async function cardSteps(issue, w, o = {}) {
         return w.required ?? [];
       case "records":
         return w.records ?? [];
+      case "threads":
+        return w.threads?.[s.number] ?? [];
       case "blockers":
         return s.blockers.map((b) => {
           const a = w.blockers?.[`${b.repo}#${b.number}`];

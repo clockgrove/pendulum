@@ -20,9 +20,9 @@ import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay, zoneOffsetMs } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
-import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, transientError, updatePr } from "./github.mjs";
+import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
-import { RUNNING_LABEL, STATE_LABELS, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ledgerOfComment, marker, githubWriter, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ledgerOfComment, marker, githubWriter, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -606,6 +606,11 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     }
     findings += (reviewComments || []).filter((c) => ids.has(c.pull_request_review_id) && !c.in_reply_to_id && !isPlaceholder(c.body)).length;
   }
+  // A review thread the answer pass takes (logic.mjs answerPassThread) still open on a merged PR (#885: one that came
+  // too late for its answer round): named on the card, each linked.
+  const unanswered = other
+    ? []
+    : merged.flatMap(({ pr, threads = [] }) => (threads || []).filter(answerPassThread).map((t) => ({ pr: pr.number, author: t.author ?? null, path: t.path, line: Number.isInteger(t.line) ? t.line : null, url: t.rootId ? `${pr.html_url ?? `https://github.com/${repo}/pull/${pr.number}`}#discussion_r${t.rootId}` : null })));
 
   const startKind = start?.label.name === DRAFT_LABEL ? "draft" : start?.label.name === label ? "objective" : start ? "running" : null;
   const sum = (k) => shown.reduce((s, p) => s + (Number.isInteger(p.pr[k]) ? p.pr[k] : 0), 0);
@@ -648,6 +653,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     queue,
     sandbox,
     foreignVendors,
+    unanswered,
     // The zone its filer's machine recorded in its body (clock.mjs objectiveZone), null with none: the card's times only.
     zone: objectiveZone(issue.body),
   };
@@ -804,6 +810,21 @@ function actionLines(d) {
     return [`> **What to do:** ${todo}`, ">", `> **Question:** ${oneLine(reason)}`];
   }
   return [];
+}
+
+/**
+ * The review threads the answer pass takes that were still open when the PR merged (#885: one that opened after its
+ * last answer round), each linked, with what to do; null with none.
+ */
+export function unansweredLine(d) {
+  const list = d.unanswered || [];
+  if (!list.length) return null;
+  const one = (t) => {
+    const where = `${t.path ?? `PR #${t.pr}`}${t.line ? `:${t.line}` : ""}`;
+    const text = `${t.author ? `**${t.author}**` : "a deleted account"} on \`${where}\``;
+    return t.url ? `[${text}](${t.url})` : text;
+  };
+  return `**Unanswered at the merge:** ${many(list.length, "review thread")} still open with no answer when the PR merged: ${list.map(one).join("; ")}. Pendulum answers such a thread before a merge; this one came too late. Read each and, if it holds, file an Objective for it.`;
 }
 
 /** Who did what, and what Pendulum did, in plain sentences: only what the records say. */
@@ -1168,6 +1189,8 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const act = actionLines(d);
   if (act.length) parts.push(act.join("\n"));
   parts.push(summary(d));
+  const late = unansweredLine(d);
+  if (late) parts.push(late);
   const rows = timelineRows(d);
   const timeline = gantt(d, rows);
   if (timeline) parts.push(`**Timeline** (${zoneName(d)})`, timeline);
@@ -1617,6 +1640,8 @@ const cardIo = (repo, n, opts, records) => async (step) => {
     }
     case "checks":
       return checkRuns(repo, step.sha, opts, { all: true });
+    case "threads":
+      return reviewThreads(repo, step.number, n, opts, { unlisted: true });
     case "required":
       return requiredCheckSpecs(repo, opts);
     case "blockers":
@@ -1641,7 +1666,7 @@ const cardIo = (repo, n, opts, records) => async (step) => {
 /**
  * postFinishCard's reads and writes as steps (steps.mjs), once Pendulum's own login is known: `{read}` branch (the
  * branch's PRs, newest first), comments, timeline ({number}), pull ({number}: {pr, timeline, reviews,
- * reviewComments}), checks ({sha}), required (the required checks), blockers ({blockers}: each {issue} or {error}),
+ * reviewComments}), checks ({sha}), threads ({number}: a merged PR's review threads, github.mjs reviewThreads), required (the required checks), blockers ({blockers}: each {issue} or {error}),
  * records ({want}) and pr ({number}); `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete
  * ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
  * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
@@ -1691,6 +1716,15 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
     } catch (e) {
       if (transientError(e)) throw e;
       required = [];
+    }
+    // Each merged PR's review threads (#885), for one the answer pass takes that was still open at the merge: one
+    // refused (not a passing failure) is left out, and the card then names none of its threads.
+    for (const p of pulls.filter((x) => x.pr.merged_at)) {
+      try {
+        p.threads = yield { read: "threads", number: p.pr.number };
+      } catch (e) {
+        if (transientError(e)) throw e;
+      }
     }
   }
   // The usage artifacts of the stages with no spend line of their own (their dollars) or whose harness line names no

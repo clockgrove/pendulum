@@ -2174,6 +2174,11 @@ export const QUEUE_STALL_MS = 10 * 60_000;
 export const STALL_CODE = "checks_never_started";
 /** The code Pendulum gives a queue entry it took out because a required check started and did not finish in time (#2683). */
 export const HUNG_CODE = "checks_hung";
+/**
+ * The code Pendulum gives a queue entry it took out because a review thread the answer pass takes (answerPassThread)
+ * opened while it waited (#885): the answer pass's, so no drop and no person's hold (queueRetry).
+ */
+export const THREADS_CODE = "review_threads";
 /** The merge queue's check timeout setup writes (github.mjs ensureRuleset), assumed when the ruleset is unread. */
 export const SETUP_QUEUE_TIMEOUT_MIN = 60;
 /** The shortest fallback bound for a running required check on a queue commit, whatever the queue's own timeout. */
@@ -2418,7 +2423,8 @@ export const CONFLICT_CODE = "merge_conflict";
  *   this pass's own, or the one Pendulum's requeue record holds for it, session.mjs requeueRecords), else STALL_CODE. A
  *   HUNG_CODE removal marked `cleared` (its hung step's job then concluded green in time: hungOutcome "green") is no
  *   drop: it counts as `cleared`, never toward QUEUE_TRIES or as a hold. Only the first QUEUE_CLEARED_MAX of those
- *   since `since` are cleared; any later one counts as a drop, so a step that is slow on every try still Blocks;
+ *   since `since` are cleared; any later one counts as a drop, so a step that is slow on every try still Blocks. One
+ *   with THREADS_CODE (review threads its answer pass takes opened while it waited, #885) is left out: no drop, no hold;
  * - the queue itself for a red run the review stage read as GitHub's side (`outage`: session.mjs marks it from its
  *   record of that drop) counts toward no try the same way, the first QUEUE_OUTAGE_MAX of them (`outages`, their count,
  *   apart from `cleared`): an outage waits, a flake counts;
@@ -2448,6 +2454,8 @@ export function queueRetry(removals, { since, self = null }) {
       // Pendulum's own removal names why: this pass's (`self`), or one read back from Pendulum's requeue record (`code`).
       if (r.self === true || (me && who === me)) {
         const code = r.code ? queueCode(r.code) : STALL_CODE;
+        // Taken out for review threads its answer pass takes (#885): neither a drop nor a hold.
+        if (code === THREADS_CODE) return null;
         const cleared = r.cleared === true && code === HUNG_CODE && clears++ < QUEUE_CLEARED_MAX;
         return { at: r.at, code, drop: !cleared, pendulum: true, ...(cleared ? { cleared } : {}) };
       }
@@ -2455,7 +2463,8 @@ export function queueRetry(removals, { since, self = null }) {
       const code = queueCode(r.reason);
       if (drop && r.outage === true && outages++ < QUEUE_OUTAGE_MAX) return { at: r.at, code, drop: false, cleared: true, outage: true };
       return drop && code === CONFLICT_CODE ? { at: r.at, code, drop: false, conflict: true } : { at: r.at, code, drop };
-    });
+    })
+    .filter(Boolean);
   const newest = after.at(-1);
   if (newest?.conflict) return { conflict: { at: newest.at }, drops: after.filter((r) => r.drop).length };
   if (newest && !newest.drop && !newest.cleared) return { hold: { at: newest.at, code: newest.code }, drops: after.filter((r) => r.drop).length };
@@ -2729,6 +2738,16 @@ export const trustedAuthor = (item) => isSelf(item) || pushAuthor(item);
  * login is an App's, which no person can hold.
  */
 export const CODE_SCANNING = "github-advanced-security[bot]";
+
+/**
+ * Whether a review thread (github.mjs reviewThreads, read with `unlisted`) is the answer pass's to take (#885): open,
+ * and code scanning's, a named reviewer's, or an unlisted one's (an App's, or a writer's: someone who can push), that no
+ * person answered and, for a writer's, that the finding check has not judged settled. On every repository: whether the
+ * base's rules require resolved conversations decides only what a stranger's thread does (session.mjs
+ * conversationSteps). The merge pass sends such a thread to the answer pass before a merge, and takes a queued PR that
+ * has one out of the queue; one still open when the PR merged is named on the finish card.
+ */
+export const answerPassThread = (t) => !!t && !t.resolved && !t.answered && !t.judged && (t.author === CODE_SCANNING || t.by === "named" || t.by === "unlisted");
 
 /** The login of a workflow's own job token: any workflow run in the repository posts as it. */
 export const JOB_TOKEN_LOGIN = "github-actions[bot]";

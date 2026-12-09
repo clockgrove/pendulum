@@ -122,7 +122,7 @@ import {
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
-import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, unlistedRule, waitEnd } from "./lib/third-party-review.mjs";
+import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { asksQuestion, stageSpendLine, usdText } from "./lib/logic.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
@@ -2106,9 +2106,8 @@ async function main() {
   }
   // The reviewers outside Pendulum the answer pass handles: the named ones, and code scanning on every repository (#331).
   const thirdParty = answeredReviewers(third.logins);
-  // And, when the base's rules require every review conversation resolved, any other reviewer who can push or is an App
-  // (#595): its open thread would hold the merge, so the answer pass takes it too. Read only when such a thread exists.
-  const unlisted = unlistedRule(repo, pr.base.ref, token);
+  // And, on every repository, any other reviewer who can push or is an App (#595, #885): its open thread holds the merge,
+  // so the answer pass takes it too.
   // A writer's line comment is framed as their decision only when it is among the decisions kept (write access checked).
   const decided = new Set(decisions.map((d) => d.key));
   // Pendulum's placeholder (no finding of its own) still leaves a named reviewer's or code scanning's comments to answer.
@@ -2167,7 +2166,7 @@ async function main() {
   };
   // Answers the last stage's check held with no verdict are judged again first, with no worker pass for them (a re-check
   // that errored costs no answer round); one still without a verdict waits for the exit (session.mjs openFindingsExit).
-  const listedOpen = await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, unlisted, decided });
+  const listedOpen = await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided });
   // The stage's findings record (#546): each open finding it lists, open until the finding check finds otherwise.
   await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });
   // A stage started only to judge them (no answer round: checkState judgeOnly) gives the worker none of them, so a re-check
@@ -2184,7 +2183,7 @@ async function main() {
     await judgeAnswers(again, againReplies(again));
   }
   const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
-  const toAnswer = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, unlisted, decided }) : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)));
+  const toAnswer = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }) : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)));
   if (again.length) await progress.findings({ items: listedFindings(toAnswer), listed: true });
   // A Question answered (a person marked the PR ready): the answer pass applies the decisions even with no comment open.
   const answerQuestion = newDecisions.length > 0 || afterPush.length > 0;
@@ -2422,7 +2421,7 @@ async function main() {
     // can merge; they stay visible on the PR. Not after a refused push: the answers never reached the branch.
     const resolvedThreads = outbox.failed
       ? 0
-      : await resolvePendulumThreads(repo, pr.number, issue, token, { thirdParty, unlisted }).catch((e) => {
+      : await resolvePendulumThreads(repo, pr.number, issue, token, { thirdParty }).catch((e) => {
           log(`threads: ${e.message.slice(0, 120)}`);
           return 0;
         });
@@ -2436,7 +2435,7 @@ async function main() {
   pr = after.pr;
   // A named reviewer's comment counts only when the answer pass was given it (third-party-review.mjs exitUnaddressed).
   // And one whose answer the finding check is still to judge.
-  const stillOpen = exitUnaddressed(await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, unlisted, decided }), [...toAnswer.map((c) => c.id), ...again.map((c) => c.id), ...unjudged.map((u) => u.id)]);
+  const stillOpen = exitUnaddressed(await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }), [...toAnswer.map((c) => c.id), ...again.map((c) => c.id), ...unjudged.map((u) => u.id)]);
   // The answer pass's own result counts: one that failed while applying maintainers' decisions Blocks even on green
   // validation (green proves the old code, not the change asked for); one that only answered findings is judged as
   // the worker's run is, where green validation outweighs a late harness error.
