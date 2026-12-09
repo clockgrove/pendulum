@@ -1,6 +1,7 @@
 // ESLint over plugin/, bench/ and tools/: correctness rules only, no style and no formatting. Each rule catches code
 // that throws or misbehaves at run time while unit tests stay green (they stub what they call). Run it with
 // `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
+import { dirname, resolve } from "node:path";
 import globals from "globals";
 
 // A local that hides an import: `import { startedAt }` and, inside a function, `const startedAt = Date.now()`, so a
@@ -20,6 +21,22 @@ const noShadowedImport = {
           s.childScopes.forEach(visit);
         };
         module.childScopes.forEach(visit);
+      },
+    };
+  },
+};
+
+// A test file whose first import is not plugin/test/temp.mjs: the modules it imports first run before the fake home and
+// the test's own temp folder are set, so their top-level code sees the developer's real home, logins and temp folder.
+const tempFirst = resolve(import.meta.dirname, "../../plugin/test/temp.mjs");
+const tempImportFirst = {
+  meta: { type: "problem", messages: { first: "Import plugin/test/temp.mjs first, before any other module." } },
+  create(context) {
+    return {
+      Program(node) {
+        const first = node.body.find((s) => s.type === "ImportDeclaration");
+        if (first && resolve(dirname(context.filename), first.source.value) === tempFirst) return;
+        context.report({ node: first ?? node, messageId: "first" });
       },
     };
   },
@@ -85,5 +102,10 @@ export default [
       "use-isnan": "error",
       "valid-typeof": "error",
     },
+  },
+  {
+    files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
+    plugins: { tests: { rules: { "temp-import-first": tempImportFirst } } },
+    rules: { "tests/temp-import-first": "error" },
   },
 ];
