@@ -930,13 +930,15 @@ export const SCENARIOS = [
     minutes: 20,
     proves: "with the Action active, a pendulum:local Objective's PR labelled pendulum:review starts the Action's review job, which skips it and writes nothing on the issue: no progress card, the label left for the local loop",
     cost: "one Actions review job; no model runs",
-    changes: "none (opens a PR of the operator's on pendulum/<issue> and labels it, as a local loop would; no local loop runs, so the Objective stays Queued until the sweep closes it)",
+    changes: "none (makes the pendulum:local label when scratch has none; opens a PR of the operator's on pendulum/<issue> and labels it, as a local loop would; no local loop runs, so the Objective stays Queued until the sweep closes it)",
     covers: ["plugin/scripts/lib/act.mjs", "plugin/scripts/review.mjs", "plugin/scripts/worker.mjs"],
     bases: ["localSkipMark"],
     steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> and label it pendulum:review", "wait for the Action's review job on it to complete", "assert no progress comment on the issue and pendulum:review still on the PR", "sweep"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
+      // The label a local loop adds through the API, which makes it on first use; `gh issue create` will not.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
       const f = await c.file(o);
       const n = f.number;
       const pr = await c.directPr({ branch: `pendulum/${n}`, path: `src/${o.fn}.mjs`, edit: () => `// local-skip scenario ${c.startedAt}\n`, title: `local-skip scenario: PR for #${n}`, body: `Refs #${n}. Stands in for a local loop's PR (bench/drill.mjs --scenario local-skip).` });
