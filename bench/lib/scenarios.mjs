@@ -926,7 +926,6 @@ export const SCENARIOS = [
   },
   {
     name: "local-skip",
-    shared: true,
     issues: "#886",
     minutes: 20,
     proves: "with the Action active, a pendulum:local Objective's PR labelled pendulum:review starts the Action's review job, which skips it and writes nothing on the issue: no progress card, the label left for the local loop",
