@@ -23,7 +23,7 @@ Tests: `node --test plugin/test/*.test.mjs bench/test/*.test.mjs`. Every test fi
 
 No fake GitHub: a test never starts a server, or stubs a client, that stands in for GitHub's REST or GraphQL API. Tests cover Pendulum's own logic directly: the decision a function makes from GitHub's data, given that data as plain values. What GitHub itself does (a merge, a refusal, a queue, a review thread, a label event) is proven by a real run on the scratch repository (`bench/README.md`, drills), named in the PR.
 
-Lint: `npm ci --ignore-scripts --prefix tools/deps && npm run lint --prefix tools/deps` (ESLint, correctness rules only: undefined names, a binding read before it is set, a local that hides an import).
+Lint: `npm ci --ignore-scripts --prefix tools/deps && npm run lint --prefix tools/deps` (ESLint, correctness rules only: undefined names, a binding read before it is set, a local that hides an import, a test file that does not import `temp.mjs` first).
 
 ## Engineering rules
 

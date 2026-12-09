@@ -1,7 +1,7 @@
+import "./temp.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { exitRecord, exitsBody, factsOf, reconcile } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
-import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
