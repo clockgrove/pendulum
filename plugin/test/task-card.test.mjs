@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
-import { PENDULUM_PROTECTED, protectedPaths, protectedTouched, renderTaskCard } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, commandCompletion, protectedPaths, protectedTouched, renderTaskCard } from "../scripts/lib/logic.mjs";
 import { buildPrompt } from "../scripts/lib/session.mjs";
 
 
@@ -16,6 +16,13 @@ test("the prompt is the card followed by the issue verbatim", () => {
   const [card, issue] = prompt.split("\n---\n");
   assert.match(card, /issue #7/);
   assert.match(issue, /Issue #7: Add thing\n\n## Goal\nDo it\.\n\n## Decisions\n- keep X/);
+});
+
+test("the worker card selects the completion mechanism for the actual harness", () => {
+  const prompt = buildPrompt({ templatePath: join(PLUGIN_ROOT, "templates", "task-card.md"), issue: 7, maxUsd: 1, timeoutMinutes: 60, protectedList: [], harness: "codex" });
+  const card = prompt.split("\n---\n")[0];
+  assert.ok(card.includes(commandCompletion.codex));
+  assert.ok(!card.includes(commandCompletion.claude));
 });
 
 test("protected paths: Pendulum's list plus the repository's, deduped; directory and file rules", () => {

@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, runSetup } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, regenerationPaths, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -60,7 +60,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { answeredRepos, declaredQuestion, planNeeds as planNeedsOf, plannedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, keptPrompt, loginOf, pauseRecord } from "./lib/continue.mjs";
+import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -90,14 +90,24 @@ export function correctivePassPrompt({ prompt, branch, defaultBranch, from, lost
   return `${prompt.trimEnd()}\n\n---\n\n${here}\n\n${lost.map(item).join("\n")}`;
 }
 
+/** What is already known to require regeneration before the agent finishes the conflicted rebase. */
+export async function conflictRegeneration(outbox, command) {
+  const changed = await outbox.touched(outbox.base);
+  if (!changed) throw new Error("could not read the branch change for the conflicted rebase");
+  const required = await regenerationPaths(changed.paths, outbox.conflicts, (paths) => outbox.generated(paths, outbox.base));
+  const met = new Set(outbox.conflicts);
+  return { command, paths: required.filter((path) => met.has(path)), required };
+}
+
 /**
  * The conflict pass's step for declared generated files (`command`: the repository's `regenerate` setting; `paths`: the
  * declared ones among the conflicts Pendulum's own rebase met): the default branch's version at each conflict, then the
  * command, whose output Pendulum checks exactly (checkout.mjs runRegeneration).
  */
-export function regenerateStep({ command, paths = [], defaultBranch }) {
+export function regenerateStep({ command, paths = [], required = [], defaultBranch }) {
   const known = paths.length ? ` (among the conflicts so far: ${paths.join(", ")})` : "";
-  return `Generated files are the exception: a path origin/${defaultBranch} gives the \`${GENERATED_ATTR}\` attribute (\`git check-attr --source=origin/${defaultBranch} ${GENERATED_ATTR} -- <path>\` says \`set\`)${known} is never merged by hand. At each conflict on one, take origin/${defaultBranch}'s version (\`git checkout origin/${defaultBranch} -- <path>\`, or \`git rm <path>\` where it has none). Once the rebase is finished, run \`${command}\` from the repository root: it writes the generated files in place from the merged sources. Commit those files exactly as it leaves them, and nothing else it wrote. Pendulum then removes those files and runs the command again before the validation: a non-zero exit, a file it does not write again, a change outside the declared paths, or a generated file not committed as the command writes it is a red.`;
+  const when = required.length ? "Run the command after this rebase because the branch changes or the rebase met a declared generated path." : "The known branch change and conflicts require no regeneration. Run the command only if a later rebase step conflicts on a declared generated path or the resulting branch changes one.";
+  return `Generated files are the exception: a path origin/${defaultBranch} gives the \`${GENERATED_ATTR}\` attribute (\`git check-attr --source=origin/${defaultBranch} ${GENERATED_ATTR} -- <path>\` says \`set\`)${known} is never merged by hand. At each conflict on one, take origin/${defaultBranch}'s version (\`git checkout origin/${defaultBranch} -- <path>\`, or \`git rm <path>\` where it has none). Keep track of every declared generated path that conflicts, including in later rebase steps. The configured command is \`${command}\` from the repository root. ${when} Still generate outputs that the Objective or the repository requires for the merged inputs. Commit those files exactly as it leaves them, and nothing else it wrote. Pendulum then removes those files and runs the command again before the validation: a non-zero exit, a file it does not write again, a change outside the declared paths, or a generated file not committed as the command writes it is a red.`;
 }
 
 /**
@@ -760,6 +770,7 @@ async function main() {
   // Objective's text are all as the pause recorded them; else start fresh, its untracked leftovers cleaned in the clone's
   // sandbox (lib/local.mjs prepareClone).
   // Whatever an earlier stage or run left in a reused checkout (local mode) is discarded (outbox.mjs putOn).
+  const sourceGuards = async () => ({ base: outbox.base, branch: outbox.expected() || "", ...(await runGuards()), text: planText });
   const putOn = async () => {
     const onBranch = await outbox.putOn(resumed ? `refs/remotes/origin/${branch}` : `refs/remotes/origin/${defaultBranch}`);
     if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error });
@@ -772,12 +783,14 @@ async function main() {
       throw Object.assign(new Error(CLEAN_REFUSED), { code: "clone-clean" });
     });
   let entry = null;
+  if (local && inputs.harness !== "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, {});
   try {
     entry = local
       ? await enterStage({
           ws: join(usageDir, ".."),
           own: usageDir,
           now: async () => ({ branch: outbox.expected() || "", ...(await runGuards()), text: planText, harness: inputs.harness, login: loginOf(inputs.harness) }),
+          recover: inputs.harness === "codex" ? (last) => interruptedSource(join(usageDir, ".."), last, sourceGuards, outbox.keepInterruptedSource) : null,
           holds: (pause) => checkoutHolds((args) => outbox.agentGit(args), branch, pause),
           putOn,
           clean,
@@ -837,6 +850,7 @@ async function main() {
     const behind = await outbox.behind();
     if (behind > 0) {
       rebaseMode = true;
+      if (local) recordSourceAttempt(join(usageDir, ".."), usageDir, {});
       rebasedTo = await outbox.rebase(botWho);
       rebaseConflict = !rebasedTo;
       rebaseStage = { conflict: rebaseConflict };
@@ -847,8 +861,8 @@ async function main() {
         // workflow file meanwhile, if any), and the checkout is put on it for validation.
         await outbox.push({ sha: rebasedTo });
         if (outbox.merged) log(`${defaultBranch} changed ${outbox.merged.paths.join(", ")} after the rebase: Pendulum merged ${defaultBranch}@${outbox.merged.default.slice(0, 7)} into ${branch} before pushing`);
-        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnRebased).
-        const moved = await outbox.putOnRebased(outbox.head || rebasedTo);
+        // Pointer files for its Git LFS media first, then the media handed over (outbox.mjs putOnFromMirror).
+        const moved = await outbox.putOnFromMirror("rebased", outbox.head || rebasedTo);
         if (moved.code !== 0) throw commandFailed(`the checkout could not be put on the rebased ${branch}`, { code: moved.code, stderr: moved.error });
         if (moved.warning) log(`warning: ${moved.warning}`);
       }
@@ -859,11 +873,18 @@ async function main() {
         rebaseOnto = { from: outbox.expected(), base: outbox.base, files: outbox.conflicts };
         // Declared generated files (the reviewed workflow's `regenerate` command, the default branch's .gitattributes):
         // their conflicts take the base's side and the command writes them again, no hunk judged (outbox.mjs rebaseLeft).
-        if (inputs.regenerate) rebaseRegenerate = { command: inputs.regenerate, paths: [...(await outbox.generated(outbox.conflicts, outbox.base))] };
+        if (inputs.regenerate) rebaseRegenerate = await conflictRegeneration(outbox, inputs.regenerate);
         await prComment(repo, openPr.number, ontoRecord(issue, { ...rebaseOnto, defaultBranch }), token).catch((e) => log(`rebase record: ${String(e.message).slice(0, 120)}`));
       }
     }
   }
+  const recovered = await restoreWorkSource(entry?.source, rebaseMode, async (head) => {
+    const moved = await outbox.putOnFromMirror("qualification-source", head);
+    if (moved.code !== 0) throw commandFailed("the checkpointed source could not be restored", { code: moved.code, stderr: moved.error });
+    if (moved.warning) log(moved.warning);
+    log(`restored committed source ${head} from the interrupted work pass; validation must run again`);
+  });
+  if (entry?.source && rebaseMode) log(`kept interrupted source ${entry.source.head} privately while the dispatcher rebases the published branch`);
   const written = await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: inputs.reviewerModel }, env: childBase });
   log(`plugin written into the checkout: ${written.length} path(s), git-excluded`);
   await holdIfStopped();
@@ -1020,7 +1041,7 @@ async function main() {
   const conflictPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate });
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the
   // kept checkout gets the task card and what the checkout holds (lib/continue.mjs).
-  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : prompt;
+  const workPrompt = continued ? keptPrompt(prompt, { note: installNote }) : recovered ? `${prompt}\n\nThe interrupted work pass committed candidate source ${recovered.head} (tree ${recovered.tree}). This checkout has that clean commit. Continue from it. No command result carried over; run the required validation before delivery.` : prompt;
   const resumedPrompt = continued ? continuePrompt(io.dirs, { note: installNote }) : conflictPrompt.split("\n\n---\n\n").at(-1);
   // The plan's Needs-Handover lines (handover.mjs plannedHandovers): the hand-over notice goes on the issue as the plan
   // is written, once, unless one is there already.
@@ -1036,6 +1057,7 @@ async function main() {
   };
   // The work pass's pause, while it runs (not a send-back's conflict pass): the four guards as they stand when it ends on
   // its usage limit, which the next work stage here weighs (lib/continue.mjs).
+  if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
   if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
   for (let attempt = 1; attempt <= 2 && !(rebaseMode && !rebaseConflict); attempt += 1) {

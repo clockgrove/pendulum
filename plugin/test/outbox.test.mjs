@@ -689,7 +689,7 @@ test("outbox: rebase mode puts the checkout on Pendulum's rebase with the defaul
   await box.refresh();
   const sha = await box.rebase({ name: "pendulum", email: "f@f" });
   assert.equal(await box.push({ sha }), true, box.error);
-  const on = await box.putOnRebased(sha);
+  const on = await box.putOnFromMirror("rebased", sha);
   assert.deepEqual(on, { code: 0, error: "", warning: "" });
   assert.equal(r.run(r.work, "rev-parse", "HEAD"), sha);
   assert.deepEqual(readFileSync(join(r.work, "assets/b.bin")), bytes);

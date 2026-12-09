@@ -94,12 +94,19 @@ export const idList = (list, width = 80) => {
   return /[.!?…]$/.test(s) ? s : `${s}.`;
 };
 
+/** How the active command tool can report a terminal status to the worker. */
+export const commandCompletion = {
+  codex: "Before a required long generation or validation, commit the intended source changes on the Objective branch and verify the source worktree is clean. Keep incomplete generated files and private evidence out of that source commit. Run each command once in the foreground. When the shell offers `exec_command` and `write_stdin`, start a long command with a short `yield_time_ms`. When it returns a running session ID, wait on that session with `write_stdin` and empty input until it returns an exit code, keeping this turn open. Shell `&` acknowledges only the launch. Use the repository's command-evidence recorder when available. If the shell has no session handle, run through that recorder with a foreground timeout covering the command, or use a repository-supported supervised run that provides a terminal result. If neither can finish within this pass, report the missing evidence. If a session is lost, recover its matching terminal result, or confirm the old process stopped and rerun. If completion cannot be established, record the command as unproven.",
+  claude: "Run commands in the foreground with a timeout. For a command over the 10-minute foreground limit, start a background task and end your turn to receive its completion notification. Never wait in a shell loop or poll a background task.",
+  other: "Run each command once using the shell's documented foreground or terminal-session mechanism and collect its exit status before ending this turn.",
+};
+
 /**
  * The values the task card needs, from the job's inputs. `setupGuard`: what the setup command runs (setupFilesNote).
  * `maxParts`: the repository's max_parts (6 by default, handoff.mjs MAX_PARTS). `issueBody`: its acceptance entries
  * (acceptanceNote).
  */
-export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, ciChecks = [], setupGuard = null, maxParts = 6, issueBody = "" }) {
+export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths, harness = null, ciChecks = [], setupGuard = null, maxParts = 6, issueBody = "" }) {
   const hours = Math.round((Number(timeoutMinutes) / 60) * 10) / 10;
   const checks = (ciChecks || []).filter(Boolean);
   const budget = budgetCommand && budgetCommand.trim() ? budgetCommand.trim() : "";
@@ -109,6 +116,7 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     hours: String(hours),
     max_parts: String(maxParts),
     validation: (validation || []).length ? validation.map(commandText).join("; ") : "none",
+    command_completion: commandCompletion[harness] ?? commandCompletion.other,
     validation_note: checks.length
       ? `Pendulum's validation pass is the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}) on the head Pendulum pushes, run by CI in parallel; before you stop, run the tests your change touches, not the whole suite.`
       : `Run the validation commands${budget ? " and the budget command" : ""} before you stop; Pendulum runs them again.`,

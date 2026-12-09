@@ -5,11 +5,12 @@
 // result.json (`usageLimit.continue`); the next work stage on this machine (worker.mjs) is the one decider between
 // continuing and starting fresh, and when it starts fresh it cleans the abandoned pass's untracked files itself. Review
 // stages, fix passes and rebase send-backs never record a pause to continue: they start fresh, as every stage did.
-import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { decisionsShown } from "./logic.mjs";
+import { writeNew } from "./fsafe.mjs";
 
 /** Why a fresh work stage Blocks (cause setup) when its clone's untracked leftovers could not be removed: no local path. */
 export const CLEAN_REFUSED = "local mode: the untracked files an earlier stage left in the Objective's clone could not be removed, so the work stage does not run on them; the local loop's log has the error. Fix it on that machine, then resume through Draft.";
@@ -133,6 +134,51 @@ export async function checkoutHolds(git, branch, pause) {
   return "";
 }
 
+/** Private, per-attempt source recovery. No command, result or transcript is accepted from this record. */
+const sourceDirectory = (ws) => join(ws, ".private", "qualification-source");
+
+export function recordSourceAttempt(ws, own, guards) {
+  const directory = sourceDirectory(ws);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const target = join(directory, basename(own) + ".json");
+  const temp = target + "." + randomUUID();
+  writeNew(temp, JSON.stringify(guards));
+  renameSync(temp, target);
+}
+
+function sourceRecord(ws, last) {
+  if (!last?.name.startsWith("usage-work-") || (last.result && last.result.exit !== "cancelled")) return null;
+  if (!last.result && lstatSync(join(ws, last.name, "result.json"), { throwIfNoEntry: false })) return null;
+  const file = join(sourceDirectory(ws), last.name + ".json");
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  try {
+    const prior = JSON.parse(readFileSync(file, "utf8"));
+    if (!prior || (prior.origin && (!STAGE_DIR.test(prior.origin) || !prior.origin.startsWith("usage-work-")))) return null;
+    return prior;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+/** Before a local work stage creates a log or process record, carry any interrupted source attempt forward. */
+export function inheritSourceAttempt(ws, own) {
+  const last = lastStage(ws, own);
+  const prior = sourceRecord(ws, last);
+  if (prior?.base) recordSourceAttempt(ws, own, { ...prior, origin: prior.origin || last.name });
+}
+
+/** Only a cancelled or abruptly ended ordinary work pass can supply provisional source to its successor. */
+export async function interruptedSource(ws, last, now, keep) {
+  const prior = sourceRecord(ws, last);
+  if (!prior) return null;
+  const current = await now();
+  if (!prior.base || !prior.text || !prior.running || typeof prior.branch !== "string") return null;
+  const retained = await keep(prior.branch || prior.base, join(sourceDirectory(ws), (prior.origin || last.name) + ".bundle"), !!prior.origin);
+  if (["base", ...Object.keys(CONTINUE_GUARDS)].some((key) => prior[key] !== current[key])) return null;
+  return retained;
+}
+
 /**
  * The one decision a local work stage makes as it enters, before its checkout is put on the branch: continue the pause
  * the newest earlier stage recorded, or start fresh. `ws` the Objective's directory and `own` this stage's usage
@@ -144,7 +190,7 @@ export async function checkoutHolds(git, branch, pause) {
  * restoreTranscript) and returns {id, from, reason}. Returns continueDecision's answer, with `session` (restore's) when it
  * continues and the session carries.
  */
-export async function enterStage({ ws, own, now, holds, putOn, clean, restore }) {
+export async function enterStage({ ws, own, now, holds, putOn, clean, restore, recover = null }) {
   const last = lastStage(ws, own);
   let d = { continue: false, from: null, changed: [], reason: null };
   if (pauseOf(last)) {
@@ -161,13 +207,21 @@ export async function enterStage({ ws, own, now, holds, putOn, clean, restore })
     }
   }
   if (!d.continue) {
+    const source = recover && !pauseOf(last) ? await recover(last) : null;
     await putOn();
     await clean();
-    return d;
+    return source ? { ...d, source } : d;
   }
   if (d.carry) return d;
   const session = await restore(d.from).catch(() => ({ id: null, reason: "the saved session could not be put back" }));
   return { ...d, session, carry: session?.id ? "" : session?.reason || "no session was saved" };
+}
+
+/** A dispatcher send-back owns the checkout. Its provisional source stays in Pendulum's private bundle. */
+export async function restoreWorkSource(source, rebaseMode, restore) {
+  if (!source || rebaseMode) return null;
+  await restore(source.head);
+  return source;
 }
 
 /**

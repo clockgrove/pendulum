@@ -144,7 +144,7 @@ A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
 
 The next `serve` on the same machine resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
-Running work restarts with a fresh work pass on the branch as GitHub has it, so a killed pass's unpushed commits are lost.
+Running work restarts with a fresh work pass. An interrupted local Codex pass can recover its committed source as described under [Each Objective's clone](#each-objectives-clone). Its validation must run again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day by default).
 
 ### Stopping one Objective
@@ -208,8 +208,9 @@ Each Objective gets its own clone in `<your clone>/.pendulum/<issue>/`, which gi
 `serve` removes it once the issue is closed.
 
 Installed dependencies carry over between stages.
-Of unpushed work, only two things carry over:
+Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
+- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. Before resetting the clone, the next local Codex work stage keeps the commit in a private Git bundle. It restores the clean source only on the same Objective branch with the same remote head, default-branch head, restart, run and issue text. A source checkpoint containing committed generated changes, uncommitted source, a switch of branch, a Git operation in progress, or a protected or setup-file change prevents automatic recovery. Uncommitted generated output is discarded. A second interrupted setup retains the same private checkpoint. A dispatcher send-back rebases the published branch while the source stays in its bundle. Recovery supplies no validation result and the normal push checks still run;
 - a conflict pass the rebase check stopped, kept on branch `pendulum/<issue>-conflict-pass`; its Block gives the sha and the push that delivers it.
 
 Otherwise each stage starts on the branch as GitHub has it, removing leftovers and stale git lock files.

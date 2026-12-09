@@ -2,9 +2,9 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "5085300f7d92a1324c4f371d8135d59e717802954b150e552da5fe56b04587ed",
+      "sha256": "e9bfe14436f3b120643d8902ceb23717bb23d69eddd17ec201757c4646ecbf2b",
       "lines": 42,
-      "words": 697,
+      "words": 694,
       "files": {
         "agents/openai.yaml": {
           "sha256": "cbe5d74901f6e33d497b36e6530a4e209f04e0ff41e3fab2b31a4f39310fbbe9",
@@ -84,9 +84,9 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "3642b461dbbe49ed9733dc4511e858442e3ffc6a1044fe901a937aa2d3536689",
+      "sha256": "b184887f2acd1fb9bad8de7944ac9f9877731ea5a93606c4aa65f790c46ccc6d",
       "lines": 42,
-      "words": 696,
+      "words": 690,
       "files": {
         "agents/openai.yaml": {
           "sha256": "1547cc657528cab6dd0ccfc3ec669c9bdb22d5ca1e2bd716f9577cd8cf049136",
