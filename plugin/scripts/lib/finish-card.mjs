@@ -27,7 +27,7 @@ import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
 import { timeRead } from "./stage-time.mjs";
-import { BASIS, BASIS_NOTE, COLORS, basisText, billingBasis, billingWords, causeSentences, cellCost, centsOf, costChart, costText, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
+import { BASIS, BASIS_NOTE, COLORS, basisText, billingBasis, billingWords, causeSentences, cellCost, centsOf, costChart, costText, dollars, durationText, ganttChart, kindsOf, many, modelId, modelName, plainText, tableCell } from "./card-kit.mjs";
 
 // The shared look's helpers this module has always exported (card-kit.mjs holds them now).
 export { COLORS, billingBasis, billingWords, centsOf, costText, durationText, modelName };
@@ -251,7 +251,7 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const pause = pauseOf(line, rec);
     // Its wall time in parts (#686): its spend line's, else its usage record's; null for none.
     const time = timeRead(from.time);
-    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(c.created_at), at: c.created_at, start: c.created_at, end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
+    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(c.created_at), at: c.created_at, start: c.created_at, end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
     stages.push(s);
     byKey.set(`${stage}:${key}`, s);
   }
@@ -685,7 +685,8 @@ export function waitedMs(d) {
 /**
  * The totals the card shows: the wall clock (ms), the known dollars, the runs of unknown cost with their reason codes
  * (`why`) and the dollars by billing; and the wall clock's two parts (#614): `waited`, its recorded waits (waitedMs), and
- * `worked`, the rest of it (null with no wall clock).
+ * `worked`, the rest of it (null with no wall clock); and `keyUsd`, the dollars among them the worker's own commands
+ * spent on the repository's relayed worker key (a stage's `keyUsd`, its spend line's `workerKeyUsd`).
  */
 export function finishTotals(d) {
   const usd = d.stages.reduce((s, x) => s + (x.usd ?? 0), 0) + (d.sandbox?.usd ?? 0);
@@ -694,7 +695,8 @@ export function finishTotals(d) {
   const why = [...new Set([...d.stages.flatMap((x) => (x.unknown ? x.why ?? [] : [])), ...sandboxWhy(d), ...(d.stages.length ? [] : ["no-record"])])].sort();
   const wall = d.clockRenamed || d.clockActivationMissing ? null : ms(d.ended ?? d.merged) - ms(d.started);
   const waited = waitedMs(d);
-  return { wall, waited, worked: wall === null ? null : Math.max(0, wall - waited), usd: Math.round(usd * 1e6) / 1e6, unknown, why, byBilling: addBilling(...d.stages.map((s) => s.byBilling)) };
+  const keyUsd = Math.round(d.stages.reduce((s, x) => s + (x.keyUsd ?? 0), 0) * 1e6) / 1e6;
+  return { wall, waited, worked: wall === null ? null : Math.max(0, wall - waited), usd: Math.round(usd * 1e6) / 1e6, unknown, why, byBilling: addBilling(...d.stages.map((s) => s.byBilling)), keyUsd };
 }
 
 /** The zone the card's times are written in (clock.mjs timeZone): the Objective's own, else the repository's, else the default. */
@@ -747,6 +749,8 @@ export function subline(d) {
   }
   const basis = t.usd > 0 ? basisText(t.usd, t.byBilling) || BASIS.unknown : "";
   if (basis) parts.push(basis);
+  // What part of the key's dollars the worker's own commands spent (a pipeline its tests call), not the harness.
+  if (t.keyUsd >= 0.005) parts.push(`${dollars(t.keyUsd)} of it the worker's own AI Gateway calls, on your worker key`);
   if (t.unknown) parts.push(`plus ${many(t.unknown, "AI run")} of unknown cost`);
   if (t.wall === null) {
     const why = d.clockRenamed ? RENAMED_CLOCK_WHY : UNRECORDED_ACTIVATION_WHY;

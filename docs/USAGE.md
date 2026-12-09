@@ -116,7 +116,7 @@ Tag each Objective with its arm, such as `pendulum:experiment:sonnet` and `pendu
 
 While a stage runs, its progress comment is edited in place. [Issue #52](https://github.com/clockgrove/pendulum-scratch/issues/52) and [PR #53](https://github.com/clockgrove/pendulum-scratch/pull/53) show one full run, from the issue to the finish card.
 
-- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (API-equivalent, not billed; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0.
+- **Headline:** the state (⏳ running, ✅ delivered, ⛔ Blocked, ❓ Question, ⏸️ paused or waiting, ⏹️ stopped), stage, PR, elapsed time and cost. The second line says what the dollars are (API-equivalent, not billed; billed to your API key; or Copilot AI credits, billed to your seat) and counts runs of unknown cost, never shown as $0. A finish card also names what the worker's own AI Gateway calls spent on your worker key.
 - **What to do:** added for a Blocked, Question, paused or waiting stage.
 - **Step table:** each step (Set up, Built the change, Waited for CI, Fixed CI, Reviewed the change, and so on) with its time and cost. Consecutive steps of one kind fold into one row (×N), so a CI loop shows a row per wait and a row per fix; `—` means no AI ran. The last row shows the step in progress, with live status from the harness's event stream.
 - **At the end:** a Total row and a collapsed timeline chart.

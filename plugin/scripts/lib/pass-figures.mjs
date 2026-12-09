@@ -56,8 +56,16 @@ export function ledgerPass(e) {
   c.unknownRuns = Number.isInteger(e.usdUnknown) && e.usdUnknown > 0 ? e.usdUnknown : usd === null ? 1 : 0;
   c.unknownWhy = c.unknownRuns ? (Array.isArray(e.usdUnknownWhy) && e.usdUnknownWhy.length ? e.usdUnknownWhy : ["unreported"]).filter((w) => Object.hasOwn(UNKNOWN_WHY, w)).sort() : [];
   const minutes = Number.isFinite(ms(e.started)) && Number.isFinite(ms(e.ended)) && ms(e.ended) >= ms(e.started) ? (ms(e.ended) - ms(e.started)) / 60_000 : null;
-  return { kind: e.decision ? "decision" : passLabel(e.label), priced: usd !== null, cost: c, tokens: e.tokens || {}, minutes, decision: e.decision === true };
+  return { kind: e.decision ? "decision" : passLabel(e.label), priced: usd !== null, cost: c, tokens: e.tokens || {}, minutes, decision: e.decision === true, keyUsd: num(e.workerKeyUsd) };
 }
+
+/**
+ * The figure kind of a relayed worker key's dollars (usage.mjs passLedger `workerKeyUsd`, booked `api`): what the
+ * worker's own commands spent through Pendulum's gateway relay on the repository's opted-in key, not the harness.
+ */
+export const WORKER_KEY = "worker-key";
+
+const figure = (kind) => ({ kind, passes: 0, cost: zeroCost(), tokens: zeroTokens(), minutes: null, harnessMinutes: null, cache: null, untimed: 0, priced: { minutes: 0, passes: 0, cost: zeroCost() }, unpriced: 0 });
 
 /**
  * A stage's passes from its per-pass `ledger`, one entry per pass kind (passLabel; `decision` for a decision record), in
@@ -66,14 +74,23 @@ export function ledgerPass(e) {
  * records left out; null when none has its times), `cache` (`{passes, written, input}` over the passes whose input and
  * cache writes are both reported, null for none), `untimed` (its harness passes with no start or end) and, over the
  * harness passes with their times, `priced` (`{minutes, passes, cost}` of those whose dollars were all reported) and
- * `unpriced` (the count of the rest).
+ * `unpriced` (the count of the rest). A pass's relayed worker key share is the figure of kind WORKER_KEY (no passes of
+ * its own), out of its pass's `cost`, so a stage split between a subscription and that key names the key as the cause;
+ * `priced` keeps the pass's dollars whole, as the model breakdown books them.
  */
 export function stagePassFigures(ledger) {
   const kinds = new Map();
   for (const p of (Array.isArray(ledger) ? ledger : []).map(ledgerPass).filter(Boolean)) {
-    const k = kinds.get(p.kind) ?? { kind: p.kind, passes: 0, cost: zeroCost(), tokens: zeroTokens(), minutes: null, harnessMinutes: null, cache: null, untimed: 0, priced: { minutes: 0, passes: 0, cost: zeroCost() }, unpriced: 0 };
+    const k = kinds.get(p.kind) ?? figure(p.kind);
+    kinds.set(p.kind, k);
     k.passes += 1;
-    addCost(k.cost, p.cost);
+    const key = p.keyUsd > 0 ? Math.min(p.keyUsd, p.cost.usd.api) : 0;
+    addCost(k.cost, key ? { ...p.cost, usd: { ...p.cost.usd, api: round6(p.cost.usd.api - key) } } : p.cost);
+    if (key) {
+      const w = kinds.get(WORKER_KEY) ?? figure(WORKER_KEY);
+      w.cost.usd.api = round6(w.cost.usd.api + key);
+      kinds.set(WORKER_KEY, w);
+    }
     addTokens(k.tokens, p.tokens);
     if (num(p.tokens.input) !== null && num(p.tokens.written) !== null) {
       k.cache ??= { passes: 0, written: 0, input: 0 };
@@ -92,7 +109,6 @@ export function stagePassFigures(ledger) {
         addCost(k.priced.cost, p.cost);
       }
     }
-    kinds.set(p.kind, k);
   }
   return [...kinds.values()];
 }
