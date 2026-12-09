@@ -23,7 +23,7 @@ import { writeSandboxRecord } from "./launch.mjs";
 import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, spendText, stopwatch, sumSpend, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { FINISH_RETRY_MS, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
+import { FINISH_RETRY_MS, lateThreadCard, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
@@ -2273,6 +2273,18 @@ export function firedByWake(eventName, payload) {
 }
 
 /**
+ * The Objective and PR whose finish card a review event names a late thread on (#885): an App's review (the workflow's
+ * `if:` takes only a Bot's, not Pendulum's own) of a merged Pendulum PR (`pendulum/<n>`, this repository's branch):
+ * {issue, pr}; null for any other event.
+ */
+export function lateReviewOf(eventName, payload) {
+  const pr = payload?.pull_request;
+  if (eventName !== "pull_request_review" || pr?.merged !== true || pr.head?.repo?.full_name !== payload?.repository?.full_name) return null;
+  const m = /^pendulum\/([1-9]\d{0,9})$/.exec(String(pr.head?.ref ?? ""));
+  return m && Number.isInteger(pr.number) ? { issue: Number(m[1]), pr: pr.number } : null;
+}
+
+/**
  * Whether a run is worth its reads: every event but an issue closing is. A closed issue is when it was an Objective, or
  * when it blocks one by GitHub's own count in the payload (`issue_dependencies_summary.blocking`). That count is
  * GitHub's issue dependencies, which the dispatcher reads (blockedByRelations) wherever the payload carries it; a payload
@@ -2377,6 +2389,12 @@ async function main() {
     // answer check with no verdict): the dispatcher's decisions comment, before the job ends (decision-spend.mjs).
     flushDecisionSpend(repoOf(inputs.repo), { token }, { role: "dispatcher", dryRun: args.dry_run === "true" }),
   );
+  // An App's review that landed after the merge: its open threads are named on the finish card that stands (#885).
+  const late = args.dry_run === "true" ? null : lateReviewOf(eventName, payload);
+  if (late) {
+    const said = await lateThreadCard(repoOf(inputs.repo), late.issue, late.pr, { token }, { appId: inputs.appId || null }).catch((e) => `not written (${String(e.message).slice(0, 120)})`);
+    log(`  #${late.issue}: a review of merged PR #${late.pr}; its finish card's unanswered threads: ${said}`);
+  }
   const summary = reportDispatch(result, inputs, { json: !!args.json });
   // With a cloud sandbox the matrix also carries the sweep's re-launches; the launcher decides each one's stage.
   const named = [...result.ready, ...(result.relaunch || [])];

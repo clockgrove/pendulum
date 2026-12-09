@@ -606,11 +606,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     }
     findings += (reviewComments || []).filter((c) => ids.has(c.pull_request_review_id) && !c.in_reply_to_id && !isPlaceholder(c.body)).length;
   }
-  // A review thread the answer pass takes (logic.mjs answerPassThread) still open on a merged PR (#885: one that came
-  // too late for its answer round): named on the card, each linked.
-  const unanswered = other
-    ? []
-    : merged.flatMap(({ pr, threads = [] }) => (threads || []).filter(answerPassThread).map((t) => ({ pr: pr.number, author: t.author ?? null, path: t.path, line: Number.isInteger(t.line) ? t.line : null, url: t.rootId ? `${pr.html_url ?? `https://github.com/${repo}/pull/${pr.number}`}#discussion_r${t.rootId}` : null })));
+  const unanswered = other ? [] : unansweredOf(repo, merged);
 
   const startKind = start?.label.name === DRAFT_LABEL ? "draft" : start?.label.name === label ? "objective" : start ? "running" : null;
   const sum = (k) => shown.reduce((s, p) => s + (Number.isInteger(p.pr[k]) ? p.pr[k] : 0), 0);
@@ -813,8 +809,22 @@ function actionLines(d) {
 }
 
 /**
- * The review threads the answer pass takes that were still open when the PR merged (#885: one that opened after its
- * last answer round), each linked, with what to do; null with none.
+ * The review threads the answer pass takes (logic.mjs answerPassThread) still open on merged PRs (`pulls`: each
+ * {pr, threads}, github.mjs reviewThreads'), each {pr, author, path, line, url}: one too late for its answer round
+ * (#885), at the merge or after it.
+ */
+export const unansweredOf = (repo, pulls) =>
+  pulls.flatMap(({ pr, threads = [] }) => (threads || []).filter(answerPassThread).map((t) => ({ pr: pr.number, author: t.author ?? null, path: t.path, line: Number.isInteger(t.line) ? t.line : null, url: t.rootId ? `${pr.html_url ?? `https://github.com/${repo}/pull/${pr.number}`}#discussion_r${t.rootId}` : null })));
+
+/** The marker on a merged card before its unanswered review threads (unansweredLine), which a late one rewrites (lateThreadSteps). */
+export const unansweredMarker = (n) => marker(n, "unanswered");
+
+/** The card's unanswered block: its marker, then unansweredLine when there is any. */
+const unansweredBlock = (d) => [unansweredMarker(d.issue), unansweredLine(d)].filter(Boolean).join("\n");
+
+/**
+ * The review threads the answer pass takes still open on the merged PRs (#885: opened too late for its answer round,
+ * at the merge or after it), each linked, with what to do; null with none.
  */
 export function unansweredLine(d) {
   const list = d.unanswered || [];
@@ -824,7 +834,7 @@ export function unansweredLine(d) {
     const text = `${t.author ? `**${t.author}**` : "a deleted account"} on \`${where}\``;
     return t.url ? `[${text}](${t.url})` : text;
   };
-  return `**Unanswered at the merge:** ${many(list.length, "review thread")} still open with no answer when the PR merged: ${list.map(one).join("; ")}. Pendulum answers such a thread before a merge; this one came too late. Read each and, if it holds, file an Objective for it.`;
+  return `**Unanswered review threads:** ${many(list.length, "review thread")} opened too late for Pendulum's answer before the merge, still open: ${list.map(one).join("; ")}. Read each and, if it holds, file an Objective for it.`;
 }
 
 /** Who did what, and what Pendulum did, in plain sentences: only what the records say. */
@@ -1189,8 +1199,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const act = actionLines(d);
   if (act.length) parts.push(act.join("\n"));
   parts.push(summary(d));
-  const late = unansweredLine(d);
-  if (late) parts.push(late);
+  if (d.end === "merged") parts.push(unansweredBlock(d));
   const rows = timelineRows(d);
   const timeline = gantt(d, rows);
   if (timeline) parts.push(`**Timeline** (${zoneName(d)})`, timeline);
@@ -1773,6 +1782,39 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
     }
   }
   return "updated";
+}
+
+/**
+ * A merged card's unanswered review threads written again (#885): an App's review that lands after the merge (its
+ * `pull_request_review` ticks the dispatcher, dispatch.mjs lateReviewOf) is named on the card that already stands. As
+ * steps (steps.mjs): `{read: "comments"}`; for each merged PR of the card (its summary's, and `prNumber`) `{read: "pr",
+ * number}` and `{read: "threads", number}`; then `{write: "edit", id, body}` with only the card's unanswered block
+ * (unansweredMarker to the next paragraph) changed. Returns "updated", "same" (the block already says so), "no card"
+ * (no merged card of Pendulum's) or "no mark" (a card with no unanswered block).
+ */
+export function* lateThreadSteps(repo, n, { prNumber, appId = null }) {
+  const mine = pendulumOwn(appId);
+  const card = (yield { read: "comments" }).filter((c) => mine(c) && (c.body || "").startsWith(finishMarker(n))).sort((a, b) => ms(a.created_at) - ms(b.created_at) || a.id - b.id)[0];
+  if (!card || finishEndOf(card.body, n)?.end !== "merged") return "no card";
+  const at = card.body.indexOf(`\n${unansweredMarker(n)}`);
+  if (at < 0) return "no mark";
+  const pulls = [];
+  for (const number of new Set([...(readSummary(card.body, n)?.prs ?? []), prNumber])) {
+    const pr = yield { read: "pr", number };
+    if (pr?.merged_at) pulls.push({ pr, threads: yield { read: "threads", number } });
+  }
+  const end = card.body.indexOf("\n\n", at + 1);
+  const body = `${card.body.slice(0, at + 1)}${unansweredBlock({ issue: n, unanswered: unansweredOf(repo.full, pulls) })}${end < 0 ? "" : card.body.slice(end)}`;
+  if (body === card.body) return "same";
+  yield { write: "edit", id: card.id, body };
+  return "updated";
+}
+
+/** lateThreadSteps made on GitHub for Objective `n`'s merged PR `prNumber`; a read or write that fails throws. */
+export async function lateThreadCard(repo, n, prNumber, opts, { appId = null } = {}) {
+  if (!selfLogin()) await primeSelf(opts);
+  if (!selfLogin()) return "no self";
+  return drive(lateThreadSteps(repo, n, { prNumber, appId }), cardIo(repo, n, opts, async () => []));
 }
 
 /** The end a card is written for at an `exit` (endCard): a Block's or a Question's, at `now`; null for any other exit. */

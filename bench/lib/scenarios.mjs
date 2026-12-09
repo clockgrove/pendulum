@@ -551,11 +551,11 @@ export const SCENARIOS = [
     covers: [...STATE, "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/finish-card.mjs", "plugin/scripts/lib/third-party-review.mjs"],
     issues: "#885",
     minutes: 60,
-    proves: "an App's review that lands after Pendulum's (the Codex connector, asked for on the PR) never merges unanswered, on a base with no rule requiring resolved conversations: each of its threads is answered or resolved by Pendulum before the merge (a queued PR leaves the queue for it), the Objective Blocks naming it, or the finish card names it, linked",
+    proves: "an App's review that lands after Pendulum's (the Codex connector, asked for on the PR) never merges unanswered, on a base with no rule requiring resolved conversations: each of its threads is answered or resolved by Pendulum before the merge (a queued PR leaves the queue for it), the Objective Blocks naming it, or the finish card names it, linked, written again for one that lands after the merge",
     cost: "one small Objective with up to two answer passes; the Codex connector's review is the connector's own",
     changes: "none (posts one `@codex review` comment on the PR as the operator; the Codex connector must be installed on the scratch repository)",
     bases: ["digitProductOf"],
-    steps: ["file the Objective; once Pendulum's review is on its PR, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end; assert each App thread is resolved, answered by Pendulum, named on a Block, or named on the finish card"],
+    steps: ["file the Objective; once Pendulum's review is on its PR, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end, then up to 8 min more; assert each App thread is resolved, answered by Pendulum, named on a Block, or named on the finish card (written again for one after the merge)"],
     objectives: ([fn]) => [mathObjective(fn, "the product of an integer's decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-234)\` returns 24 and \`${fn}(1105)\` returns 0 (the sign is ignored)`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -588,10 +588,19 @@ export const SCENARIOS = [
       c.evidence.arrived = { queued: first.queued, merged: first.merged, threads: first.threads.map((t) => t.rootId) };
       c.log(`${first.threads.length} App thread(s) on PR #${pr.number}${first.merged ? ", after the merge" : first.queued ? ", while it waited in the merge queue" : ""}`);
       const end = await c.ended(n);
-      const last = await appThreads();
-      const card = (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n)));
-      const blocked = end === "blocked" ? (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "blocked", "").replace(/ -->$/, ":"))).at(-1) : null;
+      // Each App thread settled, read again until it is: a review after the merge reaches the card through the dispatcher
+      // run that review starts, which may still be running when the Objective ends.
+      let last;
+      let card;
+      let blocked;
       const settled = (t) => t.resolved || t.answered || (card?.body || "").includes(`#discussion_r${t.rootId}`) || (blocked?.body || "").includes(t.where);
+      await c.waitFor(`each App thread on PR #${pr.number} answered, resolved or named`, async () => {
+        last = await appThreads();
+        const comments = await c.issueComments(n);
+        card = comments.find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n)));
+        blocked = end === "blocked" ? comments.filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "blocked", "").replace(/ -->$/, ":"))).at(-1) : null;
+        return last.threads.every(settled);
+      }, { every: 30_000, until: Date.now() + 8 * 60_000, soft: true });
       c.evidence.threads = last.threads.map((t) => ({ rootId: t.rootId, resolved: t.resolved, answered: t.answered, onCard: (card?.body || "").includes(`#discussion_r${t.rootId}`) }));
       const loose = last.threads.filter((t) => !settled(t));
       if (loose.length) return c.fail(`${loose.length} App thread(s) on PR #${pr.number} ended unanswered and unnamed (${end}${last.merged ? ", merged" : ""}): ${loose.map((t) => `${t.author} on ${t.where}`).join("; ")}`);

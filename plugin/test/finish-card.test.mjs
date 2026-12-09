@@ -5,9 +5,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { PREVIOUS_NAME } from "../scripts/lib/local.mjs";
-import { FINISH_RETRY_MS, centsOf, finishCardBody, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { FINISH_RETRY_MS, centsOf, finishCardBody, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
-import { closedPrNeedsStop, doneSteps } from "../scripts/dispatch.mjs";
+import { repoOf } from "../scripts/lib/github.mjs";
+import { closedPrNeedsStop, doneSteps, lateReviewOf } from "../scripts/dispatch.mjs";
 import { cardSteps, refusal as refused, stepNames, written } from "./fixtures/finish-steps.mjs";
 import { refusedMarker } from "../scripts/lib/stop.mjs";
 
@@ -362,11 +363,18 @@ test("finish card: the Done pass's card for each closed Objective Pendulum ran, 
   assert.equal((await asSelf(() => cardSteps(closedIssue(8), { branch: [pr80], pulls: { 80: whole(pr80) }, comments: [closedPosted] }))).result, "had", "and a close for the same close");
 });
 
-test("finish card (#885): an App's review thread still open on the merged PR is named on the card, linked; an answered one is not", async () => {
+test("finish card (#885): an App's review thread still open on the merged PR is named on the card, linked; one that lands after the merge is written into the card that stands, and nothing else on it changes", async () => {
   const thread = (rootId, answered) => ({ id: `T${rootId}`, rootId, resolved: false, author: "chatgpt-codex-connector[bot]", path: "src/store.ts", line: 41, by: "unlisted", writer: false, judged: false, answered });
   const three = await card3(world3([], { threads: { 4: [thread(7041, false), thread(7042, true)] } }));
   const body = written(three.steps);
   assert.deepEqual([body.includes("pull/4#discussion_r7041"), body.includes("#discussion_r7042")], [true, false]);
+  // After the merge: the App's review event names the merged PR; the card standing gets the new thread, in place.
+  assert.deepEqual(lateReviewOf("pull_request_review", { repository: { full_name: "acme/app" }, pull_request: { number: 4, merged: true, head: { ref: "pendulum/3", repo: { full_name: "acme/app" } } } }), { issue: 3, pr: 4 });
+  const clean = written((await card3(world3())).steps);
+  let late = null;
+  const said = await asSelf(() => drive(lateThreadSteps(repoOf("acme/app"), 3, { prNumber: 4 }), (s) => (s.read === "comments" ? [{ id: 77, user: bot, created_at: real.issue.closed_at, body: clean }] : s.read === "pr" ? real.pr : s.read === "threads" ? [thread(7043, false)] : (late = s))));
+  assert.deepEqual([said, late.write, late.id], ["updated", "edit", 77]);
+  assert.deepEqual([late.body.includes("pull/4#discussion_r7043"), late.body.replace(/\n\*\*Unanswered review threads:\*\*[^\n]*/, "")], [true, clean]);
 });
 
 test("finish card (#607): a read-only member's forged stage comment changes nothing on the card; a writer's stage is still a run of unknown cost", async () => {
