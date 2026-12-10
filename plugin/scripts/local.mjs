@@ -30,6 +30,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
+import { objectiveOfPr } from "./lib/overlap.mjs";
 import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
@@ -789,11 +790,12 @@ export function releaseStops(stopped, given, released) {
 
 /**
  * What serve's dispatch may take of pendingReviews' reads this tick (#911): each Objective's comments, timeline and
- * open PR, unless a stage of this loop ran on it while they were read or runs on it now (`touched`), since that stage
- * writes its lease and exit records.
+ * open PR, unless a stage of this loop touched it since they were read, which writes its lease and exit records: one
+ * running when the reads began (`before`), a review this tick started after them (`started`, ended by now or not), or
+ * one running now (`running`).
  */
-export const reusableReads = (reads, touched) => {
-  const skip = new Set(touched);
+export const reusableReads = (reads, { before = [], started = [], running = [] }) => {
+  const skip = new Set([...before, ...started, ...running]);
   return new Map([...(reads || [])].filter(([n]) => !skip.has(n)));
 };
 
@@ -3908,7 +3910,8 @@ export class Local {
     // Each Objective's reads, kept for this tick's dispatch (tickReads, reusableReads, #911); a few at a time.
     const reads = (this.tickReads = new Map());
     await pooled(prs.map((pr, at) => ({ pr, at })), RELATION_READS, async ({ pr, at }) => {
-      const issue = Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0;
+      // A fork's PR on a pendulum/<n> branch is not the Objective's (objectiveOfPr, as prFinder reads it).
+      const issue = objectiveOfPr(pr, this.repo.full);
       if (!issue || pr.draft) return;
       try {
         const data = await getIssue(this.repo, issue, cached);
@@ -4682,7 +4685,8 @@ export class Local {
         log(`#${n}: resuming (this machine held it when it went away)`);
         slots.start(n, "resume", () => track(n, this.resume(n)).catch((e) => log(`#${n} resume failed: ${e.message.slice(0, 200)}`)));
       }
-      // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile).
+      // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
+      // reviews this tick starts join them below, ended by the dispatch or not.
       const readWhile = new Set(running.keys());
       const pending = (await this.pendingReviews()).filter((r) => !running.has(r.issue));
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
@@ -4719,7 +4723,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: reusableReads(this.tickReads, [...readWhile, ...running.keys()]), readCache: (this.timelines ??= new ReadCache()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
