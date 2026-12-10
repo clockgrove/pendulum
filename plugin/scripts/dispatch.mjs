@@ -14,7 +14,7 @@
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, queueCheckTimeout, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
@@ -22,7 +22,7 @@ import { writeSandboxRecord } from "./launch.mjs";
 import { dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
-import { FINISH_RETRY_MS, lateThreadCard, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
+import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
@@ -2068,9 +2068,12 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const done = [];
   // The merged Objectives whose finish card this tick posted.
   const finished = [];
+  // The comments of each closed Objective the Done pass read this tick, by number: the late threads' pass reads them again from here.
+  const closedComments = new Map();
+  let recent = [];
   if (!dryRun) {
     try {
-      const recent = await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => []);
+      recent = await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => []);
       // Every closed one's card in one read, not one read each.
       const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
       // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
@@ -2083,7 +2086,13 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           ran[c.number] = { ran: true, finished: true };
           continue;
         }
-        const exits = await listComments(repo, c.number, cached).then((list) => exitsOf(list, c.number), () => null);
+        const exits = await listComments(repo, c.number, cached).then(
+          (list) => {
+            closedComments.set(c.number, list);
+            return exitsOf(list, c.number);
+          },
+          () => null,
+        );
         if (!exits || exits.unread) retry(`#${c.number}'s records`);
         else {
           ran[c.number] = { ran: exits.records.length > 0, finished: exits.records.at(-1)?.kind === "finished" };
@@ -2123,6 +2132,30 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       }
     } catch (e) {
       retry(`the Done tidies (${String(e?.message || e).slice(0, 120)})`);
+    }
+  }
+  // Late threads (#885, #995): a review thread that lands on a merged Objective PR after its finish card was written is
+  // named on that card by whichever tick next sees the PR changed, never only by the run its own review event started
+  // (GitHub drops a pending run its concurrency group replaces). Of the Objectives closed in the Done window that this
+  // route writes cards for, one read of the closed PRs changed since the oldest close finds the cards that could be
+  // stale (lateThreadPrs); only theirs have their threads read.
+  const localRoute = backend().name === "local";
+  const cardsHere = recent.filter((c) => backend().trigger.tends(c) && hasLocalLabel(c) === localRoute);
+  if (cardsHere.length) {
+    try {
+      const since = cardsHere.map((c) => c.closed_at).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+      const changed = await closedPrsUpdatedSince(repo, since, opts);
+      const appId = inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null;
+      for (const c of cardsHere) {
+        if (!changed.some((p) => p.head?.ref === `pendulum/${c.number}`)) continue;
+        const comments = closedComments.get(c.number) ?? (await listComments(repo, c.number, cached));
+        const prs = lateThreadPrs(ownCard(comments, c.number, pendulumOwn(appId))?.body, c.number, repo.full, changed);
+        if (!prs.length) continue;
+        const said = await lateThreadCard(repo, c.number, prs, opts, { appId });
+        if (said !== "same" && said !== "checked") log(`  #${c.number}: merged PR ${prs.map((p) => `#${p}`).join(", ")} changed; its finish card's unanswered threads: ${said}`);
+      }
+    } catch (e) {
+      retry(`the late review threads (${String(e?.message || e).slice(0, 120)})`);
     }
   }
 
@@ -2310,19 +2343,6 @@ export function firedByWake(eventName, payload) {
 }
 
 /**
- * The Objective and PR whose finish card a review event names a late thread on (#885): an App's review (the workflow's
- * `if:` takes only a Bot's, not Pendulum's own) of a merged Pendulum PR (`pendulum/<n>`, this repository's branch):
- * {issue, pr}; null for any other event.
- */
-export function lateReviewOf(eventName, payload) {
-  const pr = payload?.pull_request;
-  // The review event's PR is GitHub's short form: `merged_at` says it merged, and it has no `merged`.
-  if (eventName !== "pull_request_review" || !pr?.merged_at || pr.head?.repo?.full_name !== payload?.repository?.full_name) return null;
-  const m = /^pendulum\/([1-9]\d{0,9})$/.exec(String(pr.head?.ref ?? ""));
-  return m && Number.isInteger(pr.number) ? { issue: Number(m[1]), pr: pr.number } : null;
-}
-
-/**
  * Whether a run is worth its reads: every event but an issue closing is. A closed issue is when it was an Objective, or
  * when it blocks one by GitHub's own count in the payload (`issue_dependencies_summary.blocking`). That count is
  * GitHub's issue dependencies, which the dispatcher reads (blockedByRelations) wherever the payload carries it; a payload
@@ -2427,12 +2447,6 @@ async function main() {
     // answer check with no verdict): the dispatcher's decisions comment, before the job ends (decision-spend.mjs).
     flushDecisionSpend(repoOf(inputs.repo), { token }, { role: "dispatcher", dryRun: args.dry_run === "true" }),
   );
-  // An App's review that landed after the merge: its open threads are named on the finish card that stands (#885).
-  const late = args.dry_run === "true" ? null : lateReviewOf(eventName, payload);
-  if (late) {
-    const said = await lateThreadCard(repoOf(inputs.repo), late.issue, late.pr, { token }, { appId: inputs.appId || null }).catch((e) => `not written (${String(e.message).slice(0, 120)})`);
-    log(`  #${late.issue}: a review of merged PR #${late.pr}; its finish card's unanswered threads: ${said}`);
-  }
   const summary = reportDispatch(result, inputs, { json: !!args.json });
   // With a cloud sandbox the matrix also carries the sweep's re-launches; the launcher decides each one's stage.
   const named = [...result.ready, ...(result.relaunch || [])];

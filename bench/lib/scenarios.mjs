@@ -776,9 +776,9 @@ export const SCENARIOS = [
   {
     name: "late-app-thread",
     covers: [...STATE, "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/finish-card.mjs", "plugin/scripts/lib/third-party-review.mjs"],
-    issues: "#885",
+    issues: "#885, #995",
     minutes: 60,
-    proves: "an App's review that lands after the merge (the Codex connector, asked for on the merged PR) is named, linked, on the finish card that stands, written again by the dispatcher run its review starts; the queue's path (a thread while the PR waits) is unit-tested, as no drill can time it",
+    proves: "an App's review that lands after the merge (the Codex connector, asked for on the merged PR) is named, linked, on the finish card that stands, written again by the next dispatcher tick that sees its PR changed, whichever event started that tick; the queue's path (a thread while the PR waits) is unit-tested, as no drill can time it",
     cost: "one small Objective with up to two answer passes; the Codex connector's review is the connector's own",
     changes: "none (posts one `@codex review` comment on the PR as the operator; the Codex connector must be installed on the scratch repository)",
     bases: ["digitProductOf"],
