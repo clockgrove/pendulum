@@ -46,3 +46,11 @@ test("#909: on a runner the review stage installs nothing until a step that runs
   await installed();
   assert.equal(runs, 1);
 });
+
+test("#909: an install started beside the reviewer and never needed is stopped at the stage's end", async () => {
+  const { lazyInstall } = await import("../scripts/review.mjs");
+  let signal = null;
+  const installed = lazyInstall(async (s) => ((signal = s), { ok: true }), { beside: true });
+  installed.stop();
+  assert.equal(signal.aborted, true);
+});

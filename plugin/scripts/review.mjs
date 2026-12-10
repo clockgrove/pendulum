@@ -265,13 +265,17 @@ export class InstallBlocked extends Error {}
  * installs nothing.
  */
 export function lazyInstall(run, { beside = false } = {}) {
+  const stop = new AbortController();
   let started = null;
-  const start = () => (started ??= run());
+  const start = () => (started ??= run(stop.signal));
   if (beside) start().catch(() => null);
-  return async () => {
+  const installed = async () => {
     const i = await start();
     if (!i.ok) throw new InstallBlocked(i.reason);
   };
+  // The stage's end: an install it started beside the reviewer and never needed is stopped, so it keeps no process alive.
+  installed.stop = () => stop.abort();
+  return installed;
 }
 
 /** The agent definition the foundation pass runs as (plugin/agents/source.json): its own, never the first pass's reviewer. */
@@ -1289,6 +1293,8 @@ async function main() {
   // The trigger label comes off on every exit, so a re-label is always one more pass.
   const dropLabel = () => removeLabel(repo, pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
 
+  // The review stage's install (lazyInstall), stopped when the stage's run ends however it ends.
+  let stopInstall = null;
   try {
     await run();
   } catch (e) {
@@ -1347,6 +1353,8 @@ async function main() {
     await applyExit(repo, { issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "crash" }, token).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
     await finish("blocked", reason);
     throw e;
+  } finally {
+    stopInstall?.stop();
   }
 
   async function run() {
@@ -1610,18 +1618,18 @@ async function main() {
   // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
   // it is no verdict on the PR. installDeps repairs it once; still broken, the stage Blocks naming the install
   // (InstallBlocked, which the stage's end takes).
-  const installed = lazyInstall(
-    async () => {
+  const installed = (stopInstall = lazyInstall(
+    async (signal) => {
       if (!install) return { ok: true };
       const installStep = { step: "setup", span: true };
       await progress("install", installStep);
-      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
+      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
       installStep.end = Date.now();
       if (i.repaired) log(`install: ${i.first} the first time; repaired by a clean reinstall`);
       return i;
     },
     { beside: !!backend().sandbox.apart },
-  );
+  ));
 
   // The maintainers' word since the issue was filed: a Question's answer, a decision recorded in a comment. Read whole
   // or not at all: a partial read could hide the one comment that says "do not merge this".
