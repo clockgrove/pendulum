@@ -25,7 +25,7 @@
 // - Its commands get the agent's own HOME and TMPDIR back (`shell_environment_policy.set`), so package caches and the
 //   agent's read-only gh login work as before.
 import { join, relative } from "node:path";
-import { exec } from "./proc.mjs";
+import { exec, laneState } from "./proc.mjs";
 import { GitRefusal, codexLocalConfig, codexReadOnly } from "./local.mjs";
 import { RUNNER_CACHES, SESSIONS_HELD } from "./claude-runner.mjs";
 import { untarAsAgent } from "./untar.mjs";
@@ -38,14 +38,15 @@ export const CODEX_RUNNER_SESSION_ROOT = ".pendulum-codex/home/sessions";
 
 /** Where everything lives for one agent: Pendulum's HOME for Codex, and the per-start state in the agent's home. */
 export function codexRunnerLayout(agent, home = CODEX_RUNNER_HOME) {
-  const state = join(agent.home, ".pendulum-codex");
+  // Each agent lane its own (proc.mjs laneState, #906); the main lane's sessions are CODEX_RUNNER_SESSION_ROOT.
+  const state = join(agent.home, laneState(".pendulum-codex"));
   return {
     home,
     agentHome: agent.home,
     agentTmp: agent.tmp,
     state,
     codexHome: join(state, "home"),
-    sessions: join(agent.home, CODEX_RUNNER_SESSION_ROOT),
+    sessions: join(state, "home", "sessions"),
     sessionDepth: 4,
     caches: RUNNER_CACHES.map((c) => join(agent.home, c)),
   };

@@ -8,8 +8,10 @@ import { test } from "node:test";
 import { SHELL_SECRET_KEYS, claudeRunner, harnessCommand } from "../scripts/lib/harness.mjs";
 import { CLAUDE_HOME, realRoots, uidOf, asClaudeAgent, captureSession, dropGitPins, dropSessions, envFileText, holdSession, pinRunnerGit, prepareClaudeHome, resetClaudeState, restoreRunnerGit, runnerLaunch, runnerLayout } from "../scripts/lib/claude-runner.mjs";
 import { CLAUDE_SECRET_ENV, GitRefusal, LOCAL_DOMAINS, claudeLocalSettings, claudeRunnerSettings, droppedDomains, runnerDomains } from "../scripts/lib/local.mjs";
-import { asAgent, setAgent } from "../scripts/lib/proc.mjs";
+import { asAgent, inLane, setAgent } from "../scripts/lib/proc.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
+import { codexRunnerLayout } from "../scripts/lib/codex-runner.mjs";
+import { copilotRunnerLayout } from "../scripts/lib/copilot-runner.mjs";
 import { claudeSandboxChecks } from "../scripts/doctor.mjs";
 
 const AGENT = { user: "pendulum-agent", uid: 1002, home: "/home/pendulum-agent", tmp: "/home/pendulum-agent/tmp", allow: new Set() };
@@ -293,4 +295,12 @@ test("services: their 127.0.0.1 ports join Claude's allowed hosts on a runner", 
   const hosts = JSON.parse(args[args.indexOf("--settings") + 1]).sandbox.network.allowedDomains;
   assert.equal(hosts.at(-1), "127.0.0.1:5432");
   assert.ok(!hosts.includes("localhost") && !hosts.includes("127.0.0.1"), "only the service's own port, never the whole loopback");
+});
+
+test("#906: a run in the foundation lane makes its own harness state afresh, never the main lane's, for each harness on a runner", async () => {
+  const agent = { user: "x", uid: 7, home: "/h", tmp: "/h/tmp" };
+  const layouts = () => [runnerLayout(agent), codexRunnerLayout(agent), copilotRunnerLayout(agent)].map((l) => [l.state, l.sessions]);
+  const main = layouts();
+  const beside = await inLane("foundation", async () => layouts());
+  assert.deepEqual(beside.flat().filter((p) => main.flat().some((m) => p === m || p.startsWith(`${m}/`) || m.startsWith(`${p}/`))), []);
 });

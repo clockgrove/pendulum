@@ -62,7 +62,7 @@ test("runReading and hangVerdict: what cannot be read decides nothing", async ()
   const macos = reading([{ ...harness, io: null }, { ...command, io: null }], false);
   assert.equal(hangVerdict(macos, macos, { open: 1 }), true, "without I/O counts the command's CPU decides");
   assert.equal(agentRoute(["-n", "/usr/bin/env", "codex", "--", "--unit=pendulum-agent-x"]), null, "only systemd-run's own options name a unit");
-  assert.deepEqual(agentRoute(["-n", "/usr/bin/unshare", "/bin/bash", "-c", "…", "pendulum-agent-wrap", "/home/a"]), { cgroup: "/sys/fs/cgroup/pendulum-agent" });
+  assert.deepEqual(agentRoute(["-n", "/usr/bin/unshare", "/bin/bash", "-c", "…", "pendulum-agent-wrap", "/home/a", "/home/a/tmp", "/home/a", "a", "/usr/bin", "/sys/fs/cgroup/pendulum-agent/main", "codex"]), { cgroup: "/sys/fs/cgroup/pendulum-agent/main" });
   assert.deepEqual(["00:01:02", "1:02.03", "1-00:00:00", "0:00.5", "x"].map(cpuTimeMs), [62_000, 62_030, 86_400_000, 500, null]);
 });
 
