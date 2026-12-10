@@ -1336,10 +1336,24 @@ export function costByPhase(records) {
  * stream shows started and not yet ended (a Claude tool call or background task, a Codex command or MCP call, a Copilot
  * tool execution): what a silent harness has in flight. passStart() and passEnd() mark a pass of the run starting and
  * ending, whatever its stream said: a rerun under the same tracker (runHarness's reruns) is running again, with no cost
- * yet, and a pass killed before its result line has ended all the same.
+ * yet, and a pass killed before its result line has ended all the same. A Claude turn whose `result` leaves background
+ * work of its own running has not ended the pass (#920): the session stays open on it (harness.mjs, #440) and wakes when
+ * it finishes, so the snapshot says `waiting` and names it (`waitingOn`) until the next turn or the pass's end. Its
+ * background work is Claude Code's last live set of tasks (`background_tasks_changed`), else the tasks started in the
+ * background, or moved there, with no notification yet, as harness.mjs decides it.
  */
 export function harnessActivity(now = () => Date.now()) {
-  const s = { startedAt: now(), lastEventAt: null, events: 0, turns: 0, toolCalls: 0, lastTool: null, subagents: new Map(), tokens: { input: 0, output: 0, written: 0 }, usd: null, ended: false, lastText: "" };
+  const s = { startedAt: now(), lastEventAt: null, events: 0, turns: 0, toolCalls: 0, lastTool: null, subagents: new Map(), tokens: { input: 0, output: 0, written: 0 }, usd: null, ended: false, waiting: false, live: null, lastText: "" };
+  // The session's own background work still running (#920): Claude Code's live set, else the backgrounded tasks unnotified.
+  const background = () => {
+    const t = now();
+    const of = (id, description, kind) => {
+      const a = s.subagents.get(id);
+      return { description: brief(description ?? a?.description), kind, minutes: a ? Math.round((t - a.startedAt) / 60000) : null };
+    };
+    if (s.live) return s.live.filter((x) => x?.task_type === "local_bash" || x?.task_type === "local_agent").map((x) => of(x.task_id, x.description, x.task_type === "local_bash" ? "command" : "agent"));
+    return [...s.subagents.entries()].filter(([, a]) => a.backgrounded && !a.done).map(([id, a]) => of(id, a.description, a.kind));
+  };
   // Each resumed session's prior total; for Codex, the one the current pass's first turn.completed is counted from.
   const priors = new Map();
   // The command items started and not yet ended, by id.
@@ -1369,6 +1383,8 @@ export function harnessActivity(now = () => Date.now()) {
     // Paid extra usage past the plan's limit: the pass's billing is unknown (usage.mjs passBilling).
     if (e.type === "rate_limit_event" && e.rate_limit_info?.isUsingOverage === true) s.overage = true;
     // Claude
+    // The session's turn after a wait: its background work woke it.
+    if (s.waiting && !e.parent_tool_use_id && (e.type === "assistant" || e.type === "user" || (e.type === "system" && e.subtype === "task_notification"))) s.waiting = false;
     if (e.type === "assistant" && e.message) {
       if (!e.parent_tool_use_id) s.turns += 1;
       for (const c of e.message.content || []) {
@@ -1386,8 +1402,12 @@ export function harnessActivity(now = () => Date.now()) {
       }
     } else if (e.type === "user" && Array.isArray(e.message?.content)) {
       for (const c of e.message.content) if (c?.type === "tool_result") open.delete(c.tool_use_id);
+    } else if (e.type === "system" && e.subtype === "background_tasks_changed" && Array.isArray(e.tasks)) {
+      s.live = e.tasks;
+    } else if (e.type === "system" && e.subtype === "task_updated" && e.patch?.is_backgrounded === true && s.subagents.has(e.task_id)) {
+      s.subagents.get(e.task_id).backgrounded = true;
     } else if (e.type === "system" && e.subtype === "task_started" && e.task_id) {
-      s.subagents.set(e.task_id, { description: brief(e.description), type: e.subagent_type || e.task_type || "agent", kind: e.task_type === "local_bash" ? "command" : "agent", startedAt: now(), done: false });
+      s.subagents.set(e.task_id, { description: brief(e.description), type: e.subagent_type || e.task_type || "agent", kind: e.task_type === "local_bash" ? "command" : "agent", backgrounded: e.is_backgrounded === true, startedAt: now(), done: false });
     } else if (e.type === "system" && e.subtype === "task_notification" && e.task_id) {
       const a = s.subagents.get(e.task_id);
       if (a) {
@@ -1396,7 +1416,9 @@ export function harnessActivity(now = () => Date.now()) {
         a.endedAt = now();
       }
     } else if (e.type === "result") {
-      s.ended = true;
+      // A turn's end with background work running is a wait, not the pass's end (#920).
+      s.waiting = background().length > 0;
+      s.ended = !s.waiting;
       open.clear();
       // A total below the prior one is not a running total (usage.mjs sinceSession): as reported. Unknown, as the usage
       // record has it: a resumed total from a Claude Code before 2.1.277, or a crashed result's zeroed cost.
@@ -1436,7 +1458,7 @@ export function harnessActivity(now = () => Date.now()) {
     const active = all.filter((a) => !a.done && a.kind !== "command").map((a) => ({ ...a, minutes: Math.round((t - a.startedAt) / 60000) }));
     const done = all.filter((a) => a.done && a.kind !== "command").length;
     const commands = all.filter((a) => !a.done && a.kind === "command").length;
-    return { elapsedMin: Math.round((t - s.startedAt) / 60000), idleMin: s.lastEventAt ? Math.round((t - s.lastEventAt) / 60000) : null, events: s.events, turns: s.turns, toolCalls: s.toolCalls, lastTool: s.lastTool, lastText: s.lastText, subagentsActive: active, subagentsDone: done, backgroundCommands: commands, tokens: { ...s.tokens }, usd: s.usd, ended: s.ended, ...(s.apiKeySource ? { apiKeySource: s.apiKeySource } : {}), ...(s.planLimits ? { planLimits: true } : {}), ...(s.overage ? { overage: true } : {}) };
+    return { elapsedMin: Math.round((t - s.startedAt) / 60000), idleMin: s.lastEventAt ? Math.round((t - s.lastEventAt) / 60000) : null, events: s.events, turns: s.turns, toolCalls: s.toolCalls, lastTool: s.lastTool, lastText: s.lastText, subagentsActive: active, subagentsDone: done, backgroundCommands: commands, tokens: { ...s.tokens }, usd: s.usd, ended: s.ended, waiting: s.waiting, waitingOn: s.waiting ? background() : [], ...(s.apiKeySource ? { apiKeySource: s.apiKeySource } : {}), ...(s.planLimits ? { planLimits: true } : {}), ...(s.overage ? { overage: true } : {}) };
   };
   const since = (thread, prior) => {
     if (thread && prior) priors.set(thread, { input: prior.tokens?.input ?? 0, output: prior.tokens?.output ?? 0, written: prior.tokens?.written ?? 0, usd: prior.usd ?? null });
@@ -1444,13 +1466,22 @@ export function harnessActivity(now = () => Date.now()) {
   // A background shell's tool call ends at its launch, so its task counts; a sub-agent's task is its open tool call already.
   const passStart = () => {
     s.ended = false;
+    s.waiting = false;
     s.usd = null;
   };
   const passEnd = () => {
     s.ended = true;
+    s.waiting = false;
     open.clear();
   };
   return { feed, snapshot, since, passStart, passEnd, open: () => open.size + [...s.subagents.values()].filter((a) => !a.done && a.kind === "command").length };
+}
+
+/** What a waiting pass waits on (harnessActivity `waitingOn`): each piece of background work, its words and minutes. */
+export function waitingText(snap) {
+  const on = snap?.waitingOn ?? [];
+  if (!on.length) return "its background work";
+  return on.map((b) => `${b.kind === "command" ? "background command" : "background agent"}${b.description ? ` ${b.description}` : ""}${b.minutes === null ? "" : `, ${b.minutes} min`}`).join("; ");
 }
 
 /**
@@ -1463,7 +1494,7 @@ export function activityLine(snap, { harness = "harness", model = null, label = 
   const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
   const agents = snap.subagentsActive.length ? `; sub-agents ${snap.subagentsActive.length} active (${snap.subagentsActive.map((a) => `${a.type}: ${a.description || "?"}, ${a.minutes} min`).join("; ")})${snap.subagentsDone ? `, ${snap.subagentsDone} done` : ""}` : snap.subagentsDone ? `; sub-agents ${snap.subagentsDone} done` : "";
   const bg = snap.backgroundCommands ? `; ${snap.backgroundCommands} background command${snap.backgroundCommands > 1 ? "s" : ""} running` : "";
-  const last = snap.ended ? "ended" : snap.idleMin === null ? "" : snap.idleMin === 0 ? "active now" : `last event ${snap.idleMin} min ago`;
+  const last = snap.ended ? "ended" : snap.waiting ? `turn ended, waiting on ${waitingText(snap)}` : snap.idleMin === null ? "" : snap.idleMin === 0 ? "active now" : `last event ${snap.idleMin} min ago`;
   // What the pass's dollars are, as its record will say when it ends (usage.mjs passBilling); none before the stage reads its credential.
   const kind = billing ? passBilling(billing, { harness, apiKeySource: snap.apiKeySource, planLimits: snap.planLimits === true, overage: snap.overage === true }) : null;
   const cost = snap.usd !== null ? `, $${snap.usd.toFixed(2)}${kind && kind !== "api" ? ` ${BILLING_WORDS[kind]}` : ""}` : "";
