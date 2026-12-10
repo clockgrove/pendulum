@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, keptAfterEdit, keptOf, keptReads, keptStamp, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
@@ -667,4 +667,10 @@ test("#996: an Objective its listing shows unchanged is not read again, nor afte
     [keptReads(kept, issue)?.comments, keptReads(kept, now), keptReads(renewed, now)?.events[0].body, keptReads(renewed, { ...now, comments: 3 }), keptReads(renewed, { ...now, labels: [] })],
     [comments, null, "lease renewed", null, null],
   );
+  // An answer posted after another reader's earlier read: this listing shows it, so those older comments are not kept as
+  // its, and the next tick reads them again.
+  const answered = { ...issue, updated_at: "2026-12-10T10:01:00Z", comments: 3 };
+  const before = keptOf(issue, { comments });
+  const after = keptStamp(answered, { comments }, { given: true, listedAt: 1 }) ?? before;
+  assert.equal(keptReads(after, answered), null);
 });

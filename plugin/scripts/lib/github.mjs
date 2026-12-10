@@ -995,7 +995,7 @@ export async function listComments(repo, number, opts) {
 }
 
 /**
- * Post a comment, or update the one carrying `marker` when it exists and says something else (idempotent on rerun). `head`: Pendulum's own text
+ * Post a comment, or update the one carrying `marker` when it exists (idempotent on rerun). `head`: Pendulum's own text
  * after the marker on its first line (the plan comment's record, handoff.mjs planTextMarker), or a function making it
  * from the head the comment has now (null with no comment).
  */
@@ -1007,8 +1007,6 @@ export async function upsertComment(repo, number, mark, body, opts, { head = "" 
   const now = existing ? /^[^\n]*/.exec(existing.body)[0].slice(mark.length).replace(/\r$/, "") : null;
   if (typeof head === "function") head = head(now);
   const text = `${mark}${head}\n${body}`;
-  // A comment that already says it is not edited: the edit would change nothing and still cost a call (#996).
-  if (existing?.body === text) return existing;
   if (existing) return rest(`repos/${repo.full}/issues/comments/${existing.id}`, { ...opts, method: "PATCH", body: { body: text } });
   return rest(`repos/${repo.full}/issues/${number}/comments`, { ...opts, method: "POST", body: { body: text } });
 }

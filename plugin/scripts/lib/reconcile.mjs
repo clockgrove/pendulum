@@ -617,6 +617,13 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
  */
 export const keptOf = (issue, read) => ({ at: issue?.updated_at ?? null, count: issue?.comments ?? null, labels: labelsKey(issue), comments: read.comments, events: read.events ?? null });
 
+/**
+ * What a pass keeps of a facts read against `issue` as its listing (asked for at `listedAt`) gave it: keptOf, unless
+ * the comments came from another reader (`given`: an earlier listing's reads, serve's pendingReviews), which may be
+ * older than this listing: stamped with it they would pass for current and hide what came between. Null then.
+ */
+export const keptStamp = (issue, read, { given = false, listedAt }) => (given ? null : { ...keptOf(issue, read), checked: listedAt });
+
 /** An issue's label names, sorted, as one string. */
 export const labelsKey = (issue) => names(issue).sort().join("\n");
 

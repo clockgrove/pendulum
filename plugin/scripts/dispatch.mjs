@@ -36,7 +36,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptOf, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -753,13 +753,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const me = self();
   const recon = {};
   const openPrOf = prFinder(repo, cached, {});
-  const reread = async (issue, extra = {}) => {
+  // `given`: its comments came from another reader's earlier listing (`known`), so they are not kept (keptStamp).
+  const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
       const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
-      keptReadsOf.set(n, { ...keptOf(issue, facts.read), checked: listedAt });
+      const stamp = keptStamp(issue, facts.read, { given, listedAt });
+      if (stamp) keptReadsOf.set(n, stamp);
     } catch (e) {
       keptReadsOf.delete(n);
       delete recon[n];
@@ -775,7 +777,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A few at a time (RELATION_READS); `known`: what a local loop read this tick for an Objective none of its stages
   // has touched since (serve's pendingReviews, #911), taken rather than read again.
   // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again.
-  await pooled(issues, RELATION_READS, async (issue) => reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(known?.get(issue.number) ?? {}) }));
+  await pooled(issues, RELATION_READS, async (issue) => {
+    const theirs = known?.get(issue.number) ?? null;
+    return reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(theirs ?? {}) }, { given: !!theirs });
+  });
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
