@@ -67,3 +67,8 @@ process.env.TZ = "UTC";
 // The git server Pendulum fetches commits from by URL (overlap.mjs gitRemote, its trial merges): a folder in this root,
 // never github.com, whatever the shell or CI sets. A test that serves a repository puts a bare one at <it>/<owner>/<name>.git.
 process.env.GITHUB_SERVER_URL = join(root, "git-server");
+// The file's report to `node --test` is its stdout, a pipe to the runner, and Node queues a write to a full pipe in memory.
+// --test-force-exit's process.exit() after the last test drops that queue, so a busy runner that read late got the file's
+// report cut short, its tail tests missing from the totals with no failure (#980). Blocking, each write lands before
+// the next and nothing is queued for exit to drop; tools/test-files-reported.mjs fails a run where a file's still did not.
+for (const stream of [process.stdout, process.stderr]) stream._handle?.setBlocking?.(true);
