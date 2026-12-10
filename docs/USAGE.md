@@ -185,7 +185,7 @@ A comment counts only when its author has write access or is a maintainer the wo
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass, and the merge queue's re-run where you have one. Set `PENDULUM_AUTO_MERGE: false` to leave ready PRs for a person to merge.
 
 - **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is fixed by the answer pass; a later one gets a fix pass.
-- **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure is the PR's own only when GitHub annotates it on a file the PR changed.
+- **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 
 ### Review policy

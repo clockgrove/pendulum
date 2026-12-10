@@ -6,20 +6,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { decideExit } from "../scripts/lib/logic.mjs";
-import { PROGRESS_QUESTION, openProgressCheck, progressInput, redProgress } from "../scripts/lib/fix-progress.mjs";
+import { PROGRESS_QUESTION, exactJudge, linesMatch, openProgressCheck, progressInput, redProgress } from "../scripts/lib/fix-progress.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
 
 const sig = (id, line = `not ok 1 - ${id}`) => ({ id, line, lines: [line] });
 const red = (head, ...jobs) => ({ head, jobs: jobs.map(([name, s = null]) => ({ name, sig: s })) });
 
-test("redProgress: nothing committed is none; the same jobs with the same lines is none; fewer or other failing counts only when the jobs that failed now pass", () => {
+test("redProgress: nothing committed is none; the same jobs with the same folded lines is no exact answer; fewer or other failing counts only when the jobs that failed now pass", () => {
   const before = red("a", ["lint", sig("l1")], ["test", sig("t1")]);
   const pass = (r, ...passed) => ({ ...r, passed });
   assert.deepEqual(redProgress(before, red("a", ["test", sig("t1")])), { progress: false, why: "it committed nothing" });
   assert.deepEqual(redProgress(before, pass(red("b", ["build", sig("b1")]), "lint", "test")), { progress: true, why: "the jobs that failed now pass, and a different set fails" });
   assert.deepEqual(redProgress(before, pass(red("b", ["test", sig("t2")]), "lint")), { progress: true, why: "fewer jobs fail, and the ones that stopped failing pass" });
-  assert.deepEqual(redProgress(before, red("b", ["test", sig("t1")], ["lint", sig("l1")])), { progress: false, why: "the same jobs fail with the same failure lines" });
+  assert.equal(redProgress(before, red("b", ["test", sig("t1")], ["lint", sig("l1")])), null, "the same folded lines: the model's (linesMatch)");
   // A build break that hides the tests: lint and test did not run, so they did not pass.
   assert.equal(redProgress(before, red("b", ["build", sig("b1")])), null, "a disjoint set whose earlier jobs did not run");
   assert.equal(redProgress(before, pass(red("b", ["build", sig("b1")]), "lint")), null, "one of them passed, the other did not run");
@@ -134,13 +134,17 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
 const needs = (file, want = null) => `serial: test -f ${file}${want ? ` && grep -qx ${want} ${file}` : ""} || { echo "not ok 1 - ${file} is missing its fix: $(cat ${file} 2>/dev/null || echo none)"; exit 1; }`;
 const exitOf = (r) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: r.passes, green: false, command: r.command, stalled: r.stalled, stalledCause: r.stalledCause } });
 
-test("validation loop: a fix pass that committed, with the same command failing the same way after it, Blocks naming the red (#399)", async () => {
-  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{ write: { other: "x\n" }, commit: true }, { write: { fixed: "ok\n" }, commit: true }] });
+test("validation loop: a fix pass that committed, with the same command failing the same way after it, judged no closer, Blocks naming the red; with no decider the next pass goes on (#399, #964)", async () => {
+  const steps = [{ write: { other: "x\n" }, commit: true }, { write: { fixed: "ok\n" }, commit: true }];
+  const check = openProgressCheck({ inputs: {}, decider: { name: "fake", decide: async () => ({ verdict: "not_closer", confidence: 0.9 }) } });
+  const r = await commandsLoop({ commands: [needs("fixed")], steps, progressCheck: check });
   assert.equal(r.result.green, false);
   assert.equal(r.calls, 1, "no second fix pass");
   const cmd = "test -f fixed || { echo \"not ok 1 - fixed is missing its fix: $(cat fixed 2>/dev/null || echo none)\"; exit 1; }";
-  assert.equal(r.result.stalled, `the fix pass before it made no progress: the same jobs fail with the same failure lines; failing: ${cmd} (${cmd}: not ok 1 - fixed is missing its fix: none)`);
+  assert.equal(r.result.stalled, `the fix pass before it made no progress: the decision model (${check.model}) judged it no closer to green at 0.90; failing: ${cmd} (${cmd}: not ok 1 - fixed is missing its fix: none)`);
   assert.deepEqual(exitOf(r.result), { exit: "blocked", reason: `validation red on Pendulum's pass 2 (${cmd}): ${r.result.stalled}`, cause: "work" });
+  const unjudged = await commandsLoop({ commands: [needs("fixed")], steps });
+  assert.deepEqual([unjudged.calls, unjudged.result.green], [2, true], "progress unknown: the second pass runs");
 });
 
 test("#701 validation loop: the configured budget command runs after the validation commands on the committed head, and its red goes to the fix pass", async () => {
@@ -153,15 +157,31 @@ test("#701 validation loop: the configured budget command runs after the validat
   assert.equal(r.result.passes, 2);
 });
 
-test("redProgress: a red equal to one seen earlier in the stage is no progress, naming both; unsigned jobs match by name (#399)", () => {
+test("linesMatch: a red back by its folded lines, the one handed or one seen earlier in the stage, names both and is no exact answer; unsigned jobs match by name (#399)", () => {
   const a = { ...red("1", ["lint", sig("l1")]), at: "pass 1 on 1111111" };
   const b = { ...red("2", ["test", sig("t1")]), at: "pass 2 on 2222222" };
   const again = { ...red("3", ["lint", sig("l1")]), at: "pass 3 on 3333333", passed: ["test"] };
-  assert.deepEqual(redProgress(b, again, [a, b]), { progress: false, why: "it brought back the red of pass 1 on 1111111: lint, failing the same way, after the red it was handed (pass 2 on 2222222: test)" });
+  assert.equal(linesMatch(b, again, [a, b]), "it brought back the folded failure lines of pass 1 on 1111111: lint after the red it was handed (pass 2 on 2222222: test)");
+  assert.equal(redProgress(b, again, [a, b]), null);
   assert.deepEqual(redProgress(b, again, []), { progress: true, why: "the jobs that failed now pass, and a different set fails" }, "without the history, a disjoint set");
   assert.deepEqual(redProgress(b, { ...red("3", ["lint", sig("l2")]), passed: ["test"] }, [a, b]).progress, true, "the same job failing another way is not that red");
-  assert.equal(redProgress(b, { ...red("3", ["lint"]), passed: ["test"] }, [red("1", ["lint"]), b]).progress, false, "unsigned on both sides: matched by name");
+  assert.ok(linesMatch(b, { ...red("3", ["lint"]), passed: ["test"] }, [red("1", ["lint"]), b]), "unsigned on both sides: matched by name");
   assert.equal(redProgress(b, { ...red("3", ["lint"]), passed: ["test"] }, [a, b]).progress, true, "unsigned against signed: no match");
+});
+
+test("#964: two crashes with one message in two files fold alike: never an exact no-progress; the model is asked, and with no decider the next pass goes on", async () => {
+  // The signature's class and folds come from the failure lines alone; the file is only in the stack frame (context).
+  const crash = (file) => ({ ...sig("c1", "Error: boom"), context: [`    at run (${file}:3:7)`] });
+  const before = red("a", ["test", crash("src/a.mjs")]);
+  const after = red("b", ["test", crash("src/b.mjs")]);
+  assert.equal(redProgress(before, after), null);
+  assert.deepEqual(await exactJudge({ before, after }), { progress: true, unknown: true, why: "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on" });
+  const off = openProgressCheck({ inputs: { decisionRoute: "off" } });
+  assert.deepEqual([(await off.judge({ before, after })).progress, (await off.judge({ before, after })).unknown], [true, true]);
+  const asked = [];
+  const check = openProgressCheck({ inputs: {}, decider: { name: "fake", decide: async (input, q) => (asked.push(q), { verdict: "not_closer", confidence: 0.9 }) } });
+  assert.equal((await check.judge({ before, after })).progress, false);
+  assert.deepEqual(asked, [PROGRESS_QUESTION]);
 });
 
 test("validation loop: the stage harness's usage limit in the progress question ends the stage through UsageLimitReached, never as no progress (#399)", async () => {

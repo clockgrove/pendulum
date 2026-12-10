@@ -52,7 +52,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Answer gate | `review.mjs` `answerGate` | per review stage whose answer or fix passes committed | every such commit gets a review pass |
 | Rebase check | `lib/kept.mjs` | per file, then hunk, a send-back's conflict pass changed | checked by matching commits |
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
-| Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | no progress, which Blocks |
+| Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | no progress, which Blocks; a red matched only by its folded failure lines gets the next fix pass |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
 | Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope lockfile change | refused |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |

@@ -1,14 +1,14 @@
 // What a fix pass gets about a red the required checks found, and whether the red is the change's at all: each failing
 // CI job's whole log (a file, not a tail), the diff since the PR's last green head, and, per job, whether the default
 // branch fails the same job with the same failure, steadily (a base failure, not this change's). "The same failure" is
-// decided on structure where it can be (triage.mjs sameExact: the failed step, the failure annotations), else a decision
-// call (triage.mjs openTriage `same`).
+// decided on structure only where structure says another failure (triage.mjs otherFailure: another job or failed step),
+// else by a decision call (triage.mjs openTriage `same`); with no decision call, it is left unjudged, never "another".
 // A time-varying check (a vulnerability scan, an outside service) fails the world, not a commit: where the default
 // branch's newest run of a job predates the red, that job is rerun there once and its fresh run read (the probe, #727).
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, exactSaid, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, rerunJob, sameExact, workflowJobs } from "./triage.mjs";
+import { MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
@@ -90,20 +90,29 @@ export function lastGreenHead(comments, issue) {
 }
 
 /**
- * "The same failure" by structure alone (triage.mjs sameExact: the job, its failed step, its failure annotations), what
- * baseMatch decides with no same-failure check (triage.mjs openTriage `same`): what structure leaves open is not the
- * same. Each side is {name, step, spots}, `step` and `spots` a value or a function giving one; the annotations are read
- * only when the job and the failed step leave it open.
+ * "The same failure" by structure alone (triage.mjs otherFailure: the job and its failed step), what baseMatch decides
+ * with no same-failure check (triage.mjs openTriage `same`), as with no decider: structure says only another failure, and
+ * what it leaves open is unjudged (`undecided`, Pendulum's), never another failure, so a base failure is never read as
+ * the change's for want of a decider (reds.mjs undecidedOnBase). Each side is {name, step}, `step` a value or a
+ * function giving one.
  */
 export async function sameByStructure(a, b) {
   const read = (v) => Promise.resolve().then(() => (typeof v === "function" ? v() : v)).catch(() => null);
   const [x, y] = [{ name: a?.name, step: await read(a?.step) }, { name: b?.name, step: await read(b?.step) }];
-  let known = sameExact(x, y);
-  if (known === null) {
-    [x.spots, y.spots] = await Promise.all([read(a.spots), read(b.spots)]);
-    known = sameExact(x, y);
-  }
-  return { same: known === "same", different: known !== "same", exact: true, said: known ? exactSaid(known, x, y, x.spots) : "no failure annotation the same" };
+  const known = otherFailure(x, y);
+  if (known) return { same: false, different: true, exact: true, said: known };
+  return { same: false, different: false, exact: true, undecided: true, cause: "pendulum", said: "no answer: the failed step does not tell, and no decision model judges it" };
+}
+
+/**
+ * The steady rule's judge while triage keeps the decision model out (session.mjs baseJudge: a failing job read as the
+ * change's at the floor, or annotated on a file the PR changes): structure alone (sameByStructure), and what it leaves
+ * open is not the same, so that red gets its fix pass first; the probe and every red after a fix pass ask the decision
+ * model whatever triage read (#862).
+ */
+export async function sameKeptOut(a, b) {
+  const j = await sameByStructure(a, b);
+  return j.undecided ? { same: false, different: false, exact: true, said: "not judged: triage points at the change, so the fix pass goes first" } : j;
 }
 
 /**
@@ -111,7 +120,7 @@ export async function sameByStructure(a, b) {
  * included, newest first) is red with the same failure, and at least BASE_MATCHES of its newest BASE_RUNS are. One red
  * run on the base (a flake, an outage) is not enough. `job` is this failure and `runs` the base's, [{run, side}] newest
  * first, each side as `same` takes it (triage.mjs openTriage `same`: structure, else the decision model where it
- * cannot tell; sameByStructure by default), or [{run, step, spots}]. A run that passed is not asked about, nor any run
+ * cannot tell; sameByStructure by default), or [{run, step}]. A run that passed is not asked about, nor any run
  * once the answer is settled. Resolves {base, said, exact, undecided}: `said` how the base's newest run was judged and
  * `exact` whether without the decision model; `undecided` the first judgement with no answer that could have made it a
  * base failure (its `cause`, `said`, `limited`; one the stage harness's usage limit stopped ends the questions and is
@@ -133,7 +142,7 @@ export async function baseMatch(job, runs, same = sameByStructure, need = BASE_M
     }
     // Settled: already steady, or too few runs left to get there.
     if ((newestSame && matches >= need) || matches + open + newest.length - i < need) break;
-    const j = await same(job, x.side ?? { name: job.name, step: x.step ?? "", spots: x.spots ?? null, sig: x.sig ?? null });
+    const j = await same(job, x.side ?? { name: job.name, step: x.step ?? "", sig: x.sig ?? null });
     if (i === 0) {
       said = j.said;
       exact = j.exact !== false;
@@ -180,8 +189,8 @@ export function evidenceText({ branch, job, evidence, lines }) {
 /**
  * The detail of a checks red on `sha`: {jobs: [{name, id, required, log, window, sig, base, baseUndecided, evidence, cancel}],
  * truncated, branch, green, diff, diffError}. `base` is {sha, said} when the job fails the same way, steadily, on the
- * default branch (baseMatch, with `same`: triage.mjs openTriage `same`, which the caller passes only when nothing on the
- * head points at the change, session.mjs baseJudge; else structure alone, sameByStructure), else null;
+ * default branch (baseMatch, with `same`: session.mjs baseJudge, triage.mjs openTriage `same` when nothing on the head
+ * points at the change or a fix pass was handed a red, else sameKeptOut; none, sameByStructure), else null;
  * `baseUndecided` ({cause, said, limited?}) when a judgement that could have made it so got no answer; `evidence` is
  * what the base's newest runs of it show (baseEvidence), for the prompt; `cancel` (triage.mjs checkCancel) when the job
  * was cancelled (at its time limit, by fail-fast or otherwise), else null, read through `cache` (triage's: openTriage
@@ -195,11 +204,12 @@ export function evidenceText({ branch, job, evidence, lines }) {
  * read beside the red rather than steadily (freshBase): its newest run of the job, when that started at or after the red
  * did (another stage's probe, a later push: GitHub's own state, so no second probe), else that job on the branch's head
  * rerun once (triage.mjs rerunJob) and waited for until `until` (at most BASE_PROBE_MS) or `signal`. That one run decides:
- * red the same way (`same`, else the signature) is a base failure, green is not. No run of the job on the head, a rerun
+ * red the same way (`probeSame`, triage.mjs openTriage `same` whatever triage read, #862; else `same`, else
+ * sameByStructure) is a base failure, green is not. No run of the job on the head, a rerun
  * refused or not done in time: the steady rule, as without `probe`, and the log says why. Such a job's `base` carries
  * `fresh` ("newer" or "probe").
  */
-export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = BASE_LOOKBACK, sinceGreen = true, same = null, cache = new Map(), probe = null }) {
+export async function redDetail({ repo, issue, prNumber, sha, failedRuns, required = [], token, actionsToken = token, diffOf = null, lookBack = BASE_LOOKBACK, sinceGreen = true, same = null, probeSame = null, cache = new Map(), probe = null }) {
   const opts = { token };
   const actions = { token: actionsToken };
   const { jobs: picked, truncated } = jobsToDetail(failedRuns, required);
@@ -305,7 +315,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
         const fresh = await freshBase(r, runs);
         if (!fresh) return null;
         await readSide(fresh, r.name);
-        return { ...fresh, match: await baseMatch(side, [fresh], same ?? sameByStructure, 1), runs };
+        return { ...fresh, match: await baseMatch(side, [fresh], probeSame ?? same ?? sameByStructure, 1), runs };
       },
     });
   }
