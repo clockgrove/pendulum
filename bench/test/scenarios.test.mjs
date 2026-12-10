@@ -44,7 +44,7 @@ test("the drill's own scenarios: the happy path is selected for any diff, cross-
   assert.ok(!names.includes("cross-os-sandbox") && !names.includes("safety-only"));
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/base-wait.mjs"]).map((s) => s.name), ["happy-path", "base-red"]);
   // The reconcile module (lib/reconcile.mjs): every scenario that proves an Objective's state moves selects on it.
-  assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "behind-no-queue", "merge-race", "person-thread", "late-app-thread", "conflict-pass", "split-question"]);
+  assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "checks-wait", "behind-no-queue", "merge-race", "person-thread", "late-app-thread", "conflict-pass", "split-question"]);
 });
 
 test("a scenario counts the jobs that started since it began, in runs created up to an hour before: a job that waited on its group in an earlier run is its own", () => {

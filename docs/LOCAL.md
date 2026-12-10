@@ -337,7 +337,7 @@ When the start time is unreadable, it refuses too and names the record file; del
 
 ### One machine, one budget
 
-Every Pendulum loop on a machine shares one stage budget; each running stage holds one slot.
+Every Pendulum loop on a machine shares one stage budget; each stage doing work holds one slot, and a review only waiting for checks ends.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
   Default: one per CPU thread; pressure (below) holds starts on a loaded machine.
   `PENDULUM_LOCAL_MAX_CONCURRENT` caps one loop below it.
