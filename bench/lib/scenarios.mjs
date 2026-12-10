@@ -379,6 +379,54 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "behind-no-queue",
+    shared: true,
+    covers: [...STATE, "plugin/scripts/lib/github.mjs"],
+    issues: "#744",
+    minutes: 45,
+    proves: "with no merge queue and strict required checks, a reviewed PR that falls behind main merges after Pendulum updates its branch: no Block and no second worker run",
+    cost: "one small Objective (a work and a review stage); the direct README PR's CI run",
+    changes: "removes the ruleset's merge_queue rule and turns allow_auto_merge on (Clockgrove's shape); both restored on exit",
+    dropsQueue: true,
+    bases: ["digitalRoot"],
+    steps: ["save the ruleset and allow_auto_merge; drop merge_queue, turn auto-merge on", "open a direct README PR and wait for its check", "file the Objective; when its PR opens, merge the direct PR so the Objective's PR is behind main", "wait for the Objective to end; assert merged, no Block, one work job", "restore the ruleset and the setting; sweep"],
+    objectives: ([fn]) => [mathObjective(fn, "the digital root of an integer (the sum of the decimal digits of its absolute value, repeated until one digit remains)", `\`${fn}(0)\` returns 0, \`${fn}(9)\` returns 9, \`${fn}(38)\` returns 2 and \`${fn}(-493193)\` returns 2 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.withoutQueue();
+      await c.setRepo("allow_auto_merge", true);
+      const d = await c.directPr({ branch: `scenario/behind-${c.stamp}`, path: "README.md", edit: (text) => `${text.replace(/\n*$/, "\n")}\n<!-- behind-no-queue scenario ${c.startedAt} -->\n`, title: "README: behind-no-queue scenario marker", body: "Moves main while a Pendulum Objective's PR is open (bench/drill.mjs --scenario behind-no-queue)." });
+      c.evidence.direct = d.number;
+      await c.waitFor(`direct PR #${d.number}'s ${CHECK} check green`, () => c.checkGreen(d.head.sha));
+      const f = await c.file(o);
+      const pr = await c.waitFor(`the PR of #${f.number}`, () => c.prOf(f.number), { every: 10_000 });
+      await c.gh("pr", "merge", String(d.number), "-R", c.repo, "--squash", "--delete-branch");
+      c.log(`direct PR #${d.number} merged at ${t(new Date().toISOString())}: main moved under PR #${pr.number}`);
+      const mainSha = (await ghApi(`repos/${c.repo}/git/ref/heads/${(await ghApi(`repos/${c.repo}`)).default_branch}`)).object.sha;
+      const behind = await c.waitFor(`PR #${pr.number} read behind main`, async () => {
+        const p = await c.pull(pr.number);
+        return p.mergeable_state === "behind" ? p : null;
+      }, { every: 5_000, until: Date.now() + 180_000, soft: true });
+      if (!behind) return c.notExercised("the Objective's PR never read behind main after the direct merge");
+      const end = await c.ended(f.number);
+      const p = await c.pull(pr.number);
+      const blocks = await c.blockMarks(f.number);
+      const works = await c.ranJobs((j) => j.name === `work (${f.number})`);
+      c.evidence.workJobs = works.length;
+      if (end !== "closed" || !p.merged) return c.fail(`the Objective ended ${end}, PR #${pr.number} ${p.merged ? "merged" : "not merged"}`);
+      // The branch update: after the head that read behind, a commit on the PR whose parents are that line of the
+      // branch and main's head after the direct merge (GitHub's update-branch merge of main into the branch).
+      const commits = await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true });
+      const from = commits.findIndex((x) => x.sha === behind.head.sha);
+      const update = from < 0 ? null : commits.slice(from + 1).find((x) => x.parents?.length === 2 && x.parents.some((q) => q.sha === mainSha));
+      c.evidence.update = update?.sha ?? null;
+      if (p.head.sha === behind.head.sha || !update) return c.fail(`PR #${pr.number} merged without a merge of main (${mainSha.slice(0, 8)}) into its branch after it read behind at ${behind.head.sha.slice(0, 8)}`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
+      if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}: the behind PR went back to the worker`);
+      return c.pass(`fell behind, branch updated, merged with no Block and one work job`);
+    },
+  },
+  {
     name: "plan-release",
     issues: "#898",
     minutes: 80,
@@ -427,54 +475,6 @@ export const SCENARIOS = [
       const endB = await c.ended(filed.b);
       if (endB !== "closed") return c.fail(`#${filed.b} ended ${endB}`);
       return c.pass(`filed once, released, #${filed.b} waited for #${filed.a}; both closed`);
-    },
-  },
-  {
-    name: "behind-no-queue",
-    shared: true,
-    covers: [...STATE, "plugin/scripts/lib/github.mjs"],
-    issues: "#744",
-    minutes: 45,
-    proves: "with no merge queue and strict required checks, a reviewed PR that falls behind main merges after Pendulum updates its branch: no Block and no second worker run",
-    cost: "one small Objective (a work and a review stage); the direct README PR's CI run",
-    changes: "removes the ruleset's merge_queue rule and turns allow_auto_merge on (Clockgrove's shape); both restored on exit",
-    dropsQueue: true,
-    bases: ["digitalRoot"],
-    steps: ["save the ruleset and allow_auto_merge; drop merge_queue, turn auto-merge on", "open a direct README PR and wait for its check", "file the Objective; when its PR opens, merge the direct PR so the Objective's PR is behind main", "wait for the Objective to end; assert merged, no Block, one work job", "restore the ruleset and the setting; sweep"],
-    objectives: ([fn]) => [mathObjective(fn, "the digital root of an integer (the sum of the decimal digits of its absolute value, repeated until one digit remains)", `\`${fn}(0)\` returns 0, \`${fn}(9)\` returns 9, \`${fn}(38)\` returns 2 and \`${fn}(-493193)\` returns 2 (the sign is ignored)`)],
-    async run(c) {
-      const [o] = this.objectives(c.names);
-      await c.withoutQueue();
-      await c.setRepo("allow_auto_merge", true);
-      const d = await c.directPr({ branch: `scenario/behind-${c.stamp}`, path: "README.md", edit: (text) => `${text.replace(/\n*$/, "\n")}\n<!-- behind-no-queue scenario ${c.startedAt} -->\n`, title: "README: behind-no-queue scenario marker", body: "Moves main while a Pendulum Objective's PR is open (bench/drill.mjs --scenario behind-no-queue)." });
-      c.evidence.direct = d.number;
-      await c.waitFor(`direct PR #${d.number}'s ${CHECK} check green`, () => c.checkGreen(d.head.sha));
-      const f = await c.file(o);
-      const pr = await c.waitFor(`the PR of #${f.number}`, () => c.prOf(f.number), { every: 10_000 });
-      await c.gh("pr", "merge", String(d.number), "-R", c.repo, "--squash", "--delete-branch");
-      c.log(`direct PR #${d.number} merged at ${t(new Date().toISOString())}: main moved under PR #${pr.number}`);
-      const mainSha = (await ghApi(`repos/${c.repo}/git/ref/heads/${(await ghApi(`repos/${c.repo}`)).default_branch}`)).object.sha;
-      const behind = await c.waitFor(`PR #${pr.number} read behind main`, async () => {
-        const p = await c.pull(pr.number);
-        return p.mergeable_state === "behind" ? p : null;
-      }, { every: 5_000, until: Date.now() + 180_000, soft: true });
-      if (!behind) return c.notExercised("the Objective's PR never read behind main after the direct merge");
-      const end = await c.ended(f.number);
-      const p = await c.pull(pr.number);
-      const blocks = await c.blockMarks(f.number);
-      const works = await c.ranJobs((j) => j.name === `work (${f.number})`);
-      c.evidence.workJobs = works.length;
-      if (end !== "closed" || !p.merged) return c.fail(`the Objective ended ${end}, PR #${pr.number} ${p.merged ? "merged" : "not merged"}`);
-      // The branch update: after the head that read behind, a commit on the PR whose parents are that line of the
-      // branch and main's head after the direct merge (GitHub's update-branch merge of main into the branch).
-      const commits = await ghApi(`repos/${c.repo}/pulls/${pr.number}/commits?per_page=100`, { paginate: true });
-      const from = commits.findIndex((x) => x.sha === behind.head.sha);
-      const update = from < 0 ? null : commits.slice(from + 1).find((x) => x.parents?.length === 2 && x.parents.some((q) => q.sha === mainSha));
-      c.evidence.update = update?.sha ?? null;
-      if (p.head.sha === behind.head.sha || !update) return c.fail(`PR #${pr.number} merged without a merge of main (${mainSha.slice(0, 8)}) into its branch after it read behind at ${behind.head.sha.slice(0, 8)}`);
-      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
-      if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}: the behind PR went back to the worker`);
-      return c.pass(`fell behind, branch updated, merged with no Block and one work job`);
     },
   },
   {
