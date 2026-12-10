@@ -9,7 +9,7 @@ import { FOUNDATION_LABEL, foundationLabel } from "../scripts/lib/choice.mjs";
 import { CHOICE_FIX, choiceGate, choiceTrusted, foundationTrusted } from "../scripts/lib/objective-trust.mjs";
 import { reviewPost, reviewsCover } from "../scripts/lib/handoff.mjs";
 import { parseReview } from "../scripts/lib/logic.mjs";
-import { besideCap, besidePass, besideShare, foundationCall, foundationReview } from "../scripts/review.mjs";
+import { besideCap, besidePass, besideShare, claimShare, foundationCall, foundationReview } from "../scripts/review.mjs";
 import { clearTurn } from "../scripts/lib/harness.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
 
@@ -153,4 +153,19 @@ test("#906: a pass's call with no share while the other pass's call holds its ca
 
 test("#906: a half under the harness's start floor is not taken: the call gets the whole and the other pass waits", () => {
   assert.equal(besideCap({ left: 10, otherWaiting: true, floor: 6 }), 10);
+});
+
+test("#906: a share the other pass reserves between the check and the reserve is waited for, never reserved as 0", async () => {
+  let left = 4;
+  let free;
+  const other = { booked: null };
+  const claimed = claimShare(() => !(left > 0), other, () => left);
+  left = 0;
+  other.booked = new Promise((done) => (free = done));
+  setTimeout(() => {
+    left = 3;
+    other.booked = null;
+    free();
+  }, 0);
+  assert.equal(await claimed, 3);
 });

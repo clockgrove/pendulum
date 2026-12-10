@@ -289,6 +289,18 @@ export async function besideShare(short, other) {
 }
 
 /**
+ * A call's share found and reserved in one step (#906): `hold()` runs only where `short()` is false in the same turn,
+ * so the other pass cannot take the share between the check and the reserve. Null when there is none even once the
+ * other pass's call is booked.
+ */
+export async function claimShare(short, other, hold) {
+  for (;;) {
+    if (!(await besideShare(short, other))) return null;
+    if (!short()) return hold();
+  }
+}
+
+/**
  * A pass started beside the stage's own calls (#906): `start(signal)` runs now. Its failure is held, never an unhandled
  * rejection, and `onFail` is told at once, so the stage stops its own call and ends on it (`failed`). `end()` stops the
  * pass and waits for it, so no call outlives the stage.
@@ -324,11 +336,13 @@ export async function foundationReview({ run, model, effort, fallback = null, ov
   const recs = [];
   const again = reviewRetry({ model, effort, fallback });
   for (const call of [{ model, effort, label: "review-foundation" }, { model: again.model, effort: again.effort, label: again.label.replace(/^review-/, "review-foundation-") }]) {
-    if (await over()) return { review: null, recs, stop: "cap" };
+    if (over()) return { review: null, recs, stop: "cap" };
     const timeoutMs = timeout();
     // No time for the rerun: the pass ends on how its first call ended, not on the time cap.
     if (timeoutMs === null) return { review: null, recs, stop: recs.length ? "missed" : "time" };
     const rec = await run({ ...call, timeoutMs });
+    // No share for the call (review.mjs claim): none ran, and the pass stops at the cap.
+    if (rec.noShare) return { review: null, recs, stop: "cap" };
     recs.push(rec);
     const review = parseReview(rec.finalText || "");
     if (!reviewMissed({ ok: rec.ok, review, judges: false })) return { review, recs, stop: null };
@@ -1951,6 +1965,9 @@ async function main() {
     return l.cap;
   };
   const release = (lane) => lanes[lane].release?.();
+  // A call's cap, reserved in the same step that finds a share for it (hold), so the other pass cannot take that share
+  // between the check and the reserve; null when there is none even once the other pass's call is booked (besideShare).
+  const claim = (lane) => claimShare(() => noShare(lane), lanes[lane === "review" ? "foundation" : "review"], () => hold(lane));
   const firstStop = new AbortController();
   const startFoundation = () =>
     besidePass(
@@ -1965,10 +1982,11 @@ async function main() {
             model: inputs.reviewerModel,
             effort: inputs.reviewerEffort,
             fallback: inputs.reviewerFallback,
-            over: async () => over() || overBudget || !(await besideShare(() => noShare("foundation"), lanes.review)),
+            over: () => over() || overBudget,
             timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
             run: async ({ model, effort, label, timeoutMs }) => {
-              hold("foundation");
+              // No share even once the first pass's call is booked: no call, and the pass stops at the cap.
+              if ((await claim("foundation")) === null) return { noShare: true };
               try {
                 const rec = await runHarness(
                   foundationCall({
@@ -2017,13 +2035,17 @@ async function main() {
     });
   const firstSignal = overlap ? AbortSignal.any([overlap.signal, firstStop.signal]) : firstStop.signal;
   const reviewLive = alreadyReviewed ? null : liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
-  if (!alreadyReviewed) await besideShare(() => noShare("review"), lanes.foundation);
+  const firstCap = alreadyReviewed ? null : await claim("review");
+  if (!alreadyReviewed && firstCap === null) {
+    await endFoundation();
+    return blockedAtCap("the reviewer");
+  }
   const reviewRec = alreadyReviewed ? { ok: true, noRun: true, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no reviewer run: already reviewed" } : await firstCall(reviewerCall(io, {
     harness: inputs.harness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
     prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
-    maxUsd: hold("review"),
+    maxUsd: firstCap,
     agent: inputs.harness === "codex" ? undefined : "reviewer",
     reviewer: true,
     cwd: checkout,
@@ -2070,30 +2092,38 @@ async function main() {
   else if (reviewRerun({ missed, refusal: reviewRec.refusal, retryTimeout })) {
     const again = reviewRetry({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, fallback: inputs.reviewerFallback });
     log(`reviewer on ${inputs.reviewerModel || inputs.harness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.harness}${again.effort ? ` at ${again.effort}` : ""}`);
-    if (over() || overBudget || !(await besideShare(() => noShare("review"), lanes.foundation))) {
+    const retryCap = over() || overBudget ? null : await claim("review");
+    if (retryCap === null) {
       await endFoundation();
       return blockedAtCap("the reviewer's rerun");
     }
-    retryRec = await firstCall(reviewerCall(io, {
-      harness: inputs.harness,
-      model: again.model,
-      effort: again.effort,
-      prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
-      maxUsd: hold("review"),
-      agent: inputs.harness === "codex" ? undefined : "reviewer",
-      reviewer: true,
-      cwd: checkout,
-      env: harnessEnv,
-      timeoutMs: retryTimeout,
-      eventsFile,
-      label: again.label,
-      signal: firstSignal,
-    }));
-    mark(retryRec, retryRec);
-    records.push(retryRec);
-    release("review");
-    foundationFailed();
-    if (overlap?.ends()) return overlapEnded();
+    // The time left once any wait for the foundation pass's call is over: too little for a call, and no rerun runs.
+    const retryNow = reviewCallTimeout(remainingMs(deadlineAt));
+    if (retryNow === null) {
+      release("review");
+      log("reviewer's rerun waited for the foundation pass's call and the stage's time cap is now reached: it is not run again");
+    } else {
+      retryRec = await firstCall(reviewerCall(io, {
+        harness: inputs.harness,
+        model: again.model,
+        effort: again.effort,
+        prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
+        maxUsd: retryCap,
+        agent: inputs.harness === "codex" ? undefined : "reviewer",
+        reviewer: true,
+        cwd: checkout,
+        env: harnessEnv,
+        timeoutMs: retryNow,
+        eventsFile,
+        label: again.label,
+        signal: firstSignal,
+      }));
+      mark(retryRec, retryRec);
+      records.push(retryRec);
+      release("review");
+      foundationFailed();
+      if (overlap?.ends()) return overlapEnded();
+    }
   }
   lanes.review.on = false;
   // The call whose answer goes up: the rerun's when it produced a review, else the first pass's when that did (a pass that
