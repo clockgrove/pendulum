@@ -33,7 +33,6 @@ import { allowAgentEnv } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
-import { reviewHold, waitReason } from "./lib/overlap.mjs";
 import { accountGate, authorGate, choiceGate, planGate, startTime } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
 import { ranWith } from "./lib/choice.mjs";
@@ -1517,12 +1516,9 @@ async function main() {
     // Remove, then add: a label already present (a harness applied it early) fires no labeled event.
     if (decision.exit === "delivered") {
       if (!(rebaseMode && reviewed)) await removeLabel(repo, pr.number, REVIEW_LABEL, token).catch(() => {});
-      // A head no review has seen (the one Pendulum pushed) waits, unlabelled, while a sibling it conflicts with is ahead
-      // of it (overlap.mjs reviewHold): the dispatcher labels it once none is, after its one rebase if it conflicts by
-      // then. The rebase that follows such a wait goes to review: it is next.
-      const held = await reviewHold(repo, { issue, pr, head: outbox?.expected() || pr.head?.sha, autoMerge: inputs.autoMerge, hold: inputs.siblingHold, objectiveLabel: inputs.objectiveLabel, rebaseMode, reviewed, waitMaxMs: inputs.siblingWaitMs }, token, { log });
-      if (held) decision.reason = `PR #${pr.number} is ready; ${waitReason(held)}`;
-      else await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+      // Reviewed when it is ready, beside any sibling it conflicts with (#906): only its merge queue entry waits for one
+      // (session.mjs queueAheadSteps).
+      await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
     }
   }
   // The AI Gateway refused a relayed call for its own budget or credits: a Block names it first.

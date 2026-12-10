@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WRITE_PERMISSIONS, ourUsageArtifact } from "../scripts/lib/github.mjs";
+import { WRITE_PERMISSIONS } from "../scripts/lib/github.mjs";
 import { decisionSpendMarker, findingsMarker, findingsOf, harnessMarker, ledgerMarker, ledgerOfComment, rebaseCostMarker, setSelf, setVerified, spendMarker, stageSpendLine, unverifiedAuthors } from "../scripts/lib/logic.mjs";
 import { pendulumBuild } from "../scripts/lib/release.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
@@ -368,9 +368,8 @@ test("the scorer, the finish card and the daily cap (B1): a fork's artifact of a
   const row = scoreObjective(collected, { prices: loadPrices(), now: "2026-11-18T00:00:00Z" });
   assert.equal(row.cost.usd, 0.3564);
   assert.ok(row.missing.includes("1 usage artifact(s) from runs of forks, not read"));
-  // The finish card's records and the dispatcher's daily sum read none of it either.
+  // The finish card's records read none of it either.
   assert.deepEqual(artifactsToRead([forged, own], "pendulum-usage-3", new Set([44002648279, 77])).map((a) => a.id), [5]);
-  assert.deepEqual([forged, own].filter((a) => ourUsageArtifact(a, { dateIso: "2026-11-17" })).map((a) => a.id), [5]);
 });
 
 test("report (B2): with no App id, the App's stage comments are stages of unknown cost; its vendor comments add none, and its decision calls are decisions of unknown cost", async () => {

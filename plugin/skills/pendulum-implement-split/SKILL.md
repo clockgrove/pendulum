@@ -24,7 +24,7 @@ Items with disjoint owned files that do not depend on each other's output run co
 
 ## Integrate once
 
-Once every item lands, integrate once yourself: resolve overlaps, reconcile names, remove scaffolding the implementers left (temporary unit tests, debug output, TODOs the plan answers), and run the repository's formatter. Then run the validation commands once over the whole tree, the first full run: per item, only its focused command.
+Once every item lands, integrate once yourself: resolve overlaps, reconcile names, remove scaffolding the implementers left (temporary unit tests, debug output, TODOs the plan answers), and run the repository's formatter. Then run what the task card's validation note asks for over the integrated tree: per item, only its focused command.
 
 Commit as you go on `pendulum/<issue>`, each message naming its checklist item. Never push: Pendulum pushes the branch once you stop.
 
@@ -36,4 +36,4 @@ The task card caps the parts (`max_parts`): a count of PRs, not a spend bound, s
 
 ## Before leaving
 
-Every checklist item is marked done and claimed, or left open for a later part, the tree is formatted, and the validation commands have run once over the integrated tree. Then load pendulum-prove-acceptance.
+Every checklist item is marked done and claimed, or left open for a later part, the tree is formatted, and the validation the task card asks for has run over the integrated tree. Then load pendulum-prove-acceptance.

@@ -12,7 +12,7 @@ import { runHarness, seedSessionTotal } from "../scripts/lib/harness.mjs";
 import { writeUsage } from "../scripts/lib/session.mjs";
 import { capReached, harnessActivity, harnessMarker, selectReady, spendMarker, stageSpendLine, sumSpend, usdText } from "../scripts/lib/logic.mjs";
 import { CODEX_PRICES, UNKNOWN_WHY, claudeRunningTotals } from "../scripts/lib/usage.mjs";
-import { artifactRecord, localSpendOf } from "../scripts/lib/github.mjs";
+import { localSpendOf } from "../scripts/lib/github.mjs";
 import { daySpend } from "../scripts/dispatch.mjs";
 import { costOf } from "../../bench/lib/cost.mjs";
 import { spendRecords, withLines } from "../../bench/lib/objective.mjs";
@@ -85,7 +85,7 @@ async function endToEnd(rec, why, { harness, model }) {
   // daily_usd's total: the spend line's known dollars plus one run of unknown cost, and the gate's words say so.
   const body = `<!-- pendulum:7:progress:work:1 -->\nPendulum work.\n${spendMarker(line.usd, line.parts)}`;
   const today = new Date().toISOString();
-  const day = daySpend([], localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
+  const day = daySpend(localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
   assert.deepEqual([day.spentToday, day.unknownToday], [knownUsd, 1], `${why}: daily_usd's total`);
   const gate = selectReady({ issues: [{ number: 9, labels: [] }], maxConcurrent: 3, dailyUsd: 0.01, spentToday: Math.max(day.spentToday, 0.01), unknownToday: day.unknownToday });
   assert.match(gate.skipped[0].reason, /plus 1 run of unknown cost of \$0\.01\)$/, `${why}: daily_usd's words`);
@@ -183,12 +183,12 @@ console.log(JSON.stringify({ type: "result", sessionId: "s" + n, exitCode: 0, us
   }
 });
 
-test("an Actions stage killed before it wrote result.json counts toward daily_usd as a run of unknown cost, never dropped", () => {
-  // #7 wrote its result.json; #8's stage was killed first, so its artifact (the upload runs always) has none.
-  const records = [artifactRecord({ id: 1, name: "pendulum-usage-7" }, { harness: "claude", usd: 2, runs: 1 }), artifactRecord({ id: 2, name: "pendulum-usage-8" }, null)];
-  assert.deepEqual(records.map((r) => [r.artifact, r.usd, r.usdUnknown ?? 0]), [["pendulum-usage-7", 2, 0], ["pendulum-usage-8", null, 1]]);
-  assert.deepEqual(sumSpend(records), { usd: 2, unknown: 1 });
-  assert.deepEqual(daySpend(records, { usd: 0, unknown: 0 }), { spentToday: 2, unknownToday: 1, billingToday: {} }, "daily_usd's total");
+test("#909 an Actions stage killed before it wrote result.json counts toward daily_usd once, from its progress comment's last line, with no artifact downloaded", () => {
+  // #7's stage ended with its final line; #8's was killed while its second run was going: its last line is interim.
+  const today = new Date().toISOString();
+  const comment = (n, usd, parts) => ({ id: n, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body: `<!-- pendulum:${n}:progress:work:1 -->\nPendulum work.\n${spendMarker(usd, parts)}` });
+  const lines = [comment(7, 2, null), comment(8, 0.5, { usdUnknown: 1, usdUnknownWhy: ["unreported"], running: true, usdRunning: 1 })];
+  assert.deepEqual(daySpend(localSpendOf(lines, today.slice(0, 10))), { spentToday: 2.5, unknownToday: 1, billingToday: {} }, "daily_usd's total");
 });
 
 test("#483 review: the smaller cases of unknown spend each read as unknown, and the day's unread spend is no $0", async () => {
