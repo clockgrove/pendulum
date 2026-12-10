@@ -342,8 +342,10 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
     // The poll's pause (#910): the PR read again every FOLLOW_QUICK_MS, conditionally (an unchanged PR answers 304,
     // which the rate limit does not count); the next pass runs as soon as the PR changed (merged, a label, a push, a
     // comment), else after `pollMs` as before, so no more passes run than before.
+    // The baseline is the PR as read after this pass, so a change before the first quick read wakes it too.
     const until = now() + pollMs;
-    let mark = null;
+    const prKey = (p) => (p ? `${p.updated_at}|${p.state}|${p.head?.sha}` : null);
+    let mark = prKey(pr);
     while (!stopping()) {
       yield { wait: Math.max(1, Math.min(FOLLOW_QUICK_MS, until - now())) };
       if (now() >= until) break;
@@ -353,7 +355,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       } catch {
         pr = null;
       }
-      const seen = pr ? `${pr.updated_at}|${pr.state}|${pr.head?.sha}` : null;
+      const seen = prKey(pr);
       if (mark && seen && seen !== mark) break;
       mark = seen ?? mark;
     }

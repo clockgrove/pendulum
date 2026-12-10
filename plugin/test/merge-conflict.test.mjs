@@ -556,7 +556,14 @@ test("local --wait with auto_merge off reads the PR's queue entry each poll and 
 
 test("#910: local --wait runs its next merge pass as soon as the PR changes, not at the end of the poll", async () => {
   // The PR is read every 15 s between passes; it changes two minutes in (merged), with the poll set to 30 minutes.
-  const r = await followOf({ merge: ["queued", { action: "finish" }], pr: prOf(), "pr-quick": (s, min) => ({ updated_at: min < 2 ? "2026-11-20T10:00:00Z" : "2026-11-20T10:02:00Z", state: min < 2 ? "open" : "closed", head: { sha: "x" } }) }, { pollMs: 30 * 60_000 });
+  const r = await followOf({ merge: ["queued", { action: "finish" }], pr: prOf({ updated_at: "2026-11-20T10:00:00Z" }), "pr-quick": (s, min) => (min < 2 ? prOf({ updated_at: "2026-11-20T10:00:00Z" }) : prOf({ updated_at: "2026-11-20T10:02:00Z", state: "closed" })) }, { pollMs: 30 * 60_000 });
   assert.equal(r.value, true);
   assert.ok(r.minutes < 3, `followed for ${r.minutes} min`);
+});
+
+test("#910: local --wait wakes on a PR that changed before its first quick read, measured from the PR read after the pass", async () => {
+  // The PR is open when read after the pass and closed by the first quick read 15 s later; the poll is 30 minutes.
+  const r = await followOf({ merge: ["queued", { action: "finish" }], pr: prOf({ updated_at: "2026-11-20T10:00:00Z" }), "pr-quick": prOf({ updated_at: "2026-11-20T10:00:10Z", state: "closed" }) }, { pollMs: 30 * 60_000 });
+  assert.equal(r.value, true);
+  assert.ok(r.minutes < 1, `followed for ${r.minutes} min`);
 });
