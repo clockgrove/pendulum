@@ -1788,7 +1788,8 @@ export class Local {
     if (code !== 0) throw Object.assign(new Error(`git clone of ${this.repoFull} failed (exit ${code})`), { startStep: "clone", exitCode: code });
     pinGitDir(dir, pin);
     // Its package caches start as its own copy of this machine's seed store (seed.mjs), which its first install adds to.
-    laySeed(this.seedDir(), seedCaches(this.ws(issue), dir));
+    // One that fails (a full disk) leaves that cache empty, a cold start; the stage goes on.
+    for (const f of laySeed(this.seedDir(), seedCaches(this.ws(issue), dir))) log(`seed store: ${f.name}'s cache starts empty: ${String(f.error?.message || f.error).slice(0, 160)}`);
     // The Objective's first stage on this machine pays for this clone and a cold install: reported apart (worker.mjs).
     this.firstSetup.set(issue, Date.now() - started);
     return dir;

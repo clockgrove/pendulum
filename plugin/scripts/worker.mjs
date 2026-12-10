@@ -995,7 +995,7 @@ async function main() {
     // A local Objective's first install on this machine, before any harness ran on its caches, when it only fetched on a
     // branch made from the default branch: what it fetched joins the machine's seed store (seed.mjs seedable). A failure
     // to add it costs later Objectives a download, not this stage.
-    const seed = seedable({ first, resumed, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
+    const seed = seedable({ first, resumed, setup: !!inputs.setup, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
     if (seed) {
       try {
         keepSeed(seed.seed, seed.caches);

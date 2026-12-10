@@ -1,25 +1,54 @@
 // Local mode's seed store (#909): the package caches local Objectives on one machine start from. Pendulum alone writes
 // it, under `<dev>/.pendulum/seed`, where no sandbox may write; each Objective's caches are its own layer, a
 // copy-on-write copy of the seed made with its fresh clone (laySeed), which its sandboxes write and no other Objective
-// reads. Only an Objective's first install on the machine adds to the seed (keepSeed), before any harness has run on
+// reads. Only an Objective's first install on the machine replaces the seed (keepSeed), before any harness has run on
 // its caches. Those installs run with --ignore-scripts (checkout.mjs INSTALLS), so they only fetch; npm's, pnpm's and
 // Yarn's caches are content-addressed and checked against the lockfile's integrity hashes.
-import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
-
-/** An Objective's package caches by seed name (local.mjs stageEnv): npm's and Yarn's in its directory `ws`, pnpm's and Bun's in its clone's node_modules. */
-export const seedCaches = (ws, clone) => ({ npm: join(ws, "npm-cache"), yarn: join(ws, "yarn-cache"), pnpm: join(clone, "node_modules", ".pnpm-store"), bun: join(clone, "node_modules", ".bun-cache") });
-
-// A clone of each file where the filesystem can (reflink), else a copy: an Objective writing its layer never writes the seed.
-const COPY = { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true };
+// The seed is one generation (`g-*`) of those caches, named by `current`: the latest first install's, so it holds what
+// one Objective of the repository fetched and grows with nothing else. The generation before it is kept until the next,
+// for a stage that read the name before it moved and is copying it still.
+import { constants, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 
 /**
- * Whether a first stage's install may add to the seed: the Objective's first stage on this machine (`first`), on a
- * branch made from the default branch rather than an existing one (`resumed`) an agent may have written, whose
- * install succeeded (`ok`) and was Pendulum's own choice (checkout.mjs installChoice `auto`) of installs that only fetch
- * (INSTALLS `fetchOnly`). A command the repository gives, or a build of a source package, could write the caches.
+ * An Objective's package caches by seed name (local.mjs stageEnv), each `{root, parts}`: npm's and Yarn's in its
+ * directory `ws`, pnpm's and Bun's in its clone's node_modules. The parts are walked one by one (plainDir), never as a
+ * path a link could redirect.
  */
-export const seedable = ({ first, resumed, ok, choice }) => !!first && !resumed && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
+export const seedCaches = (ws, clone) => ({
+  npm: { root: ws, parts: ["npm-cache"] },
+  yarn: { root: ws, parts: ["yarn-cache"] },
+  pnpm: { root: clone, parts: ["node_modules", ".pnpm-store"] },
+  bun: { root: clone, parts: ["node_modules", ".bun-cache"] },
+});
+
+/**
+ * A cache's directory, or null when one of its parts is a link (lstat): a node_modules the repository committed as a
+ * link, say, would carry the removal and the copy out of the clone.
+ */
+export function plainDir({ root, parts }) {
+  let dir = root;
+  for (const part of parts) {
+    dir = join(dir, part);
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    if (!st) return dir;
+    if (st.isSymbolicLink()) return null;
+  }
+  return dir;
+}
+
+// A clone of each file where the filesystem can (reflink), else a copy: an Objective writing its layer never writes the
+// seed. A link is never copied, into the seed or out of it: no cache needs one, and one could point anywhere.
+const COPY = { recursive: true, mode: constants.COPYFILE_FICLONE, filter: (src) => !lstatSync(src).isSymbolicLink() };
+
+/**
+ * Whether a first stage's install may make the seed: the Objective's first stage on this machine (`first`), on a
+ * branch made from the default branch rather than an existing one (`resumed`) an agent may have written, with no setup
+ * command run before it (`setup`: what one writes in the caches is the repository's), whose install succeeded (`ok`)
+ * and was Pendulum's own choice (checkout.mjs installChoice `auto`) of installs that only fetch (INSTALLS `fetchOnly`).
+ * A command the repository gives, or a build of a source package, could write the caches.
+ */
+export const seedable = ({ first, resumed, setup, ok, choice }) => !!first && !resumed && !setup && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
 
 /** The seed serve hands an Objective's first stage (PENDULUM_LOCAL_SEED: `{seed, caches}`), or null. */
 export const seedOf = (text) => {
@@ -31,45 +60,61 @@ export const seedOf = (text) => {
   }
 };
 
-/** Make an Objective's `caches` its own copy of the seed's (`seed`/<name>), or empty where the seed has none. */
-export function laySeed(seed, caches) {
-  for (const [name, dir] of Object.entries(caches)) {
-    rmSync(dir, { recursive: true, force: true });
-    if (existsSync(join(seed, name))) cpSync(join(seed, name), dir, COPY);
+/** The seed's current generation directory, or null when it has none. */
+const currentOf = (seed) => {
+  let name;
+  try {
+    name = readFileSync(join(seed, "current"), "utf8").trim();
+  } catch {
+    return null;
   }
+  return name && name === basename(name) ? join(seed, name) : null;
+};
+
+/**
+ * Make an Objective's `caches` its own copy of the seed's current generation, or empty where it has none. A cache whose
+ * copy fails (a full disk) is left empty, a cold start, and named in what it returns: `[{name, error}]`, empty when
+ * every cache was laid. A seed never fails the stage that lays it.
+ */
+export function laySeed(seed, caches) {
+  const gen = currentOf(seed);
+  const failed = [];
+  for (const [name, cache] of Object.entries(caches)) {
+    let dir = null;
+    try {
+      dir = plainDir(cache);
+      if (!dir) continue;
+      rmSync(dir, { recursive: true, force: true });
+      if (gen && lstatSync(join(gen, name), { throwIfNoEntry: false })?.isDirectory()) cpSync(join(gen, name), dir, COPY);
+    } catch (error) {
+      failed.push({ name, error });
+      if (!dir) continue;
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // What the copy left stays: the install checks each entry against the lockfile's integrity hashes.
+      }
+    }
+  }
+  return failed;
 }
 
 /**
- * Add to the seed what an Objective's `caches` hold and it lacks. Each new entry (a file, or a directory the seed has
- * no part of) is copied whole into `seed`/.incoming, on the seed's own filesystem, and renamed into place, so a stage
- * laying the seed meanwhile copies all of an entry or none of it. Entries the seed has are kept: their content is
- * what their name addresses. A second writer of the same entry is no error.
+ * Make what an Objective's `caches` hold the seed: copied whole into a new generation, which `current` then names (a
+ * file written beside it and renamed over it), so a stage laying the seed meanwhile reads one generation or the other.
+ * Every generation but the new one and the one before it is removed.
  */
 export function keepSeed(seed, caches) {
-  const incoming = join(seed, ".incoming");
-  mkdirSync(incoming, { recursive: true });
-  const add = (from, to) => {
-    for (const e of readdirSync(from, { withFileTypes: true })) {
-      const src = join(from, e.name);
-      const dst = join(to, e.name);
-      if (existsSync(dst)) {
-        if (e.isDirectory()) add(src, dst);
-        continue;
-      }
-      const stage = mkdtempSync(join(incoming, "e-"));
-      try {
-        cpSync(src, join(stage, e.name), COPY);
-        renameSync(join(stage, e.name), dst);
-      } catch (err) {
-        if (!existsSync(dst)) throw err;
-      } finally {
-        rmSync(stage, { recursive: true, force: true });
-      }
-    }
-  };
-  for (const [name, dir] of Object.entries(caches)) {
-    if (!existsSync(dir)) continue;
-    mkdirSync(join(seed, name), { recursive: true });
-    add(dir, join(seed, name));
+  mkdirSync(seed, { recursive: true });
+  const before = currentOf(seed);
+  const gen = mkdtempSync(join(seed, "g-"));
+  for (const [name, cache] of Object.entries(caches)) {
+    const dir = plainDir(cache);
+    if (dir && lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) cpSync(dir, join(gen, name), COPY);
   }
+  const next = join(seed, `current.${process.pid}`);
+  writeFileSync(next, basename(gen));
+  renameSync(next, join(seed, "current"));
+  const keep = new Set([basename(gen), before && basename(before)]);
+  for (const e of readdirSync(seed, { withFileTypes: true })) if (e.isDirectory() && !keep.has(e.name)) rmSync(join(seed, e.name), { recursive: true, force: true });
 }
