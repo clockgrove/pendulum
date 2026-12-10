@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { parseBlockedBy, priorityOf, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
+import { dailyCapWake, parseBlockedBy, priorityOf, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -45,6 +45,13 @@ test("max_concurrent minus running caps the start list", () => {
   const full = selectReady({ issues, maxConcurrent: 2, dailyUsd: 100 });
   assert.deepEqual(full.ready, []);
   assert.equal(full.reason, "max_concurrent reached");
+});
+
+test("#962: daily_usd's hold is its skips' code, whatever they say: the wake at the UTC day's turn, never on a spend not read", () => {
+  const now = Date.parse("2026-12-10T15:00:00Z");
+  const held = selectReady({ issues: [issue(1)], maxConcurrent: 3, dailyUsd: 1, spentToday: 2 }).skipped.map((s) => ({ ...s, reason: "reworded" }));
+  const said = [{ number: 1, reason: "daily_usd reached ($2 of $1)" }];
+  assert.deepEqual([dailyCapWake(held, { now }), dailyCapWake(held, { usageError: "HTTP 502", now }), dailyCapWake(said, { now })], [Date.parse("2026-12-11T00:00:00Z"), null, null]);
 });
 
 test("daily_usd reached starts nothing; a run of unknown cost adds no dollars and is named beside them", () => {
@@ -215,6 +222,17 @@ test("requeueLine: the issue's one line at a re-enqueue, codes and times only", 
   assert.equal(requeueLine(300, { at: "2026-11-09T10:40:04Z", code: "checks_timed_out" }, 2), "Pendulum: the merge queue dropped PR #300 (checks_timed_out) at Nov 9, 10:40 AM UTC; enqueued again (try 2).");
   assert.equal(requeueLine(300, { at: "<b>", code: "unknown" }, 2), "Pendulum: the merge queue dropped PR #300 (unknown) at an unknown time; enqueued again (try 2).");
   assert.equal(requeueLine(300, { at: "2026-11-09T10:40:04.123Z", code: "failed_checks" }, 2).includes("\n"), false);
+});
+
+test("#962: a work job is finishing once its final tick step has started, by GitHub's step number, whatever the step is named; the number is the template's", async () => {
+  const { FINAL_TICK_STEP, liveJobsOf } = await import("../scripts/lib/github.mjs");
+  const { parseYaml } = await import("../scripts/lib/yaml.mjs");
+  const { renderWorkflow } = await import("../scripts/setup.mjs");
+  const doc = parseYaml(renderWorkflow(readFileSync(new URL("../workflow-template.yml", import.meta.url), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: "clockgrove/pendulum@v1.2.3", ci_workflow: "Quality", default_branch: "main" }));
+  // GitHub's "Set up job" is step 1; the template's steps follow in order, the final tick last.
+  assert.equal(doc.jobs.work.steps.length + 1, FINAL_TICK_STEP);
+  const job = (number, status) => ({ name: "work (12)", status: "in_progress", steps: [{ name: "renamed", number, status }] });
+  assert.deepEqual([job(FINAL_TICK_STEP, "in_progress"), job(FINAL_TICK_STEP - 1, "completed"), job(FINAL_TICK_STEP, "queued")].map((j) => liveJobsOf([j]).finishing.has(12)), [true, false, false]);
 });
 
 test("activePendulumJobs: a run's jobs not yet completed are live, by Objective; a failed listing throws for the strict callers, so the dispatcher leaves a Running Objective alone instead of Blocking it as vanished", async () => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { EXIT_PROMPT, acceptanceEntries, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, namesPath, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { EXIT_PROMPT, findingLine, acceptanceEntries, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, namesPath, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
@@ -131,9 +131,9 @@ test("review: findings parse from a fenced block and snap to diff lines", () => 
   const comments = snapComments(findings, diff);
   assert.deepEqual(comments, [
     { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance 1: b is unused" },
-    { path: "src/a.ts", line: 2, side: "RIGHT", body: "**Finding on `src/a.ts` line 99**, which this PR's diff does not show, so it is placed here:\n\nrule x", at: { path: "src/a.ts", line: 99, body: "rule x" } },
+    { path: "src/a.ts", line: 2, side: "RIGHT", body: `${findingLine({ path: "src/a.ts", line: 99 })}\n**Finding on \`src/a.ts\` line 99**, which this PR's diff does not show, so it is placed here:\n\nrule x`, at: { path: "src/a.ts", line: 99, body: "rule x" } },
     // line 1 is a context line in the hunk, so it is kept
-    { path: "src/a.ts", line: 1, side: "RIGHT", body: "**Finding on `elsewhere.ts` line 1**, which this PR's diff does not show, so it is placed here:\n\nacceptance 2", at: { path: "elsewhere.ts", line: 1, body: "acceptance 2" } },
+    { path: "src/a.ts", line: 1, side: "RIGHT", body: `${findingLine({ path: "elsewhere.ts", line: 1 })}\n**Finding on \`elsewhere.ts\` line 1**, which this PR's diff does not show, so it is placed here:\n\nacceptance 2`, at: { path: "elsewhere.ts", line: 1, body: "acceptance 2" } },
   ]);
   assert.deepEqual(parseFindings("no json here"), []);
   assert.deepEqual(parseFindings('prose {"comments": [{"path":"a","line":1,"body":"x"}]}'), [{ path: "a", line: 1, body: "x" }]);

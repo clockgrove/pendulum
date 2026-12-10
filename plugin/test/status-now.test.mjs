@@ -3,10 +3,10 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { nowOf, progressNowOf, questionOf } from "../scripts/lib/status.mjs";
+import { blockedReasonOf, nowOf, progressNowOf, questionOf } from "../scripts/lib/status.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
-import { questionMarker } from "../scripts/lib/logic.mjs";
+import { blockMarker, questionMarker } from "../scripts/lib/logic.mjs";
 import { questionNotice } from "../scripts/lib/session.mjs";
 
 const ME = { login: "pendulum-dev", type: "User" };
@@ -61,4 +61,27 @@ test("question: an earlier Question's notice, from before the label went on agai
 
 test("a fact GitHub refused is unknown, with why, never a guess", () => {
   assert.deepEqual(nowOf({ state: "In review", number: 3, wait: null, pr: { number: 4, sha: SHA }, required: ["test"], checks: { unknown: "check-runs unreadable (HTTP 403)" } }), { kind: "unknown", why: "the checks on bbbbbbb: check-runs unreadable (HTTP 403)" });
+});
+
+test("#962: a Blocked notice's stage and reason are its record's, whatever its line says", () => {
+  const body = `<!-- pendulum:7:blocked:work:r1 -->\nStopped in work, reworded.\n${blockMarker("work", 8, { stage: "work", reason: "validation red after Pendulum's second pass" })}`;
+  assert.deepEqual(blockedReasonOf([{ user: ME, html_url: "b1", body }], 7, own), { stage: "work", cause: "work", text: "validation red after Pendulum's second pass", url: "b1" });
+});
+
+test("#962: a running stage's step and its start are its Now row's record, with no table to read them from", () => {
+  const t0 = at("2026-12-10T06:09:00Z");
+  const lines = [
+    [t0 + 60_000, "pre-review-validation pass 1 (required checks)", { step: "ci", begin: true }],
+    [t0 + 61_000, "waiting for required checks (quality) on d95e570", { step: "ci", sha: "d95e570", wait: true }],
+  ];
+  const card = progressCard({ stage: "review", issue: 535, started: t0, now: t0 + 300_000, lines, zone: "America/Los_Angeles", runId: "r1", spend: 0, parts: { running: true }, table: false });
+  const p = progressNowOf([{ user: ME, html_url: "u1", body: `<!-- pendulum:535:progress:review:r1 -->\n${progressBody(card, "- the log")}` }], 535, own);
+  assert.deepEqual([p.step, p.since], ["waiting for CI on `d95e570` · 4 min", "2026-12-10T06:10:00Z"]);
+});
+
+test("#962: a Question notice's stage and question are its record's, whatever its line says", () => {
+  const notice = questionNotice({ stage: "review", reason: "which port?" }).replace("Question (review):", "Asked in review:");
+  const comments = [{ user: ME, html_url: "q2", created_at: "2026-12-10T07:00:00Z", body: `${questionMarker(7, { stage: "review", runId: "r2", form: "issue" })}\n${notice}` }];
+  const q = questionOf(comments, 7, own, "2026-12-10T06:59:00Z");
+  assert.deepEqual([q.stage, q.text], ["review", "which port?"]);
 });

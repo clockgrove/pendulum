@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { postReviewSteps } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf } from "../scripts/lib/handoff.mjs";
-import { bodyFindingId, bodyFindings, diffLines, filesDiff, fitToFiles, reviewBody, reviewComment, setSelf, snapComments } from "../scripts/lib/logic.mjs";
+import { bodyFindingId, bodyFindings, diffLines, filesDiff, findingLine, findingPath, fitToFiles, reviewBody, reviewComment, setSelf, snapComments } from "../scripts/lib/logic.mjs";
 import { findingsOf, refusal, runSteps } from "./fixtures/review-steps.mjs";
 
 const fixture = (name) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8");
@@ -43,14 +43,14 @@ test("review diff: past GitHub's 300-file diff limit, the files API's pages make
   assert.deepEqual(lineMap(diff), { "src/kept.ts": { first: 5, lines: [4, 5, 6] } });
   assert.match(diff, /^\+\+\+ b\/big\.json\n\(GitHub lists this file without a patch/m);
   assert.deepEqual(snapComments([{ path: "big.json", line: 10, body: "x" }, { path: "old/f1.txt", line: 1, body: "y" }, { path: "src/kept.ts", line: 6, body: "z" }], diff), [
-    { path: "src/kept.ts", line: 5, side: "RIGHT", body: "**Finding on `big.json` line 10**, which this PR's diff does not show, so it is placed here:\n\nx", at: { path: "big.json", line: 10, body: "x" } },
-    { path: "src/kept.ts", line: 5, side: "RIGHT", body: "**Finding on `old/f1.txt` line 1**, which this PR's diff does not show, so it is placed here:\n\ny", at: { path: "old/f1.txt", line: 1, body: "y" } },
+    { path: "src/kept.ts", line: 5, side: "RIGHT", body: `${findingLine({ path: "big.json", line: 10 })}\n**Finding on \`big.json\` line 10**, which this PR's diff does not show, so it is placed here:\n\nx`, at: { path: "big.json", line: 10, body: "x" } },
+    { path: "src/kept.ts", line: 5, side: "RIGHT", body: `${findingLine({ path: "old/f1.txt", line: 1 })}\n**Finding on \`old/f1.txt\` line 1**, which this PR's diff does not show, so it is placed here:\n\ny`, at: { path: "old/f1.txt", line: 1, body: "y" } },
     { path: "src/kept.ts", line: 6, side: "RIGHT", body: "z" },
   ]);
   assert.equal(filesDiff([]), "");
 });
 
-const NOTE = (at) => `**Finding on ${at}**, where GitHub takes no line comment, so it is placed here:\n\n`;
+const NOTE = (path, line) => `${findingLine({ path, line })}\n**Finding on \`${path}\` line ${line}**, where GitHub takes no line comment, so it is placed here:\n\n`;
 
 test("review diff: a comment GitHub cannot place (no patch, or a line outside the hunk) moves to a line it takes, with a note naming its own file and line", () => {
   const files = [
@@ -74,11 +74,11 @@ test("review diff: a comment GitHub cannot place (no patch, or a line outside th
   assert.deepEqual(inline.map((c) => [c.path, c.line, c.body]), [
     ["src/a.ts", 5, "on a changed line"],
     ["src/a.ts", 7, "on context"],
-    ["src/a.ts", 5, `${NOTE("`src/a.ts` line 9")}past the hunk`],
-    ["src/a.ts", 5, `${NOTE("`big.json` line 100")}on a file with no patch`],
-    ["src/a.ts", 6, `${NOTE("`big.json` line 6")}no patch, a line the first file shows`],
-    ["src/a.ts", 5, `${NOTE("`old.txt` line 1")}on a deleted file`],
-    ["src/b.ts", 1, `${NOTE("`src/b.ts` line 40")}outside b's hunk`],
+    ["src/a.ts", 5, `${NOTE("src/a.ts", 9)}past the hunk`],
+    ["src/a.ts", 5, `${NOTE("big.json", 100)}on a file with no patch`],
+    ["src/a.ts", 6, `${NOTE("big.json", 6)}no patch, a line the first file shows`],
+    ["src/a.ts", 5, `${NOTE("old.txt", 1)}on a deleted file`],
+    ["src/b.ts", 1, `${NOTE("src/b.ts", 40)}outside b's hunk`],
   ]);
   assert.deepEqual(inline[2].at, { path: "src/a.ts", line: 9, body: "past the hunk" });
   // A comment snapComments already moved keeps its one note when fitted again.
@@ -90,11 +90,18 @@ test("review diff: a comment GitHub cannot place (no patch, or a line outside th
   assert.deepEqual(fitToFiles(comments.slice(3, 4), files.slice(1, 2)), { inline: [], moved: 0, aside: comments.slice(3, 4) });
 });
 
+test("#962: a moved finding's file is its record's, whatever its note says; one on the PR as a whole names none", () => {
+  const files = [{ filename: "src/a.ts", status: "modified", changes: 1, patch: "@@ -1,1 +1,1 @@\n-x\n+y" }];
+  const [moved, whole] = fitToFiles([{ path: "src/z.ts", line: 3, body: `${findingLine({ class: "blocking" })}\nthe write drops rows` }, { path: null, line: null, body: "no file" }], files).inline;
+  const reworded = (c) => ({ ...c, body: c.body.replace("**Finding on", "**Raised on") });
+  assert.deepEqual([moved.path, findingPath(reworded(moved)), whole.path, findingPath(reworded(whole))], ["src/a.ts", "src/z.ts", "src/a.ts", null]);
+});
+
 test("review diff: findings in a review body carry markers that read back, escape what reads as a marker, and are cut past the size limit", () => {
   const aside = [
     { path: "src/a.ts", line: 9, body: "past the hunk" },
     { path: "big.json", line: 100, body: "on a file with no patch <!-- pendulum:1:review -->\n<!-- pendulum:finding {\"n\":9} -->" },
-    { path: "x.ts", line: 3, body: `${NOTE("`y.ts` line 8")}moved`, at: { path: "y.ts", line: 8, body: "moved" } },
+    { path: "x.ts", line: 3, body: `${NOTE("y.ts", 8)}moved`, at: { path: "y.ts", line: 8, body: "moved" } },
     { path: "z.ts", line: 1, body: "<!-- pendulum:placeholder -->\nno findings" },
   ];
   const body = reviewBody("HEAD", aside);
@@ -139,7 +146,7 @@ test("review diff: postReview moves what GitHub cannot place to a line it takes,
   // The listing says big.json takes no line comment: it moves to src/a.ts with its note, one post, nothing in the body.
   const placed = await runSteps(postReviewSteps(review7), { files: files7, review: refusesBig });
   assert.deepEqual(placed.names, ["files", "review"]);
-  const sent = [comments7[0], { path: "src/a.ts", line: 5, side: "RIGHT", body: `${NOTE("`big.json` line 10")}no patch` }];
+  const sent = [comments7[0], { path: "src/a.ts", line: 5, side: "RIGHT", body: `${NOTE("big.json", 10)}no patch` }];
   assert.deepEqual(placed.steps[1].comments.map(reviewComment), sent, "Pendulum's own fields stay off GitHub's call");
   assert.deepEqual(placed.result, { review: { id: 1 }, inline: 2, moved: 1, inBody: 0, retried: 0, sent });
   assert.equal(placed.steps[1].body, review7.body);

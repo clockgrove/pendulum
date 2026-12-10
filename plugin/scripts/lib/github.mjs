@@ -2158,10 +2158,12 @@ export async function downloadArtifactResult(repo, artifact, token) {
 export const workflowFile = (env = process.env) => /\/(\.github\/workflows\/([^@/]+))@/.exec(env.GITHUB_WORKFLOW_REF || "")?.[2] || "pendulum.yml";
 
 /**
- * The work job's last step, which ticks the dispatcher as the job ends (workflow-template.yml): its name as the
- * workflow file gives it, the part every rendered workflow carries.
+ * The work job's last step, which ticks the dispatcher as the job ends (workflow-template.yml): its `number` as GitHub's
+ * jobs API lists the job's steps (GitHub's own "Set up job" is 1, then the template's steps in order, a skipped one
+ * included; a test checks it against the template). Only GitHub's post steps come after it, so a step of that number or
+ * later that has started says the tick has.
  */
-const FINAL_TICK_STEP = /^Dispatch tick \(this worker finished\b/;
+export const FINAL_TICK_STEP = 8;
 
 /**
  * The Objectives with a live Pendulum job, by kind: `work (N)` and `review (pendulum/N)` jobs not yet completed, and the
@@ -2189,7 +2191,7 @@ export function liveJobsOf(jobs, out = { work: new Set(), review: new Set(), wak
     if (j.status === "completed") continue;
     const w = /^work \((\d+)\)$/.exec(j.name || "");
     if (w) out.work.add(Number(w[1]));
-    if (w && (j.steps || []).some((st) => FINAL_TICK_STEP.test(String(st?.name ?? "")) && (st.status === "in_progress" || st.status === "completed"))) out.finishing.add(Number(w[1]));
+    if (w && (j.steps || []).some((st) => Number.isInteger(st?.number) && st.number >= FINAL_TICK_STEP && (st.status === "in_progress" || st.status === "completed"))) out.finishing.add(Number(w[1]));
     const r = /^review \(pendulum\/(\d+)\)$/.exec(j.name || "");
     if (r) out.review.add(Number(r[1]));
     const wake = parseWake(j.name);

@@ -61,7 +61,7 @@ import { ghApi } from "./lib/gh.mjs";
 import { decide, extraSpend, falseHoldCost, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
 import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
-import { findingAsks, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
+import { findingAsks, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
 import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../plugin/scripts/lib/proc.mjs";
 import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
@@ -381,7 +381,7 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
     bodyDiffOf: bodyDiffOf ? keep(reads.bodies, (at) => String(at), bodyDiffOf) : null,
   });
   if (!asked.length) return { error: "the check asked no question on the rebuilt inputs" };
-  const cls = /\*\*Class: (blocking|follow-up)/.exec(root.body || "")?.[1] ?? null;
+  const cls = findingMark(root)?.class ?? null;
   return { finding: { id: j.findingId, from: j.from ?? null, author: root.user?.login ?? null, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: reads.diffs[root.original_commit_id]?.v ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover, context: approximate.length ? "approximate" : "exact", approximate, replay };
 }
 

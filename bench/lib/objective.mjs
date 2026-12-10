@@ -24,7 +24,7 @@
 //   wall       activation to merged; runner minutes from the job log.
 import { bySelf, dispatchLatency, pendulumLogin, phaseMinutes, setupSeconds, stageLastWrite } from "./phases.mjs";
 import { ACCOUNT, accountUse, costOf, decisionSpendRecords, stageHarnessOf, stageOf, stageSpendRecords, withLines } from "./cost.mjs";
-import { BLOCK_CAUSES, blockCauseOf, rebaseTally, spendText } from "../../plugin/scripts/lib/logic.mjs";
+import { BLOCK_CAUSES, blockCauseOf, blockReasonOf, rebaseTally, spendText } from "../../plugin/scripts/lib/logic.mjs";
 import { billingText, unknownText } from "../../plugin/scripts/lib/usage.mjs";
 import { HANDOVER_LABEL, carriesHandover, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { activationEvents, DRAFT_LABEL, latestDraftEvent } from "../../plugin/scripts/lib/activation.mjs";
@@ -575,25 +575,10 @@ export function idleStall(collected, since, mergedAt, { app = null, requests = [
   return { minutes, from: iso(worst.from), until: iso(worst.until), thresholdMinutes, stalled: minutes > thresholdMinutes };
 }
 
-/** `s` without its `<!-- ... -->` spans; an unclosed one runs to the end. A scan, not a regex, so nothing it cuts can rejoin. */
-function withoutComments(s) {
-  let out = "";
-  let i = 0;
-  for (;;) {
-    const open = s.indexOf("<!--", i);
-    if (open < 0) return out + s.slice(i);
-    out += s.slice(i, open);
-    const close = s.indexOf("-->", open + 4);
-    if (close < 0) return out;
-    i = close + 3;
-  }
-}
-
-/** The one-line reason from the worker's Blocked comment (session.mjs applyExit): "Blocked (stage): <reason> — ..." */
+/** The reason the worker's Blocked comment records (session.mjs applyExit, logic.mjs blockReasonOf), "<reason> (<stage>)"; null for none. */
 function blockedReason(body) {
-  const text = withoutComments(String(body || "")).replace(/^\s*@\S+\s*/, "").trim();
-  const m = /Blocked \(([^)]*)\):\s*([^\n]*?)(?:\s+—\s+PR #\d+|\s+Fix by pushing|$)/m.exec(text);
-  return m ? `${m[2].trim()} (${m[1]})`.slice(0, 200) : text.split("\n")[0].slice(0, 200);
+  const r = blockReasonOf(body);
+  return r?.reason ? `${r.reason.replace(/\s+/g, " ").trim()}${r.stage ? ` (${r.stage})` : ""}`.slice(0, 200) : null;
 }
 
 /** Whether the Objective reached Blocked after `since`: the label, or the worker's blocked marker comment. */

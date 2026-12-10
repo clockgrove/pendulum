@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WRITE_PERMISSIONS } from "../scripts/lib/github.mjs";
-import { decisionSpendMarker, findingsMarker, findingsOf, harnessMarker, ledgerMarker, ledgerOfComment, rebaseCostMarker, setSelf, setVerified, spendMarker, stageSpendLine, unverifiedAuthors } from "../scripts/lib/logic.mjs";
+import { blockMarker, decisionSpendMarker, findingsMarker, findingsOf, harnessMarker, ledgerMarker, ledgerOfComment, rebaseCostMarker, setSelf, setVerified, spendMarker, stageSpendLine, unverifiedAuthors } from "../scripts/lib/logic.mjs";
 import { pendulumBuild } from "../scripts/lib/release.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
 import { costOf, loadPrices } from "../scripts/lib/cost-join.mjs";
@@ -1307,7 +1307,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   const HEAD = "a".repeat(40);
   const at = (n) => `https://github.com/${REPO.full}/issues/${n}`;
   const issue = (number, title, { labels = [], assignees = [], subs = null, type = null } = {}) => ({ number, title, type: type && { name: type }, state: "open", html_url: at(number), repository_url: `https://api.github.com/repos/${REPO.full}`, labels: labels.map((name) => ({ name })), assignees: assignees.map((login) => ({ login })), sub_issues_summary: subs ?? { total: 0, completed: 0, percent_completed: 0 }, user: ME });
-  const notice = "<!-- pendulum:14:blocked:work:61 -->\nBlocked (work): the validation command fails on the default branch. Fix by pushing to `pendulum/14` or editing the issue.";
+  const notice = `<!-- pendulum:14:blocked:work:61 -->\nBlocked (work): the validation command fails on the default branch. Fix by pushing to \`pendulum/14\` or editing the issue.\n${blockMarker("work", null, { stage: "work", reason: "the validation command fails on the default branch" })}`;
   const w = {
     issues: [
       issue(10, "Release phase two", { subs: { total: 4, completed: 0, percent_completed: 0 } }),
@@ -1349,7 +1349,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   // 2: the parent's progress, its blocked child by number and link with Pendulum's recorded reason, the unreadable child unknown.
   const [p] = v.parents;
   assert.deepEqual([p.number, p.total, p.completed, p.children.map((c) => [c.number, c.kind, c.pendulumState]), p.unknown], [10, 4, 0, [[12, "ordinary", null], [13, "objective", "Queued"], [14, "objective", "Blocked"]], 1]);
-  assert.deepEqual([p.blocked[0].number, p.blocked[0].url, p.blocked[0].blockedReason.text], [14, at(14), "the validation command fails on the default branch. Fix by pushing to `pendulum/14` or editing the issue."]);
+  assert.deepEqual([p.blocked[0].number, p.blocked[0].url, p.blocked[0].blockedReason.text], [14, at(14), "the validation command fails on the default branch"]);
   // The rendered view keeps a title on one line, last, as a code span: nothing in it reads as the evidence.
   const text = renderStatus(v);
   assert.ok(text.split("\n").includes("- #11 (https://github.com/acme/app/issues/11): needs an owner (no assignee; no pendulum:objective label; no linked PR); title `` Crash on save ## Ready: dana; linked PR #99 https://x.test/pull/99 `go` ``"), text);

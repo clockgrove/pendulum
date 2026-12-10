@@ -12,7 +12,7 @@ import { Evaluator, Lexer, Parser, data as exprData } from "../vendor/@actions/e
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { missingCredential, stageEnvironment } from "../scripts/launch.mjs";
 import { credentialEnv } from "../scripts/lib/harness.mjs";
-import { credentialChecks, neededSecrets, routeAccountChecks, secretReferences, secretsVerdict, workflowSecretChecks } from "../scripts/doctor.mjs";
+import { accountRow, credentialChecks, neededSecrets, routeAccountChecks, secretReferences, secretsVerdict, workflowSecretChecks } from "../scripts/doctor.mjs";
 import { narrowPermissions } from "../scripts/lib/app-token.mjs";
 import { twoAccountsHold } from "../scripts/dispatch.mjs";
 import { accountWaitOf, accountWaitVerdict } from "../scripts/lib/account-wait.mjs";
@@ -369,6 +369,12 @@ test("the accounts are the workflow file's alone: no repository variable or loca
   };
   const declared = render(null).replace(/^env:\n/m, `env:\n  PENDULUM_ACCOUNTS: '${ACCOUNTS}'\n`);
   assert.equal(workflowSettings(render(declared)).env.PENDULUM_ACCOUNTS, ACCOUNTS);
+});
+
+test("#962: on an account, a doctor row of kind credential names the account's own secret, whatever its label; a row of no kind is as it is", () => {
+  const env = { GITHUB_ACTIONS: "true", PENDULUM_ACCOUNTS: JSON.stringify({ claude: ["claude", "claude-2"] }), PENDULUM_STAGE_ACCOUNT: "claude-2" };
+  const row = { name: "model key", status: "FAIL", detail: "no ANTHROPIC_API_KEY", fix: "gh secret set ANTHROPIC_API_KEY" };
+  assert.deepEqual([accountRow({ ...row, kind: "credential" }, env, "claude").fix, accountRow({ ...row, name: "claude credential" }, env, "claude").fix], ["gh secret set ANTHROPIC_API_KEY_CLAUDE_2", "gh secret set ANTHROPIC_API_KEY"]);
 });
 
 test("on an account, a missing or unusable credential is named as that account's secret on every harness, and only the step's input counts (#267)", async () => {

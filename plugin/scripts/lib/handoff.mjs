@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, rebaseHandoverText, withoutHandoverLine } from "./handover.mjs";
-import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -61,16 +61,18 @@ const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
 };
 
 /**
- * A finding's text under the safety-only policy: its class line first (logic.mjs classLine), from the class and reason
- * the reviewer gave it, one line and cut at 300 characters, with `asks: test` when the reviewer gave a `follow-up` finding
- * `"asks": "test"` (its only ask is a test, #776; logic.mjs FINDING_ASKS); a finding with no class it names is `blocking`.
+ * A finding under the safety-only policy: `mark`, its record (logic.mjs findingLine: the class and, when the reviewer
+ * gave a `follow-up` finding `"asks": "test"`, that ask: its only ask is a test, #776; logic.mjs FINDING_ASKS), and
+ * `text`, its class line first (logic.mjs classLine), from the class and reason the reviewer gave it, one line and cut at
+ * 300 characters; a finding with no class it names is `blocking`.
  */
 const classed = (c) => {
   const cls = FINDING_CLASSES.includes(c.class) ? c.class : null;
   const reason = typeof c.reason === "string" ? c.reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
   // Only a follow-up finding is test-only: a blocking one never carries `asks`.
   const asks = cls === "follow-up" && FINDING_ASKS.includes(c.asks) ? c.asks : null;
-  return `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
+  const text = `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
+  return { mark: findingLine({ class: cls ?? "blocking", ...(asks ? { asks } : {}) }), text };
 };
 
 /** The comment's entry: its `entry` field, else an "acceptance X:" prefix of its body. */
@@ -181,8 +183,9 @@ export function noReviewReason(recs, reviewOf) {
  * carries the foundation marker (reviewsCover). `review` null with `foundation`: the foundation pass alone, on a PR whose
  * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
- * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` each line comment starts with its class line
- * (findingClass reads it): the class and reason the reviewer gave it (`class`, `reason`), else `blocking`; the comment
+ * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` each line comment starts with its record (logic.mjs
+ * findingLine, which findingClass and findingAsks read) and then its class line: the class and reason the reviewer gave
+ * it (`class`, `reason`), else `blocking`; the comment
  * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge. A comment
  * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) ends with the decision
  * marker, `<!-- pendulum:<issue>:decision:line:<id> -->` (logic.mjs findingDecision, #780).
@@ -213,8 +216,14 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // `decision`: the marker after its text lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
   const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? `\n\n${marker(issue, "decision", c.decision.trim())}` : "");
+  // Under safety-only, the finding's record (logic.mjs findingLine) is its first line, Pendulum's own: never sanitised.
+  const posted = (c) => {
+    if (policy !== SAFETY_ONLY) return `${sanitize(c.body)}${decidedBy(c)}`;
+    const { mark, text } = classed(c);
+    return `${mark}\n${sanitize(text)}${decidedBy(c)}`;
+  };
   const comments = snapComments(
-    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${decidedBy(c)}` : c.body })),
+    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? posted(c) : c.body })),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];
