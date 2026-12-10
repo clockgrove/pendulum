@@ -24,7 +24,7 @@ import { addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, 
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
-import { SRT_GONE, agentUser } from "./lib/proc.mjs";
+import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
@@ -85,6 +85,7 @@ import {
   holdScope,
   observe,
   postValidated,
+  postHandedOff,
   isValidated,
   progressReporter,
   remainingMs,
@@ -259,6 +260,13 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
 export class InstallBlocked extends Error {}
 
 /**
+ * Whether a review stage ends waiting on its head's required checks (#908): only while its checks pass is only waiting
+ * for them (`waiting`, reviewOverlap), with no red held (`heldRed`) and nothing to answer (`answer`). With something to
+ * answer it never does, whatever its budget: a spent cap is the stage's Block, not a wait a fresh stage would end.
+ */
+export const parkOnChecks = ({ heldRed, answer, waiting }) => !heldRed && !answer && !!waiting;
+
+/**
  * The review stage's install (#909), run once by `run()` ({ok, reason}): `installed()` waits for it before a step that
  * runs the repository's code, and throws InstallBlocked when it failed. `beside` (the backend keeps each run apart) starts
  * it at once, beside the reviewer; otherwise the first `installed()` starts it, so a review none of whose steps runs code
@@ -412,6 +420,7 @@ export function answerFed({ fresh, decisions, listed, afterPush }) {
  * is `waiting for required checks on <sha> after the reviewer`. `phase(line)` writes another line of the pass's (its
  * triage's) the same way. `settled()`: whether the pass has ended; `sha()`: the head it waits on. `reviewerDone()` returns
  * the pass's result, waited for; `stop()` ends its wait (the stage ended, or the answer pass's head replaced it).
+ * `waiting()`: whether the pass only waits for the required checks on that head now, nothing of its own running (#908).
  */
 export function reviewOverlap({ run, progress, head, conflicted = async () => false }) {
   const ctl = new AbortController();
@@ -427,8 +436,15 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
   const decided = new Promise((r) => (decide = r));
   const at = () => frozen || head() || "";
   const short = () => String(at()).slice(0, 7);
+  // The head whose required checks the pass only waits for now (its `ci` step with `wait`), its commands and any fix
+  // pass behind it; null while it runs anything (waiting(), #908).
+  let waitingOn = null;
   // A wait that was stopped says nothing more (a triage still finishing, a late reading).
-  const phase = async (line, step = null) => (ctl.signal.aborted ? undefined : progress(who ? `during the ${who}: ${line}` : line, step));
+  const phase = async (line, step = null) => {
+    // Any other line is the pass doing something: unread as a wait, the stage waits in place as before.
+    waitingOn = step?.step === "ci" && step.wait ? (step.sha ?? null) : null;
+    return ctl.signal.aborted ? undefined : progress(who ? `during the ${who}: ${line}` : line, step);
+  };
   const end = () => {
     ending = true;
     if (who === "reviewer") reviewer.abort();
@@ -480,6 +496,8 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
     },
     now,
     besideText: () => (settled ? "" : ` beside the required checks on ${short()}`),
+    // Whether the pass only waits for the required checks on the head it reads: nothing of its own runs until they end.
+    waiting: () => !settled && !!waitingOn && waitingOn === at(),
     reviewerDone: async () => {
       who = null;
       if (!settled) {
@@ -1655,7 +1673,8 @@ async function main() {
   // The install (#909): the reviewer reads the diff and needs none. It runs once, before the first step that runs the
   // repository's code (`installed()`: Pendulum's validation, an answer or fix pass, the finding check's named test), so a
   // review that merges with none of them installs nothing. Where the backend keeps each run apart (local mode) it starts
-  // now, beside the reviewer; on a runner, where one agent call's end stops every agent process, it never runs beside one.
+  // now, beside the reviewer; on a runner, where an agent call's end stops every run in its lane (proc.mjs laneReap), and
+  // the install would share the reviewer's, it never runs beside one.
   // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
   // it is no verdict on the PR. installDeps repairs it once; still broken, the stage Blocks naming the install
   // (InstallBlocked, which the stage's end takes).
@@ -2021,58 +2040,60 @@ async function main() {
   // between the check and the reserve; null when there is none even once the other pass's call is booked (besideShare).
   const claim = (lane) => claimShare(() => noShare(lane), lanes[lane === "review" ? "foundation" : "review"], () => hold(lane));
   const firstStop = new AbortController();
+  // The foundation pass runs in an agent lane of its own (proc.mjs inLane): on a runner, its runs are reaped apart from
+  // the first pass's and its harness state is its own (#906).
   const startFoundation = () =>
     besidePass(
-      async (stop) => {
-        lanes.foundation.on = true;
-        const signal = overlap?.signal ? AbortSignal.any([overlap.signal, stop]) : stop;
-        log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
-        await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
-        const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
-        try {
-          return await foundationReview({
-            model: inputs.reviewerModel,
-            effort: inputs.reviewerEffort,
-            fallback: inputs.reviewerFallback,
-            over: () => over() || overBudget,
-            timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
-            run: async ({ model, effort, label, timeoutMs }) => {
-              // No share even once the first pass's call is booked: no call, and the pass stops at the cap.
-              if ((await claim("foundation")) === null) return { noShare: true };
-              try {
-                const rec = await runHarness(
-                  foundationCall({
-                    harness: inputs.harness,
-                    model,
-                    effort,
-                    label,
-                    timeoutMs,
-                    prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
-                    maxUsd: lanes.foundation.cap,
-                    cwd: checkout,
-                    env: harnessEnv,
-                    eventsFile,
-                    onLine: foundationLive.onLine,
-                    onPass: foundationLive.onPass,
-                    signal,
-                  }),
-                );
-                mark(rec, rec);
-                records.push(rec);
-                return rec;
-              } finally {
-                release("foundation");
-              }
-            },
-          });
-        } finally {
-          lanes.foundation.on = false;
-          await foundationLive.finish();
-        }
-      },
+      (stop) => inLane("foundation", async () => {
+          lanes.foundation.on = true;
+          const signal = overlap?.signal ? AbortSignal.any([overlap.signal, stop]) : stop;
+          log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
+          await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
+          const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
+          try {
+            return await foundationReview({
+              model: inputs.reviewerModel,
+              effort: inputs.reviewerEffort,
+              fallback: inputs.reviewerFallback,
+              over: () => over() || overBudget,
+              timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
+              run: async ({ model, effort, label, timeoutMs }) => {
+                // No share even once the first pass's call is booked: no call, and the pass stops at the cap.
+                if ((await claim("foundation")) === null) return { noShare: true };
+                try {
+                  const rec = await runHarness(
+                    foundationCall({
+                      harness: inputs.harness,
+                      model,
+                      effort,
+                      label,
+                      timeoutMs,
+                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
+                      maxUsd: lanes.foundation.cap,
+                      cwd: checkout,
+                      env: harnessEnv,
+                      eventsFile,
+                      onLine: foundationLive.onLine,
+                      onPass: foundationLive.onPass,
+                      signal,
+                    }),
+                  );
+                  mark(rec, rec);
+                  records.push(rec);
+                  return rec;
+                } finally {
+                  release("foundation");
+                }
+              },
+            });
+          } finally {
+            lanes.foundation.on = false;
+            await foundationLive.finish();
+          }
+      }),
       { onFail: () => firstStop.abort() },
     );
-  let foundationPass = foundationDue && !alreadyReviewed && backend().sandbox.apart ? startFoundation() : null;
+  let foundationPass = foundationDue && !alreadyReviewed && backend().sandbox.lanes ? startFoundation() : null;
   const endFoundation = async () => foundationPass?.end();
   // The foundation pass beside it failed: the stage ends on that failure, with the first pass's call booked.
   const foundationFailed = () => {
@@ -2413,9 +2434,34 @@ async function main() {
     // The checks the reviewer ran beside (on a head already reviewed, those the answer pass starts beside), still going
     // (#700): the answer pass runs beside them when it has comments or maintainers' decisions to answer; otherwise the
     // stage waits for them here, and a red they show is the fix run's.
+    // With nothing to answer and the pass only waiting for those checks (#908: a slot is held only by a stage doing work),
+    // the stage ends `waiting` on that head: what its review covers is recorded and the head marked handed off, as the
+    // worker's hand-off does (its commands ran), the PR unlabelled and the Objective In review (waitEnd). The dispatcher
+    // puts the review label back once the checks end (checksWaitResume), and that review stage reads them, merging on
+    // green or giving a red its fix pass. A wait that cannot be set up is waited out here, as before.
+    const endOnChecks = async () => {
+      const sha = overlap.sha();
+      await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
+      // A stop's end stands: no In review label and no handed-off marker after it.
+      await holdIfStopped();
+      const ended = await waitEnd({ repo, issue, prNumber: pr.number, labels: issueData.labels, token: token.token });
+      if (!ended.ok) {
+        await progress(`${ended.why}, so this stage waits for the required checks on ${sha.slice(0, 7)} itself`);
+        return false;
+      }
+      overlap.stop();
+      overlap = null;
+      stopOverlap = null;
+      await postHandedOff(repo, pr.number, issue, sha, token).catch((e) => log(`handed-off marker: ${String(e?.message || e).slice(0, 120)}`));
+      const reason = `waiting for the required checks on ${sha.slice(0, 7)} after the review`;
+      log(`${reason}; this stage ends, holding no slot, and the review goes on when the dispatcher puts the review label back`);
+      await finish("waiting", reason, null, null, { event: "checks", on: sha, until: new Date(deadlineAt).toISOString() });
+      return true;
+    };
     let besideAt = null;
     if (overlap) {
       if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
+      else if (parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, waiting: overlap.waiting() }) && (await endOnChecks())) return;
       else if (!(await overlapSettle())) return;
     }
     // A red required check the stage held (heldRed: the checks the reviewer ran beside, or the merge queue's run) is the

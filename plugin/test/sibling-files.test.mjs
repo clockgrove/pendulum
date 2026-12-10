@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, setWriters, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
-import { TrialCap, clearSteps, forgetFiles, plannedFiles, rebaseWaitReason, recordHead, sendBackSteps as sendBackStepsOf, siblingOrder, siblingRecords, siblingTrials } from "../scripts/lib/overlap.mjs";
+import { TrialCap, clearSteps, forgetFiles, objectiveOfPr, plannedFiles, rebaseWaitReason, recordHead, sendBackSteps as sendBackStepsOf, siblingOrder, siblingRecords, siblingTrials } from "../scripts/lib/overlap.mjs";
 import { progressReporter, rebaseExitLine, rebaseNotice } from "../scripts/lib/session.mjs";
 import { noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 import { markdownTable, rebaseCell, rebasesOf, spendRecords } from "../../bench/lib/objective.mjs";
@@ -360,4 +360,9 @@ test("#277: a sandbox rebase's vendor cost: a reported one adds its dollars, one
   assert.match(rebaseCell(rebases), /^0, \$0\.68 plus 1 run of unknown cost/);
   // The row's cost reads the same vendor comments: the reported one priced, the unreported one unknown.
   assert.deepEqual(spendRecords(collected).map((r) => r.vendor), [{ usd: 0.08 }, { usd: null, usdUnknown: 1 }]);
+});
+
+test("#911 serve: a fork's PR on a pendulum/<n> branch is no Objective's, so serve's reads never take it as the open PR", () => {
+  const head = (full) => ({ head: { ref: "pendulum/12", repo: { full_name: full } } });
+  assert.deepEqual([objectiveOfPr(head("o/r"), "o/r"), objectiveOfPr(head("fork/r"), "o/r")], [12, 0]);
 });

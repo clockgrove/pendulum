@@ -17,7 +17,7 @@ import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
-import { leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -366,6 +366,13 @@ async function hostAllowed(c, why) {
 /** The store-cache scenario's lockfile: one dev dependency with no dependencies of its own, pinned by its integrity hash. */
 const STORE_LOCK = `${JSON.stringify({ name: "pendulum-scratch", lockfileVersion: 3, requires: true, packages: { "": { name: "pendulum-scratch", devDependencies: { "is-number": "7.0.0" } }, "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==", dev: true, license: "MIT", engines: { node: ">=0.12.0" } } } }, null, 2)}\n`;
 
+/**
+ * The pass kinds (pass-figures.mjs passLabel) of a review stage's two passes' calls: the first pass's (review.mjs) and
+ * the foundation pass's (foundationReview), each with its retry and its fallback (handoff.mjs). Not the finding check's
+ * recheck (finding-check.mjs), which a stage may run whatever its passes did.
+ */
+const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "review-foundation", "review-foundation-retry", "review-foundation-fallback"]);
+
 export const SCENARIOS = [
   {
     name: "happy-path",
@@ -389,6 +396,35 @@ export const SCENARIOS = [
       const blocks = await c.blockMarks(f.number);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       return c.pass("merged with no Block");
+    },
+  },
+  {
+    name: "checks-wait",
+    issues: "#908",
+    minutes: 45,
+    proves: "a review stage with nothing to answer while the head's required checks still run ends waiting on that head, holding no runner or slot; once the checks end the dispatcher puts the review label back, and the review stage that takes it up merges the PR with no Block",
+    cost: "one small Objective (a work stage and two review stages, the second with no reviewer)",
+    changes: "none",
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/reconcile.mjs"],
+    bases: ["digitProductOf"],
+    steps: ["file the Objective; wait for it to end", "read its exit records for a review stage that ended waiting on its head's checks", "assert merged, closed, no Block written"],
+    objectives: ([fn]) => [mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const blocks = await c.blockMarks(n);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      // Every exit record by its kind and event (reconcile.mjs exitsOf): a checks wait is one of them (checksWaitOf).
+      const records = exitsOf(await c.issueComments(n), n).records ?? [];
+      const waits = records.filter((r, i) => checksWaitOf(records.slice(0, i + 1)));
+      c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
+      if (!waits.length) return c.notExercised(`#${n}'s review never waited on its checks alone: they ended before its reviewer did, or it had findings to answer`);
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks, and the Objective merged with no Block`);
     },
   },
   {
@@ -469,12 +505,12 @@ export const SCENARIOS = [
     name: "foundation-review",
     issues: "#906",
     minutes: 45,
-    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass; both answers go up in one review that carries the foundation marker, and the Objective merges",
+    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass, on a runner in an agent lane of its own, so neither call's end kills the other and neither is run again; both answers go up in one review that carries the foundation marker, and the Objective merges",
     cost: "one small Objective with two reviewer calls",
     changes: "makes the pendulum:foundation label when scratch has none",
-    covers: ["plugin/scripts/review.mjs"],
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/backend.mjs"],
     bases: ["digitSquareSumOf"],
-    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker"],
+    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker", "read the finish card: the review stage made two reviewer calls, the first pass's and the foundation pass's, none run again"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`), labels: ["pendulum:foundation"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -487,7 +523,16 @@ export const SCENARIOS = [
       const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
       const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
       if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
-      return c.pass(`merged; one review on PR #${pr.number} carries both passes`);
+      // The finish card's summary (finish-card.mjs readSummary): each review stage's calls of the two passes, the pass
+      // kinds REVIEW_CALLS names. A call that the other pass's end killed is run again, so a third is that kill (#906,
+      // proc.mjs laneReap).
+      const card = await c.waitFor(`#${f.number}'s finish card`, async () => (await c.issueComments(f.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(f.number))), { every: 20_000 });
+      const sum = card && readSummary(card.body, f.number);
+      if (!sum) return c.fail(`#${f.number}'s finish card carries no summary to read its review calls from`);
+      const calls = sum.stages.filter((s) => s.kind === "review").map((s) => (s.passes ?? []).filter((k) => REVIEW_CALLS.has(k.kind)).reduce((n, k) => n + k.passes, 0));
+      c.evidence.reviewCalls = calls;
+      if (!calls.includes(2) || calls.some((n) => n > 2)) return c.fail(`the review stages made ${calls.join(", ")} reviewer call(s); two in one stage were expected, the first pass's and the foundation pass's`);
+      return c.pass(`merged; one review on PR #${pr.number} carries both passes, from two reviewer calls`);
     },
   },
   {
