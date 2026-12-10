@@ -1055,8 +1055,9 @@ const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: $
 /**
  * A work pass's own Block that names no cause Pendulum or a person could act on (#926): its exit record is `blocked`
  * with no questions, no denied host, no missing secret and no unproven entry, the pass committed nothing (`commits`,
- * the commits since it began) and wrote no note.md. Such a pass stopped early; it gets one fresh pass before the stage
- * Blocks. A cap, a death or a refusal is the harness's, decided before (the attempt loop).
+ * the commits since it began) and wrote no note.md, the task card's file for a Block's cause (pendulum-implement-split's
+ * max_parts stop writes one too). Such a pass stopped early; it gets one fresh pass before the stage Blocks. A cap, a
+ * death or a refusal is the harness's, decided before (the attempt loop).
  */
 export const causelessBlock = (record, { commits, note = "" }) =>
   record?.exit === "blocked" && commits === 0 && !String(note || "").trim() && !record.questions?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.unproven?.length;

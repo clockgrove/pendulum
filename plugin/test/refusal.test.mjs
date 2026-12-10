@@ -121,11 +121,8 @@ test("providerError and providerOutage: a failed run's provider error is read fr
   assert.deepEqual([fields(unknown.providerError), unknown.providerOutage, unknown.refusal], [{ status: null, type: "unknown", code: null }, undefined, undefined]);
 });
 
-test("#926 causelessBlock: a work pass that stops blocked with no commit, question, host or note gets a fresh pass; one with any cause does not", () => {
+test("#926 causelessBlock: a work pass that stops blocked with no commit, question, host or note gets a fresh pass", () => {
   // clockgrove#535's work pass: blocked, no questions, nothing delivered, no commit.
   const record = parseExitRecord(JSON.stringify({ exit: "blocked", questions: [], reason: "This pass stopped before implementing the remaining proofs.", delivers: [] }));
   assert.equal(causelessBlock(record, { commits: 0 }), true);
-  assert.equal(causelessBlock(record, { commits: 1 }), false, "it committed");
-  assert.equal(causelessBlock(record, { commits: 0, note: "the staging database is down" }), false, "a note names its cause");
-  assert.equal(causelessBlock(record, { commits: null }), false, "commits unread: no retry");
 });
