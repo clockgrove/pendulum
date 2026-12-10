@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
+import { ANSWER_ROUNDS, answerRecordBody, answerRoundsOf, conversationSteps, mergeBlockCause, mergeBlockReason, personWaitKey, queueConflictSteps, rebaseBlock, requeueRecords, rebaseNotice, rebaseSeen } from "../scripts/lib/session.mjs";
 import { REBASE_LIMIT, blockMarker, doneTidies, marker, ontoRecord, queueRetry, setSelf, setVerified, setWriters, staleDecision } from "../scripts/lib/logic.mjs";
 import { Local, followSteps, mergeEnd, runExit } from "../scripts/local.mjs";
 import { threadsOf } from "../scripts/lib/github.mjs";
@@ -188,7 +188,7 @@ test("#760: a merge refused while another pass merges the PR is read again for a
     const answered = codexThread("PRRT_answered", 9, [reply("Keep it.", kirk, "OWNER")]);
     const resolvedNow = await threadPass([answered], "a ruleset", { merge: [refusal(405), "merged"], "pr-settled": open, wait: null }, { queue: false });
     assert.equal(resolvedNow.value, "merged");
-    assert.deepEqual(resolvedNow.names.slice(-7), ["merge", "pr-settled", "threads", "rule", "resolve", "wait", "merge"]);
+    assert.deepEqual(resolvedNow.names.slice(-6), ["merge", "pr-settled", "threads", "resolve", "wait", "merge"]);
     assert.equal(resolvedNow.asked.find((s) => "wait" in s).wait, 5_000);
     // A refusal GitHub gave for now is thrown at once, for the caller to retry.
     const busy = await mergeOf({ queue: false }, { merge: refusal(502), "pr-settled": open });
@@ -319,28 +319,40 @@ test("#331: code scanning's review rounds at the merge are bounded per re-entry,
   });
 });
 
-test("#595: under the rule a named reviewer's or an unlisted App's open thread goes to the answer pass within the rounds; past them it Blocks naming it; with no rule it holds nothing", async () => {
+test("#595 #885: a named reviewer's or an unlisted App's open thread goes to the answer pass within the rounds, under a rule or none; past them it Blocks naming it", async () => {
   await asSelf(async () => {
     const greptile = { id: "PRRT_late", isResolved: false, path: "src/a.ts", line: 3, originalLine: 3, comments: { nodes: [reply("P2: missing check", { __typename: "Bot", login: "greptile-apps" })] } };
     const named = { thirdParty: ["greptile-apps[bot]"] };
     assert.equal((await threadPass([greptile], "a ruleset", {}, named)).value, "answer-threads");
-    assert.equal((await threadPass([greptile], null, {}, named)).value, "queued");
-    // An App nobody named: the rule is read for it; under it, the answer pass's within the rounds.
+    assert.equal((await threadPass([greptile], null, {}, named)).value, "answer-threads");
+    // An App nobody named: the answer pass's within the rounds, with no read of the rule.
     const thread = codexThread("PRRT_codex", 41);
     const first = await threadPass([thread], "a ruleset");
-    assert.deepEqual([first.value, first.names.includes("rule")], ["answer-threads", true]);
+    assert.deepEqual([first.value, first.names.includes("rule")], ["answer-threads", false]);
     // Pendulum's answer alone resolves nothing: the finding check's yes does.
     thread.comments.nodes.push(reply("<!-- pendulum:2:reply:7041 -->\nNot a defect: flush() runs on close."));
     assert.deepEqual(((await threadPass([thread], "a ruleset")).names.includes("resolve")), false);
     const report = {};
     assert.equal((await threadPass([thread], "a ruleset", { rounds: rounds(ANSWER_ROUNDS) }, { report })).value, "threads");
     assert.equal(mergeBlockReason("threads", report), "1 review thread(s) still open on PR #12 after 2 answer rounds: chatgpt-codex-connector[bot] on src/store.ts:41. Fix them on the branch, or answer or resolve each on the PR, then add `pendulum:draft` if it is missing, then remove it to resume");
-    // No rule: an App nobody named is no reviewer Pendulum answers; its thread holds nothing.
-    assert.equal((await threadPass([thread], null)).value, "queued");
+    // No rule (#885, clockgrove/assetgrove#863: the Codex connector's P1 merged unanswered): the same answer round.
+    assert.equal((await threadPass([thread], null)).value, "answer-threads");
   });
 });
 
-test("#595 #752: a writer's thread goes to the answer pass and one a writer answered is resolved; a stranger's and github-actions[bot]'s Block at once; with no rule only the writer's holds the merge", async () => {
+test("#885: an App's thread that opened while the PR waits in the merge queue takes it out, recorded as no drop, and sends it to the answer round before any merge", async () => {
+  await asSelf(async () => {
+    const queued = { "in-queue": true, "queue-checks": [[]], "queue-timeout": 60, entry: { stalled: false, state: "AWAITING_CHECKS", head: sha("q") }, "threads-record": null, dequeue: null, epoch: null, commit: { commit: { committer: { date: "2026-01-01T00:00:00Z" } } } };
+    const pass = await threadPass([codexThread("PRRT_late", 41)], null, queued);
+    assert.deepEqual([pass.value, pass.names.includes("merge")], ["answer-threads", false]);
+    assert.ok(pass.names.indexOf("threads-record") < pass.names.indexOf("dequeue"), "recorded before it leaves the queue");
+    // A later pass reads that removal back from Pendulum's record: no drop toward the queue's Block, and no hold.
+    const [rec] = requeueRecords([own(`${marker(2, "requeue", "threads")}\n${pass.asked.find((s) => s.write === "threads-record").body}`)], 2);
+    assert.deepEqual(queueRetry([{ at: rec.at, actor: SELF, code: rec.code }], { since: null, self: SELF }), { enqueue: true, drops: 0, last: null });
+  });
+});
+
+test("#595 #752 #885: a writer's thread goes to the answer pass and one a writer answered is resolved; a stranger's and github-actions[bot]'s Block at once under the rule, and hold nothing with none", async () => {
   await asSelf(async () => {
     setWriters("o/r", ["kirk"]);
     // A writer's own thread with their own follow-up: no reply settles it, only the finding check's yes.
@@ -364,10 +376,10 @@ test("#595 #752: a writer's thread goes to the answer pass and one a writer answ
     const pendulum = { __typename: "Bot", login: "pendulum-app" };
     const ours = { id: "PRRT_ours_open", isResolved: false, path: "src/store.ts", line: 41, originalLine: 41, comments: { nodes: [{ body: "acceptance 1: a second store", authorAssociation: "NONE", author: pendulum, pullRequestReview: { body: `${marker(2, "review")}\nPendulum's review`, authorAssociation: "NONE", author: pendulum } }] } };
     assert.equal((await threadPass([ours, codeql.thread], "a ruleset")).value, "answer-threads");
-    // No rule: nothing is answered, resolved or Blocked for any of them, but the writer's open thread holds the merge (#752).
+    // No rule: the writer's thread still goes to the answer pass and the answered App's is resolved; the stranger's holds nothing.
     const none = await threadPass([writer, codexThread("PRRT_answered2", 9, [reply("Keep it.", kirk, "OWNER")]), personThread], null);
-    assert.deepEqual([none.value, none.names.includes("resolve"), none.names.includes("merge")], ["person-threads", false, false]);
-    assert.equal((await threadPass([codexThread("PRRT_answered2", 9), personThread], null)).value, "queued");
+    assert.deepEqual([none.value, none.names.includes("resolve"), none.names.includes("merge")], ["answer-threads", true, false]);
+    assert.equal((await threadPass([personThread], null)).value, "queued");
   });
 });
 
@@ -380,7 +392,7 @@ test("#752: a writer's thread whose answer was judged fixed holds the merge as a
     const report = {};
     const wait = await threadPass([owner], null, {}, { report });
     assert.deepEqual([wait.value, mergeBlockReason("person-threads", report)], ["person-threads", null]);
-    assert.deepEqual(wait.names.slice(-3), ["rule", "comments", "progress"], "no merge, label or Block; the wait said on the issue");
+    assert.deepEqual([wait.names.slice(-2), wait.names.includes("rule")], [["comments", "progress"], false], "no merge, label or Block; the wait said on the issue");
     assert.match(report.reason, /^the merge waits for 1 review thread\(s\) a person started: kirk on apps\/runtime\/test\/journal-parity\.ts:40 \(Pendulum's answer judged settled\)\./);
     const said = wait.asked.at(-1);
     assert.deepEqual([said.runId, said.line], [personWaitKey(2, [{ rootId: 4777203589 }]).runId, report.reason]);

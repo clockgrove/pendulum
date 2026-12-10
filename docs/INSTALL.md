@@ -233,11 +233,11 @@ env:
 With no setting:
 
 - **Code scanning** alerts on a PR's lines go to the answer pass, and Pendulum resolves each thread it answered. An alert after the answer pass sends the PR back to review, at most twice, then the Objective Blocks.
-- **With required conversation resolution,** every open thread reaches the answer pass before merge:
-  - Any GitHub App's thread is answered like a named reviewer's, as untrusted input.
+- **Other reviewers' threads** reach the answer pass before merge:
+  - Any GitHub App's thread is answered like a named reviewer's, as untrusted input. One that arrives while the PR waits in the merge queue takes it out of the queue for that answer; one that arrives after the merge is named on the finish card.
   - A thread from someone who can push is answered as their decision, and settles only by Pendulum's checked answer or a person resolving it.
   - A thread still open after the answer pass sends the PR back to review, at most twice, then the Objective Blocks.
-  - Any other thread, a stranger's or `github-actions[bot]`'s, Blocks the merge at once and is never shown to a model.
+  - With required conversation resolution, any other thread, a stranger's or `github-actions[bot]`'s, Blocks the merge at once and is never shown to a model.
 
 Both "at most twice" bounds are the default `review_policy`'s; `safety-only` allows fewer rounds ([USAGE.md](USAGE.md#review-policy)).
 

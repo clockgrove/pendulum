@@ -1113,8 +1113,8 @@ export function* postReviewSteps({ number, body, comments, note = log }) {
  * reviewer opened (the root belongs to the review carrying marker(issue, "review"), by a trusted author: trustedAuthor),
  * "named" for one a reviewer Pendulum answers opened (`thirdParty`: third-party-review.mjs answeredReviewers, matched on the
  * root comment's author), with `unlisted` "unlisted" for one any other reviewer the answer pass may take opened (logic.mjs
- * answerableReviewer: someone who can push, `writer` true, or an App but github-actions[bot]), which it takes only when
- * the base's rules require every conversation resolved (#595), else null. This is the one classification of a thread:
+ * answerableReviewer: someone who can push, `writer` true, or an App but github-actions[bot]), which it takes on every
+ * repository (#595, #885), else null. This is the one classification of a thread:
  * the answer pass's list (session.mjs unaddressedReviewComments) and the merge pass both read it, since REST and GraphQL
  * name some Apps differently (Copilot's reviewer is `Copilot` in REST). `answered` is a person's answer, as the answer
  * pass's list judges it: ours once a person's answer exists (logic.mjs personAnswer: by someone who can push, and none of
@@ -1215,25 +1215,23 @@ export async function resolveThread(id, opts) {
 
 /**
  * Resolve the review threads Pendulum handles (reviewThreads: its own reviewer's, those of the reviewers in
- * `thirdParty`, and, when `unlisted` (async) says the base's rules require every conversation resolved, those of the
- * reviewers nobody named that the answer pass takes) that a person answered or that hold Pendulum's placeholder, so a
- * rule that requires resolved conversations can merge; they stay visible on the PR. A thread Pendulum's own answer is in
- * is resolved by the finding check's yes (finding-check.mjs), never here. Returns the number resolved.
+ * `thirdParty`, and those of the reviewers nobody named that the answer pass takes, #885) that a person answered or that
+ * hold Pendulum's placeholder, so a rule that requires resolved conversations can merge; they stay visible on the PR. A
+ * thread Pendulum's own answer is in is resolved by the finding check's yes (finding-check.mjs), never here. Returns the
+ * number resolved.
  */
-export async function resolvePendulumThreads(repo, number, issue, opts, { thirdParty = [], unlisted = async () => false } = {}) {
-  return drive(resolveSteps(), (s) => (s.read === "threads" ? reviewThreads(repo, number, issue, opts, { thirdParty, unlisted: true }) : s.read === "unlisted" ? unlisted() : resolveThread(s.id, opts)));
+export async function resolvePendulumThreads(repo, number, issue, opts, { thirdParty = [] } = {}) {
+  return drive(resolveSteps(), (s) => (s.read === "threads" ? reviewThreads(repo, number, issue, opts, { thirdParty, unlisted: true }) : resolveThread(s.id, opts)));
 }
 
 /**
- * resolvePendulumThreads' reads and writes as steps (steps.mjs): `{read: "threads"}` (reviewThreads, with `unlisted`),
- * `{read: "unlisted"}` (whether the base's rules require every conversation resolved), asked only for an answered
- * unlisted reviewer's thread, and `{write: "resolve", id}` for each thread it resolves. Returns the number resolved.
+ * resolvePendulumThreads' reads and writes as steps (steps.mjs): `{read: "threads"}` (reviewThreads, with `unlisted`)
+ * and `{write: "resolve", id}` for each thread it resolves. Returns the number resolved.
  */
 export function* resolveSteps() {
   let resolved = 0;
   for (const t of yield { read: "threads" }) {
     if (t.resolved || !t.by || !t.answered) continue;
-    if (t.by === "unlisted" && !(yield { read: "unlisted" })) continue;
     yield { write: "resolve", id: t.id };
     resolved += 1;
   }

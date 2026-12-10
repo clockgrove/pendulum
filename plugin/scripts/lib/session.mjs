@@ -65,7 +65,7 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -100,7 +100,7 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitRecord } from "./base-wait.mjs";
 import { allOnBase, baseFailureReason, baseWaitOf, evidenceText, lastGreenHead, leadJobs, redDetail, undecidedOnBase } from "./reds.mjs";
-import { HUNG_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -798,8 +798,7 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * Reviewer findings still open. Line comments: the reviewer's root comments, and with `thirdParty` (third-party-review.mjs
  * logins, or the thread github.mjs reviewThreads classifies "named") a named reviewer's, shaped and sanitised for the
  * answer pass with `from` set (thirdPartyComment). A root comment of a thread reviewThreads classifies "unlisted" (a
- * reviewer nobody named who can push, or an App but github-actions[bot]) is listed once `unlisted` (async, read at most
- * once and only when there is such a comment) says the base's rules require every review conversation resolved (#595):
+ * reviewer nobody named who can push, or an App but github-actions[bot]) is listed on every repository (#595, #885):
  * an App's as a named reviewer's, `from` its author; a writer's, answered once the finding check's verdict is in its
  * thread (reviewThreads `judged`, #752) or its thread is resolved, never by a reply, with `writer` its author and no
  * `from` (writerComment) when it is among the kept decisions (`decided`, their keys, whose authors' write access was
@@ -818,10 +817,10 @@ export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd
  * the PR body, for a check again), and each carries `raisedOn`, the commit it was
  * raised on, and `raisedAt`, when, as far as GitHub gives them.
  */
-export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, { token, reviewIds = null, thirdParty = [], unlisted = async () => false, decided = new Set() }) {
+export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, { token, reviewIds = null, thirdParty = [], decided = new Set() }) {
   const opts = { token };
   return drive(openFindings(reviewerLogin, { reviewIds, thirdParty, decided }), (s) =>
-    s.read === "lineComments" ? listReviewComments(repo, prNumber, opts) : s.read === "reviews" ? listReviews(repo, prNumber, opts) : s.read === "threads" ? reviewThreads(repo, prNumber, 0, opts, { thirdParty, unlisted: true }) : s.read === "unlisted" ? unlisted() : listComments(repo, prNumber, opts),
+    s.read === "lineComments" ? listReviewComments(repo, prNumber, opts) : s.read === "reviews" ? listReviews(repo, prNumber, opts) : s.read === "threads" ? reviewThreads(repo, prNumber, 0, opts, { thirdParty, unlisted: true }) : listComments(repo, prNumber, opts),
   );
 }
 
@@ -829,8 +828,7 @@ export async function unaddressedReviewComments(repo, prNumber, reviewerLogin, {
  * unaddressedReviewComments' reads as steps (steps.mjs), its whole decision of which findings are open: `{read:
  * "lineComments"}` and `{read: "reviews"}`, the PR's (their authors' push access verified: trustedAuthor); `{read:
  * "threads"}`, its review threads as github.mjs reviewThreads classifies them (issue 0, `unlisted` true), read only when
- * a root comment is there; `{read: "unlisted"}`, whether the base's rules require every conversation resolved, asked
- * only for a thread an unlisted reviewer opened; `{read: "comments"}`, the PR's comments, read only when a review of
+ * a root comment is there; `{read: "comments"}`, the PR's comments, read only when a review of
  * Pendulum's holds findings in its body. Returns the open findings, as unaddressedReviewComments says.
  */
 export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = [], decided = new Set() } = {}) {
@@ -851,9 +849,9 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   const foreign = comments.filter((c) => !c.in_reply_to_id && !ours(c));
   const threads = roots.length || foreign.length ? new Map((yield { read: "threads" }).filter((t) => t.rootId != null).map((t) => [t.rootId, t])) : new Map();
   const kind = (c) => (namedReviewer(c, thirdParty) ? "named" : threads.get(c.id)?.by);
-  // A reviewer nobody named, whose thread the base's rules require resolved: the answer pass takes it (#595).
-  const others = foreign.filter((c) => kind(c) === "unlisted");
-  const theirs = [...foreign.filter((c) => kind(c) === "named"), ...(others.length && (yield { read: "unlisted" }) ? others : [])];
+  // A named reviewer's thread, and one any other reviewer the answer pass may take opened (an App's, or a writer's),
+  // on every repository (#595, #885).
+  const theirs = [...foreign.filter((c) => kind(c) === "named"), ...foreign.filter((c) => kind(c) === "unlisted")];
   const fromOf = (c) => namedReviewer(c, thirdParty) ?? loginKey(threads.get(c.id)?.author ?? c.user?.login);
   // A writer's thread: settled only by the finding check's yes or a person resolving it, never by a reply.
   const writerIds = new Set(theirs.filter((c) => threads.get(c.id)?.writer).map((c) => c.id));
@@ -4741,18 +4739,54 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
 }
 
 /**
+ * A PR waiting in the merge queue with a review thread the answer pass takes (logic.mjs answerPassThread, #885: an
+ * App's review that came after Pendulum's, which ticks the dispatcher) leaves the queue, so the merge pass sends that
+ * thread to its answer round (conversationSteps) before any merge. As steps (steps.mjs) of mergeSteps: `{read:
+ * "threads", thirdParty}`; then, for such a thread, `{write: "threads-record", key, body}` (the requeue record, under its
+ * own key, so a later pass reads this removal as THREADS_CODE: no drop and no hold, logic.mjs queueRetry) and `{write:
+ * "dequeue", node}`. Returns when it took the PR out (an ISO time), or null: no such thread, the threads unreadable, or
+ * the dequeue refused (the PR stays in, and the next tick reads again).
+ */
+export function* queuedThreadSteps({ issue, prNumber, node, thirdParty = [] }) {
+  let read;
+  try {
+    read = yield { read: "threads", thirdParty: answeredReviewers(thirdParty) };
+  } catch (e) {
+    log(`#${issue}: PR #${prNumber}'s review threads are unreadable while it waits in the merge queue (${errCode(e)}); next tick`);
+    return null;
+  }
+  const back = read.filter(answerPassThread);
+  if (!back.length) return null;
+  const at = new Date().toISOString();
+  const named = listed(back.map((t) => `${t.author} on ${placeOf(t)}`));
+  try {
+    yield { write: "threads-record", key: `threads-${Date.parse(at)}`, body: `${requeueRecord(issue, { at, code: THREADS_CODE })}\nPendulum: Pendulum took PR #${Number(prNumber)} out of the merge queue (${THREADS_CODE}) at ${whenText(Date.parse(at))}: ${back.length} review thread(s) opened while it waited, for its answer pass before the merge: ${named}.` };
+  } catch (e) {
+    log(`#${issue}: the record of PR #${prNumber}'s removal for review threads was not written (${errCode(e)})`);
+  }
+  try {
+    yield { write: "dequeue", node };
+  } catch (e) {
+    log(`#${issue}: PR #${prNumber} has review thread(s) for the answer pass (${named}) but could not be taken out of the merge queue (${errCode(e)}); next tick`);
+    return null;
+  }
+  log(`#${issue}: PR #${prNumber} taken out of the merge queue for review thread(s) opened while it waited: ${named}`);
+  return at;
+}
+
+/**
  * The PR's review conversations just before a merge (#331), on every route's merge pass. Answered threads Pendulum
- * handles (its reviewer's, the named reviewers' and code scanning's: answeredReviewers, `thirdParty` the named ones; and,
- * when the base's rules require every conversation resolved, those of the reviewers nobody named that the answer pass
- * takes: reviewThreads "unlisted", #595) are resolved now (`resolvedNow` counts them). Code scanning's open comment
- * (unanswered, or answered and not resolved by the finding check) is the answer pass's; so, when the base's rules require
- * every conversation resolved (branch protection, or an active ruleset's pull_request rule), is a named reviewer's or an
+ * handles (its reviewer's, the named reviewers' and code scanning's: answeredReviewers, `thirdParty` the named ones; and
+ * those of the reviewers nobody named that the answer pass takes: reviewThreads "unlisted", #595) are resolved now
+ * (`resolvedNow` counts them). The answer pass's, on every repository (logic.mjs answerPassThread, #885): code
+ * scanning's open comment (unanswered, or answered and not resolved by the finding check), and a named reviewer's or an
  * unlisted one's that no person answered. Then the review label goes back on and this returns "answer-threads", within
  * the answer rounds per re-entry (answerRound); past them it Blocks ("threads") naming each one. Any other unresolved
- * thread under that rule (a stranger's, github-actions[bot]'s, or one Pendulum could not resolve) returns "threads" at
+ * thread, when the base's rules require every conversation resolved (branch protection, or an active ruleset's
+ * pull_request rule): a stranger's, github-actions[bot]'s, or one Pendulum could not resolve, returns "threads" at
  * once, before any answer round, with `report.reason` naming each open one: its author, file and line; it never reaches
- * a model. A thread a person who can push started (reviewThreads `writer`, #752) is never Pendulum's to resolve: under
- * the rule one whose answer the finding check has not judged settled takes the answer round above; any other, under any
+ * a model. A thread a person who can push started (reviewThreads `writer`, #752) is never Pendulum's to resolve: one
+ * whose answer the finding check has not judged settled takes the answer round above; any other, under any
  * rule or none, holds the merge as a wait, not a Block: "person-threads", with `report.reason` naming each one's author,
  * file and line, said in the log and once per set of threads on a progress comment of the merge pass's own
  * (personWaitSteps). Nothing else changes: the PR is not drafted, labelled or taken out of anything, and the next pass
@@ -4795,8 +4829,6 @@ export function* conversationSteps(ctx, report) {
   const open = [];
   for (const t of read) {
     if (t.resolved) continue;
-    // A reviewer nobody named is Pendulum's to answer only under a rule that requires its thread resolved.
-    if (t.by === "unlisted" && !(yield* ruleOn())) t.by = null;
     if (t.by && t.answered) {
       let done = true;
       try {
@@ -4841,14 +4873,16 @@ export function* conversationSteps(ctx, report) {
       open.splice(0, open.length, ...open.filter((t) => !follow.includes(t)));
     }
   }
-  if (open.some((t) => !scanning(t))) yield* ruleOn();
-  // The answer pass's: code scanning's open comment on every repository; under the rule, a named or unlisted reviewer's
-  // that no person answered (Pendulum's own answer the finding check did not resolve included), but a person's thread
-  // whose answer the finding check already judged settled (its verdict in the thread, #752): only a person resolves that.
-  const back = open.filter((t) => !t.answered && !t.judged && (scanning(t) || (rule && (t.by === "named" || t.by === "unlisted"))));
+  // The answer pass's, on every repository (logic.mjs answerPassThread, #885): code scanning's, a named or unlisted
+  // reviewer's that no person answered (Pendulum's own answer the finding check did not resolve included), but a
+  // person's thread whose answer the finding check already judged settled (its verdict in the thread, #752): only a
+  // person resolves that.
+  const back = open.filter(answerPassThread);
   // A thread a person who can push started (#752) that no answer round takes: the merge waits for a person to resolve
   // it, whatever the base's rules, and it is no stranger's.
   const waits = open.filter((t) => t.writer && !back.includes(t));
+  // The base's rule decides only the rest: a stranger's thread, or one Pendulum could not resolve.
+  if (open.some((t) => !back.includes(t) && !waits.includes(t))) yield* ruleOn();
   // Under the rule, a thread no answer pass takes (a stranger's) holds the merge whatever the answer pass does: it Blocks
   // now, naming every open thread, and no answer round is spent first.
   // Pendulum's own open thread is no stranger's: it never stops another thread's answer round.
@@ -5155,6 +5189,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
         return getPrSettled(repo, prNumber, opts);
       case "requeue-notice":
         return upsertComment(repo, issue, marker(issue, "requeue", String(s.tryNo)), s.body, opts);
+      case "threads-record":
+        return upsertComment(repo, issue, marker(issue, "requeue", s.key), s.body, opts);
       default:
         throw new Error(`no such merge step: ${JSON.stringify(s)}`);
     }
@@ -5222,6 +5258,8 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
   let sha = yield { read: "recorded" };
   if (!sha) return "not-recorded";
   let stalledAt = null;
+  // When this pass took the PR out of the queue for review threads (queuedThreadSteps), null when it did not.
+  let threadsAt = null;
   let hung = null;
   let bound = hungMs;
   // The queue's own check timeout in minutes, null when unread: the caller's, read with its bound, else read here once.
@@ -5266,32 +5304,37 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
         }
         return text === "unjudged" ? yield* textEditSteps(issue) : "edited";
       }
+      // A review thread the answer pass takes opened while the PR waits in the queue (#885: an App's review that came
+      // after Pendulum's): taken out (queuedThreadSteps), and this pass goes on below, which sends it to its answer round
+      // (conversationSteps) before any merge. Until the PR is back in, a watch brings the next pass.
+      threadsAt = yield* queuedThreadSteps({ issue, prNumber, node: pr.node_id, thirdParty });
       report.watch = true;
-      return "in-queue";
-    }
-    // GitHub made the queue's commit and started no check on it (#295), or a required check started there and made no
-    // progress (#2683, logic.mjs queueHangs): out and back in once, as a drop (which restarts CI); the second
-    // time it Blocks, rather than waiting out the ruleset's check timeout.
-    const what = st.hung ? `has ${hungChecks(st.hung)}, with no progress` : `started no check run in ${Math.round(stall.queueMs / 60_000)} min`;
-    try {
-      yield { write: "dequeue", node: pr.node_id };
-    } catch (e) {
-      log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taking it out of the queue failed (${errCode(e)}); next tick`);
+      if (!threadsAt) return "in-queue";
+    } else {
+      // GitHub made the queue's commit and started no check on it (#295), or a required check started there and made no
+      // progress (#2683, logic.mjs queueHangs): out and back in once, as a drop (which restarts CI); the second
+      // time it Blocks, rather than waiting out the ruleset's check timeout.
+      const what = st.hung ? `has ${hungChecks(st.hung)}, with no progress` : `started no check run in ${Math.round(stall.queueMs / 60_000)} min`;
+      try {
+        yield { write: "dequeue", node: pr.node_id };
+      } catch (e) {
+        log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taking it out of the queue failed (${errCode(e)}); next tick`);
+        report.watch = true;
+        return "in-queue";
+      }
+      stalledAt = new Date().toISOString();
+      hung = st.hung || null;
+      // A stalled step of a job read gets the queue's own deadline for its commit (none with the timeout unread), so a
+      // later pass can tell whether it then finished green in time (clearSlowHangs).
+      if (hung?.some((h) => h.job)) {
+        const by = queueDeadline(st.headAt ?? st.enqueuedAt, timeout);
+        hung = hung.map((h) => ({ ...h, head: st.head, by }));
+      }
+      // Out of the queue now: until it is back in, a watch (whose first read sees it out and ticks) brings the next pass,
+      // whatever this pass then returns or throws (#2683 F3).
       report.watch = true;
-      return "in-queue";
+      log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taken out of the merge queue`);
     }
-    stalledAt = new Date().toISOString();
-    hung = st.hung || null;
-    // A stalled step of a job read gets the queue's own deadline for its commit (none with the timeout unread), so a
-    // later pass can tell whether it then finished green in time (clearSlowHangs).
-    if (hung?.some((h) => h.job)) {
-      const by = queueDeadline(st.headAt ?? st.enqueuedAt, timeout);
-      hung = hung.map((h) => ({ ...h, head: st.head, by }));
-    }
-    // Out of the queue now: until it is back in, a watch (whose first read sees it out and ticks) brings the next pass,
-    // whatever this pass then returns or throws (#2683 F3).
-    report.watch = true;
-    log(`#${issue}: PR #${prNumber}'s queue commit ${st.head.slice(0, 7)} ${what}; taken out of the merge queue`);
   }
   const reviews = (yield { read: "reviews" }).filter((r) => trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")));
   const reviewed = reviews.length > 0;
@@ -5366,10 +5409,11 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
       if (rec?.hung && !r.hung) r.hung = rec.hung;
     }
     // Pendulum's own removal just now, which the timeline may not show yet, counts once and with its own code.
-    if (stalledAt) {
-      const recent = removals.filter((r) => Date.parse(r.at) >= Date.parse(stalledAt) - 60_000).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const pulled = stalledAt ? { at: stalledAt, reason: STALL_CODE, code: hung ? HUNG_CODE : STALL_CODE, ...(hung ? { hung } : {}) } : threadsAt ? { at: threadsAt, reason: THREADS_CODE, code: THREADS_CODE } : null;
+    if (pulled) {
+      const recent = removals.filter((r) => Date.parse(r.at) >= Date.parse(pulled.at) - 60_000).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       if (recent.length) removals.splice(removals.indexOf(recent.at(-1)), 1);
-      removals.push({ at: stalledAt, reason: STALL_CODE, code: hung ? HUNG_CODE : STALL_CODE, self: true, ...(hung ? { hung } : {}) });
+      removals.push({ ...pulled, self: true });
     }
     // Drops count from the latest of the review, the head's commit (GitHub keeps no push time for a branch push, and a
     // push is never before its commit) and the issue's last re-entry or Block: a re-entry's new head, or a re-entry with

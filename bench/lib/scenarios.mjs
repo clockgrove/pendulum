@@ -547,6 +547,69 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "late-app-thread",
+    covers: [...STATE, "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/finish-card.mjs", "plugin/scripts/lib/third-party-review.mjs"],
+    issues: "#885",
+    minutes: 60,
+    proves: "an App's review that lands after the merge (the Codex connector, asked for on the merged PR) is named, linked, on the finish card that stands, written again by the dispatcher run its review starts; the queue's path (a thread while the PR waits) is unit-tested, as no drill can time it",
+    cost: "one small Objective with up to two answer passes; the Codex connector's review is the connector's own",
+    changes: "none (posts one `@codex review` comment on the PR as the operator; the Codex connector must be installed on the scratch repository)",
+    bases: ["digitProductOf"],
+    steps: ["file the Objective; once its PR merged, comment `@codex review` on the PR as the operator, asking for at least one inline comment (a clean change otherwise gets none)", "wait for the Codex connector's line comment (none in 20 min: not exercised)", "wait for the Objective to end, then up to 8 min more; assert each App thread is resolved, answered by Pendulum, named on a Block, or named on the finish card (written again for one after the merge)"],
+    objectives: ([fn]) => [mathObjective(fn, "the product of an integer's decimal digits", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(-234)\` returns 24 and \`${fn}(1105)\` returns 0 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 5_000 });
+      // Asked once the PR merged: the review then lands after the merge, every time. Asked any earlier, the comment itself
+      // sends the PR back to review, whose answer pass takes the thread before the merge (clockgrove/pendulum-scratch#398).
+      await c.waitFor(`PR #${pr.number} merged`, async () => (await c.pull(pr.number)).merged, { every: 20_000 });
+      const asked = await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: "@codex review. This PR is a drill of how its author answers review threads: leave at least one inline comment on a changed line, naming the smallest improvement you see, even a minor one." } });
+      c.evidence.asked = asked.id;
+      c.log(`asked the Codex connector for a review on PR #${pr.number} (comment ${asked.id})`);
+      // Each thread an App other than Pendulum and the job token opened, with whether Pendulum answered it, and whether
+      // the PR waited in the merge queue when it was read.
+      const appThreads = async () => {
+        const d = await ghGraphql("query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){merged mergeQueueEntry{state} reviewThreads(first:100){nodes{id isResolved path line comments(first:50){nodes{databaseId body author{__typename login} pullRequestReview{body}}}}}}}}", { owner: c.repo.split("/")[0], name: c.repo.split("/")[1], pr: pr.number });
+        const q = d.repository.pullRequest;
+        const apps = q.reviewThreads.nodes.filter((t) => {
+          const root = t.comments.nodes[0];
+          return root?.author?.__typename === "Bot" && root.author.login !== "github-actions" && !(root.pullRequestReview?.body || "").includes(marker(n, "review"));
+        });
+        return { queued: !!q.mergeQueueEntry, merged: q.merged, threads: apps.map((t) => {
+          const root = t.comments.nodes[0];
+          return { id: t.id, rootId: root.databaseId, author: root.author.login, where: `${t.path}:${t.line ?? "?"}`, resolved: t.isResolved, answered: t.comments.nodes.slice(1).some((r) => r.author?.__typename === "Bot" && (r.body || "").startsWith(marker(n, "reply", String(root.databaseId)))) };
+        }) };
+      };
+      const first = await c.waitFor(`the Codex connector's line comment on PR #${pr.number}`, async () => {
+        const r = await appThreads();
+        return r.threads.length ? r : null;
+      }, { every: 30_000, until: Date.now() + 20 * 60_000, soft: true });
+      if (!first) return c.notExercised(`the Codex connector left no line comment on PR #${pr.number} in 20 min`);
+      c.evidence.arrived = { queued: first.queued, merged: first.merged, threads: first.threads.map((t) => t.rootId) };
+      c.log(`${first.threads.length} App thread(s) on PR #${pr.number}${first.merged ? ", after the merge" : first.queued ? ", while it waited in the merge queue" : ""}`);
+      const end = await c.ended(n);
+      // Each App thread settled, read again until it is: a review after the merge reaches the card through the dispatcher
+      // run that review starts, which may still be running when the Objective ends.
+      let last;
+      let card;
+      let blocked;
+      const settled = (t) => t.resolved || t.answered || (card?.body || "").includes(`#discussion_r${t.rootId}`) || (blocked?.body || "").includes(t.where);
+      await c.waitFor(`each App thread on PR #${pr.number} answered, resolved or named`, async () => {
+        last = await appThreads();
+        const comments = await c.issueComments(n);
+        card = comments.find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n)));
+        blocked = end === "blocked" ? comments.filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "blocked", "").replace(/ -->$/, ":"))).at(-1) : null;
+        return last.threads.every(settled);
+      }, { every: 30_000, until: Date.now() + 8 * 60_000, soft: true });
+      c.evidence.threads = last.threads.map((t) => ({ rootId: t.rootId, resolved: t.resolved, answered: t.answered, onCard: (card?.body || "").includes(`#discussion_r${t.rootId}`) }));
+      const loose = last.threads.filter((t) => !settled(t));
+      if (loose.length) return c.fail(`${loose.length} App thread(s) on PR #${pr.number} ended unanswered and unnamed (${end}${last.merged ? ", merged" : ""}): ${loose.map((t) => `${t.author} on ${t.where}`).join("; ")}`);
+      return c.pass(`${last.threads.length} App thread(s) settled (${end}${last.merged ? ", merged" : ""}): ${c.evidence.threads.map((t) => (t.resolved ? "resolved" : t.answered ? "answered" : t.onCard ? "on the card" : "on the Block")).join(", ")}`);
+    },
+  },
+  {
     name: "conflict-pass",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],

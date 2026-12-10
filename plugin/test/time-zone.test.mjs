@@ -121,7 +121,7 @@ test("the finish card writes its times in the Objective's zone; its markers and 
   assert.deepEqual(bars(la), bars(utc).map(([a, b]) => [a - 8 * 3600_000, b - 8 * 3600_000]));
   // The finish marker and the summary marker: the same bytes in every zone.
   const markers = (md) => md.split("\n").filter((l) => l.startsWith("<!--"));
-  assert.equal(markers(utc).length, 3, "the finish, summary and end lines");
+  assert.equal(markers(utc).length, 4, "the finish, summary and end lines, and the unanswered threads' mark");
   assert.deepEqual(markers(berlin), markers(utc));
   assert.deepEqual(markers(la), markers(utc));
   assert.doesNotMatch(markers(la).join("\n"), /America|tz/);

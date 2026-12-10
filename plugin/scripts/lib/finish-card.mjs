@@ -20,9 +20,9 @@ import { DEFAULTS } from "./inputs.mjs";
 import { clockText, objectiveZone, timeZone, zoneDay, zoneOffsetMs } from "./clock.mjs";
 import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
-import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, transientError, updatePr } from "./github.mjs";
+import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
-import { RUNNING_LABEL, STATE_LABELS, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ledgerOfComment, marker, githubWriter, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ledgerOfComment, marker, githubWriter, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -606,6 +606,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     }
     findings += (reviewComments || []).filter((c) => ids.has(c.pull_request_review_id) && !c.in_reply_to_id && !isPlaceholder(c.body)).length;
   }
+  const unanswered = other ? [] : unansweredOf(repo, merged);
 
   const startKind = start?.label.name === DRAFT_LABEL ? "draft" : start?.label.name === label ? "objective" : start ? "running" : null;
   const sum = (k) => shown.reduce((s, p) => s + (Number.isInteger(p.pr[k]) ? p.pr[k] : 0), 0);
@@ -648,6 +649,7 @@ export function finishData({ repo, issue, timeline = [], comments = [], pulls = 
     queue,
     sandbox,
     foreignVendors,
+    unanswered,
     // The zone its filer's machine recorded in its body (clock.mjs objectiveZone), null with none: the card's times only.
     zone: objectiveZone(issue.body),
   };
@@ -804,6 +806,35 @@ function actionLines(d) {
     return [`> **What to do:** ${todo}`, ">", `> **Question:** ${oneLine(reason)}`];
   }
   return [];
+}
+
+/**
+ * The review threads the answer pass takes (logic.mjs answerPassThread) still open on merged PRs (`pulls`: each
+ * {pr, threads}, github.mjs reviewThreads'), each {pr, author, path, line, url}: one too late for its answer round
+ * (#885), at the merge or after it.
+ */
+export const unansweredOf = (repo, pulls) =>
+  pulls.flatMap(({ pr, threads = [] }) => (threads || []).filter(answerPassThread).map((t) => ({ pr: pr.number, author: t.author ?? null, path: t.path, line: Number.isInteger(t.line) ? t.line : null, url: t.rootId ? `${pr.html_url ?? `https://github.com/${repo}/pull/${pr.number}`}#discussion_r${t.rootId}` : null })));
+
+/** The marker on a merged card before its unanswered review threads (unansweredLine), which a late one rewrites (lateThreadSteps). */
+export const unansweredMarker = (n) => marker(n, "unanswered");
+
+/** The card's unanswered block: its marker, then unansweredLine when there is any. */
+const unansweredBlock = (d) => [unansweredMarker(d.issue), unansweredLine(d)].filter(Boolean).join("\n");
+
+/**
+ * The review threads the answer pass takes still open on the merged PRs (#885: opened too late for its answer round,
+ * at the merge or after it), each linked, with what to do; null with none.
+ */
+export function unansweredLine(d) {
+  const list = d.unanswered || [];
+  if (!list.length) return null;
+  const one = (t) => {
+    const where = `${t.path ?? `PR #${t.pr}`}${t.line ? `:${t.line}` : ""}`;
+    const text = `${t.author ? `**${t.author}**` : "a deleted account"} on \`${where}\``;
+    return t.url ? `[${text}](${t.url})` : text;
+  };
+  return `**Unanswered review threads:** ${many(list.length, "review thread")} opened too late for Pendulum's answer before the merge, still open: ${list.map(one).join("; ")}. Read each and, if it holds, file an Objective for it.`;
 }
 
 /** Who did what, and what Pendulum did, in plain sentences: only what the records say. */
@@ -1168,6 +1199,7 @@ export function renderFinishCard(d, { log = true, list = true, chart = true } = 
   const act = actionLines(d);
   if (act.length) parts.push(act.join("\n"));
   parts.push(summary(d));
+  if (d.end === "merged") parts.push(unansweredBlock(d));
   const rows = timelineRows(d);
   const timeline = gantt(d, rows);
   if (timeline) parts.push(`**Timeline** (${zoneName(d)})`, timeline);
@@ -1617,6 +1649,8 @@ const cardIo = (repo, n, opts, records) => async (step) => {
     }
     case "checks":
       return checkRuns(repo, step.sha, opts, { all: true });
+    case "threads":
+      return reviewThreads(repo, step.number, n, opts, { unlisted: true });
     case "required":
       return requiredCheckSpecs(repo, opts);
     case "blockers":
@@ -1641,7 +1675,7 @@ const cardIo = (repo, n, opts, records) => async (step) => {
 /**
  * postFinishCard's reads and writes as steps (steps.mjs), once Pendulum's own login is known: `{read}` branch (the
  * branch's PRs, newest first), comments, timeline ({number}), pull ({number}: {pr, timeline, reviews,
- * reviewComments}), checks ({sha}), required (the required checks), blockers ({blockers}: each {issue} or {error}),
+ * reviewComments}), checks ({sha}), threads ({number}: a merged PR's review threads, github.mjs reviewThreads), required (the required checks), blockers ({blockers}: each {issue} or {error}),
  * records ({want}) and pr ({number}); `{write}` pr-body ({number, body}), post ({body}), edit ({id, body}) and delete
  * ({id}). Each is answered with GitHub's data, or its failure thrown in. Every decision of the card's write is here:
  * what is read, whether a card there stands, and what is written, in which order. Returns postFinishCard's answer.
@@ -1692,6 +1726,15 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
       if (transientError(e)) throw e;
       required = [];
     }
+    // Each merged PR's review threads (#885), for one the answer pass takes that was still open at the merge: one
+    // refused (not a passing failure) is left out, and the card then names none of its threads.
+    for (const p of pulls.filter((x) => x.pr.merged_at)) {
+      try {
+        p.threads = yield { read: "threads", number: p.pr.number };
+      } catch (e) {
+        if (transientError(e)) throw e;
+      }
+    }
   }
   // The usage artifacts of the stages with no spend line of their own (their dollars) or whose harness line names no
   // model (their model), and only theirs.
@@ -1739,6 +1782,39 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
     }
   }
   return "updated";
+}
+
+/**
+ * A merged card's unanswered review threads written again (#885): an App's review that lands after the merge (its
+ * `pull_request_review` ticks the dispatcher, dispatch.mjs lateReviewOf) is named on the card that already stands. As
+ * steps (steps.mjs): `{read: "comments"}`; for each merged PR of the card (its summary's, and `prNumber`) `{read: "pr",
+ * number}` and `{read: "threads", number}`; then `{write: "edit", id, body}` with only the card's unanswered block
+ * (unansweredMarker to the next paragraph) changed. Returns "updated", "same" (the block already says so), "no card"
+ * (no merged card of Pendulum's) or "no mark" (a card with no unanswered block).
+ */
+export function* lateThreadSteps(repo, n, { prNumber, appId = null }) {
+  const mine = pendulumOwn(appId);
+  const card = (yield { read: "comments" }).filter((c) => mine(c) && (c.body || "").startsWith(finishMarker(n))).sort((a, b) => ms(a.created_at) - ms(b.created_at) || a.id - b.id)[0];
+  if (!card || finishEndOf(card.body, n)?.end !== "merged") return "no card";
+  const at = card.body.indexOf(`\n${unansweredMarker(n)}`);
+  if (at < 0) return "no mark";
+  const pulls = [];
+  for (const number of new Set([...(readSummary(card.body, n)?.prs ?? []), prNumber])) {
+    const pr = yield { read: "pr", number };
+    if (pr?.merged_at) pulls.push({ pr, threads: yield { read: "threads", number } });
+  }
+  const end = card.body.indexOf("\n\n", at + 1);
+  const body = `${card.body.slice(0, at + 1)}${unansweredBlock({ issue: n, unanswered: unansweredOf(repo.full, pulls) })}${end < 0 ? "" : card.body.slice(end)}`;
+  if (body === card.body) return "same";
+  yield { write: "edit", id: card.id, body };
+  return "updated";
+}
+
+/** lateThreadSteps made on GitHub for Objective `n`'s merged PR `prNumber`; a read or write that fails throws. */
+export async function lateThreadCard(repo, n, prNumber, opts, { appId = null } = {}) {
+  if (!selfLogin()) await primeSelf(opts);
+  if (!selfLogin()) return "no self";
+  return drive(lateThreadSteps(repo, n, { prNumber, appId }), cardIo(repo, n, opts, async () => []));
 }
 
 /** The end a card is written for at an `exit` (endCard): a Block's or a Question's, at `now`; null for any other exit. */

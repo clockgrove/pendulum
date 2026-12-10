@@ -8,7 +8,7 @@ import { inFiles, replyOf } from "../scripts/lib/handoff.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { setSelf, setWriters } from "../scripts/lib/logic.mjs";
 import { ownReviewIdsOf } from "../scripts/lib/session.mjs";
-import { CODE_SCANNING, THIRD_PARTY_WAIT_MS, answeredReviewers, reviewedHead, thirdPartyLine, thirdPartyReviewers, thirdPartySteps, unlistedRule, waitBody, waitOf, waitSteps } from "../scripts/lib/third-party-review.mjs";
+import { CODE_SCANNING, THIRD_PARTY_WAIT_MS, answeredReviewers, reviewedHead, thirdPartyLine, thirdPartyReviewers, thirdPartySteps, waitBody, waitOf, waitSteps } from "../scripts/lib/third-party-review.mjs";
 import { waitReadHold } from "../scripts/dispatch.mjs";
 import { findingsOf, refusal, runSteps } from "./fixtures/review-steps.mjs";
 import { answerList, answerPrompt, answerScope } from "../scripts/review.mjs";
@@ -165,9 +165,8 @@ test("third-party reviewers: their open line comments reach the answer pass sani
     const lineComments = [pendulumRoot, greptileRoot, personReply, hostile, selfReply, answered, ourReply, other];
     const pr = { lineComments, threads: [] };
     const open = async (o) => (await findingsOf(pr, "pendulum[bot]", { reviewIds: new Set([1]), ...o })).result;
-    // Nobody named: exactly today's list; no thread is an unlisted reviewer's, so the rules are not asked.
+    // Nobody named: exactly today's list; no thread is an unlisted reviewer's.
     assert.deepEqual((await open()).map((c) => c.id), [11]);
-    assert.ok(!(await findingsOf(pr, "pendulum[bot]", { reviewIds: new Set([1]) })).names.includes("unlisted"));
     const listed = await open({ thirdParty: [GREPTILE] });
     // The maintainer's reply answered #271's comment; Greptile replying to itself answers nothing; another bot is no reviewer.
     assert.deepEqual(listed.map((c) => [c.id, c.from ?? null]), [[11, null], [hostile.id, GREPTILE]]);
@@ -209,7 +208,7 @@ const CODEX = "chatgpt-codex-connector[bot]";
 // A REST line comment's thread as GraphQL returns it: its root by `author` (GraphQL names a Bot without "[bot]").
 const gqlThread = (c, author, association, replies = []) => ({ id: `T${c.id}`, isResolved: false, path: c.path, line: c.line, originalLine: c.original_line, comments: { nodes: [{ databaseId: c.id, body: c.body, authorAssociation: association, author, pullRequestReview: { body: "", authorAssociation: association, author } }, ...replies] } });
 
-test("#595: under a rule that requires resolved conversations, an unlisted App's and a read-only member's open comments reach the answer pass sanitised and marked, a writer's kept decision as theirs; a stranger's and github-actions[bot]'s never do", () =>
+test("#595 #885: on every repository, an unlisted App's and a read-only member's open comments reach the answer pass sanitised and marked, a writer's kept decision as theirs; a stranger's and github-actions[bot]'s never do", () =>
   asPendulum(async () => {
   writers();
   const at = (id, user, association, body = "P1: the second store is never flushed") => ({ ...greptileRoot, id, pull_request_review_id: id, user, author_association: association, body });
@@ -238,12 +237,9 @@ test("#595: under a rule that requires resolved conversations, an unlisted App's
   const ids = (list) => list.map((c) => [c.id, c.from ?? c.writer ?? null]);
   // The kept decisions: kirk's line comment (write access checked); dana's is not among them.
   const pr = { lineComments, threads: threads() };
-  const list = async (unlisted, decided = new Set(["line:502"])) => (await findingsOf({ ...pr, unlisted }, "pendulum[bot]", { reviewIds: new Set([1]), thirdParty: answeredReviewers([]), decided })).result;
-  // No rule on the base (none requires it, or they cannot be read): exactly today's list. The rules are asked once.
-  assert.deepEqual(ids(await list(false)), [[11, null]]);
-  assert.deepEqual((await findingsOf({ ...pr, unlisted: false }, "pendulum[bot]", { reviewIds: new Set([1]), thirdParty: answeredReviewers([]) })).names, ["lineComments", "reviews", "threads", "unlisted"]);
+  const list = async (decided = new Set(["line:502"])) => (await findingsOf(pr, "pendulum[bot]", { reviewIds: new Set([1]), thirdParty: answeredReviewers([]), decided })).result;
   {
-    const open = await list(true);
+    const open = await list();
     // A writer's reply answers the App's comment, never the writer's own thread; a stranger and the job token are left out.
     assert.deepEqual(ids(open), [[11, null], [501, CODEX], [502, "kirk"], [508, "dana"]]);
     assert.equal(open[2].from, undefined, "a writer's kept decision is never a third-party reviewer's");
@@ -267,12 +263,12 @@ test("#595: under a rule that requires resolved conversations, an unlisted App's
     assert.match(both, /\(comment id 502, a maintainer's line comment by kirk\): \(its text is under the maintainers' decisions below\)/);
     assert.deepEqual(JSON.parse(inFiles({ issue: 7, issueTitle: "T", issueBody: "B", reviewComments: open })["review-comments.json"]).map((c) => [c.from ?? null, c.writer ?? null]), [[null, null], [CODEX, null], [null, "kirk"], ["dana", null]]);
     // Without the kept decisions (none read), no comment is framed as a maintainer's.
-    const unkept = await list(true, new Set());
+    const unkept = await list(new Set());
     assert.deepEqual(ids(unkept).map(([, who]) => who), [null, CODEX, "kirk", "dana"]);
     assert.equal(unkept.filter((c) => c.writer).length, 0);
     // The finding check resolved the App's thread, and a person the writer's and the member's: they are answered.
     pr.threads = threads().map((x) => (["T501", "T502", "T508"].includes(x.id) ? { ...x, isResolved: true } : x));
-    assert.deepEqual(ids(await list(true)), [[11, null]]);
+    assert.deepEqual(ids(await list()), [[11, null]]);
   }
   // The rule: branch protection's, or an active ruleset's pull_request rule; read once, and unreadable is none.
   const rule = (ref, rules) => runSteps(resolutionSteps(), { ref: { repository: { ref: { refUpdateRule: ref } } }, rules });
@@ -281,11 +277,6 @@ test("#595: under a rule that requires resolved conversations, an unlisted App's
   assert.equal((await rule(null, [RULESET])).result, "a ruleset");
   assert.equal((await rule(null, [])).result, null);
   assert.equal((await rule(null, [{ ...RULESET, parameters: { required_review_thread_resolution: false } }])).result, null);
-  let reads = 0;
-  const once = unlistedRule(repo, "main", {}, async () => ((reads += 1), "a ruleset"));
-  assert.deepEqual([await once(), await once(), reads], [true, true, 1]);
-  assert.equal(await unlistedRule(repo, "main", {}, async () => null)(), false);
-  assert.equal(await unlistedRule(repo, "main", {}, async () => Promise.reject(refusal(403)))(), false, "unreadable rules are none");
   }));
 
 // #331: code scanning's comment on clockgrove/clockgrove#339 (a CodeQL alert), as REST and GraphQL return it.
@@ -318,13 +309,11 @@ test("#331: code scanning's open comments reach the answer pass marked as untrus
   // included (#339's review had findings of its own and the comment was still left out).
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "review.mjs"), "utf8");
   assert.match(src, /const thirdParty = answeredReviewers\(third\.logins\);/);
-  assert.match(src, /const listedOpen = await unaddressedReviewComments\(repo, pr\.number, reviewerLogin, \{ \.\.\.token, reviewIds: await pendulumReviewIds\(\), thirdParty, unlisted, decided \}\);/);
-  assert.match(src, /const toAnswer = answerList\(again\.length \? await unaddressedReviewComments\(repo, pr\.number, reviewerLogin, \{ \.\.\.token, reviewIds: await pendulumReviewIds\(\), thirdParty, unlisted, decided \}\) : listedOpen, \{ placeholder, first: scope\.first \}\)/);
+  assert.match(src, /const listedOpen = await unaddressedReviewComments\(repo, pr\.number, reviewerLogin, \{ \.\.\.token, reviewIds: await pendulumReviewIds\(\), thirdParty, decided \}\);/);
+  assert.match(src, /const toAnswer = answerList\(again\.length \? await unaddressedReviewComments\(repo, pr\.number, reviewerLogin, \{ \.\.\.token, reviewIds: await pendulumReviewIds\(\), thirdParty, decided \}\) : listedOpen, \{ placeholder, first: scope\.first \}\)/);
   // A first review that found nothing leaves code scanning's and the named reviewers' comments to answer.
   assert.deepEqual(answerList([{ id: 11 }, { id: codeql.comment.id, from: CODE_SCANNING }], { placeholder: true, first: true }).map((c) => c.id), [codeql.comment.id]);
-  assert.match(src, /resolvePendulumThreads\(repo, pr\.number, issue, token, \{ thirdParty, unlisted \}\)/);
-  // #595: the stage's answer pass takes unlisted reviewers' threads by the rules on the PR's base.
-  assert.match(src, /const unlisted = unlistedRule\(repo, pr\.base\.ref, token\);/);
+  assert.match(src, /resolvePendulumThreads\(repo, pr\.number, issue, token, \{ thirdParty \}\)/);
   assert.match(src, /const decided = new Set\(decisions\.map\(\(d\) => d\.key\)\);/);
 });
 
@@ -337,16 +326,15 @@ test("#331 #368: code scanning's thread is never resolved on a reply alone: Pend
     for (const thirdParty of [[], answeredReviewers([])]) {
       const threads = threadsOf([open, answered], { issue: 7, thirdParty, unlisted: true });
       assert.deepEqual(threads.map((t) => t.answered), [false, false], "not one of the reviewers handed in, or code scanning's");
-      const r = await runSteps(resolveSteps(), { threads, unlisted: true });
+      const r = await runSteps(resolveSteps(), { threads });
       assert.deepEqual([r.result, r.names], [0, ["threads"]], "nothing resolved");
     }
-    // A named reviewer's thread a person answered is resolved; an unlisted one's only once the rules require it.
+    // A named reviewer's thread a person answered is resolved, and an unlisted one's on every repository (#885).
     const greptile = { id: "T-g", isResolved: false, path: "a", line: 1, comments: { nodes: [{ databaseId: 1, body: "x", authorAssociation: "NONE", author: { __typename: "Bot", login: "greptile-apps" } }, { databaseId: 2, body: "Fine as is.", authorAssociation: "OWNER", author: { __typename: "User", login: "kirk" } }] } };
     const named = await runSteps(resolveSteps(), { threads: threadsOf([greptile], { issue: 7, thirdParty: [GREPTILE], unlisted: true }) });
     assert.deepEqual([named.result, named.names], [1, ["threads", "resolve"]]);
     const unlisted = threadsOf([greptile], { issue: 7, thirdParty: [], unlisted: true });
-    assert.deepEqual((await runSteps(resolveSteps(), { threads: unlisted, unlisted: false })).names, ["threads", "unlisted"]);
-    assert.deepEqual((await runSteps(resolveSteps(), { threads: unlisted, unlisted: true })).names, ["threads", "unlisted", "resolve"]);
+    assert.deepEqual((await runSteps(resolveSteps(), { threads: unlisted })).names, ["threads", "resolve"]);
   }));
 
 test("#331: a code scanning alert adds only its own file to the answer pass's fix-pass scope, never a protected or toolchain one", () => {
