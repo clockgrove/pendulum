@@ -1,7 +1,7 @@
 {
  "no-text-match": {
   "plugin/scripts/dispatch.mjs": 3,
-  "plugin/scripts/doctor.mjs": 49,
+  "plugin/scripts/doctor.mjs": 37,
   "plugin/scripts/image.mjs": 3,
   "plugin/scripts/launch.mjs": 14,
   "plugin/scripts/lib/accounts.mjs": 6,
