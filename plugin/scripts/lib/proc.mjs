@@ -50,7 +50,10 @@ const UNIT_PREFIX = "pendulum-agent-";
  * command line, where every uid could read them. Returns [cmd, args, env] for spawn.
  */
 export function asAgent(cmd, args, env = {}, extra = [], cwd = null) {
-  const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && (AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k)));
+  // The package managers' stores in the agent's home (agent.mjs STORE_DIRS), unless the env names its own.
+  const store = AGENT.store || {};
+  env = { ...store, ...env };
+  const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && (AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k) || k in store));
   const out = Object.fromEntries(keys.map((k) => [k, String(env[k])]));
   if (AGENT.launcher === "namespace") return [...asAgentInNamespace(cmd, args, env, keys, cwd), out];
   const props = [

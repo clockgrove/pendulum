@@ -11,6 +11,21 @@ export const AGENT_USER = "pendulum-agent";
 export const AGENT_HOME = "/home/pendulum-agent";
 const ALLOW = new Set();
 
+/**
+ * The package managers' download stores (#909): one directory each in the agent's home, named to every agent process
+ * (proc.mjs asAgent) unless the repository's setup names its own. Never the dependency directory. On Actions the work
+ * job's cache (workflow template, `${{ runner.temp }}/pendulum-store`, keyed by the lockfiles' hash) holds what an
+ * earlier job's install fetched. Pendulum copies it in when it prepares the agent, and back out after the stage's own
+ * install, before any harness runs, so the saved store is what an install wrote, never what an agent did later. Every
+ * install still runs: each manager checks what it takes from its store against the lockfile's integrity hashes, so
+ * the cache saves the downloads only. Cargo's registry lives in the runner's CARGO_HOME, which the agent cannot write.
+ */
+// pnpm before 12 reads its store from npm_config_store_dir, pnpm 12 from pnpm_config_store_dir: both name the one store.
+export const STORE_DIRS = Object.freeze({ npm_config_cache: "npm", npm_config_store_dir: "pnpm", pnpm_config_store_dir: "pnpm", YARN_CACHE_FOLDER: "yarn", GOMODCACHE: "go", UV_CACHE_DIR: "uv", POETRY_CACHE_DIR: "poetry" });
+export const storeEnv = (home) => Object.fromEntries(Object.entries(STORE_DIRS).map(([k, d]) => [k, `${home}/.store/${d}`]));
+/** The runner-owned copy the workflow's cache restores and saves: in the runner's temp directory, which the agent cannot reach. */
+const savedStore = (env) => (env.RUNNER_TEMP ? `${env.RUNNER_TEMP}/pendulum-store` : null);
+
 /** Names the repository's own setup wrote (GITHUB_ENV), which the agent's commands may see beside the allowlist. */
 export const allowAgentEnv = (names) => {
   for (const n of names) ALLOW.add(n);
@@ -51,10 +66,29 @@ export async function prepareAgent(env = process.env) {
   await exec("/usr/bin/sudo", ["-n", "/usr/bin/loginctl", "disable-linger", AGENT_USER], { env: { PATH: SAFE } });
   // The runner's own directories: the workspace, the action, its temp directory (Pendulum's mirror and logs).
   for (const dir of [env.HOME, env.RUNNER_TEMP].filter(Boolean)) await exec("/usr/bin/chmod", ["700", dir]);
-  const agent = { user: AGENT_USER, home, tmp: `${home}/tmp`, allow: ALLOW, launcher };
+  const agent = { user: AGENT_USER, home, tmp: `${home}/tmp`, allow: ALLOW, launcher, store: storeEnv(home), saved: savedStore(env) };
   setAgent(agent);
   await exec("mkdir", ["-p", "-m", "700", agent.tmp], { cwd: home });
+  // The store an earlier job's install fetched, when the workflow's cache restored one: the agent's own copy from here.
+  if (agent.saved && existsSync(agent.saved)) {
+    await sudo(["/usr/bin/cp", "-a", "--", agent.saved, `${home}/.store`]);
+    await sudo(["/usr/bin/chown", "-R", `${AGENT_USER}:${AGENT_USER}`, `${home}/.store`]);
+  }
   return agent;
+}
+
+/**
+ * After the stage's own install succeeded and before any harness runs: the agent's store, copied to the runner-owned
+ * copy the work job's cache saves (copied as it is: a link stays a link, never followed). False when there is none.
+ */
+export async function keepStore(agent) {
+  if (!agent?.saved) return false;
+  const has = await exec("/usr/bin/sudo", ["-n", "/usr/bin/test", "-d", `${agent.home}/.store`], { env: { PATH: SAFE } });
+  if (has.code !== 0) return false;
+  await sudo(["/usr/bin/rm", "-rf", "--one-file-system", "--", agent.saved]);
+  await sudo(["/usr/bin/cp", "-a", "--", `${agent.home}/.store`, agent.saved]);
+  await sudo(["/usr/bin/chown", "-R", `${process.getuid()}:${process.getgid()}`, agent.saved]);
+  return true;
 }
 
 const SAFE = "/usr/bin:/bin:/usr/sbin:/sbin";
