@@ -1,22 +1,25 @@
 ---
 name: pendulum-file
-description: "Read issue readiness before source discovery. File, refine or start a Pendulum Objective on the user's yes. Use when asked to hand new work or an existing issue to Pendulum, even in plain language. Not for executing an Objective or resuming a Blocked run."
+description: "Read issue readiness before source discovery. On the user's yes, file any issue with its type and one priority, or file, refine or start a Pendulum Objective. Use when asked to file an issue or hand work to Pendulum, even in plain language. Not for executing an Objective or resuming a Blocked run."
 ---
 
 # /pendulum:pendulum-file [issue]
 
-The issue is the whole specification. Read its text, labels and readiness before source discovery. Ask only for what the Objective needs. The dispatched worker plans the change, owns its branch and edits, and delegates implementation. Write to GitHub only on a yes.
+The issue is the whole specification. Read text, labels and readiness before source discovery. The dispatched worker plans the change, owns its branch and edits, and delegates implementation. Write to GitHub only on a yes.
 
 `<plugin root>` is `${CLAUDE_PLUGIN_ROOT}` in Claude Code, elsewhere two directories above this SKILL.md; where `pendulum` is not on PATH (only Claude Code puts the plugin's `bin/` there), run `node <plugin root>/scripts/local.mjs` instead.
 
 ## Write the issue
 
-- **Title:** the outcome in a few words.
-- **`## Goal`:** two or three sentences on what a user or a caller can do once it is done, and why. State the outcome, not the implementation: name no files, functions or steps the user did not fix.
-- **`## Acceptance`:** a list under this exact heading. Each entry is one thing that must be true and that a reviewer can check through the real path: a command and its output, a request and its response, a behaviour a test proves. Give exact values where they matter.
+- **Title:** the outcome, briefly.
+- **`## Goal`:** two or three sentences on what a user or caller can then do, and why. The outcome, not the implementation: no files, functions or steps the user did not fix.
+- **`## Acceptance`:** a list under this exact heading, each entry one thing a reviewer can check is true through the real path: a command and its output, a request and its response, a behaviour a test proves, with exact values where they matter.
 - **`## Context`,** when there is any: the user's decisions, contracts that must not change, what is out of scope (never under Acceptance: every item there is judged, sub-headings included).
+- **Type and priority:** one owner issue type, exactly one of P0, P1, P2 ([reference.md](reference.md), Issue metadata).
 
-Ask only for what the issue cannot be written without. Where the user left a choice open, write the simplest reading and say so.
+Any other issue (a bug, a task) needs no Goal or Acceptance; file it as below without `pendulum:` labels.
+
+Ask only for what the issue cannot be written without. Where a choice is open, write the simplest reading and say so.
 
 ## Size it
 
@@ -31,11 +34,11 @@ One Objective is one outcome that merges on its own and that one review pass can
 
 ## Create it
 
-Show the title, body and labels. On a yes to save as a draft or start, prefix the body with `pendulum zone` and a blank line. Create the issue with both labels:
+Show the issue and its labels. On a yes to save as a draft or start, prefix the body with `pendulum zone` and a blank line. Create the issue with both labels:
 
-`gh issue create --repo OWNER/NAME --title "<title>" --body-file <file> --label pendulum:objective --label pendulum:draft`
+`pendulum file-issue --repo OWNER/NAME --title "<title>" --body <file> --type <type> --priority <P> --labels pendulum:objective,pendulum:draft`
 
-Add `pendulum:local` for the local loop if chosen, and any agreed priority, harness, model or host labels. Create missing labels first. Add dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives). To start, follow Start a draft. To save a draft, leave both labels on. To keep discussing, revise without writing to GitHub.
+It refuses an issue lacking either and creates missing labels; never use `gh issue create`. Add `pendulum:local` for the local loop if chosen, and any agreed harness, model or host labels. Add dependencies while Draft is on ([reference.md](reference.md), Blocking Objectives). To start, follow Start a draft. To save a draft, leave both labels on. To keep discussing, revise without writing to GitHub.
 
 ## An existing issue (given its number)
 

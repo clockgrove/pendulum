@@ -462,20 +462,23 @@ export const SCENARIOS = [
     name: "plan-release",
     issues: "#898",
     minutes: 80,
-    proves: "`pendulum file-plan` files a plan as Drafts with its blocker and sub-issues, a rerun files nothing, and `--release` starts it: the blocked Objective waits for its blocker, then both merge",
+    proves: "`pendulum file-plan` files a plan as Drafts with its blocker, sub-issues, issue type and priority, a rerun files nothing, and `--release` starts it: the blocked Objective waits for its blocker, then both merge",
     cost: "two small Objectives, one after the other",
     changes: "none",
-    covers: ["plugin/scripts/lib/file-plan.mjs"],
+    covers: ["plugin/scripts/lib/file-plan.mjs", "plugin/scripts/lib/issue-meta.mjs"],
     bases: ["digitRangeOf", "digitParityOf"],
     steps: ["write a plan: a tracking issue, A, and B blocked by A, both under it", "file it, then file it again: the second files nothing", "release it", "assert B is never picked while A is open; both merge"],
     async run(c) {
       const [a, b] = c.names;
+      // Every entry carries one priority and the owner's issue type where it has types (#918); a user account has none.
+      const types = await ghApi(`orgs/${c.repo.split("/")[0]}/issue-types`).then((l) => (l || []).filter((t) => t.is_enabled !== false).map((t) => t.name), () => []);
+      const type = types.includes("Feature") ? "Feature" : types[0];
       const plan = {
         plan: `drill-${String(c.stamp).toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 64),
         objectives: [
-          { key: "digits", title: "Digit functions (plan-release drill)", objective: false, body: "Tracks the drill's two digit functions." },
-          { key: "a", title: `Add ${a}(n) in its own module`, goal: `Callers can get the largest decimal digit of an integer's absolute value less its smallest with \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [`\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(193)\` returns 8 and \`${a}(-52)\` returns 3 (the sign is ignored).`, `A non-integer argument (\`${a}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${a}.test.mjs\` under \`node:test\`; no file other than \`src/${a}.mjs\` and \`test/${a}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${a}.mjs`, `test/${a}.test.mjs`], parent: "digits", priority: "P1" },
-          { key: "b", title: `Add ${b}(n) in its own module`, goal: `Callers can tell whether an integer has more even decimal digits than odd with \`${b}(n)\` from \`src/${b}.mjs\`.`, acceptance: [`\`${b}(0)\` returns true, \`${b}(7)\` returns false, \`${b}(2461)\` returns true and \`${b}(-135)\` returns false (the sign is ignored).`, `A non-integer argument (\`${b}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${b}.test.mjs\` under \`node:test\`; no file other than \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${b}.mjs`, `test/${b}.test.mjs`], blockedBy: ["a"], parent: "digits", priority: "P1" },
+          { key: "digits", title: "Digit functions (plan-release drill)", objective: false, body: "Tracks the drill's two digit functions.", priority: "P2", type },
+          { key: "a", title: `Add ${a}(n) in its own module`, goal: `Callers can get the largest decimal digit of an integer's absolute value less its smallest with \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [`\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(193)\` returns 8 and \`${a}(-52)\` returns 3 (the sign is ignored).`, `A non-integer argument (\`${a}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${a}.test.mjs\` under \`node:test\`; no file other than \`src/${a}.mjs\` and \`test/${a}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${a}.mjs`, `test/${a}.test.mjs`], parent: "digits", priority: "P1", type },
+          { key: "b", title: `Add ${b}(n) in its own module`, goal: `Callers can tell whether an integer has more even decimal digits than odd with \`${b}(n)\` from \`src/${b}.mjs\`.`, acceptance: [`\`${b}(0)\` returns true, \`${b}(7)\` returns false, \`${b}(2461)\` returns true and \`${b}(-135)\` returns false (the sign is ignored).`, `A non-integer argument (\`${b}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${b}.test.mjs\` under \`node:test\`; no file other than \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${b}.mjs`, `test/${b}.test.mjs`], blockedBy: ["a"], parent: "digits", priority: "P1", type },
         ],
       };
       const dir = mkdtempSync(join(tmpdir(), "pendulum-plan-"));
