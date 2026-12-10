@@ -2041,7 +2041,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     }
   }
   watch.mark("mark");
-  // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start.
+  // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start. A
+  // tidy that throws is retried on a wake and the tick still returns its picks: thrown, the picks marked Running would
+  // start nothing (the Action writes its matrix only from what dispatch returns).
   // Done: an issue closed by any route (the merged PR's "Closes #N", or a human) loses its
   // state label and its card moves to Done. No job runs on merge, so the cron does it. A local loop does it only for
   // the Objectives it routes, and records its removals as Pendulum's first (#2668).
@@ -2049,56 +2051,60 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // The merged Objectives whose finish card this tick posted.
   const finished = [];
   if (!dryRun) {
-    const recent = await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => []);
-    // Every closed one's card in one read, not one read each.
-    const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
-    // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
-    // newest is not `finished`), one conditional read each; one that cannot be read waits for the next tick.
-    // One whose `finished` record this process has read or written (finishedSeen, by this close) is read no more.
-    const ran = {};
-    for (const c of recent) {
-      if (!backend().trigger.tends(c)) continue;
-      if (finishedSeen.has(closeKey(repo, c))) {
-        ran[c.number] = { ran: true, finished: true };
-        continue;
-      }
-      const exits = await listComments(repo, c.number, cached).then((list) => exitsOf(list, c.number), () => null);
-      if (!exits || exits.unread) retry(`#${c.number}'s records`);
-      else {
-        ran[c.number] = { ran: exits.records.length > 0, finished: exits.records.at(-1)?.kind === "finished" };
-        if (ran[c.number].finished) finishedSeen.add(closeKey(repo, c));
-      }
-    }
-    for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends: (i) => backend().trigger.tends(i), ran })) {
-      // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
-      const closed = recent.find((i) => i.number === number) ?? null;
-      const usageToken = inputs.githubToken || token;
-      const step = (s) => {
-        switch (s.read ?? s.write) {
-          case "open-pr":
-            return findPr(repo, `pendulum/${number}`, opts);
-          case "stop-pr":
-            return applyStop(repo, number, { pr: s.pr, closed: true, project }, opts);
-          case "card":
-            return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
-          case "done-record":
-            return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
-          case "label":
-            return project_(repo, number, "Done", opts, { board: project, note: log });
-          case "card-move":
-            // Drawn with the label (reconcile.mjs project).
-            return null;
-          case "stop":
-            return applyStop(repo, number, { closed: true, project }, opts);
-          default:
-            throw new Error(`no such step: ${JSON.stringify(s)}`);
+    try {
+      const recent = await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => []);
+      // Every closed one's card in one read, not one read each.
+      const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
+      // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
+      // newest is not `finished`), one conditional read each; one that cannot be read waits for the next tick.
+      // One whose `finished` record this process has read or written (finishedSeen, by this close) is read no more.
+      const ran = {};
+      for (const c of recent) {
+        if (!backend().trigger.tends(c)) continue;
+        if (finishedSeen.has(closeKey(repo, c))) {
+          ran[c.number] = { ran: true, finished: true };
+          continue;
         }
-      };
-      const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
-      if (r.finished) finished.push(number);
-      // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
-      if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
-      if (r.done) done.push(number);
+        const exits = await listComments(repo, c.number, cached).then((list) => exitsOf(list, c.number), () => null);
+        if (!exits || exits.unread) retry(`#${c.number}'s records`);
+        else {
+          ran[c.number] = { ran: exits.records.length > 0, finished: exits.records.at(-1)?.kind === "finished" };
+          if (ran[c.number].finished) finishedSeen.add(closeKey(repo, c));
+        }
+      }
+      for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends: (i) => backend().trigger.tends(i), ran })) {
+        // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
+        const closed = recent.find((i) => i.number === number) ?? null;
+        const usageToken = inputs.githubToken || token;
+        const step = (s) => {
+          switch (s.read ?? s.write) {
+            case "open-pr":
+              return findPr(repo, `pendulum/${number}`, opts);
+            case "stop-pr":
+              return applyStop(repo, number, { pr: s.pr, closed: true, project }, opts);
+            case "card":
+              return postFinishCard(repo, closed, opts, { label: inputs.objectiveLabel, prBody: !backend().trigger.asPerson, appId: inputs.appId || process.env.PENDULUM_LOCAL_APP_ID || null, log, records: (n, want) => objectiveRecords(repo, n, { token: usageToken, want, download: (a) => downloadArtifactResult(repo, a, usageToken) }) });
+            case "done-record":
+              return upsertComment(repo, number, marker(number, "done"), doneRecord(labels), opts);
+            case "label":
+              return project_(repo, number, "Done", opts, { board: project, note: log });
+            case "card-move":
+              // Drawn with the label (reconcile.mjs project).
+              return null;
+            case "stop":
+              return applyStop(repo, number, { closed: true, project }, opts);
+            default:
+              throw new Error(`no such step: ${JSON.stringify(s)}`);
+          }
+        };
+        const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
+        if (r.finished) finished.push(number);
+        // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
+        if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
+        if (r.done) done.push(number);
+      }
+    } catch (e) {
+      retry(`the Done tidies (${String(e?.message || e).slice(0, 120)})`);
     }
   }
 
@@ -2115,26 +2121,30 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // from a state label.
   const stopped = [];
   if (!dryRun) {
-    const seen = new Set();
-    for (const label of ["pendulum:in-review", "pendulum:running"]) {
-      const list = await listIssuesByLabel(repo, label, opts).catch((e) => {
-        retry(`the ${label} issues (${String(e.message).slice(0, 80)})`);
-        return [];
-      });
-      for (const issue of list) {
-        const cause = stopCause(issue, inputs.objectiveLabel);
-        if (seen.has(issue.number) || (cause !== "unlabeled" && cause !== "draft") || !backend().trigger.tends(issue)) continue;
-        seen.add(issue.number);
-        // A Running one's stop time is read only for it.
-        const off = label === "pendulum:running" ? await (cause === "draft" ? labeledBy(repo, issue.number, DRAFT_LABEL, opts).then((e) => e?.at ?? null) : labelRemovedAt(repo, issue.number, inputs.objectiveLabel, opts)).catch(() => undefined) : null;
-        const when = stopDue(label, off, Date.now());
-        if (when === "retry") retry(`#${issue.number}'s stop time`);
-        if (when !== "tidy") continue;
-        await applyStop(repo, issue.number, { project }, opts);
-        stopped.push(issue.number);
+    try {
+      const seen = new Set();
+      for (const label of ["pendulum:in-review", "pendulum:running"]) {
+        const list = await listIssuesByLabel(repo, label, opts).catch((e) => {
+          retry(`the ${label} issues (${String(e.message).slice(0, 80)})`);
+          return [];
+        });
+        for (const issue of list) {
+          const cause = stopCause(issue, inputs.objectiveLabel);
+          if (seen.has(issue.number) || (cause !== "unlabeled" && cause !== "draft") || !backend().trigger.tends(issue)) continue;
+          seen.add(issue.number);
+          // A Running one's stop time is read only for it.
+          const off = label === "pendulum:running" ? await (cause === "draft" ? labeledBy(repo, issue.number, DRAFT_LABEL, opts).then((e) => e?.at ?? null) : labelRemovedAt(repo, issue.number, inputs.objectiveLabel, opts)).catch(() => undefined) : null;
+          const when = stopDue(label, off, Date.now());
+          if (when === "retry") retry(`#${issue.number}'s stop time`);
+          if (when !== "tidy") continue;
+          await applyStop(repo, issue.number, { project }, opts);
+          stopped.push(issue.number);
+        }
       }
+      if (stopped.length) log(`stopped (the label removed, or made a draft), left a draft PR and Queued: ${stopped.map((n) => `#${n}`).join(", ")}`);
+    } catch (e) {
+      retry(`the stopped tidies (${String(e?.message || e).slice(0, 120)})`);
     }
-    if (stopped.length) log(`stopped (the label removed, or made a draft), left a draft PR and Queued: ${stopped.map((n) => `#${n}`).join(", ")}`);
   }
 
   watch.mark("stopped");
