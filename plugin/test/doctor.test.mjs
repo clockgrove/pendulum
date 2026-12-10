@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, dependenciesVerdict, doctorArgs, jobTokenCheck, nodeCheck, reviewGuardCheck, srtCheck, srtVersion, workflowText } from "../scripts/doctor.mjs";
+import { credentialChecks, dependenciesVerdict, doctorArgs, jobTokenCheck, linuxRunner, nodeCheck, ownedTickCheck, reviewGuardCheck, srtCheck, srtVersion, workflowJobDiffs, workflowText } from "../scripts/doctor.mjs";
+import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { log, logTo } from "../scripts/lib/inputs.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -164,6 +165,20 @@ test("doctor's workflow triggers row: a workflow on pull_request (not its first 
   assert.match(unguarded, /pendulum:review/);
   const row = reviewGuardCheck(unguarded);
   assert.deepEqual([row.status, row.detail], ["WARN", "pull_request trigger without the pendulum:review label guard"]);
+});
+
+test("doctor's dispatcher ticks row compares the workflow's parsed jobs with this release's render, not their text (#966)", async () => {
+  const { renderWorkflow } = await import("../scripts/setup.mjs");
+  const shipped = renderWorkflow(readFileSync(join(import.meta.dirname, "..", "workflow-template.yml"), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: "clockgrove/pendulum@v1.2.3", ci_workflow: "Quality", maintainer_ids: { raw: "42" } });
+  const respaced = shipped.replace("github.event.action == 'closed' ||", "github.event.action=='closed'||");
+  assert.equal(ownedTickCheck(respaced, {}, { job: false, version: "1.2.3" }).status, "PASS", "the same if: written another way");
+  const dropped = shipped.replace("github.event.action == 'closed' || ", "");
+  assert.deepEqual(workflowJobDiffs(parseYaml(dropped), parseYaml(shipped)), ["the dispatch job's if condition"]);
+});
+
+test("doctor's Linux runner is GitHub's linux label, not any label with a linux segment (#966)", () => {
+  assert.equal(linuxRunner(JSON.stringify(["self-hosted", "Linux", "X64"])), true);
+  assert.equal(linuxRunner(JSON.stringify(["self-hosted", "macos-linux-builder"])), false);
 });
 
 test("doctor FAILs a Node.js below 22.19, which @vercel/sandbox 5 needs, naming node_version (#654)", () => {

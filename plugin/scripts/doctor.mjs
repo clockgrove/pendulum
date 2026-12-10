@@ -46,7 +46,8 @@ import { HOLDS_LABEL, HOLDS_TITLE } from "./lib/route-holds.mjs";
 import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal.mjs";
 import { Lexer, Parser } from "../vendor/@actions/expressions/dist/index.js";
 import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.js";
-import { ContextAccess, IndexAccess, Literal } from "../vendor/@actions/expressions/dist/ast.js";
+import { Binary, ContextAccess, FunctionCall, Grouping, IndexAccess, Literal, Logical, Unary } from "../vendor/@actions/expressions/dist/ast.js";
+import { renderWorkflow } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
@@ -822,7 +823,8 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
     out.push(mergeTickCheck(text, env, { job }));
     const vars = varsInputCheck(text);
     if (vars) out.push(vars);
-    out.push(ownedTickCheck(text, env, { job }));
+    const owned = ownedTickCheck(text, env, { job });
+    if (owned) out.push(owned);
     out.push(...workflowSecretChecks(text));
     const waits = longWaitCheck(repoData);
     if (waits) out.push(waits);
@@ -1056,13 +1058,13 @@ export function containerRunner(label) {
 
 /**
  * Pendulum's runner jobs need Linux: the agent launcher wants systemd-run, or unshare with cgroup v2 (runnerChecks).
- * Linux here is GitHub's ubuntu-* images, a label that names linux, or a self-hosted label list that includes linux;
- * not a container-only runner, and not a label that cannot be read.
+ * Linux here is GitHub's ubuntu-* images, or a self-hosted label list holding `linux`, the default label GitHub gives a
+ * self-hosted runner on Linux; not a container-only runner, and not a label that cannot be read.
  */
 export function linuxRunner(label) {
   const labels = runnerLabels(label);
   if (!labels || containerRunner(label)) return false;
-  return labels.some((l) => /^ubuntu-/i.test(l) || /(^|[-_])linux([-_]|$)/i.test(l));
+  return labels.some((l) => /^ubuntu-/i.test(l) || l.toLowerCase() === "linux");
 }
 
 /** The distinct runner labels among `labels` that cannot be read (runnerLabels). */
@@ -1344,45 +1346,114 @@ export function varsInputCheck(text) {
 }
 
 /**
- * Whether the installed workflow carries the dispatcher's own ticks (workflow-template.yml): any issue closing (it may
- * block an Objective), the wake job (a stage's lease end, a quota retry, the UTC day's turn, one retry), and with a
- * sandbox the launch job's tick on its own failure, the sweep's own wakes (sweep-wake, image-wake) and the dispatcher's
- * owed image build (image_owed), and, with third-party reviewers named, an App's review on a Pendulum PR
- * (pull_request_review, filtered to a Bot reviewer), which resumes a review stage that ended waiting for one. A workflow rendered before them leaves those waits to GitHub's cron,
- * which fires late or not at all. FAIL from a person's doctor run; WARN inside a run, as mergeTickCheck.
+ * Whether the installed workflow carries the dispatcher's own ticks (workflow-template.yml): its triggers and jobs as
+ * this release's renderWorkflow renders them for the same route (the file's PENDULUM_SANDBOX), compared on structure by
+ * workflowJobDiffs. A workflow rendered before a tick (any issue closing, the wake job, the launch jobs' tick on a failed
+ * or deferred launch, the sweep's own wakes, the owed image build, an App's review on a Pendulum PR) leaves that wait to
+ * GitHub's cron, which fires late or not at all. FAIL from a person's doctor run; WARN inside a run, as mergeTickCheck.
+ * Null when the installed plugin is older than the release the workflow pins: its template is not that release's.
  */
-export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACTIONS } = {}) {
+export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACTIONS, template = readFileSync(join(PLUGIN_ROOT, "workflow-template.yml"), "utf8"), version = PENDULUM_VERSION } = {}) {
   let doc = null;
   try {
     doc = parseYaml(text);
   } catch {
     return WARN("dispatcher ticks", "the workflow file could not be parsed here", "re-run setup --apply workflow");
   }
-  const on = doc?.on ?? doc?.true ?? {};
-  const jobs = doc?.jobs && typeof doc.jobs === "object" ? doc.jobs : {};
-  // The sweep's wake armed by the sweep or the image job: a `<job>-wake` job ticking with that job's deadline, and the sweep running on that tick.
-  const ownWake = (name) => {
-    const w = jobs[`${name}-wake`];
-    return !!w && String(w.needs) === name && /gh workflow run pendulum\.yml -f wake=/.test(String(w.steps?.[0]?.run || "")) && /inputs\.wake/.test(String(jobs.sweep?.if || "")) && /steps\.f\.outputs\.wake_at/.test(String(jobs[name]?.outputs?.wake_at || ""));
-  };
-  const owedBuild = /steps\.f\.outputs\.image_owed/.test(String(jobs.dispatch?.outputs?.image_owed || "")) && /needs\.dispatch\.outputs\.image_owed/.test(String(jobs.image?.if || ""));
-  const ticks = (j) => (jobs[j]?.steps || []).some((s) => /gh workflow run pendulum\.yml/.test(s?.run || "") && /steps\.f\.outcome != 'success'/.test(String(s?.if || "")) && /exit == 'deferred'/.test(String(s?.if || "")));
-  const missing = [
-    ...((on?.issues?.types || []).map(String).includes("closed") && /action == 'closed' \|\|/.test(String(jobs.dispatch?.if || "")) ? [] : ["a dispatcher tick on a closed issue"]),
-    ...(jobs.wake && on?.workflow_dispatch?.inputs?.wake ? [] : ["the wake job"]),
-    ...(jobs["launch-gate"] && !(ticks("launch") && ticks("launch-event")) ? ["the launch jobs' tick on a failed or deferred launch"] : []),
-    ...(jobs["launch-gate"] && !ownWake("sweep") ? ["the sweep's own wake (sweep-wake)"] : []),
-    ...(jobs["launch-gate"] && !(ownWake("image") && /cancelled\(\)|always\(\)/.test(String(jobs["image-wake"]?.if || ""))) ? ["the sweep's wake after an image build (image-wake) that runs past a skipped dispatcher"] : []),
-    ...(jobs["launch-gate"] && !owedBuild ? ["the dispatcher's owed image build (image_owed)"] : []),
-    ...(thirdPartyNamed(doc, jobs) && !(on?.pull_request_review && /github\.event_name == 'pull_request_review' && github\.event\.review\.user\.type == 'Bot'/.test(String(jobs.dispatch?.if || ""))) ? ["a dispatcher tick on a third-party reviewer's review (pull_request_review, from an App only)"] : []),
-  ];
-  if (!missing.length) return PASS("dispatcher ticks", `a closed issue, a failed launch and the waits only time ends tick the dispatcher on time${jobs["launch-gate"] ? "; the sandbox sweep arms its own wakes and an owed image build runs on the day's first tick" : ""}`);
-  return (job ? WARN : FAIL)("dispatcher ticks", `the workflow lacks ${missing.join(", ")}: an Objective whose start failed or was deferred, whose blocker closed, or whose stage died, a review waiting for a third-party reviewer, a sandbox left to sweep or an image build an earlier day left, stalls until GitHub's cron fires, often hours late`, "re-run setup --apply workflow and commit the result");
+  // An installed plugin older than the release the workflow pins holds an older template (pluginVersionCheck names the update).
+  if (pluginVersionCheck(text, version)?.status === "WARN") return null;
+  const sandbox = String(doc?.env?.PENDULUM_SANDBOX ?? "").trim();
+  const diffs = workflowJobDiffs(doc, parseYaml(renderWorkflow(template, { sandbox, maintainer_ids: { raw: "" } })));
+  if (!diffs.length) return PASS("dispatcher ticks", `the triggers and jobs are this release's render${sandbox ? " (sandbox route)" : ""}: a closed issue, a failed launch and the waits only time ends tick the dispatcher on time`);
+  return (job ? WARN : FAIL)("dispatcher ticks", `the workflow differs from this release's render in ${diffs.join(", ")}: an Objective whose start failed or was deferred, whose blocker closed, or whose stage died, a review waiting for a third-party reviewer, a sandbox left to sweep or an image build an earlier day left, may stall until GitHub's cron fires, often hours late`, "re-render with pendulum-setup (setup --apply workflow) and commit the result");
 }
 
-/** Whether the workflow names third-party reviewers: PENDULUM_THIRD_PARTY_REVIEWERS in its env block, or `third_party_reviewers` on a step. */
-const thirdPartyNamed = (doc, jobs) =>
-  !!String(doc?.env?.PENDULUM_THIRD_PARTY_REVIEWERS ?? "").trim() || Object.values(jobs).some((j) => (j?.steps || []).some((st) => !!String(st?.with?.third_party_reviewers ?? "").trim()));
+/**
+ * A workflow expression (an `if:`) as GitHub's expression library parses it, in a form two files compare by: parentheses
+ * and a chain's grouping dropped, context and function names lower-cased, and a `fromJSON` list of numbers (the launch
+ * gate's maintainer ids, the adopter's own) as one placeholder. The text itself when the library cannot parse it.
+ */
+export function expressionShape(src) {
+  const shape = (n) => {
+    if (n instanceof Grouping) return shape(n.group);
+    if (n instanceof Logical) return [n.operator.lexeme, ...n.args.flatMap((a) => (a instanceof Logical && a.operator.lexeme === n.operator.lexeme ? shape(a).slice(1) : [shape(a)]))];
+    if (n instanceof Unary) return [n.operator.lexeme, shape(n.expr)];
+    if (n instanceof Binary) return [n.operator.lexeme, shape(n.left), shape(n.right)];
+    if (n instanceof ContextAccess) return ["context", n.name.lexeme.toLowerCase()];
+    if (n instanceof IndexAccess) return ["index", shape(n.expr), shape(n.index)];
+    if (n instanceof Literal) return ["literal", n.literal.kind, n.literal.coerceString()];
+    if (n instanceof FunctionCall) {
+      const name = n.functionName.lexeme.toLowerCase();
+      const ids = name === "fromjson" && n.args.length === 1 && n.args[0] instanceof Literal && numberList(n.args[0].literal.coerceString());
+      return ids ? ["maintainer ids"] : ["call", name, ...n.args.map(shape)];
+    }
+    return ["star"];
+  };
+  try {
+    return JSON.stringify(shape(new Parser(new Lexer(String(src)).lex().tokens, EXPRESSION_CONTEXTS, EXPRESSION_FUNCTIONS).parse()));
+  } catch {
+    return JSON.stringify(String(src));
+  }
+}
+
+/** Whether `text` is a JSON list of numbers only (an empty one included). */
+const numberList = (text) => {
+  try {
+    const v = JSON.parse(text);
+    return Array.isArray(v) && v.every((x) => typeof x === "number");
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * How the installed workflow `doc` (parsed) differs from `want` (this release's render for the same route) in what makes
+ * its ticks: each rendered event's presence, `types`, crons and manual inputs; each rendered job's presence, `needs`,
+ * `if:` (expressionShape) and outputs, and each of its steps' id, `if:` and `run`. The adopter's own values (the Action
+ * pin, runners, secrets, the CI workflow's and the branch's names, maintainer ids) are not compared. One phrase per
+ * difference; [] when none.
+ */
+export function workflowJobDiffs(doc, want) {
+  const out = [];
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const onOf = (d) => d?.on ?? d?.true ?? {};
+  const have = onOf(doc);
+  for (const [event, w] of Object.entries(onOf(want))) {
+    const h = have?.[event];
+    if (h === undefined) out.push(`the ${event} trigger`);
+    else if (event === "schedule") {
+      if (!same([h].flat().map((c) => c?.cron), [w].flat().map((c) => c?.cron))) out.push("the schedule's crons");
+    } else if (!same(h?.types, w?.types)) out.push(`the ${event} trigger's types`);
+    else {
+      const missing = Object.keys(w?.inputs || {}).filter((k) => !Object.hasOwn(h?.inputs || {}, k));
+      if (missing.length) out.push(`the ${event} input${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`);
+    }
+  }
+  const jobs = doc?.jobs && typeof doc.jobs === "object" ? doc.jobs : {};
+  for (const [id, w] of Object.entries(want?.jobs || {})) {
+    const j = jobs[id];
+    if (!j || typeof j !== "object") {
+      out.push(`the ${id} job`);
+      continue;
+    }
+    if (!same([j.needs ?? []].flat(), [w.needs ?? []].flat())) out.push(`the ${id} job's needs`);
+    if (expressionShape(j.if ?? "") !== expressionShape(w.if ?? "")) out.push(`the ${id} job's if condition`);
+    if (!same(j.outputs, w.outputs)) out.push(`the ${id} job's outputs`);
+    const hs = Array.isArray(j.steps) ? j.steps : [];
+    const ws = Array.isArray(w.steps) ? w.steps : [];
+    if (hs.length !== ws.length) {
+      out.push(`the ${id} job's steps (${hs.length}; the render has ${ws.length})`);
+      continue;
+    }
+    ws.forEach((st, i) => {
+      const at = `the ${id} job's step ${i + 1}${st.id ? ` (${st.id})` : ""}`;
+      if (!same(hs[i]?.id, st.id)) out.push(`${at} id`);
+      if (expressionShape(hs[i]?.if ?? "") !== expressionShape(st.if ?? "")) out.push(`${at} if condition`);
+      if (!same(hs[i]?.run, st.run)) out.push(`${at} run`);
+    });
+  }
+  return out;
+}
 
 /**
  * On a private repository the wake jobs sleep only to the short waits (a quota retry, a read retry, the sweep's minutes):
