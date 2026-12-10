@@ -15,7 +15,7 @@ What Pendulum adds to a repository, how to set it up and check it, the inputs th
 
 GitHub holds every Objective's state on every route: the branch, the PR, the issue's comments and labels, the board and the usage artifact.
 
-- **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no packages, but creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
+- **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
 - **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. See [LOCAL.md](LOCAL.md).
 - **Cloud sandbox (opt-in):** one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` secrets. Its cost goes in a vendor-cost comment and counts toward `daily_usd`. A stage gets one session of `timeout_minutes` plus about 16 minutes; on a plan with a lower session cap it Blocks if it runs past that cap. See [ADAPTERS.md](ADAPTERS.md).
 
@@ -171,7 +171,7 @@ The caps count every figure whatever its billing.
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. |
 | `sibling_hold` | `on`: a reviewed PR waits to enter the merge queue while a sibling's PR in it conflicts with it ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: the queue takes it out on conflict. |
 | `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the AI Gateway with `ai_gateway_api_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses a fixed rule. A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
-| `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when its scope names them ([PLAN.md](PLAN.md), Not allowed). Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
+| `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when its scope names them. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. |
 | `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |
 | `usage_limit_waits` | `2`: times a pass waits for its usage limit to reset before the stage ends. 0 to 10. |

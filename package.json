@@ -1,0 +1,10 @@
+{
+  "name": "pendulum-repository",
+  "private": true,
+  "description": "Commands for working on this repository. The plugin itself runs with nothing installed (plugin/vendor).",
+  "scripts": {
+    "test": "node --test --test-timeout=120000 --test-force-exit plugin/test/*.test.mjs bench/test/*.test.mjs",
+    "prelint": "test -d tools/deps/node_modules || npm ci --ignore-scripts --no-audit --no-fund --prefix tools/deps",
+    "lint": "npm run lint --prefix tools/deps"
+  }
+}

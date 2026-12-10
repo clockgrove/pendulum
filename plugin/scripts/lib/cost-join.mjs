@@ -1,6 +1,6 @@
 // The cost join (#512): one implementation of an Objective's dollars, shared by the bench scorer (bench/lib/cost.mjs and
 // bench/lib/objective.mjs re-export it) and `pendulum report` (report.mjs). Dollars per Objective, with the unit and
-// basis per harness (PLAN.md, "Job one and how 0.6 is measured"); each stage counted once across its usage record and its
+// basis per harness; each stage counted once across its usage record and its
 // progress comment's spend line (withLines); the decision calls outside a stage beside them (decisionSpendRecords). The input is the usage artifact the worker
 // job uploads (`pendulum-usage-<issue>`, and `pendulum-usage-<issue>-review`
 // for the reviewer pass): its normalized `result.json` (action/scripts/lib/
@@ -262,7 +262,7 @@ export function costOf(records, prices, { harness: declared = null } = {}) {
       out.basis = priced.length ? `harness-reported: total_cost_usd, modelUsage (sub-agents included)` : `unknown: ${unpriced.map((p) => String(p.basis ?? "").replace(/^unknown:?\s*/, "") || "no total_cost_usd").join("; ")}`;
       break;
     case "codex":
-      // Dollars priced from the table are the measure (PLAN.md); tokens stay the unit only while unpriced.
+      // Dollars priced from the table are the measure; tokens stay the unit only while unpriced.
       out.unit = priced.length ? "usd" : "tokens";
       out.priceTableDate = prices.date;
       out.basis = priced.length ? `tokens priced at OpenAI's Standard rates from ${PRICES_NAME} dated ${prices.date}${prices.status === "placeholder" ? " (PLACEHOLDER rates)" : ""}` : unpriced[0].basis;

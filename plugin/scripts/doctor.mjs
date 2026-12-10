@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Pendulum doctor: the checks under "Doctor" in PLAN.md, each PASS, WARN or FAIL
-// with the fix. Changes nothing.
+// Pendulum doctor: whether a repository, its GitHub settings, its credential and its runner
+// are ready for unattended runs, each check PASS, WARN or FAIL with the fix. Changes nothing.
 //   node scripts/doctor.mjs [--repo OWNER/NAME] [--checkout CLONE] [--json] [--probe] [--run-setup] [--local] [--verbose]
 //   (`pendulum doctor` runs it with --local; without --repo, the repository is the clone's origin remote)
 // --probe in local mode also runs the repository's setup, install and validation once in the worker's sandbox and
@@ -59,7 +59,7 @@ const PASS = (n, d) => check(n, "PASS", d);
 const WARN = (n, d, f) => check(n, "WARN", d, f);
 const FAIL = (n, d, f) => check(n, "FAIL", d, f);
 
-/** The one-page cap for a skill (PLAN.md: each skill is at most a page); the only place the number lives. */
+/** The one-page cap for a SKILL.md; the only place the number lives. */
 export const SKILL_PAGE = { lines: 60, words: 700 };
 
 const HOSTED_CEILING = 360;
@@ -246,7 +246,7 @@ export function workerSecretChecks({ inputs, env = process.env, pendulumKey = ()
   const out = [];
   for (const r of ws.refused) out.push(WARN("worker secrets", `refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`, "remove it from worker_secrets (PENDULUM_WORKER_SECRETS); pass a key of its own as NAME=SOURCE"));
   if (ws.missing.length) out.push(WARN("worker secrets", `no value here for ${ws.missing.map(nameLabel).join(", ")}`, "on Actions and in a cloud sandbox add a SOURCE=value line for each to the repository secret PENDULUM_WORKER_SECRET_VALUES (the workflow passes it as worker_secret_values); in local mode export each in the shell that runs pendulum serve"));
-  if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own AI Gateway key, so the worker does not get it`, "give the worker a dedicated key with a budget of its own (docs/PLAN.md, Worker secrets); Pendulum's AI_GATEWAY_API_KEY stays Pendulum's"));
+  if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own AI Gateway key, so the worker does not get it`, "give the worker a dedicated key with a budget of its own; Pendulum's AI_GATEWAY_API_KEY stays Pendulum's"));
   const given = ws.entries.filter((e) => ws.env[e.name] !== undefined);
   // PENDULUM_LOCAL_ENV naming a worker secret would hand it to every local stage's every command (lib/local.mjs
   // localBaseEnv leaves such names out; the warning says why the stage does not get it).
@@ -821,7 +821,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   }
   checks = [...new Set(checks)];
   // Without the queue a single Objective still merges once its required checks are green; what is lost is the integrated
-  // re-run that catches a conflict after a sibling merges, so concurrent Objectives need it (PLAN.md).
+  // re-run that catches a conflict after a sibling merges, so concurrent Objectives need it.
   out.push(queue ? PASS("merge queue", `on for ${branch}`) : checks.length ? WARN("merge queue", `no merge_queue rule on ${branch}; required checks gate merges, but concurrent Objectives are not re-tested on the integrated head`, repoData.owner?.type === "User" ? "GitHub offers no merge queue on a repository a user owns; keep max_concurrent low, or move it to an organization" : "node scripts/setup.mjs --apply protection (or Settings > Rules)") : FAIL("merge queue", `no merge_queue rule on ${branch}`, "node scripts/setup.mjs --apply protection (or Settings > Rules)"));
   // Only a merge queue drops PRs: without one, the dequeued run never fires and the policy is not read.
   if (queue) out.push(...approvalPolicyCheck(await rest(`repos/${repo.full}/actions/permissions/fork-pr-contributor-approval`, { token: inputs.githubToken || token }).catch((e) => ({ error: e.status || "error" }))));
@@ -1890,9 +1890,9 @@ const RUNNER_SANDBOX = {
 };
 
 /** The one-time admin step a self-hosted Ubuntu runner needs for Claude Code's sandbox (the Action applies it only on GitHub's hosted runners). */
-export const APPARMOR_ADMIN_STEP = "once, as an admin on the runner host: printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile pendulum-bwrap /usr/bin/bwrap flags=(unconfined) {\\n  userns,\\n}\\n' | sudo tee /etc/apparmor.d/pendulum-bwrap && sudo apparmor_parser -r /etc/apparmor.d/pendulum-bwrap; where `sudo grep unpriv_bwrap /sys/kernel/security/apparmor/profiles` finds Ubuntu's bwrap-userns-restrict profile, also: sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict && sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ (docs/PLAN.md, Credentials and billing)";
+export const APPARMOR_ADMIN_STEP = "once, as an admin on the runner host: printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile pendulum-bwrap /usr/bin/bwrap flags=(unconfined) {\\n  userns,\\n}\\n' | sudo tee /etc/apparmor.d/pendulum-bwrap && sudo apparmor_parser -r /etc/apparmor.d/pendulum-bwrap; where `sudo grep unpriv_bwrap /sys/kernel/security/apparmor/profiles` finds Ubuntu's bwrap-userns-restrict profile, also: sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict && sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/ (the profile the Action loads on GitHub's hosted runners)";
 /** Copilot's sandbox makes its namespaces with util-linux unshare, which its bwrap joins: the grant is unshare's. */
-export const APPARMOR_UNSHARE_STEP = "once, as an admin on the runner host: printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile pendulum-unshare /usr/bin/unshare flags=(unconfined) {\\n  userns,\\n}\\n' | sudo tee /etc/apparmor.d/pendulum-unshare && sudo apparmor_parser -r /etc/apparmor.d/pendulum-unshare; where `sudo grep -E 'unpriv_(bwrap|unshare)' /sys/kernel/security/apparmor/profiles` finds Ubuntu's bwrap-userns-restrict or unshare-userns-restrict profile, also unload and disable it: sudo apparmor_parser -R /etc/apparmor.d/<name> && sudo ln -s /etc/apparmor.d/<name> /etc/apparmor.d/disable/ (docs/PLAN.md, Credentials and billing)";
+export const APPARMOR_UNSHARE_STEP = "once, as an admin on the runner host: printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile pendulum-unshare /usr/bin/unshare flags=(unconfined) {\\n  userns,\\n}\\n' | sudo tee /etc/apparmor.d/pendulum-unshare && sudo apparmor_parser -r /etc/apparmor.d/pendulum-unshare; where `sudo grep -E 'unpriv_(bwrap|unshare)' /sys/kernel/security/apparmor/profiles` finds Ubuntu's bwrap-userns-restrict or unshare-userns-restrict profile, also unload and disable it: sudo apparmor_parser -R /etc/apparmor.d/<name> && sudo ln -s /etc/apparmor.d/<name> /etc/apparmor.d/disable/ (the profile the Action loads on GitHub's hosted runners)";
 
 /**
  * Every harness on Actions and in a cloud sandbox runs its commands in its own bubblewrap sandbox (harness.mjs
@@ -1943,7 +1943,7 @@ export async function claudeSandboxChecks({ inputs, env = process.env, local = b
   }
   // A held session put back as the agent, as every resumed stage does (lib/untar.mjs), where the agent exists.
   const back = await restore(env);
-  if (back) out.push(back.ok ? PASS("session restore", "a held session is put back as the agent here") : FAIL("session restore", `a held session cannot be put back as the agent here, so a resumed stage Blocks (git-clear): ${back.reason}`, "report it with this line and the runner's OS (docs/PLAN.md, Security): the agent's confinement refuses what the unpacker needs"));
+  if (back) out.push(back.ok ? PASS("session restore", "a held session is put back as the agent here") : FAIL("session restore", `a held session cannot be put back as the agent here, so a resumed stage Blocks (git-clear): ${back.reason}`, "report it as a bug (CONTRIBUTING.md, Reporting a bug) with this line and the runner's OS: the agent's confinement refuses what the unpacker needs"));
   return out;
 }
 

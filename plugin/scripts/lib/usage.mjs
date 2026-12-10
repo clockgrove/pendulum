@@ -727,7 +727,7 @@ const epochMs = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? (
 
 /**
  * The AI Gateway's error types for a 5xx it sends as a bare body with no status (gateway-relay.mjs UNAVAILABLE_ERRORS
- * and `internal_server_error`, docs/PLAN.md's decider): the provider busy, as a 5xx with its status is (providerBusy),
+ * and `internal_server_error`, lib/decider.mjs): the provider busy, as a 5xx with its status is (providerBusy),
  * and the outage code of a pause on one (busyCode, network.mjs serverDown).
  */
 export const BARE_BUSY_TYPES = new Set(["service_unavailable_error", "overloaded_error", "internal_server_error"]);

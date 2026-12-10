@@ -42,9 +42,9 @@ It refuses an issue lacking either and creates missing labels; never use `gh iss
 
 ## An existing issue (given its number)
 
-Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labels` and show it. Closed: say so and stop. Do what the user asked:
+Run `gh issue view <issue> --repo OWNER/NAME --json number,title,body,state,labels` and show it. Closed: say so and stop. As the user asked:
 
-- **Refine it:** as Write the issue, keeping the text that still fits; save it back on a yes ([reference.md](reference.md), Refine a draft). A started one (`pendulum:objective`, no `pendulum:draft`) Blocks on an edit after its plan: say so first.
+- **Refine it:** as Write the issue, keeping the text that still fits; save it back on a yes ([reference.md](reference.md), Refine a draft). A started one (`pendulum:objective`, no `pendulum:draft`) Blocks on a non-wording edit after its plan: say so first.
 - **Start it:** remove Draft after the trust check ([reference.md](reference.md), Start a draft). Keep `pendulum:objective` and any dependencies. Follow work already in the queue through its dispatcher or existing run. Use pendulum-status for Blocked work or Questions, and pendulum-restart only on request.
 
 ## After

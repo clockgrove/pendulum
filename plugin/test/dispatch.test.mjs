@@ -252,3 +252,10 @@ test("#715: GitHub's 304 is counted apart from the calls its rate limit counts, 
   assert.match(source("dispatch.mjs"), /const opts = \{ token, notice, cache: readCache \?\? new Map\(\) \};/);
   assert.match(source("local.mjs"), /readCache: \(this\.timelines \?\?= new ReadCache\(\)\) \}\);/);
 });
+
+test("#911: a settle-loop read made before the tick's first merge is not used after it", async () => {
+  const { prefetched } = await import("../scripts/dispatch.mjs");
+  const pre = new Map([[7, { open: { number: 70 } }]]);
+  assert.ok(prefetched(pre, 7, []));
+  assert.equal(prefetched(pre, 7, [5]), null);
+});
