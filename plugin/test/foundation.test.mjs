@@ -9,7 +9,7 @@ import { FOUNDATION_LABEL, foundationLabel } from "../scripts/lib/choice.mjs";
 import { CHOICE_FIX, choiceGate, choiceTrusted, foundationTrusted } from "../scripts/lib/objective-trust.mjs";
 import { reviewPost, reviewsCover } from "../scripts/lib/handoff.mjs";
 import { parseReview } from "../scripts/lib/logic.mjs";
-import { besideCap, besidePass, foundationCall, foundationReview } from "../scripts/review.mjs";
+import { besideCap, besidePass, besideShare, foundationCall, foundationReview } from "../scripts/review.mjs";
 import { clearTurn } from "../scripts/lib/harness.mjs";
 import { BACKENDS } from "../scripts/lib/backend.mjs";
 
@@ -138,4 +138,19 @@ test("reviewsCover: a review and its foundation pass count only from Pendulum or
   assert.deepEqual(reviewsCover([bot(plain.body), bot(alone.body)], 7), { reviewed: true, foundation: true });
   assert.deepEqual(reviewsCover([{ ...bot(alone.body), author_association: "NONE", user: { login: "stranger" } }], 7), { reviewed: false, foundation: false });
   assert.deepEqual(reviewsCover([bot(alone.body)], 8), { reviewed: false, foundation: false });
+});
+
+test("#906: a pass's call with no share while the other pass's call holds its cap is decided again once that call is booked", async () => {
+  let left = 0;
+  let booked;
+  const other = { booked: new Promise((resolve) => (booked = resolve)) };
+  const decided = besideShare(() => !(left > 0), other);
+  left = 4;
+  other.booked = null;
+  booked();
+  assert.equal(await decided, true);
+});
+
+test("#906: a half under the harness's start floor is not taken: the call gets the whole and the other pass waits", () => {
+  assert.equal(besideCap({ left: 10, otherWaiting: true, floor: 6 }), 10);
 });

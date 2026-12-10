@@ -375,3 +375,7 @@ fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ cli: ${JSON.stringif
   }
 });
 
+
+test("#906: a reviewer call's git takes no optional lock, so it never holds the index lock the other pass's clear needs", () => {
+  assert.equal(harnessShell({ PATH: "/usr/bin" }, { reviewer: true }).env.GIT_OPTIONAL_LOCKS, "0");
+});

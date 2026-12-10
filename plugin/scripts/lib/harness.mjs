@@ -698,6 +698,8 @@ export function copilotCreditUsd(env = process.env) {
 
 /** Copilot refuses a --max-ai-credits below this (1.0.107: "Use at least 30 AI credits"). */
 export const COPILOT_MIN_CREDITS = 30;
+/** The least dollar cap a run of `harness` starts under: Copilot's 30-credit minimum; any other harness's, anything above 0. */
+export const startFloorUsd = (harness, env = process.env) => (harness === "copilot" ? COPILOT_MIN_CREDITS * copilotCreditUsd(env) : 0);
 
 /** A restored session's last running total (its transcript's), unless this process has already seen a later one. */
 export function seedSessionTotal(sessionId, total) {
@@ -1515,7 +1517,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const creditUsd = copilotCreditUsd();
   // Copilot takes no cap under 30 AI credits: with less than that left, no Copilot run starts (the caller Blocks on the
   // budget), rather than one capped above what is left.
-  if (harness === "copilot" && maxUsd > 0 && maxUsd < COPILOT_MIN_CREDITS * creditUsd) {
+  if (harness === "copilot" && maxUsd > 0 && maxUsd < startFloorUsd(harness)) {
     const now = new Date().toISOString();
     log(`${label}: $${maxUsd} left is under Copilot's ${COPILOT_MIN_CREDITS}-credit minimum cap; not starting the run`);
     return { ...noRunUsage(harness, model, { creditUsd }), label, usd: 0, ok: false, budgetExceeded: true, error: "dollar cap reached", basis: `no run: $${maxUsd} left is under Copilot's ${COPILOT_MIN_CREDITS}-credit minimum cap`, started: now, ended: now, finalText: "", timedOut: false, exitCode: null, signal: null, idle: false, stdoutTail: "", stderrTail: "" };

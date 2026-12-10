@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits, startFloorUsd } from "./lib/harness.mjs";
 import { addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -270,9 +270,23 @@ export function foundationCall({ harness, model, effort, label, timeoutMs, promp
 /**
  * A reviewer call's cap while a foundation Objective's two passes run beside each other (#906): what the pass has left
  * (`left`), less the cap of the other pass's call in flight (`otherCap`), halved while the other pass is still to start a
- * call (`otherWaiting`), so the calls never spend past `left` together.
+ * call (`otherWaiting`), so the calls never spend past `left` together. A half under the harness's start floor (`floor`,
+ * harness.mjs startFloorUsd) is not taken: this call gets the whole, and the other pass's call waits for it (besideShare).
  */
-export const besideCap = ({ left, otherCap = 0, otherWaiting = false }) => Math.max(0, left - otherCap) / (otherWaiting ? 2 : 1);
+export const besideCap = ({ left, otherCap = 0, otherWaiting = false, floor = 0 }) => {
+  const whole = Math.max(0, left - otherCap);
+  return otherWaiting && whole / 2 >= floor ? whole / 2 : whole;
+};
+
+/**
+ * Whether a pass's next call has a share to start on (#906): `short()` says it has none now (under the harness's start
+ * floor). While the other pass's call holds its cap (`other.booked`, a promise that settles once that call is booked),
+ * the call waits for it and is decided again on what it spent, as if the passes ran one after the other.
+ */
+export async function besideShare(short, other) {
+  while (short() && other.booked) await other.booked;
+  return !short();
+}
 
 /**
  * A pass started beside the stage's own calls (#906): `start(signal)` runs now. Its failure is held, never an unhandled
@@ -310,7 +324,7 @@ export async function foundationReview({ run, model, effort, fallback = null, ov
   const recs = [];
   const again = reviewRetry({ model, effort, fallback });
   for (const call of [{ model, effort, label: "review-foundation" }, { model: again.model, effort: again.effort, label: again.label.replace(/^review-/, "review-foundation-") }]) {
-    if (over()) return { review: null, recs, stop: "cap" };
+    if (await over()) return { review: null, recs, stop: "cap" };
     const timeoutMs = timeout();
     // No time for the rerun: the pass ends on how its first call ended, not on the time cap.
     if (timeoutMs === null) return { review: null, recs, stop: recs.length ? "missed" : "time" };
@@ -1911,15 +1925,32 @@ async function main() {
   // as long as the slower of the two; on a runner it starts once the first pass has an answer. Its comments go up in the
   // same review as the first pass's; without an answer from it nothing is posted, so a later run reviews the PR again
   // whole. Each pass's call in flight holds its cap (`lanes`), and the other pass's next call gets what that leaves
-  // (besideCap), so together they never spend past what the pass has left. Its failure stops the first pass's call
+  // (besideCap), so together they never spend past what the pass has left; a call with no share while the other's call
+  // holds its cap waits for that call to be booked (besideShare). Its failure stops the first pass's call
   // (`firstStop`) and ends the stage once that call returns; the stage ending first stops it and waits (endFoundation).
-  const lanes = { review: { on: !alreadyReviewed, cap: null }, foundation: { on: false, cap: null } };
+  const lanes = { review: { on: !alreadyReviewed, cap: null, booked: null }, foundation: { on: false, cap: null, booked: null } };
+  const floor = startFloorUsd(inputs.harness);
   const capFor = (lane) => {
     const other = lanes[lane === "review" ? "foundation" : "review"];
-    return besideCap({ left: Math.max(0, passCap() - sumSpend(records).usd), otherCap: other.cap ?? 0, otherWaiting: other.on && other.cap === null });
+    return besideCap({ left: Math.max(0, passCap() - sumSpend(records).usd), otherCap: other.cap ?? 0, otherWaiting: other.on && other.cap === null, floor });
   };
-  // A capped stage starts no call with nothing left for it: a cap of 0 would be no cap.
-  const noShare = (lane) => Number(passCap()) > 0 && !(capFor(lane) > 0);
+  // A capped stage starts no call with nothing left for it (a cap of 0 would be no cap), nor under the harness's floor.
+  const noShare = (lane) => Number(passCap()) > 0 && !(capFor(lane) > 0 && capFor(lane) >= floor);
+  // A call's cap held from its start until it is booked (`release`), when the other pass's waiting call is decided again.
+  const hold = (lane) => {
+    const l = lanes[lane];
+    l.cap = capFor(lane);
+    let booked;
+    l.booked = new Promise((done) => (booked = done));
+    l.release = () => {
+      l.cap = null;
+      l.booked = null;
+      l.release = null;
+      booked();
+    };
+    return l.cap;
+  };
+  const release = (lane) => lanes[lane].release?.();
   const firstStop = new AbortController();
   const startFoundation = () =>
     besidePass(
@@ -1934,31 +1965,34 @@ async function main() {
             model: inputs.reviewerModel,
             effort: inputs.reviewerEffort,
             fallback: inputs.reviewerFallback,
-            over: () => over() || overBudget || noShare("foundation"),
+            over: async () => over() || overBudget || !(await besideShare(() => noShare("foundation"), lanes.review)),
             timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
             run: async ({ model, effort, label, timeoutMs }) => {
-              lanes.foundation.cap = capFor("foundation");
-              const rec = await runHarness(
-                foundationCall({
-                  harness: inputs.harness,
-                  model,
-                  effort,
-                  label,
-                  timeoutMs,
-                  prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
-                  maxUsd: lanes.foundation.cap,
-                  cwd: checkout,
-                  env: harnessEnv,
-                  eventsFile,
-                  onLine: foundationLive.onLine,
-                  onPass: foundationLive.onPass,
-                  signal,
-                }),
-              );
-              mark(rec, rec);
-              records.push(rec);
-              lanes.foundation.cap = null;
-              return rec;
+              hold("foundation");
+              try {
+                const rec = await runHarness(
+                  foundationCall({
+                    harness: inputs.harness,
+                    model,
+                    effort,
+                    label,
+                    timeoutMs,
+                    prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
+                    maxUsd: lanes.foundation.cap,
+                    cwd: checkout,
+                    env: harnessEnv,
+                    eventsFile,
+                    onLine: foundationLive.onLine,
+                    onPass: foundationLive.onPass,
+                    signal,
+                  }),
+                );
+                mark(rec, rec);
+                records.push(rec);
+                return rec;
+              } finally {
+                release("foundation");
+              }
             },
           });
         } finally {
@@ -1977,17 +2011,19 @@ async function main() {
   // A first-pass call that throws stops the foundation pass beside it and waits for it first.
   const firstCall = (call) =>
     call.catch(async (e) => {
+      release("review");
       await endFoundation();
       throw e;
     });
   const firstSignal = overlap ? AbortSignal.any([overlap.signal, firstStop.signal]) : firstStop.signal;
   const reviewLive = alreadyReviewed ? null : liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
+  if (!alreadyReviewed) await besideShare(() => noShare("review"), lanes.foundation);
   const reviewRec = alreadyReviewed ? { ok: true, noRun: true, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no reviewer run: already reviewed" } : await firstCall(reviewerCall(io, {
     harness: inputs.harness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
     prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
-    maxUsd: (lanes.review.cap = capFor("review")),
+    maxUsd: hold("review"),
     agent: inputs.harness === "codex" ? undefined : "reviewer",
     reviewer: true,
     cwd: checkout,
@@ -2004,7 +2040,7 @@ async function main() {
   if (!alreadyReviewed) {
     mark(reviewRec, reviewRec);
     records.push(reviewRec);
-    lanes.review.cap = null;
+    release("review");
   }
   foundationFailed();
   // The pass beside the reviewer ended the stage: its end, with nothing posted (the next stage reviews the head it works on).
@@ -2034,7 +2070,7 @@ async function main() {
   else if (reviewRerun({ missed, refusal: reviewRec.refusal, retryTimeout })) {
     const again = reviewRetry({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, fallback: inputs.reviewerFallback });
     log(`reviewer on ${inputs.reviewerModel || inputs.harness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.harness}${again.effort ? ` at ${again.effort}` : ""}`);
-    if (over() || overBudget || noShare("review")) {
+    if (over() || overBudget || !(await besideShare(() => noShare("review"), lanes.foundation))) {
       await endFoundation();
       return blockedAtCap("the reviewer's rerun");
     }
@@ -2043,7 +2079,7 @@ async function main() {
       model: again.model,
       effort: again.effort,
       prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
-      maxUsd: (lanes.review.cap = capFor("review")),
+      maxUsd: hold("review"),
       agent: inputs.harness === "codex" ? undefined : "reviewer",
       reviewer: true,
       cwd: checkout,
@@ -2055,7 +2091,7 @@ async function main() {
     }));
     mark(retryRec, retryRec);
     records.push(retryRec);
-    lanes.review.cap = null;
+    release("review");
     foundationFailed();
     if (overlap?.ends()) return overlapEnded();
   }

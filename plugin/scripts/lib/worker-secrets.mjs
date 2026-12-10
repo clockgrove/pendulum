@@ -210,7 +210,9 @@ export function harnessShell(given = {}, { reviewer = false } = {}) {
   if (!reviewer) return taken;
   const held = new Set(heldSecrets());
   const env = Object.fromEntries(Object.entries(taken.env).filter(([, v]) => !(typeof v === "string" && held.has(v))));
-  return { shell: {}, env };
+  // A reviewer only reads the checkout: its git (the harness's own `git status`, the model's `git diff`) takes no
+  // optional lock, so it never holds .git/index.lock while the other review pass's clear runs beside it (#906).
+  return { shell: {}, env: { ...env, GIT_OPTIONAL_LOCKS: "0" } };
 }
 
 /**
