@@ -560,16 +560,26 @@ test("exit records are read from Pendulum's own comment since the last restart, 
 test("factsOf reads only what a person set on the issue and Pendulum's own records: a state label on it changes nothing", () => {
   const body = `<!-- pendulum:7:exits -->\n<!-- pendulum:exits ${JSON.stringify([exitRecord({ kind: "blocked", stage: "work", cause: "work", at: at(-10) })])} -->`;
   const comments = [comment(5, body, { created: at(-10) })];
-  const plain = factsOf({ issue: issue(), comments, now: NOW });
-  const labelled = factsOf({ issue: issue(["pendulum:objective", "pendulum:running", "pendulum:in-review"]), comments, now: NOW });
+  const plain = factsOf({ issue: issue(), comments, now: NOW, maxParts: 6 });
+  const labelled = factsOf({ issue: issue(["pendulum:objective", "pendulum:running", "pendulum:in-review"]), comments, now: NOW, maxParts: 6 });
   assert.deepEqual(labelled, plain);
   assert.equal(reconcile(labelled).state, "Blocked");
-  assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW }).issue.draft, true);
-  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" } }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1) });
+  assert.equal(factsOf({ issue: issue(["pendulum:objective", "pendulum:draft", "pendulum:local"]), comments: [], now: NOW, maxParts: 6 }).issue.draft, true);
+  assert.deepEqual(factsOf({ issue: issue(), comments: [], now: NOW, pr: { number: 40, state: "closed", merged_at: at(-1), labels: [{ name: "pendulum:review" }], head: { sha: "c" }, mergeable_state: "dirty" }, maxParts: 6 }).pr, { number: 40, state: "merged", draft: false, head: "c", base: "conflicting", mergeableState: "dirty", review: true, mergedAt: at(-1) });
   // The plan ledger is read from Pendulum's own plan comment, below the plan; a stranger's copy of it is no ledger.
   const plan = `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine(ledger(["i1"]))}\n### Plan ledger`;
-  assert.deepEqual(factsOf({ issue: issue(), comments: [comment(6, plan)], now: NOW }).ledger, ledger(["i1"]));
-  assert.equal(factsOf({ issue: issue(), comments: [comment(6, plan, { user: { login: "stranger", type: "User" } })], now: NOW }).ledger, null);
+  assert.deepEqual(factsOf({ issue: issue(), comments: [comment(6, plan)], now: NOW, maxParts: 6 }).ledger, ledger(["i1"]));
+  assert.equal(factsOf({ issue: issue(), comments: [comment(6, plan, { user: { login: "stranger", type: "User" } })], now: NOW, maxParts: 6 }).ledger, null);
+});
+
+test("#950: the split's cap is the max_parts the pass read: six merged parts with work left go on under 8, and facts without it throw", () => {
+  const followed = [31, 32, 33, 34, 35].map((n, i) => exitRecord({ kind: "followed", stage: "dispatch", followed: n, at: at(-90 + i) }));
+  const records = [...followed, exitRecord({ kind: "delivered", stage: "review", pr: 40, delivers: ["i6"], at: at(-30) })];
+  const comments = [comment(5, `<!-- pendulum:7:exits -->\n<!-- pendulum:exits ${JSON.stringify(records)} -->`, { created: at(-30) }), comment(6, `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine(ledger(["i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8"], { i1: 31, i2: 32, i3: 33, i4: 34, i5: 35 }))}\n### Plan ledger`)];
+  const read = { issue: issue(), comments, pr: { number: 40, state: "closed", merged_at: at(-1), head: { sha: "a" } }, now: NOW };
+  const d = reconcile(factsOf({ ...read, maxParts: 8 }));
+  assert.deepEqual([d.state, d.action, d.followed], ["Queued", "next part", 40]);
+  assert.throws(() => factsOf(read), /max_parts/);
 });
 
 test("the records a pass writes are facts too: an answered Question starts its answer pass, a followed part starts the next, a finished Objective is tidied no more", () => {

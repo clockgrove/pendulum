@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { AGENT_USER } from "./lib/agent.mjs";
 import { findPr, listComments, repoOf, rest } from "./lib/github.mjs";
-import { holdSecrets, input, log } from "./lib/inputs.mjs";
+import { holdSecrets, input, log, resolveInputs } from "./lib/inputs.mjs";
 import { STAGE_GRACE_MS, dispatchLatency, sandboxMarkerLine, sandboxRecord, sessionCapNote, setSelf, stageDeadline, stageMarker, stageMinutes, stagePartComment, watchdogMs } from "./lib/logic.mjs";
 import { credentialEnv as gitCredentialEnv } from "./lib/outbox.mjs";
 import { reapNamespace } from "./lib/proc.mjs";
@@ -493,7 +493,7 @@ async function afterKill({ why, stage, repo, issue, prNumber, opts, env, usageDi
   const pr = wallClockPr(stage, prNumber, stage === "review" ? null : await findPr(repo, `pendulum/${issue}`, opts).catch(() => null));
   const minutes = Number(env.PENDULUM_TIMEOUT_MINUTES) || null;
   const cap = sessionCapNote(env.PENDULUM_STAGE_SESSION_CAP);
-  await applyExit(repo, { issue, pr, exit: "blocked", cause: "work", reason: `stage: the ${stage} passed its wall clock${minutes ? ` (${minutes} min)` : ""} and was ended${cap ? `: ${cap}` : ""}`, notify: env.PENDULUM_NOTIFY || "", stage }, { token: opts.token }).catch((e) => log(`exit after the wall clock failed: ${String(e.message).slice(0, 120)}`));
+  await applyExit(repo, { maxParts: resolveInputs({ env }).maxParts, issue, pr, exit: "blocked", cause: "work", reason: `stage: the ${stage} passed its wall clock${minutes ? ` (${minutes} min)` : ""} and was ended${cap ? `: ${cap}` : ""}`, notify: env.PENDULUM_NOTIFY || "", stage }, { token: opts.token }).catch((e) => log(`exit after the wall clock failed: ${String(e.message).slice(0, 120)}`));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

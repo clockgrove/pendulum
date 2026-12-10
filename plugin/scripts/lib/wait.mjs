@@ -167,11 +167,11 @@ export function closedAs(prs) {
  * before a failure is thrown. Returns {code, cursor}: 0 after the first read that told something (with `follow`, it
  * never returns so), WAIT_TIMEOUT_EXIT after the timeout line. Its reads, each conditional (`cache`), are waitSteps'.
  */
-export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", ...rest }) {
+export async function waitQueue(repo, { opts, objectiveLabel = "pendulum:objective", maxParts, ...rest }) {
   const cache = new Map();
   return drive(waitSteps(repo.full, { objectiveLabel, ...rest, aborted: () => !!opts?.signal?.aborted }), (step) => {
     if (step.read === "events") return restCall(`repos/${repo.full}/issues/events?per_page=${WAIT_PAGE}${step.page > 1 ? `&page=${step.page}` : ""}`, { ...opts, cache });
-    if (step.read === "state") return readFacts(repo, step.issue, { ...opts, cache }, { label: objectiveLabel }).then((f) => reconcile(f).state);
+    if (step.read === "state") return readFacts(repo, step.issue, { ...opts, cache }, { label: objectiveLabel, maxParts }).then((f) => reconcile(f).state);
     if (step.read === "open") return restCall(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(objectiveLabel)}&per_page=100`, { ...opts, paginate: true, cache });
     return restCall(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${step.issue}`)}&per_page=1`, opts);
   });
