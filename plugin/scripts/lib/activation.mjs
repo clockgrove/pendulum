@@ -21,10 +21,14 @@ function sameActor(a, b) {
   return !!a?.login && a.login.toLowerCase() === b?.login?.toLowerCase();
 }
 
-/** GitHub may record the two labels from one issue creation in adjacent seconds. */
+/**
+ * GitHub may record the two labels from one issue creation in adjacent seconds, and the first of them up to a second
+ * after the issue's `created_at` (#981: issue at :56, identity label at :57, Draft at :58).
+ */
 function draftFiledTogether(events, issue, objective, draft) {
   const opened = Date.parse(issue?.created_at);
-  if (Date.parse(objective.created_at) !== opened || Date.parse(draft.created_at) - opened !== 1000) return false;
+  const labelled = Date.parse(objective.created_at);
+  if (!(labelled - opened >= 0 && labelled - opened <= 1000) || Date.parse(draft.created_at) - labelled !== 1000) return false;
   if (!sameActor(issue.user, objective.actor) || !sameActor(issue.user, draft.actor)) return false;
   const ordered = events.filter((e) => Number.isFinite(Date.parse(e?.created_at))).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return ordered.slice(ordered.indexOf(objective) + 1, ordered.indexOf(draft)).every((e) =>
@@ -35,7 +39,8 @@ function draftFiledTogether(events, issue, objective, draft) {
 /**
  * An Objective can run when its identity label is present and Draft is absent. New drafts are created with both
  * labels. GitHub can report them in either order in the same second, or record the filer applying Draft one second
- * after issue creation. In either case, only releasing Draft starts the Objective. A later hold keeps any earlier start.
+ * after the identity label (draftFiledTogether). In either case, only releasing Draft starts the Objective. A later
+ * hold keeps any earlier start.
  * `assumeObjective` applies when the caller already knows the issue is an Objective but the timeline contains no
  * identity events. A recorded removal of the identity still stops it. Equal-time events keep their timeline order.
  */

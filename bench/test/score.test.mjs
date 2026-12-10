@@ -68,6 +68,27 @@ test("Draft removal starts the walk-away clock and workflow lookback; preparatio
   assert.deepEqual([resumed.walkAway.since, resumed.walkAway.humanActions, resumed.walkAway.value], [startAt, 2, false]);
 });
 
+test("filing labels GitHub logs a second after creation and a second apart are not a person's action (#981)", () => {
+  const c = cleanMerge(42, usage("claude"));
+  const [, ...working] = c.issueTimeline;
+  const owner = c.issue.user;
+  c.issue = { ...c.issue, created_at: "2031-03-02T01:00:00Z" };
+  const startAt = "2031-03-02T01:00:03Z";
+  const filing = [
+    { event: "labeled", label: { name: "pendulum:objective" }, actor: owner, created_at: "2031-03-02T01:00:01Z" },
+    { event: "labeled", label: { name: "pendulum:draft" }, actor: owner, created_at: "2031-03-02T01:00:02Z" },
+    { event: "labeled", label: { name: "P1" }, actor: owner, created_at: "2031-03-02T01:00:02Z" },
+    { event: "unlabeled", label: { name: "pendulum:draft" }, actor: owner, created_at: startAt },
+  ];
+  c.issueTimeline = [...filing, ...working];
+  const row = scoreObjective(c, { prices });
+  assert.deepEqual([row.walkAway.since, row.walkAway.sinceBasis, row.walkAway.humanActions, row.walkAway.value], [startAt, 'first removal of "pendulum:draft"', 0, true]);
+
+  c.issueTimeline.push({ ...filing[1], created_at: "2031-03-02T01:30:00Z" });
+  const held = scoreObjective(c, { prices });
+  assert.deepEqual([held.walkAway.value, held.walkAway.firstHumanAction.kind], [false, "labeled pendulum:draft"]);
+});
+
 test("issue-timeline order counts human actions after the exact activation in the same second", () => {
   const c = cleanMerge(42, usage("claude"));
   const [filed, ...working] = c.issueTimeline;
