@@ -899,9 +899,14 @@ export async function recentlyClosedByLabel(repo, label, hours, opts) {
   return (items || []).filter((i) => !i.pull_request);
 }
 
+/**
+ * The open issues among a `state=open` list's items, pull requests left out. GitHub's list can go on returning an issue
+ * for minutes after it closed, with the item's own `state` already `closed` (#989), so each item's own state decides.
+ */
+export const openIssuesOf = (items) => (items || []).filter((i) => !i.pull_request && i.state === "open");
+
 export async function listIssuesByLabel(repo, label, opts) {
-  const items = await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`, { ...opts, paginate: true });
-  return (items || []).filter((i) => !i.pull_request);
+  return openIssuesOf(await rest(`repos/${repo.full}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`, { ...opts, paginate: true }));
 }
 
 /**
