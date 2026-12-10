@@ -668,3 +668,8 @@ test("#928 protectedRebase: Pendulum rebases first when the default branch chang
   assert.deepEqual(protectedRebase({ conflicts: ["src/app.js", ".agents/skills/review/SKILL.md", ".github/workflows/ci.yml"], protectedList }).handover, [".agents/skills/review/SKILL.md", ".github/workflows/ci.yml"]);
   assert.deepEqual(protectedRebase({ conflicts: ["src/app.js"], protectedList }).handover, []);
 });
+
+test("#909: pnpm before 12 is pointed at the agent's store too (npm_config_store_dir)", async () => {
+  const { storeEnv } = await import("../scripts/lib/agent.mjs");
+  assert.equal(storeEnv("/a").npm_config_store_dir, "/a/.store/pnpm");
+});

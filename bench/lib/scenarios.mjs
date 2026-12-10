@@ -396,10 +396,10 @@ export const SCENARIOS = [
     minutes: 50,
     proves: "the work job saves the package managers' download store to an Actions cache after Pendulum's own install, and the Objective's review job restores it",
     cost: "one small Objective (a work and a review stage)",
-    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main through a PR of the operator's and the queue, unless main has that lockfile; both restored on exit",
+    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main through a PR of the operator's and the queue, unless main has that lockfile; both restored on exit; deletes scratch's pendulum-store- Actions caches",
     covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs"],
     bases: ["digitCubeSum"],
-    steps: ["unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency (restores registered first)", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
+    steps: ["unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency (restores registered first)", "delete scratch's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
     objectives: ([fn]) => [mathObjective(fn, "the sum of the cubes of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 343, \`${fn}(123)\` returns 36 and \`${fn}(-305)\` returns 152 (the sign is ignored).`)],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -416,6 +416,8 @@ export const SCENARIOS = [
           return c.fail(`cannot run: the lockfile could not be committed on main (${String(e.message).slice(0, 200)})`);
         }
       }
+      // An earlier run's cache would be an exact hit, which the work job does not save again: removed, so this run saves.
+      for (const x of (await ghApi(`repos/${c.repo}/actions/caches?key=pendulum-store-&per_page=100`)).actions_caches || []) await c.api(`repos/${c.repo}/actions/caches/${x.id}`, { method: "DELETE" });
       const since = Date.now();
       const f = await c.file(o);
       const end = await c.ended(f.number);
