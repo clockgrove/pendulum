@@ -125,13 +125,26 @@ export async function doctorRefusal(repo, doctor) {
 }
 
 /**
+ * The repository's open issues and PRs, by number. GitHub's `state=open` list can go on returning an item for minutes
+ * after it closed, with its own `state` already `closed` (scratch-2 #43, 2026-12-10), so each item's own state decides.
+ * `read` is a REST GET (ghApi).
+ */
+export async function openNumbers(repo, read = ghApi) {
+  const open = (x) => x.state === "open";
+  return {
+    issues: (await read(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request && open(x)).map((x) => x.number),
+    prs: (await read(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).filter(open).map((x) => x.number),
+  };
+}
+
+/**
  * Why `repo` cannot take part in a release check of `head` (commit `sha`), with the fix, or null: an open issue or PR,
  * the commit not on GitHub (unpushed), or a Pendulum pin in its pendulum.yml on another commit. `read` is a REST GET
  * (ghApi); `commitOf(ref)` resolves a ref in this checkout ("" when it does not).
  */
 export async function releaseRefusal(repo, { sha, head, read, commitOf }) {
-  const issues = (await read(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length;
-  const prs = (await read(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length;
+  const open = await openNumbers(repo, read);
+  const [issues, prs] = [open.issues.length, open.prs.length];
   if (issues || prs) return `${repo} is not idle (${issues} open issue(s), ${prs} open PR(s)); the release check starts only from zero: wait for the run using it to end, or close them`;
   const away = await unpushed(sha, read);
   if (away) return `${head} (${away})`;
@@ -1932,10 +1945,7 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") ownOpen.prs.push(n);
     return leftOpenCounts({ opened: c.opened, ownOpen, listed: c.shared ? null : await c.openNumbers() });
   };
-  c.openNumbers = async () => ({
-    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).map((x) => x.number),
-    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).map((x) => x.number),
-  });
+  c.openNumbers = () => openNumbers(repo);
   c.openCounts = async () => {
     const o = await c.openNumbers();
     return { issues: o.issues.length, prs: o.prs.length };
