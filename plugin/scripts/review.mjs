@@ -992,10 +992,13 @@ export async function blockingWritten(mgit, { base, from, head, comments = [], t
 /**
  * Whether a review stage takes the next answer round itself rather than end for a new stage to take it (#911): not on a
  * PR that conflicts (the send-back answers them after the rebase), nor when the answer gate held anything (`cover`: a
- * review pass or a Block comes first), nor past its dollar cap; and only while the time and dollars the last round took
+ * review pass or a Block comes first), nor past its dollar cap, nor when the finding check met the harness's usage limit
+ * (`limited`: the stage ends as a pass meeting it does), nor with third-party reviewers named (`thirdParty`: a stage
+ * started on the round's head runs their gate first); and only while the time and dollars the last round took
  * (`roundMs`, `roundUsd`) are still left (`leftMs`, `leftUsd`).
  */
-export const roundHere = ({ conflict, cover, overBudget, leftMs, roundMs, leftUsd, roundUsd }) => !conflict && !!cover && !cover.review && !cover.block && !overBudget && leftMs >= roundMs && leftUsd >= roundUsd;
+export const roundHere = ({ conflict, cover, overBudget, limited = false, thirdParty = false, leftMs, roundMs, leftUsd, roundUsd }) =>
+  !conflict && !!cover && !cover.review && !cover.block && !overBudget && !limited && !thirdParty && leftMs >= roundMs && leftUsd >= roundUsd;
 
 /**
  * A delivered review stage's exit after the answer gate (`cover`, coverAfter), applied to `decision`: commits that need a
@@ -2740,7 +2743,14 @@ async function main() {
       decision.reason = relayReason(decision.reason);
       decision.cause = relayCause(decision.cause);
     }
-    if (!asked) await dropLabel();
+    // The review label stays on through a round this stage takes itself (#911): unlabelled, the PR would read as no review
+    // running (logic.mjs staleDecision) while that round runs. Any other end drops it, before a new stage's relabel.
+    let labelDropped = !!asked;
+    const dropOnce = async () => {
+      if (labelDropped) return;
+      labelDropped = true;
+      await dropLabel();
+    };
     // Findings still open after the answer pass (no answer, or one the finding check did not read as resolving them), with
     // the rest of the exit delivered: another answer round within the bound, else the Block names them (session.mjs).
     // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
@@ -2750,8 +2760,9 @@ async function main() {
     if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
       // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
       // maintainer's comment came meanwhile (a stage started for the round would apply it).
-      const here = roundHere({ conflict, cover, overBudget, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
+      const here = roundHere({ conflict, cover, overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
       const stay = here && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
+      if (!stay) await dropOnce();
       await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
       if (decision.stay) {
         // The exit this round committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing,
@@ -2776,6 +2787,7 @@ async function main() {
       }
       if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
     }
+    await dropOnce();
     // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
     // the follow-up ones this stage left open, with the link of the Objective's comment that lists them.
     if (inputs.reviewPolicy === SAFETY_ONLY) {

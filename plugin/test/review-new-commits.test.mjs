@@ -483,3 +483,11 @@ test("#909: the stage's mirror borrows a full seed clone's objects and fetches n
     await box.close?.();
   }
 });
+
+test("#911: a finding check that met the harness's usage limit ends the stage as a pass meeting it does, with no round of its own", () => {
+  assert.equal(roundHere({ conflict: false, cover: { review: false, block: false }, overBudget: false, limited: true, leftMs: 900_000, roundMs: 600_000, leftUsd: Infinity, roundUsd: 2 }), false);
+});
+
+test("#911: with third-party reviewers named, the next answer round is a new stage's, which runs their gate on the round's head", () => {
+  assert.equal(roundHere({ conflict: false, cover: { review: false, block: false }, overBudget: false, thirdParty: true, leftMs: 900_000, roundMs: 600_000, leftUsd: Infinity, roundUsd: 2 }), false);
+});
