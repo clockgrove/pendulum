@@ -15,7 +15,7 @@ What Pendulum adds to a repository, how to set it up and check it, the inputs th
 
 GitHub holds every Objective's state on every route: the branch, the PR, the issue's comments and labels, the board and the usage artifact.
 
-- **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no packages, but creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
+- **Actions (the default):** each job runs on a fresh GitHub-hosted runner, or on your own (`--runs-on`), and is discarded. On your own runner Pendulum installs no system packages, only the harness CLI (`npm install -g` into the job's Node.js), and creates a `pendulum-agent` user, adds it to `/etc/cron.deny` and `/etc/at.deny`, and sets the runner's home and temp directory to mode 700. These outlast the job.
 - **Local mode:** the same worker and reviewer on your machine, through `pendulum serve` or `pendulum run <issue>`, every command sandboxed. The Action leaves an Objective labelled `pendulum:local` alone. See [LOCAL.md](LOCAL.md).
 - **Cloud sandbox (opt-in):** one pausable Vercel Sandbox per Objective, stopped between stages. Turn it on with setup's `--sandbox vercel` and the `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` secrets. Its cost goes in a vendor-cost comment and counts toward `daily_usd`. A stage gets one session of `timeout_minutes` plus about 16 minutes; on a plan with a lower session cap it Blocks if it runs past that cap. See [ADAPTERS.md](ADAPTERS.md).
 

@@ -6,7 +6,7 @@ Job one: file an Objective, walk away, come back to correct, merged work at a re
 
 ## Walk-away (binary)
 
-Did it merge with zero human input after the label? Read from the issue and the PR timelines: the label event starts the clock; any later push, comment, edit, relabel, un-block, review, or hand-started or re-run Pendulum workflow run by a human (anyone but the Pendulum App and the harness) breaks it, an answered Question breaks it even when the answer is not on the issue or PR, and a card that reached Blocked is a miss. A workflow hand-over is an owner step, not input: Workflow hand-over, below. Report `yes` or `no` with the first human action, and the bucket: walk-away, External or miss. External: every stop was a Block whose notice records an external cause, with no Question and no input but the answers those Blocks asked for; the 1.0 streak skips it. Codes: Block causes, below.
+Did it merge with zero human input after activation? Read from the issue and the PR timelines: the activation (Draft removal, or the Objective label applied outside Draft) starts the clock; any later push, comment, edit, relabel, un-block, review, or hand-started or re-run Pendulum workflow run by a human (anyone but the Pendulum App and the harness) breaks it, an answered Question breaks it even when the answer is not on the issue or PR, and a card that reached Blocked is a miss. A workflow hand-over is an owner step, not input: Workflow hand-over, below. Report `yes` or `no` with the first human action, and the bucket: walk-away, External or miss. External: every stop was a Block whose notice records an external cause, with no Question and no input but the answers those Blocks asked for; the 1.0 streak skips it. Codes: Block causes, below.
 
 A merge that sat idle longer than the stall threshold between Pendulum's acts is a stall, not a walk-away, either way of counting: Stalls, below.
 
@@ -18,13 +18,13 @@ Where there is a comparison (a bench run against a recorded baseline), the bench
 
 ## Operator minutes
 
-Minutes a human spent on this Objective after the label: reading and acting on a Blocked card, answering a Question, re-filing, fixing a branch by hand. From a stopwatch or the owner's note, not estimated from timestamps. Zero on a clean merge. Report the minutes and what they went on.
+Minutes a human spent on this Objective after activation: reading and acting on a Blocked card, answering a Question, re-filing, fixing a branch by hand. From a stopwatch or the owner's note, not estimated from timestamps. Zero on a clean merge. Report the minutes and what they went on.
 
 ## Dollars per merged Objective
 
 Per harness, from the usage artifact the worker job uploads, plus the reviewer call: Dollars by harness, below, for the fields, unit and basis.
 
-Beside the dollars, report runner minutes from the job log and wall time from label to merge. Wall time is never reported alone: the same Objective on a busy queue takes longer for no more dollars. An issue labelled before the rename to Pendulum has unknown wall time and operator minutes: GitHub keeps the old label name on those events, so the clock starts at a later label. A miss seen after it stands; a walk-away is unknown and in no walk-away count.
+Beside the dollars, report runner minutes from the job log and wall time from activation to merge. Wall time is never reported alone: the same Objective on a busy queue takes longer for no more dollars. An issue labelled before the rename to Pendulum has unknown wall time and operator minutes: GitHub keeps the old label name on those events, so the clock starts at a later label. A miss seen after it stands; a walk-away is unknown and in no walk-away count.
 
 Name the harness and models that ran beside the dollars, so rows compare model to model: Harness and models, below. Each input's source: Reading the artifacts, below; a row names a missing input, never guesses.
 
@@ -44,7 +44,7 @@ Each stage's usage record carries `ran`: the worker, sub-agent and reviewer mode
 
 ## Reading the artifacts
 
-The issue gives the label time, the plan comment, the Blocked comment and any question. The PR gives the title, body, review comments, replies and merge time. The job log gives the runner minutes, the validation reruns and the exit (delivered, question, blocked). The usage artifact gives the tokens and dollars.
+The issue gives the activation time, the plan comment, the Blocked comment and any question. The PR gives the title, body, review comments, replies and merge time. The job log gives the runner minutes, the validation reruns and the exit (delivered, question, blocked). The usage artifact gives the tokens and dollars.
 
 ## Block causes
 
@@ -68,7 +68,7 @@ The walk-away rule's stall, as the scorecard script applies it:
 - A merge that sat idle longer than the threshold between Pendulum's acts is a stall, not a walk-away: `walkAway.stall` gives the minutes and the span, and every merged row carries its longest idle span as `walkAway.longestIdleMinutes`.
 - Pendulum's acts are its App's (or, in local mode, the operator's within a run) labels, comments, reviews, enqueues and merge, each run's job, and each run's progress comment from its creation to the stage's own last write (the comment's header, not its last edit). A local loop's `pendulum:local` label on an Objective it took where no Action runs is Pendulum's only when the same login's comment marked `<!-- pendulum:<n>:local-route:<event id> -->` names that label event; any other `pendulum:local` label is a person's. Booking a sandbox stage's cost is not an act: the stage's vendor comment (`<!-- pendulum:<n>:vendor:<stage>:<key> -->`) is written at its end, or by the sweep hours later for a stage that died, so that stage shows as idle; an older stage's booking edited its progress comment instead.
 - Another machine's act (the queue dropping a PR) is not one, and time a Question or Blocked notice had a person's turn is not idle.
-- The span runs from Pendulum's first act after the label: the wait from the label to that first act is not a stall but the first run's `dispatch` seconds (a slot wait apart as `slotWaitSeconds`), because the bench cannot yet tell a slot wait behind other Objectives from a missed tick.
+- The span runs from Pendulum's first act after activation: the wait from activation to that first act is not a stall but the first run's `dispatch` seconds (a slot wait apart as `slotWaitSeconds`), because the bench cannot yet tell a slot wait behind other Objectives from a missed tick.
 
 ## Workflow hand-over
 

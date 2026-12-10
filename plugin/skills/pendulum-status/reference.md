@@ -27,7 +27,7 @@ For an older stopped issue missing the Objective label, use the filing skill's D
 
 ## Block causes
 
-A Blocked notice's last line records its cause as `<!-- pendulum:block {"cause":"<cause>"} -->`. The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume through Draft. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
+A Blocked notice's last line records its cause as `<!-- pendulum:block {"cause":"<cause>"} -->` (with `"pr":<n>` for a Block about a PR). The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume through Draft. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
 
 | Cause | External | Way on | What stopped it |
 | --- | --- | --- | --- |
@@ -39,8 +39,6 @@ A Blocked notice's last line records its cause as `<!-- pendulum:block {"cause":
 | `setup` | no | resume | a setup gap: a credential, a secret, a host, an install, the repository's settings or rules, the author's access |
 | `pendulum` | no | resume | Pendulum itself: a crash, a lost or stuck stage, an exit it could not apply |
 | `work` | no | work | the work: the worker's own Block, red validation, review findings, a protected path, the Objective's size, an edit after its plan |
-
-Two notices say otherwise in their last paragraph, and win: "Neither a resume nor a restart gets past this" (the issue's author cannot push: a person who can push files it again as a new issue), and "To keep the work instead of restarting" (a restart that could not finish).
 
 ## Questions
 

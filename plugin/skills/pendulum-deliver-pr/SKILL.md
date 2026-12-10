@@ -14,7 +14,7 @@ Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue
 
 ## The PR body
 
-These sections, in this order, each under exactly this `##` heading (Pendulum reads the headings; do not number or rename them):
+These sections, in this order, each under exactly this `##` heading (the reviewer and fix passes find them by name; do not number or rename them):
 
 - `## Acceptance`: one row per acceptance entry: the entry, the change that satisfies it (files), and the proving test (file and name). An entry split into a later PR says so.
 - `## Validation`: every validation command and the budget command, exactly as run, each with its result and, for a failure, whether it fails identically on the base commit.
