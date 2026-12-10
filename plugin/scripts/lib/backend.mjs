@@ -81,6 +81,12 @@ const ACTIONS = {
     },
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
+    /**
+     * Two harness runs of a stage never overlap here (review.mjs, a foundation Objective's passes, #906): every run is the
+     * one agent uid's, so the reap after one kills the other (proc.mjs reapSteps), and the clear before one makes the
+     * harness's state afresh under the other (harness.mjs runnerClear).
+     */
+    apart: false,
     /** No local sandbox settings: on a runner each harness's own sandbox comes from its runner (harness.mjs claudeRunner, codexRunner, copilotRunner). */
     harness: () => null,
     /** A hook the agent planted runs as the agent uid, as the harness itself does: nothing to clear. */
@@ -100,7 +106,7 @@ const ACTIONS = {
     deniedFix: (hosts, env = process.env, harness = null) => (["claude", "codex", "copilot"].includes(harness) ? deniedHostsFix(hosts, runnerDomains(input("allowed_domains", { env }), openedStageHosts()), "runner") : null),
   },
   /** CI is the gate: the head is pushed and the required checks are awaited. */
-  gate: { commandsFirst: false },
+  gate: { commandsWithChecks: false },
 };
 
 const LOCAL = {
@@ -176,6 +182,8 @@ const LOCAL = {
     outer: (env) => env.PENDULUM_LOCAL_SRT_HARNESS || null,
     /** The harness's process group is killed when it exits (proc.mjs exec `group`); nothing else is left to reap. */
     reap: async () => {},
+    /** Each harness run ends alone (its own process group) and nothing is reaped after it: two may overlap (#906). */
+    apart: true,
     /** A later stage's session comes from the earlier stage directories beside this one on the box. */
     sessions: "stage-dirs",
     /**
@@ -190,8 +198,11 @@ const LOCAL = {
       // The sandbox cannot reach the box's Postgres, so tests that need one run through pendulum-db.
       (env.PENDULUM_LOCAL_DB === "1" ? "\n\nThis run is on a developer's box in a sandbox with no route to any outside database. Run every command that needs Postgres through `pendulum-db`, for example `pendulum-db npm run test:db`: it starts a fresh, empty Postgres for that one command, runs the repository's database init, sets DATABASE_URL and the PG* variables, and removes the database afterwards." : ""),
   },
-  /** The heavy suites run on the box, not in CI: the commands run first (sandboxed), then the required checks. */
-  gate: { commandsFirst: true },
+  /**
+   * The heavy suites run on the box, not in CI: the commands run (sandboxed) as well as the required checks, on the
+   * pushed head while CI runs on it (session.mjs validationLoop, #907).
+   */
+  gate: { commandsWithChecks: true },
 };
 
 export const BACKENDS = { actions: ACTIONS, local: LOCAL };

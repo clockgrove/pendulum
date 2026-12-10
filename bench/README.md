@@ -143,10 +143,10 @@ node bench/drill.mjs --run-selected BASE..HEAD [--dry-run]                     #
 node bench/repin.mjs REF                                                       # pin the scratch set to REF first
 ```
 
-What GitHub itself does (a merge, a refusal, a queue, a review thread) is proven by these real runs, never by a stand-in for GitHub (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
+What GitHub itself does is proven by these real runs, never by a stand-in for GitHub (AGENTS.md). Each scenario files Objectives, drives GitHub around them as a person or sibling PR would, and asserts on structure only: issue and PR state, labels, Pendulum's markers, job names and conclusions, and the finish card.
 
 - **Guard.** It runs only on the scratch set (`clockgrove/pendulum-scratch` and its copies `-2` to `-5`, `SCRATCH_SET`) or the exact `--allow-repo OWNER/NAME`, and only when that repository has no open issue or PR.
-- **Bound.** It counts from Pendulum's first pick, which itself has 180 minutes.
+- **Bound.** It counts from Pendulum's first pick, which has 180 minutes.
 - **Cleanup.** On every exit it finishes writes in flight, restores every setting it changed and closes what it opened. A changed ruleset is saved to a temp file first; a failed restore prints the `gh` command that puts it back.
 - **Verdict.** The last line is `PASS`, `FAIL` or `NOT EXERCISED`, with the issue, PR, merge time and dollars.
 - **Exit codes:** 0 pass, 1 fail (also when scratch lacks what it needs; it then writes nothing), 2 not started, 4 not exercised (the path did not happen: run it again), 64 usage.
@@ -161,7 +161,7 @@ Each scenario lists the source paths it covers (`covers` in `bench/lib/scenarios
 - **`--select-for BASE..HEAD`** prints the scenarios whose covered paths the range changed, with the matching files, plus `happy-path`.
 - **`--run-selected`** starts them all at once, each its own `--scenario` process (`releasePlan`):
   - Those that change nothing shared share `clockgrove/pendulum-scratch` with `--shared`: only what each opened counts.
-  - Each changing rulesets, settings, variables or main runs alone on its copy, without `--shared`. Fixed homes: `behind-no-queue` on `-2`, `merge-race` on `-3`, `conflict-pass` on `-4`, `base-red` on `-5`. Any further one takes a copy whose home scenario is not selected, else waits for the first to free (the start line says so).
+  - Each changing rulesets, settings, variables or main runs alone on its copy, without `--shared`. Fixed homes: `behind-no-queue` on `-2`, `merge-race` on `-3`, `conflict-pass` on `-4`, `base-red` on `-5`. Any further one takes a copy whose home scenario is not selected, else waits for the first to free.
 - **Before anything starts,** every repository the run uses must have no open issue or PR, and its `pendulum.yml` must pin the range's HEAD commit at every `uses:`.
 - **Pendulum's doctor** runs on each (a shallow clone) and must report `ready`, naming each FAIL; WARNs refuse nothing. It runs on this machine without this shell's `PENDULUM_*`, and needs gh and the harness CLI on PATH.
 - Otherwise `NOT STARTED`, naming each repository and its fix; `--dry-run` prints the plan and these read-only checks.

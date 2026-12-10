@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -730,7 +730,7 @@ function testRepo({ lockfile = false } = {}) {
   put("test/slow.test.mjs", "await new Promise((r) => setTimeout(r, 3000));\n");
   if (lockfile) put("package-lock.json", '{"lockfileVersion": 3, "packages": {}}\n');
   const head = commit("fix");
-  return { dir, before, head, git, commands: ["npm run lint", "parallel: node scripts/test.mjs", "node scripts/test.mjs | tee out.txt"], env: { PATH: process.env.PATH, HOME: process.env.HOME } };
+  return { dir, before, head, git, commands: ["npm run lint", "serial: node scripts/test.mjs", "node scripts/test.mjs | tee out.txt"], env: { PATH: process.env.PATH, HOME: process.env.HOME } };
 }
 
 /** A reviewer whose re-check answers every finding with `verdict`. */
@@ -749,7 +749,7 @@ const fixedWith = (id, ...args) => ({ id, body: "Fixed; the test shows it.", fix
  */
 const apart = () => new Promise((r) => setTimeout(r, 3));
 
-/** `beforeGreen` for a runner: the commits known green (the stage's validated marker on them, no held red there). */
+/** `knownGreen` for a runner: the commits known green (the stage's validated marker on them, no held red there). */
 const greenAt = (...shas) => async (sha) => shas.includes(sha);
 
 /** The checkout is back on the head with no tracked file changed. */
@@ -769,7 +769,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
     // The re-check would read it as unresolved, as on assetgrove #366: the test decides, and no session runs.
     const fake = sure("unresolved");
     const progress = [];
-    const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, beforeGreen: greenAt(repo.before) });
+    const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
     const r = await checked(w, { findings: toAnswer, repliesText: replies, check: fake.check, runTest, diffOf, since: RAISED, progress: async (l) => progress.push(l) });
     assert.deepEqual(r.result, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "fixed-test" }] });
     assert.equal(fake.prompts.length, 0, "no re-check");
@@ -786,7 +786,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
   });
   // The review stage runs it in its own validation path: the stage's checkout, validation commands, env and wall clock;
   // and offers `test` to the answer pass only when there are validation commands.
-  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, beforeGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n\s+const r = await checkAnswers\(\{[^\n]*check: findingCheck, runTest,/);
+  assert.match(reviewSrc, /const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen, timeoutMs: \(\) => remainingMs\(deadlineAt\) \}\);\n\s+const r = await checkAnswers\(\{[^\n]*check: findingCheck, runTest,/);
   assert.equal((reviewSrc.match(/namedTests: inputs\.validation\.length > 0/g) || []).length, 2);
   const comments = [{ id: 1, path: "a", line: 1, body: "b" }];
   assert.match(answerPrompt({ taskCard: "", prNumber: 12, comments, namedTests: true }), /when a test fails without the fix and passes with it, "test": \{"command"/);
@@ -800,7 +800,7 @@ test("#516: a named test that fails on the head keeps the finding open with no r
     const replies = JSON.stringify([fixedWith(200, "test/store.test.mjs")]);
     const w = pr({ lineComments: [...lineComments, ...ourReplies(replies, [200])] });
     const fake = sure("fixed");
-    const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, beforeGreen: greenAt(repo.before) });
+    const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
     const r = await checked(w, { findings: await list(w), repliesText: replies, check: fake.check, runTest, diffOf });
     const note = `test failed: \`${testLine("test/store.test.mjs")}\` exited 1 on ${repo.head.slice(0, 7)}`;
     assert.deepEqual({ ...r.result, found: r.result.found.map(({ test: _test, ...x }) => x) }, { resolved: [], open: [200], unjudged: [], found: [{ id: 200, kind: "test-failed", note }], outcomes: [{ id: 200, outcome: "not-fixed" }] });
@@ -904,7 +904,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
   const reply = { id: 100, body: "Fixed.", fixed: true, test: { command: "node scripts/all.mjs", args: ["test/guard.test.mjs"] } };
   // Known green, the probe would read the unrelated red as the fix's: that is why it asks.
   const asked = [];
-  const probe = await namedTestRunner({ ...repo, checkout: dir, beforeGreen: async (sha) => (asked.push(sha), true) })(reply.test, { before });
+  const probe = await namedTestRunner({ ...repo, checkout: dir, knownGreen: async (sha) => (asked.push(sha), true) })(reply.test, { before });
   assert.equal(probe.fixed, true);
   assert.deepEqual(asked, [before]);
   atHeadClean(repo);
@@ -913,7 +913,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     const w = pr({ lineComments: [raisedOn(before, 100, "src/guard.mjs", 1, "FINDING-A"), ...ourReplies(replies, [100])] });
     const fake = sure("unresolved");
     // Not validated (or the stage's held red): no evidence.
-    const runTest = namedTestRunner({ checkout: dir, commands: repo.commands, env: repo.env, head, beforeGreen: greenAt() });
+    const runTest = namedTestRunner({ checkout: dir, commands: repo.commands, env: repo.env, head, knownGreen: greenAt() });
     const r = await checked(w, { findings: await list(w), repliesText: replies, check: fake.check, runTest, diffOf });
     assert.deepEqual(r.result, { resolved: [], open: [100], unjudged: [], found: [{ id: 100, kind: "not-fixed", note: `not checkable: ${before.slice(0, 7)}, where the finding was raised, is not known green, so a failure there would not be the finding's; judged not fixed by ${WHO}: Read at the head.` }], outcomes: [{ id: 100, outcome: "not-fixed" }] });
     assert.equal(fake.asked.length, 1);
@@ -921,7 +921,7 @@ test("#516: a command that ignores its arguments fails on a before that was red 
     atHeadClean(repo);
   });
   // The review stage counts a before as green only with its validated marker and when it is no held red.
-  assert.match(reviewSrc, /const beforeGreen = async \(sha\) => sha !== heldRed\?\.sha && \(await isValidated\(repo, pr\.number, issue, sha, token\)\);\n\s+const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, beforeGreen,/);
+  assert.match(reviewSrc, /const knownGreen = async \(sha\) => sha !== heldRed\?\.sha && \(sha === validatedHead \|\| \(await isValidated\(repo, pr\.number, issue, sha, token\)\)\);\n\s+const runTest = namedTestRunner\(\{ checkout, commands: inputs\.validation, env: passEnv, head, knownGreen,/);
 });
 
 // ------------------------------------------------------------------ #546: each finding's outcome as data
@@ -946,7 +946,7 @@ test("#546: the real finding check writes each finding's outcome into the review
     // 500: no entry in the re-check's answer (held); 600: no answer.
     const replies = JSON.stringify([fixedWith(100, "test/guard.test.mjs"), { id: 200, body: "Fixed: b guards it.", fixed: true }, { id: 300, body: "Acceptance 2 permits it." }, { id: 400, body: "Fixed.", fixed: true }, { id: 500, body: "Done." }, { id: 700, body: "Rule 3 permits it." }]);
     const w = pr({ lineComments: [...roots, ...ourReplies(replies, [100, 200, 300, 400, 500, 700])] });
-    const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, beforeGreen: greenAt(repo.before) });
+    const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
     const fake = reviewer({ "FINDING-B": "fixed", "FINDING-C": "answered", "FINDING-D": "unresolved", "FINDING-E": null, "FINDING-G": "answered" });
     const r = await checked(w, { findings: listed, repliesText: replies, check: fake.check, runTest, diffOf, since: RAISED, progress: reporter });
     assert.deepEqual(r.result.outcomes, [
@@ -1314,3 +1314,9 @@ test("#796: follow-up findings left open get a reply and a resolved thread, and 
     const again = await listOn([ours], [{ rootId: 200, id: "T200", resolved: true }], [line]);
     assert.deepEqual([again.asked.map(key), again.value], [["objective-comments", "threads"], { url, count: 1 }]);
   }));
+
+test("#927: a named test's command red on a head where the full validation passed is unchecked (its arguments failed), not a failed fix", () => {
+  const red = { head: "f8f8118f8f8118", run: "pnpm test test/store.test.mjs", code: 1, output: "unknown option" };
+  assert.ok(redOnHead({ ...red, headGreen: true }).unchecked);
+  assert.deepEqual(redOnHead({ ...red, headGreen: false }), { failed: true, ...red });
+});

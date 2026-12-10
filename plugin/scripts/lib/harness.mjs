@@ -704,6 +704,17 @@ export function seedSessionTotal(sessionId, total) {
 }
 
 /**
+ * The pre-start clear (runnerClear, the backend's beforeHarness) of runs that start together (review.mjs: a foundation
+ * Objective's two passes, #906), one after the other: each works on the one checkout, git's index lock among it.
+ */
+let clearing = Promise.resolve();
+export function clearTurn(clear) {
+  const turn = clearing.then(clear);
+  clearing = turn.catch(() => {});
+  return turn;
+}
+
+/**
  * Before a runner's harness start (lib/claude-runner.mjs, lib/codex-runner.mjs, lib/copilot-runner.mjs): the checkout's
  * git state put back as Pendulum pinned it, then local mode's pre-start clear of the checkout (local.mjs
  * clearHarnessConfig), and the harness's state made afresh, and the sandbox's writable roots made real directories; all
@@ -1498,7 +1509,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // A runner's Codex and Copilot: their own sandboxes, and the same clear before each start (lib/codex-runner.mjs,
   // lib/copilot-runner.mjs).
   const runner = claudeRunner({ harness, agent: agentUid, clone: cwd, env }) || codexRunner({ harness, agent: agentUid, clone: cwd, env }) || copilotRunner({ harness, agent: agentUid, clone: cwd, env });
-  const cleared = runner ? await runnerClear(harness, runner, scrubbedEnv(env), { relay: harness === "copilot" ? relay : null }) : await backend(env).sandbox.beforeHarness(scrubbedEnv(env), { harness });
+  const cleared = await clearTurn(() => (runner ? runnerClear(harness, runner, scrubbedEnv(env), { relay: harness === "copilot" ? relay : null }) : backend(env).sandbox.beforeHarness(scrubbedEnv(env), { harness })));
   const cacheTtl = promptCacheTtl(harness, env);
   const creditUsd = copilotCreditUsd();
   // Copilot takes no cap under 30 AI credits: with less than that left, no Copilot run starts (the caller Blocks on the

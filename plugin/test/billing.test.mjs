@@ -100,7 +100,7 @@ const pass = (harness, model, cred, fake = {}) => {
 /** The day's total from that comment (the spend lines' sum, daySpend), the gate's words, the dispatch log and step summary. */
 function dayOf(body) {
   const today = new Date().toISOString();
-  const day = daySpend([], localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
+  const day = daySpend(localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
   const gate = selectReady({ issues: [{ number: 9, labels: [] }], maxConcurrent: 3, dailyUsd: 0.01, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday });
   const none = Object.fromEntries(["ready", "reset", "done", "stopped", "restarted", "vanished", "relaunched", "relaunchesUsed", "paused", "sentBack", "rebaseHeld", "nextParts", "merged", "updated"].map((k) => [k, []]));
   const result = { ...none, running: 0, skipped: gate.skipped, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday };
@@ -404,6 +404,7 @@ test("the running spend line carries each pass's dollars under the billing it bo
     await runHarness({ harness: "claude", model: "m", prompt: "p", maxUsd: 0, cwd: process.env.HOME, env: { ...env, FAKE_USD: "0.5", FAKE_KEY_SOURCE: "/login managed key" }, timeoutMs: 60_000, label: "work-1" });
     await runHarness({ harness: "claude", model: "m", prompt: "p", maxUsd: 0, cwd: process.env.HOME, env: { ...env, FAKE_USD: "0.25", FAKE_STORED: "claudeai" }, timeoutMs: 60_000, label: "work-2" });
     await progress("work-2 ended");
+    await progress.settled();
     process.exit(0);
   `;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { HOME: process.env.HOME, PATH: BASE.PATH, TMPDIR: process.env.TMPDIR }, stdio: ["ignore", "pipe", "pipe"] });

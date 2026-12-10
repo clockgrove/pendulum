@@ -8,11 +8,14 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, setSelf } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, evaluateChecks, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
-import { LOCAL_LABEL } from "./local.mjs";
+import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
+import { overlapOf } from "./overlap.mjs";
+import { labeledAtIn, statusChecks } from "./github.mjs";
+import { DEFAULTS, settingLayers } from "./inputs.mjs";
 
 /** The view's JSON schema: its name and major version. */
 export const STATUS_SCHEMA = "pendulum-status/1";
@@ -58,7 +61,7 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   const row = (i) => ({ number: i.number, title: plain(i.title), url: i.html_url, labels: names(i) });
   for (const i of open) {
     if (isObjective(i)) {
-      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null };
+      const o = { ...row(i), state: objectiveState(i), route: names(i).includes(LOCAL_LABEL) ? "local" : "action", blockedReason: null, now: null };
       rows.objectives.push(o);
       if (o.state === "Blocked") rows.blocked.set(`${repoFull}#${i.number}`, { repo: repoFull, number: i.number, rows: [o] });
     } else {
@@ -128,6 +131,130 @@ export function blockedReasonOf(comments, number, own) {
   const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).at(-1);
   const line = notice && /^Blocked \(([^)\n]*)\): ([^\n]*)/m.exec(notice.body);
   return line ? { stage: plain(line[1], 40), cause: blockCauseOf(notice.body), text: plain(line[2], 300), url: notice.html_url ?? null } : null;
+}
+
+/** The newest of `comments` that is Pendulum's own (`own`) and whose body starts with `prefix`. */
+const newestOwn = (comments, own, test) => (comments || []).filter((c) => own(c) && test(String(c.body || ""))).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)).at(-1) ?? null;
+
+/** A progress comment's Now row (progress-card.mjs): its time cell's hidden UTC stamp (nowStamp), then its step cell. */
+const NOW_ROW = /^\| [^|\n]*?(?:<!-- (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->)? \| \*\*Now:\*\* ([^\n]*?) \| running \|/m;
+
+/**
+ * Objective `number`'s stage as its newest progress comment of Pendulum's own (`own`) records it: {stage, ended (the
+ * final spend line's exit; null while it runs), step (the Now row's words; null between steps), since (the Now row's
+ * start, ISO; null when unrecorded), asOf (the comment's last write), url}; null when there is none.
+ */
+export function progressNowOf(comments, number, own) {
+  const marker = new RegExp(`^<!-- pendulum:${number}:progress:(work|review):[^\\n]* -->`);
+  const c = newestOwn(comments, own, (b) => marker.test(b));
+  if (!c) return null;
+  const parts = spendParts(c.body);
+  const row = NOW_ROW.exec(c.body);
+  return { stage: marker.exec(c.body)[1], ended: parts && !parts.running ? (parts.exit ?? null) : null, step: row ? plain(row[2], 300) : null, since: row?.[1] ?? null, asOf: c.updated_at ?? c.created_at ?? null, url: c.html_url ?? null };
+}
+
+/** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */
+const QUESTION_LABEL = Object.keys(STATE_LABELS).find((l) => STATE_LABELS[l] === "Question");
+/** A Question notice's line (session.mjs questionNotice), after the `@<notify> ` mention it carries when one is set. */
+const QUESTION_LINE = /^(?:@\S+ )?Question \(([^)\n]*)\): ([^\n]*)/m;
+
+/**
+ * Objective `number`'s current Question from Pendulum's own notices (`own`) posted or edited since `since` (the issue's
+ * last pendulum:question label, as answer-check.mjs questionAsked reads it), so an earlier Question's notice never
+ * stands in: {stage, text, form (where it is answered: `issue` or `pr`, the newest notice's marker), url}; null when
+ * there is none (a Question its PR asks often has none).
+ */
+export function questionOf(comments, number, own, since) {
+  const at = Date.parse(since);
+  if (!Number.isFinite(at)) return null;
+  const marker = new RegExp(`^<!-- pendulum:${number}:question:[^\\n]*:(issue|pr) -->`);
+  const current = (comments || []).filter((c) => Math.max(Date.parse(c.created_at) || 0, Date.parse(c.updated_at) || 0) >= at);
+  const latest = newestOwn(current, own, (b) => marker.test(b));
+  if (!latest) return null;
+  const asked = newestOwn(current, own, (b) => marker.test(b) && QUESTION_LINE.test(b));
+  const line = asked && QUESTION_LINE.exec(asked.body);
+  return { stage: line ? plain(line[1], 40) : null, text: line ? plain(line[2], 300) : null, form: marker.exec(latest.body)[1], url: (asked ?? latest).html_url ?? null };
+}
+
+/** The required check names of a branch's active rules (`rules/branches/{branch}`) and, with none there, its protection. */
+export const requiredOf = (rules, branch) => {
+  const fromRules = (rules || []).filter((r) => r?.type === "required_status_checks").flatMap((r) => (r.parameters?.required_status_checks || []).map((c) => c.context));
+  const rsc = branch?.protection?.required_status_checks;
+  const names = fromRules.length ? fromRules : [...(rsc?.checks || []).map((c) => c.context), ...(rsc?.contexts || [])];
+  return [...new Set(names.filter(Boolean))];
+};
+
+const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().replace(/\.\d+Z$/, "Z") : null);
+const oldest = (times) => iso(Math.min(...times.map((t) => Date.parse(t)).filter(Number.isFinite)));
+/** A fact that could not be read: `{unknown: why}`. */
+const unread = (x) => (x && typeof x === "object" && "unknown" in x ? x.unknown : null);
+const unknownNow = (why) => ({ kind: "unknown", why });
+
+/**
+ * What an Objective is on now (#925), from structure only (labels, Pendulum's own records, GitHub's fields), never from
+ * prose or a clock: times are reported, never compared. `f`: {state, number, progress (progressNowOf), question
+ * (questionOf), wait (overlap.mjs overlapOf), pr ({number, url, sha, base}), required (check names), checks (check runs
+ * and statuses on the head), runs (workflow runs on the head), pushedAt (the head's push, ISO), blockers (open issue
+ * numbers that block it), running (the repository's Running Objectives), max (max_concurrent)}; a fact that could not be
+ * read is `{unknown: why}`, and a decision that needs it is unknown too, never a guess. Returns one of:
+ * - `running`: {stage, step, since, asOf, url, ended} (ended: the stage's exit, no stage has posted since);
+ * - `waiting-on`: {issue, issues, why, since, url}: a sibling's merge Pendulum's overlap note records, or an open
+ *   dependency (blocked by);
+ * - `check-waiting`: {check, sha, since, reported, pr}: a required check pending (since its oldest pending run's start),
+ *   or not reported yet while a workflow run on the head goes on (since that run's creation);
+ * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
+ *   workflow run going there;
+ * - `checks-done`: {sha, failed, pr}: every required check reported on the head;
+ * - `blocked`, `question` ({stage, text, form, url}), `draft`;
+ * - `queued`: {holds ("max_concurrent" or null), running, max};
+ * - `unknown`: {why}.
+ */
+export function nowOf(f) {
+  if (f.state === "Draft") return { kind: "draft" };
+  if (f.state === "Blocked") return { kind: "blocked" };
+  if (f.state === "Question") {
+    if (unread(f.question)) return unknownNow(`the Question notice: ${unread(f.question)}`);
+    return f.question ? { kind: "question", ...f.question } : unknownNow("no Question notice of Pendulum's own on the issue since its label (a Question its PR asks is in the PR's body)");
+  }
+  if (f.state === "Running") {
+    const p = f.progress;
+    if (unread(p)) return unknownNow(`the progress comment: ${unread(p)}`);
+    if (!p) return unknownNow("no progress comment of Pendulum's own on the issue");
+    return { kind: "running", stage: p.stage, step: p.ended ? null : p.step, since: p.ended ? null : p.since, asOf: p.asOf, url: p.url, ended: p.ended };
+  }
+  if (f.state === "In review") return reviewNow(f);
+  return queuedNow(f);
+}
+
+function reviewNow(f) {
+  if (unread(f.wait)) return unknownNow(`Pendulum's overlap note: ${unread(f.wait)}`);
+  const w = f.wait;
+  if ((w?.kind === "waits" || w?.kind === "rebasewait") && w.on) return { kind: "waiting-on", issue: w.on, issues: [w.on], why: w.kind === "waits" ? `its review waits for #${w.on} to merge (Pendulum's overlap note)` : `its rebase waits for #${w.on} to merge first (Pendulum's overlap note)`, since: iso(w.since), url: w.url ?? null };
+  for (const [k, what] of [["pr", "its PR"], ["required", "the required checks"]]) if (unread(f[k])) return unknownNow(`${what}: ${unread(f[k])}`);
+  if (!f.pr) return unknownNow(`no open PR from pendulum/${f.number}`);
+  const pr = f.pr.number;
+  const sha = f.pr.sha;
+  if (unread(f.checks)) return unknownNow(`the checks on ${sha.slice(0, 7)}: ${unread(f.checks)}`);
+  const st = evaluateChecks(f.required, f.checks);
+  if (st.missing.length) {
+    if (unread(f.runs)) return unknownNow(`the workflow runs on ${sha.slice(0, 7)}: ${unread(f.runs)}`);
+    const going = f.runs.filter((r) => r.status !== "completed");
+    if (going.length) return { kind: "check-waiting", check: st.missing[0], sha, since: oldest(going.map((r) => r.created_at)), reported: false, pr };
+    return { kind: "check-no-run", check: st.missing[0], checks: st.missing, sha, pushedAt: unread(f.pushedAt) ? null : (f.pushedAt ?? null), pr };
+  }
+  if (st.pending.length) {
+    const latest = latestByName(f.checks);
+    const pending = st.pending.map((name) => latest.get(name)).sort((a, b) => (Date.parse(a.started_at) || Infinity) - (Date.parse(b.started_at) || Infinity));
+    return { kind: "check-waiting", check: pending[0].name, sha, since: iso(Date.parse(pending[0].started_at)), reported: true, pr };
+  }
+  return { kind: "checks-done", sha, failed: st.failed.map((x) => x.name), pr };
+}
+
+function queuedNow(f) {
+  if (unread(f.blockers)) return unknownNow(`its dependencies: ${unread(f.blockers)}`);
+  if (f.blockers?.length) return { kind: "waiting-on", issue: f.blockers[0], issues: f.blockers, why: "a dependency (blocked by) is open", since: null, url: null };
+  if (unread(f.max)) return { kind: "queued", holds: null, running: f.running, max: null, maxWhy: unread(f.max) };
+  return { kind: "queued", holds: f.running >= f.max ? "max_concurrent" : null, running: f.running, max: f.max };
 }
 
 /**
@@ -220,28 +347,156 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
       }
       subIssueChildren(p, kids, { repoFull: repo.full, objectiveLabel, blocked });
     }
+    // An issue's comments, read once for its Blocked reason and its now line; a refused read is `{unknown: why}`.
+    const comments = new Map();
+    const commentsOf = function* (r, n) {
+      const key = `${r}#${n}`;
+      if (!comments.has(key)) {
+        try {
+          comments.set(key, yield* pagedReads(`repos/${r}/issues/${n}/comments`, budget, "comments", { read: { read: "comments", repo: r, issue: n } }));
+        } catch (e) {
+          if (!refused(e)) throw e;
+          comments.set(key, { unknown: `comments unreadable (${httpWhy(e)})` });
+        }
+      }
+      return comments.get(key);
+    };
     // Each Blocked Objective's reason: the newest Blocked notice of Pendulum's own, never anyone else's.
     const own = pendulumOwn(appId);
     for (const b of blocked.values()) {
-      let why = "no Blocked notice of Pendulum's own";
-      let reason = null;
-      try {
-        reason = blockedReasonOf(yield* pagedReads(`repos/${b.repo}/issues/${b.number}/comments`, budget, "comments", { read: { read: "comments", repo: b.repo, issue: b.number } }), b.number, own);
-      } catch (e) {
-        if (!refused(e)) throw e;
-        why = `comments unreadable (${httpWhy(e)})`;
-      }
-      for (const r of b.rows) r.blockedReason = reason ?? { unknown: why };
+      const cs = yield* commentsOf(b.repo, b.number);
+      const reason = Array.isArray(cs) ? blockedReasonOf(cs, b.number, own) : null;
+      for (const r of b.rows) r.blockedReason = reason ?? { unknown: Array.isArray(cs) ? "no Blocked notice of Pendulum's own" : cs.unknown };
     }
+    // Each Objective's now line (nowOf): the facts its state needs, each read once, GETs only.
+    yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf });
   } catch (e) {
     if (!(e instanceof BudgetStop)) throw e;
     view.stoppedAt = e.message;
   }
   for (const r of [...view.objectives, ...view.parents.flatMap((p) => p.blocked)]) if (r.state === "Blocked" || r.pendulumState === "Blocked") r.blockedReason ??= { unknown: "not read (call budget)" };
+  for (const o of view.objectives) o.now ??= o.state === "Draft" || o.state === "Blocked" ? nowOf({ state: o.state }) : unknownNow("not read (call budget)");
   // A full first page with no Link header: whether more pages follow cannot be told.
   for (const [path, { what }] of budget.unlinked) view.unknown.push(`${what} past the first page of ${path.replace(/^repos\/[^/]+\/[^/]+\//, "")}: GitHub gave a full page and no Link header`);
   view.calls = budget.made;
   return view;
+}
+
+/** A single GET of `path` as a step (`read` names it), counted; GitHub's refusal (403, 404) is `{unknown: why}`, or `on404`'s answer. */
+function* getOne(budget, read, path, { on404 } = {}) {
+  budget.take(read);
+  try {
+    return yield { read, path };
+  } catch (e) {
+    if (on404 && e?.status === 404 && !e.rateLimited) return on404();
+    if (!refused(e)) throw e;
+    return { unknown: `${read} unreadable (${httpWhy(e)})` };
+  }
+}
+/** A paged GET (pagedReads) as getOne. */
+function* getPages(budget, read, path, extra = {}) {
+  try {
+    return yield* pagedReads(path, budget, read, { read: { read, ...extra } });
+  } catch (e) {
+    if (!refused(e)) throw e;
+    return { unknown: `${read} unreadable (${httpWhy(e)})` };
+  }
+}
+
+/**
+ * The facts each Objective's now line needs (nowOf), read in the order its state decides on them, and nothing it does
+ * not: Pendulum's own comments for a Running, Question or In-review one; for an In-review one with no sibling wait, its
+ * PR (the open one from `pendulum/<n>`), its base's required checks (once per base), the check runs and statuses on its
+ * head, then only when a required check has none, the head's workflow runs and, with none going, the head's push (the
+ * branch's activity); for a Queued one, its open dependencies, then the repository's max_concurrent (once: the default
+ * branch's workflow, under the repository variable). Sets each row's `now`.
+ */
+function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
+  const byNumber = new Map(open.map((i) => [i.number, i]));
+  const openNumbers = new Set(open.map((i) => i.number));
+  const running = objectives.filter((o) => o.state === "Running").length;
+  const required = new Map();
+  let max;
+  for (const o of objectives) {
+    const n = o.number;
+    const f = { state: o.state, number: n, running };
+    if (o.state === "Running" || o.state === "Question" || o.state === "In review") {
+      const cs = yield* commentsOf(repo.full, n);
+      const ok = Array.isArray(cs);
+      if (o.state === "Running") f.progress = ok ? progressNowOf(cs, n, own) : cs;
+      // The current Question's notices only: those since its label (the timeline), as the answer check reads them.
+      const events = ok && o.state === "Question" ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${n}/timeline`, { issue: n }) : null;
+      if (o.state === "Question") f.question = !ok ? cs : unread(events) ? events : questionOf(cs, n, own, labeledAtIn(events, QUESTION_LABEL));
+      if (o.state === "In review") f.wait = ok ? overlapOf(cs, n, own) : cs;
+    }
+    // In review, no sibling wait recorded: its PR and the required checks on its head.
+    if (o.state === "In review" && !unread(f.wait) && !(f.wait?.kind === "waits" || f.wait?.kind === "rebasewait")) {
+      const prs = yield* getPages(budget, "pulls", `repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, { issue: n });
+      const p = Array.isArray(prs) ? prs.find((x) => x?.head?.ref === `pendulum/${n}` && x.state !== "closed") : null;
+      f.pr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, sha: p.head.sha, base: p.base?.ref } : null) : prs;
+      if (p) {
+        if (!required.has(p.base.ref)) {
+          const branch = encodeURIComponent(p.base.ref);
+          const rules = yield* getPages(budget, "rules", `repos/${repo.full}/rules/branches/${branch}`);
+          let names = Array.isArray(rules) ? requiredOf(rules, null) : rules;
+          if (Array.isArray(names) && !names.length) {
+            const b = yield* getOne(budget, "branch", `repos/${repo.full}/branches/${branch}`);
+            names = unread(b) ? b : requiredOf([], b);
+          }
+          required.set(p.base.ref, names);
+        }
+        f.required = required.get(p.base.ref);
+        const sha = p.head.sha;
+        if (!unread(f.required)) {
+          const runs = yield* getPages(budget, "check-runs", `repos/${repo.full}/commits/${sha}/check-runs`);
+          const st = Array.isArray(runs) ? yield* getOne(budget, "status", `repos/${repo.full}/commits/${sha}/status?per_page=100`) : null;
+          f.checks = !Array.isArray(runs) ? runs : unread(st) ? st : [...runs, ...statusChecks(st)];
+          // A required check with no run or status: the head's workflow runs, and with none going, the head's push.
+          if (!unread(f.checks) && evaluateChecks(f.required, f.checks).missing.length) {
+            f.runs = yield* getPages(budget, "workflow-runs", `repos/${repo.full}/actions/runs?head_sha=${sha}`);
+            if (Array.isArray(f.runs) && !f.runs.some((r) => r.status !== "completed")) {
+              const acts = yield* getOne(budget, "activity", `repos/${repo.full}/activity?ref=${encodeURIComponent(`refs/heads/pendulum/${n}`)}&per_page=100`);
+              f.pushedAt = Array.isArray(acts) ? (acts.find((a) => a?.after === sha)?.timestamp ?? null) : acts;
+            }
+          }
+        }
+      }
+    }
+    if (o.state === "Queued") {
+      const i = byNumber.get(n) ?? {};
+      const counted = i.issue_dependencies_summary?.blocked_by;
+      if (counted === 0) f.blockers = [];
+      else {
+        // GitHub's relations; where issue dependencies are off (404), the body's `Blocked by #N` lines, as the dispatcher reads them.
+        const rel = yield* getOne(budget, "blocked-by", `repos/${repo.full}/issues/${n}/dependencies/blocked_by?per_page=100`, { on404: () => null });
+        f.blockers = unread(rel) ? rel : openBlockersOf(rel ? { blockedBy: rel.map((x) => ({ number: x.number, state: x.state })) } : { body: i.body }, openNumbers).numbers;
+      }
+      if (!f.blockers?.length && !unread(f.blockers)) {
+        max ??= yield* maxConcurrentRead(repo, budget);
+        f.max = max;
+      }
+    }
+    o.now = nowOf(f);
+  }
+}
+
+/**
+ * The repository's max_concurrent: the repository variable PENDULUM_MAX_CONCURRENT over the default branch's workflow's
+ * env block (inputs.mjs settingLayers), else Pendulum's default; `{unknown: why}` when either read is refused.
+ */
+function* maxConcurrentRead(repo, budget) {
+  const file = yield* getOne(budget, "workflow", `repos/${repo.full}/contents/.github/workflows/pendulum.yml`, { on404: () => null });
+  if (unread(file)) return file;
+  let workflow = {};
+  try {
+    workflow = file?.content ? workflowEnv(Buffer.from(file.content, "base64").toString("utf8"), { warn: () => {} }) : {};
+  } catch (e) {
+    return { unknown: `the default branch's workflow does not parse (${plain(e.message, 80)})` };
+  }
+  const v = yield* getOne(budget, "setting", `repos/${repo.full}/actions/variables/PENDULUM_MAX_CONCURRENT`, { on404: () => null });
+  if (unread(v)) return v;
+  const value = Number(settingLayers({ workflow, variables: v?.value !== undefined ? { PENDULUM_MAX_CONCURRENT: String(v.value) } : {} }).values.PENDULUM_MAX_CONCURRENT);
+  return Number.isFinite(value) ? value : Number(DEFAULTS.max_concurrent);
 }
 
 const link = (r) => `#${r.number}${r.url ? ` (${r.url})` : ""}`;
@@ -255,6 +510,39 @@ export const codeSpan = (t) => {
 const titled = (r) => `; title ${codeSpan(r.title)}`;
 const prsText = (prs) => (prs === null ? "linked PRs unknown" : prs.length ? `linked PR ${prs.map((p) => `#${p.number}${p.draft ? " (draft)" : ""} ${p.url}`).join(", ")}` : "no linked PR");
 const reasonText = (r) => (r?.unknown ? `reason unknown: ${r.unknown}` : r ? `Blocked (${r.stage}${r.cause ? `, cause ${r.cause}` : ""}): ${codeSpan(r.text)}` : "reason unknown");
+const at = (t, none = "an unknown time") => t ?? none;
+const short = (sha) => codeSpan(String(sha).slice(0, 7));
+/** An Objective's now line (nowOf's value) in words; `o` its row (a Blocked one's reason, its route). */
+export function nowText(o) {
+  const n = o.now ?? { kind: "unknown", why: "not read" };
+  const pr = n.pr ? ` (PR #${n.pr})` : "";
+  switch (n.kind) {
+    case "running":
+      if (n.ended) return `its ${n.stage} stage ended (${n.ended}); no stage has posted since (progress comment as of ${at(n.asOf)}, ${n.url})`;
+      return `${n.stage} stage, ${n.step ? `${codeSpan(n.step)} since ${at(n.since)}` : "between steps"} (progress comment as of ${at(n.asOf)}, ${n.url})`;
+    case "waiting-on":
+      return `waiting on ${n.issues.map((i) => `#${i}`).join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
+    case "check-waiting":
+      return `waiting on required check ${codeSpan(n.check)} on ${short(n.sha)}${pr} since ${at(n.since)}${n.reported ? "" : " (not reported yet; a workflow run on the head is going)"}`;
+    case "check-no-run":
+      return `no run of required check ${n.checks.map((c) => codeSpan(c)).join(", ")} on ${short(n.sha)}${pr}: no check run or status for it on that commit and no workflow run going there; the commit was pushed at ${at(n.pushedAt)}`;
+    case "checks-done":
+      return `required checks reported on ${short(n.sha)}${pr}: ${n.failed.length ? `failed ${n.failed.map((c) => codeSpan(c)).join(", ")}` : "all passed"}`;
+    case "blocked":
+      return reasonText(o.blockedReason);
+    case "question":
+      return `Question${n.stage ? ` (${n.stage})` : ""}: ${n.text ? codeSpan(n.text) : "its text is in the notice"}; answer ${n.form === "pr" ? "on the issue or the PR, then mark the PR ready" : "in a comment on the issue"} (${n.url})`;
+    case "draft":
+      return "held by pendulum:draft until it is removed";
+    case "queued": {
+      const limit = n.max === null ? `max_concurrent unknown (${n.maxWhy})` : `${n.running} of max_concurrent ${n.max} Running`;
+      const machine = o.route === "local" ? "; a local loop also waits for its machine's stage budget, which is not on GitHub" : "";
+      return `queued: ${n.holds ? "held by max_concurrent, " : "no open dependency; "}${limit}${machine}`;
+    }
+    default:
+      return `unknown: ${n.why}`;
+  }
+}
 
 /** The view as plain Markdown for a terminal. */
 export function renderStatus(v) {
@@ -272,7 +560,7 @@ export function renderStatus(v) {
   out.push("", "## Missing type or priority", "");
   section(v.incomplete, (r) => `- ${link(r)}: needs ${r.lacks.join("; ")}${titled(r)}`);
   out.push("", "## Objectives", "");
-  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${o.state === "Blocked" ? `; ${reasonText(o.blockedReason)}` : ""}${titled(o)}`);
+  section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}`);
   out.push("", "## Parents", "");
   section(v.parents, (p) => {
     const lines = [`- ${link(p)}: ${p.completed ?? "unknown"} of ${p.total} sub-issues done; ${p.blocked.length} blocked${titled(p)}`];

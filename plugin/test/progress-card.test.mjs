@@ -313,7 +313,7 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const passes = [{ label: "work-1", model: "claude-sonnet-5.5", usd: 0.085139, started: iso(t0 + 5_000), ended: iso(t0 + 21_000) }];
   const ci = (c) => c.card.split("\n").filter((l) => /\bCI\b/.test(l));
   const args = { stage: "work", issue: 38, started: t0, lines, passes, spend: 0.085139, parts: { usdByBilling: { credits: 0.085139 }, running: true } };
-  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM<!-- 2026-11-18T19:32:20Z --> | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
   // The wait over (its step's end and outcome set, as the stage sets them), the stage still running: its finished row alone.
   Object.assign(wait, { end: t0 + 106_000, outcome: "passed" });
   assert.deepEqual(ci(render({ ...args, now: t0 + 107_000 })), ["| 11:32 AM | Waited for CI · passed on `21ae7e1` | 1 min 2 s | — |"]);
@@ -325,13 +325,13 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const two = [...lines, [t0 + 108_000, "validation pass 1 red: test; fix run", { step: "fix", check: "test" }], [t0 + 200_000, "validation pass 2 (required checks)", { step: "ci", begin: true }], [t0 + 260_000, "waiting for required checks (test) on 0c0ffee", again]];
   const fixed = [...passes, { label: "validation-fix-1", model: "claude-sonnet-5.5", usd: 0.05, started: iso(t0 + 109_000), ended: iso(t0 + 199_000) }];
   const second = render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 });
-  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
+  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM<!-- 2026-11-18T19:34:56Z --> | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
   // Both over: the wait after the fix is a row of its own, from its round's first line.
   Object.assign(again, { end: t0 + 290_000, outcome: "passed" });
   assert.match(render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 }).card, /^\| 11:34 AM \| Waited for CI · passed on `0c0ffee` \| 1 min 30 s \| — \|$/m);
   // A cross-OS round's first line is its own wait's too.
   const cross = [[t0, "cross-os-validation pass 1 (cross-OS legs)", { step: "ci", begin: true, crossOs: true }], [t0 + 1_000, "waiting for cross-OS legs", { step: "ci", sha: "21ae7e1", wait: true, crossOs: true }]];
-  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM<!-- 2026-11-18T19:31:36Z --> | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
 });
 
 // assetgrove#432's review stage (PR #455): a wait, the merge queue's fix, a wait again.
@@ -503,6 +503,40 @@ test("near GitHub's limit: a log of 80 lines of 2,000 characters stays under the
   assert.deepEqual(spendOf(huge), { usd: 1, unknown: 0, byBilling: { api: 1 } });
 });
 
+test("#920: a turn that ends on its own background command keeps the comment moving, naming the command, until the pass ends", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-10T05:40:00Z") });
+  const bodies = [];
+  let keyUsd = 0.5;
+  const soFar = async () => ({ usd: keyUsd, keyUsd, byBilling: { api: keyUsd }, unknown: 1, running: 1, commit: () => {} });
+  const p = progressReporter(repoOf("acme/app"), 886, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  };
+  const live = liveActivity(p, { harness: "claude", model: "claude-opus-5-5" });
+  const feed = (e) => live.onLine(JSON.stringify({ session_id: "s", ...e }));
+  // Claude Code's stream: the bench started in the background, then the turn's result while it runs.
+  feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command: "npx tsx scripts/style-references-bench.ts", run_in_background: true } }] } });
+  feed({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: "the live bench", is_backgrounded: true, task_type: "local_bash" });
+  feed({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "started" }] } });
+  feed({ type: "result", subtype: "success", total_cost_usd: 1.2, result: "the live bench is running in the background" });
+  await settle();
+  const before = bodies.length;
+  // Sixteen minutes with no line: the comment moves at every renewal, with the relay's spend, naming the command.
+  keyUsd = 3.4;
+  t.mock.timers.tick(16 * 60_000);
+  await settle();
+  assert.ok(bodies.length > before, "written again while it waits");
+  assert.equal(spendOf(bodies.at(-1))?.usd, 3.4);
+  assert.match(bodies.at(-1), /waiting on background command the live bench, 16 min/);
+  // The pass's end: the heartbeat stops.
+  await live.finish();
+  await settle();
+  const after = bodies.length;
+  t.mock.timers.tick(3 * LIVE_EVERY_MS);
+  await settle();
+  assert.equal(bodies.length, after);
+});
+
 test("#891: a pass that streams nothing (waiting on a background command) has its progress comment written again each lease renewal, with the relay's spend so far", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-09T20:00:00Z") });
   const bodies = [];
@@ -527,4 +561,32 @@ test("#891: a pass that streams nothing (waiting on a background command) has it
   t.mock.timers.tick(3 * LIVE_EVERY_MS);
   await settle();
   assert.equal(bodies.length, after);
+});
+
+test("#899 a progress write whose rendered comment equals the last one that landed sends nothing", async () => {
+  const bodies = [];
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer: { write: async (b) => (bodies.push(b), 1), writeNow: (id, b) => (bodies.push(b), { ok: true }) } });
+  await progress("planning");
+  // A status with no run snapshot is not on the card: the comment these writes render is the one already written.
+  await progress.live("reading the issue", { force: true });
+  await progress.live("reading the issue", { force: true });
+  assert.equal(bodies.length, 1);
+});
+
+test("#911 progress lines do not wait for their write; lines asked while one waits go in it, and later writes PATCH the comment by its id", { timeout: 5_000 }, async () => {
+  const calls = [];
+  let release;
+  const held = new Promise((r) => (release = r));
+  const writer = { write: async (b) => (calls.push(["write", b]), await held, 7), patch: async (id, b) => (calls.push(["patch", id, b]), id), writeNow: () => ({ ok: true }) };
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer });
+  await progress("planning");
+  // The first write is still in flight: the stage goes on, and these three wait their turn as one write.
+  await progress("implementing");
+  await progress("validating");
+  await progress("pushing");
+  release();
+  await progress.settled();
+  assert.deepEqual(calls.map((c) => c[0]), ["write", "patch"]);
+  assert.equal(calls[1][1], 7);
+  assert.match(calls[1][2], /implementing[\s\S]*validating[\s\S]*pushing/);
 });

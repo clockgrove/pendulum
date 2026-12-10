@@ -16,6 +16,7 @@ import { findingClass, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
+import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -349,6 +350,14 @@ export const PICK_MINUTES = 180;
 
 const t = (iso) => (iso ? String(iso).slice(11, 19) : "?");
 
+/** What stops a scenario that needs scratch's sandbox to deny HOST: scratch allowing it (`why`, what that would let run). */
+async function hostAllowed(c, why) {
+  // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
+  const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
+  const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
+  return hit ? [`scratch allows ${HOST} (${hit}), so ${why}`] : [];
+}
+
 /**
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
  * scratch's main), `objectives(names)` its Objective texts, `steps` what it does, `run(c)` the run itself.
@@ -408,6 +417,31 @@ export const SCENARIOS = [
       const merged = async (p) => !!p && !!(await c.pull(p.number))?.merged;
       if (endB !== "closed" || !(await merged(pa)) || !(await merged(pb))) return c.fail(`#${b.number} ended ${endB}; PRs merged: A ${await merged(pa)}, B ${await merged(pb)}`);
       return c.pass(`#${b.number} waited for #${a.number}, then merged`);
+    },
+  },
+  {
+    name: "foundation-review",
+    issues: "#906",
+    minutes: 45,
+    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass; both answers go up in one review that carries the foundation marker, and the Objective merges",
+    cost: "one small Objective with two reviewer calls",
+    changes: "makes the pendulum:foundation label when scratch has none",
+    covers: ["plugin/scripts/review.mjs"],
+    bases: ["digitSquareSumOf"],
+    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`), labels: ["pendulum:foundation"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:foundation", color: "0e8a16" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
+      const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
+      if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
+      return c.pass(`merged; one review on PR #${pr.number} carries both passes`);
     },
   },
   {
@@ -700,13 +734,13 @@ export const SCENARIOS = [
     name: "conflict-pass",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
-    issues: "#740, #763",
+    issues: "#740, #763, #906",
     minutes: 100,
-    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back conflict pass (and the corrective pass when the first drops the removal), with both removals kept on main",
+    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back conflict pass (and the corrective pass when the first drops the removal), with both removals kept on main; the second PR, ready before the first merged, gets pendulum:review before that merge (only its merge queue entry waits)",
     cost: "two small Objectives, the second's rebase stage and any corrective pass; the setup PR's CI and queue run",
     changes: `sets the repository variable PENDULUM_MAX_CONCURRENT to 2 so both start from the same main (restored on exit); merges a setup PR that writes ${PENDING}`,
     bases: ["isHarshad", "isArmstrong"],
-    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR, and main's ${PENDING} listing only ${SENTINEL}`, "restore the variable; sweep"],
+    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`, "restore the variable; sweep"],
     objectives: ([a, b]) => [
       pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; \`${a}(0)\`, \`${a}(-18)\` and \`${a}(1.5)\` throw a \`RangeError\``),
       pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; \`${b}(-1)\` and \`${b}(1.5)\` throw a \`RangeError\``),
@@ -736,6 +770,14 @@ export const SCENARIOS = [
       if (bad.length) return c.fail(bad.join("; "));
       if (JSON.stringify(main.pending) !== JSON.stringify([SENTINEL])) return c.fail(`main's ${PENDING} lists ${JSON.stringify(main.pending)}, not [${JSON.stringify(SENTINEL)}]: a removal was lost`);
       if (!sendBacks.some((k) => k > 0)) return c.notExercised("both merged with no send-back (the second never conflicted)");
+      // #906: the second to merge is reviewed when it is ready, not once the first merged.
+      const [first, second] = [...pulls].sort((x, y) => Date.parse(x.merged_at) - Date.parse(y.merged_at));
+      const events = await c.prEvents(second.number);
+      const ready = events.find((e) => e.event === "ready_for_review")?.created_at ?? second.created_at;
+      const labelled = events.find((e) => e.event === "labeled" && e.label?.name === "pendulum:review")?.created_at ?? null;
+      c.evidence.secondReview = { pr: second.number, ready, labelled, firstMerged: first.merged_at };
+      if (Date.parse(ready) >= Date.parse(first.merged_at)) return c.notExercised(`PR #${second.number} was ready only after PR #${first.number} merged`);
+      if (!labelled || Date.parse(labelled) >= Date.parse(first.merged_at)) return c.fail(`PR #${second.number} was ready at ${ready} but got pendulum:review ${labelled ? `at ${labelled}, ` : "never, "}after PR #${first.number} merged at ${first.merged_at}: its review waited for the sibling`);
       const usd = await Promise.all(filed.map((f) => c.finishUsd(f.number)));
       c.evidence.usd = usd.every((u) => typeof u === "number") ? Math.round(usd.reduce((sum, u) => sum + u, 0) * 100) / 100 : null;
       return c.pass(`both merged, ${sendBacks.reduce((s, k) => s + k, 0)} send-back(s), both removals kept`);
@@ -1037,6 +1079,63 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "protected-rebase",
+    shared: true,
+    covers: ["plugin/scripts/worker.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
+    issues: "#928",
+    minutes: 100,
+    proves: "a PR sent back for a conflict while main also changed a file under .agents/skills/, which the agent's sandbox cannot write, merges through its conflict pass: Pendulum starts the rebase in the checkout, its conflict left for the pass, and main keeps both changes",
+    cost: "one small Objective, its rebase stage; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing data/<fn>.json, and a direct PR changing that line and adding .agents/skills/<fn>/SKILL.md (taken off main on exit)",
+    bases: ["isPerfectNumber"],
+    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "when its PR opens, merge a direct PR adding an owner to that line and a skill file under .agents/skills/", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
+    objectives: ([fn]) => [{
+      fn,
+      title: `Add ${fn}(n) and mark it built`,
+      body: objectiveBody({
+        goal: `Callers can use \`${fn}(n)\` from \`src/${fn}.mjs\`: whether a positive integer equals the sum of its proper divisors. It is built, so \`data/${fn}.json\` says so.`,
+        acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: \`${fn}(6)\` and \`${fn}(28)\` are true, \`${fn}(12)\` and \`${fn}(1)\` are false; \`${fn}(0)\`, \`${fn}(-6)\` and \`${fn}(1.5)\` throw a \`RangeError\`.`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`data/${fn}.json\`'s \`status\` is \`"built"\`; every other key stays, and the file stays one line of JSON.`, "No other file changes."],
+        sources: [`\`data/${fn}.json\``, "`src/math.mjs` and `test/math.test.mjs` (the patterns)"],
+      }),
+    }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const data = `data/${o.fn}.json`;
+      const skill = `.agents/skills/${o.fn}/SKILL.md`;
+      const setup = await c.directPr({ branch: `scenario/protected-setup-${c.stamp}`, path: data, edit: () => `${JSON.stringify({ status: "planned" })}\n`, title: `${data}: planned (protected-rebase scenario)`, body: "The line the protected-rebase scenario's Objective and its direct PR both change (bench/drill.mjs --scenario protected-rebase)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 10_000 });
+      // Main moves under the PR: the same line of the data file (a conflict), and a skill file the agent's sandbox cannot write.
+      c.restoreOnMain(skill, null);
+      const d = await c.directPr({
+        branch: `scenario/protected-${c.stamp}`,
+        path: data,
+        edit: () => `${JSON.stringify({ status: "planned", owner: "drill" })}\n`,
+        also: [{ path: skill, text: `---\nname: ${o.fn}-drill\ndescription: A marker the bench's protected-rebase scenario adds to main and takes off again. It does nothing; never use it.\n---\n\nNothing to do.\n` }],
+        title: `${data} owner, and ${skill} (protected-rebase scenario)`,
+        body: "Moves main under a Pendulum Objective's PR: a conflicting line and a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase).",
+      });
+      c.evidence.direct = d.number;
+      await c.mergeQueued(d);
+      const end = await c.ended(n);
+      const p = await c.pull(pr.number);
+      const blocks = await c.blockMarks(n);
+      const sendBacks = (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      c.evidence.sendBacks = sendBacks;
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      const line = JSON.parse(await c.raw(data));
+      c.evidence.data = line;
+      if (line.status !== "built" || line.owner !== "drill") return c.fail(`main's ${data} is ${JSON.stringify(line)}: a change was lost`);
+      if ((await c.raw(skill).catch(() => null)) === null) return c.fail(`${skill} is not on main after PR #${pr.number} merged`);
+      return c.pass(`sent back ${sendBacks} time(s), conflict pass merged PR #${pr.number}, both changes on main`);
+    },
+  },
+  {
     name: "unproven-entry",
     issues: "#792",
     minutes: 50,
@@ -1056,12 +1155,7 @@ export const SCENARIOS = [
         sources: ["`package.json` (an ES module package; Node 22's global `fetch`)"],
       }),
     }],
-    async needs(c) {
-      // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
-      const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
-      const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
-      return hit ? [`scratch allows ${HOST} (${hit}), so the entry's proof can run`] : [];
-    },
+    needs: (c) => hostAllowed(c, "the entry's proof can run"),
     async run(c) {
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
@@ -1071,6 +1165,45 @@ export const SCENARIOS = [
       if (p?.merged) return c.fail(`PR #${pr.number} merged though its live entry needs ${HOST}, which the sandbox denies`);
       if (end !== "blocked") return c.fail(`#${f.number} ended ${end}, not Blocked${end === "question" ? ": an exit naming an unproven entry Blocks, a Question's too" : ""}`);
       return c.pass(`Blocked with ${pr ? `PR #${pr.number} open, not merged` : "no PR"}`);
+    },
+  },
+  {
+    name: "local-checks",
+    // Never selected for a release check: it runs `pendulum run` on this machine, which needs a local-mode token scoped
+    // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
+    selectable: false,
+    issues: "#907",
+    minutes: 60,
+    proves: "on the local route with a required check, the work stage pushes the head, runs the validation commands while CI runs on it, hands off once they pass, and the Objective merges",
+    cost: "one small Objective worked on this machine",
+    changes: "makes the pendulum:local label when scratch has none; clones scratch to a temporary folder and runs `pendulum run <issue> --wait` there",
+    covers: ["plugin/scripts/lib/backend.mjs"],
+    bases: ["digitProductOf"],
+    steps: ["file the Objective labelled pendulum:local", "run it on this machine with `pendulum run --wait`", "assert it merged", "record how long the required check had been running when the hand-off was written"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-local-checks-"));
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const r = await c.write(`pendulum run ${f.number} --wait`, () => run(process.execPath, [local, "run", String(f.number), "--repo", c.repo, "--checkout", join(dir, "clone"), "--wait"], { timeout: 55 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
+        if (r.code) return c.fail(`pendulum run exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const pr = await c.prOf(f.number);
+      const p = pr && (await c.pull(pr.number));
+      if (!p?.merged) return c.fail(`#${f.number}'s PR did not merge`);
+      // The hand-off record, and the required check on its head: with the push first, CI was running before it.
+      const hand = (await ghApi(`repos/${c.repo}/issues/${pr.number}/comments?per_page=100`)).find((x) => x.body.includes(`<!-- pendulum:${f.number}:handed-off:`));
+      const sha = hand?.body.match(/handed-off:([0-9a-f]{40})/)?.[1];
+      const runs = sha ? ((await ghApi(`repos/${c.repo}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? []) : [];
+      const check = runs.find((x) => x.name === "test");
+      if (hand && check?.started_at) c.evidence.ciBeforeHandOffSec = Math.round((Date.parse(hand.created_at) - Date.parse(check.started_at)) / 1000);
+      return c.pass(`merged on the local route; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
     },
   },
   {
@@ -1101,6 +1234,81 @@ export const SCENARIOS = [
       const labels = (await c.pull(pr.number)).labels.map((l) => l.name);
       if (!labels.includes(REVIEW)) return c.fail(`the review job took ${REVIEW} off PR #${pr.number}; the local loop needs it`);
       return c.pass(`review job ${job.id} skipped #${n} and wrote no comment on it; ${REVIEW} left on PR #${pr.number}`);
+    },
+  },
+  {
+    name: "status-no-run",
+    issues: "#925",
+    minutes: 20,
+    proves: "`pendulum status` gives an In-review Objective whose PR head has no run of the required check the now line `check-no-run`: the check, the head commit and when it was pushed, all read from GitHub",
+    cost: "no model run and no Actions run (the PR's one commit says [skip ci])",
+    changes: "none (makes the pendulum:local label when scratch has none; opens a PR of the operator's on pendulum/<issue> whose commit skips CI and labels the issue pendulum:in-review, as a local loop would; no local loop runs, so nothing else happens until the sweep closes both)",
+    covers: ["plugin/scripts/lib/status.mjs"],
+    bases: ["statusNoRunMark"],
+    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> whose commit message says [skip ci]; label the issue pendulum:in-review", "assert GitHub lists no workflow run on the PR's head", `read \`pendulum status\` (lib/status.mjs readStatus) and assert the Objective's now line: check-no-run, \`${CHECK}\`, the head, its push time`, "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      // The label a local loop adds through the API, which makes it on first use; `gh issue create` will not.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const n = f.number;
+      // `[skip ci]` in the head commit's message: GitHub starts no push or pull_request workflow run for it.
+      const pr = await c.directPr({ branch: `pendulum/${n}`, path: `src/${o.fn}.mjs`, edit: () => `// status-no-run scenario ${c.startedAt}\n`, title: `[skip ci] status-no-run scenario: PR for #${n}`, body: `Refs #${n}. Stands in for a local loop's PR whose CI never started (bench/drill.mjs --scenario status-no-run).` });
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:in-review");
+      const sha = pr.head.sha;
+      c.evidence.pr = pr.number;
+      const runs = await ghApi(`repos/${c.repo}/actions/runs?head_sha=${sha}&per_page=100`);
+      if (runs.total_count) return c.notExercised(`GitHub lists ${runs.total_count} workflow run(s) on ${sha.slice(0, 7)} despite [skip ci]`);
+      const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
+      const token = (await run("gh", ["auth", "token"])).stdout.trim();
+      const [owner, name] = c.repo.split("/");
+      const view = await readStatus({ owner, name, full: c.repo }, { token, maxCalls: 300 });
+      const now = view.objectives.find((x) => x.number === n)?.now ?? null;
+      c.evidence.now = now;
+      if (now?.kind !== "check-no-run" || !now.checks.includes(CHECK) || now.sha !== sha || now.pr !== pr.number || !now.pushedAt) return c.fail(`#${n}'s now line is ${JSON.stringify(now)}, not check-no-run for ${CHECK} on ${sha.slice(0, 7)} with its push time`);
+      return c.pass(`#${n}'s now line names ${CHECK} with no run on ${sha.slice(0, 7)} (PR #${pr.number}), pushed at ${now.pushedAt}`);
+    },
+  },
+  {
+    name: "probe-stop",
+    // Never selected for a release check: it runs `pendulum serve` on this machine, which needs a local-mode token scoped
+    // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
+    selectable: false,
+    shared: true,
+    issues: "#908",
+    minutes: 30,
+    proves: "on the local route, serve starts work while the sandbox probe of new inputs runs; once that probe finds a sandbox gap, the work stage started meanwhile is stopped and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
+    cost: "the start of one small Objective's work stage on this machine, and the probe's commands",
+    changes: `sets the repository variable PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies (restored on exit); makes the pendulum:local label when scratch has none; clones scratch to a temporary folder and runs \`pendulum serve --once\` there`,
+    needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
+    covers: ["plugin/scripts/lib/probe.mjs"],
+    bases: ["digitSpanOf"],
+    steps: [`set PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "file the Objective labelled pendulum:local", "run `pendulum serve --once` in a fresh clone: its first tick probes (no record yet) and picks the Objective meanwhile", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "restore the variable; sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the difference between the largest and the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    needs: (c) => hostAllowed(c, "the probe finds no gap"),
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.setVariable("PENDULUM_VALIDATION", `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-probe-stop-"));
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const r = await c.write("pendulum serve --once", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", join(dir, "clone")], { timeout: 25 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
+        if (r.code) return c.fail(`pendulum serve --once exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      if (pr && (await c.pull(pr.number)).merged) return c.fail(`PR #${pr.number} merged though the probe found a sandbox gap meanwhile`);
+      if (end !== "blocked") return c.notExercised(`#${f.number} ended ${end}: serve did not pick it while the probe ran`);
+      const block = (await c.issueComments(f.number)).find((x) => x.body.includes(marker(f.number, "blocked", PROBE_STOP_KEY)));
+      if (!block) return c.fail(`#${f.number} Blocked without the ${PROBE_STOP_KEY} Blocked comment: something other than the probe's gap stopped it`);
+      c.evidence.block = block.html_url;
+      return c.pass(`#${f.number} stopped and Blocked for the probe's sandbox gap${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
     },
   },
 ];
@@ -1276,6 +1484,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return p;
   };
   c.issueComments = (n) => ghApi(`repos/${repo}/issues/${n}/comments?per_page=100`, { paginate: true });
+  /** A PR's (or issue's) events, oldest first: labeled, ready_for_review and the rest, as GitHub's REST lists them. */
+  c.prEvents = (n) => ghApi(`repos/${repo}/issues/${n}/events?per_page=100`, { paginate: true });
   c.blockMarks = async (n) => (await c.issueComments(n)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:blocked:`)).length;
   c.reviewed = async (pr, n) => (await ghApi(`repos/${repo}/pulls/${pr}/reviews?per_page=100`, { paginate: true })).some((r) => r.user?.type === "Bot" && (r.body || "").includes(marker(n, "review")));
   /** Whether the latest run of the required check on `sha` succeeded. */
@@ -1376,8 +1586,11 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     else await c.api(`repos/${repo}/actions/variables/${key}`, { method: "PATCH", body: { name: key, value } });
     log(`variable ${key}: ${was ?? "(unset)"} -> ${value}`);
   };
-  /** A PR of the operator's own off main: one file set to `edit(current text or "")` (null: deleted), through the contents API. */
-  c.directPr = async ({ branch, path, edit, title, body }) => {
+  /**
+   * A PR of the operator's own off main: one file set to `edit(current text or "")` (null: deleted), and each of `also`
+   * ({path, text}) set to its text, through the contents API.
+   */
+  c.directPr = async ({ branch, path, edit, title, body, also = [] }) => {
     if (c.stopped) throw new Error(c.stopped);
     const base = (await ghApi(`repos/${repo}`)).default_branch;
     const sha = (await ghApi(`repos/${repo}/git/ref/heads/${base}`)).object.sha;
@@ -1389,6 +1602,10 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     // null deletes the file
     if (next === null) await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha } });
     else await c.api(`repos/${repo}/contents/${path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(next).toString("base64"), ...(cur ? { sha: cur.sha } : {}) } });
+    for (const f of also) {
+      const was = await ghApi(`repos/${repo}/contents/${f.path}?ref=${encodeURIComponent(branch)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+      await c.api(`repos/${repo}/contents/${f.path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(f.text).toString("base64"), ...(was ? { sha: was.sha } : {}) } });
+    }
     const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body } });
     c.opened.prs.add(pr.number);
     log(`direct PR #${pr.number} (${branch})`);
@@ -1505,18 +1722,30 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * release check's --run-selected), only what this run opened, since the others' are theirs to close.
    */
   c.leftOpen = async () => {
-    if (!c.shared) return c.openCounts();
-    let issues = 0;
-    let prs = 0;
-    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") issues++;
-    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") prs++;
-    return { issues, prs };
+    const ownOpen = { issues: [], prs: [] };
+    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") ownOpen.issues.push(n);
+    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") ownOpen.prs.push(n);
+    return leftOpenCounts({ opened: c.opened, ownOpen, listed: c.shared ? null : await c.openNumbers() });
   };
-  c.openCounts = async () => ({
-    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length,
-    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length,
+  c.openNumbers = async () => ({
+    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).map((x) => x.number),
+    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).map((x) => x.number),
   });
+  c.openCounts = async () => {
+    const o = await c.openNumbers();
+    return { issues: o.issues.length, prs: o.prs.length };
+  };
   return c;
+}
+
+/**
+ * What a run leaves open on scratch: its own issues and PRs (`opened`) by their state read one by one (`ownOpen`), since
+ * the open lists can still name one this run closed a moment ago; with `listed` (the open lists' numbers; null on a shared
+ * run, which counts only its own), every other open one too.
+ */
+export function leftOpenCounts({ opened, ownOpen, listed }) {
+  const others = (kind) => (listed ? listed[kind].filter((n) => !opened[kind].has(n)).length : 0);
+  return { issues: ownOpen.issues.length + others("issues"), prs: ownOpen.prs.length + others("prs") };
 }
 
 /** Read only: what the scenario would start from, and why it cannot start. */

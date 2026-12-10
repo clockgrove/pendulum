@@ -39,7 +39,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
-import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
@@ -85,7 +85,6 @@ import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitRecord } from "./lib/base-wait.mjs";
-import { reviewNow, reviewWaitOf } from "./lib/overlap.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { AUTO_ACCOUNT_ENV, HARNESS_NAMES, STAGE_AUTO_ENV, accountEnv, accountLabels, accountPin, accountReason, accountToken, autoAccountSetting, chooseAccount, defaultAccount, harnessAccounts, implicitAccount, loadAccounts, pinLabelText, pinnedAccount, sandboxRoots, validAccountName } from "./lib/accounts.mjs";
 import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
@@ -186,6 +185,9 @@ export const runExit = (r) => (r?.exit === "delivered" ? 0 : r?.exit === "paused
  * now); `{read: "queue-heads", base}` while it waits for the queue ahead; `{wait: ms}` (the poll's pause), and at a
  * bound `{read: "pending-line"}` (Local.pendingMergeLine). Returns followMerge's answer.
  */
+/** How often a merge follow reads its PR between passes (followSteps, #910): a conditional read, free when unchanged. */
+export const FOLLOW_QUICK_MS = 15_000;
+
 export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = Date.now, stopping = () => false }) {
   let queue = true;
   try {
@@ -337,7 +339,26 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
           : ` after ${minutes(stillMs.wait)} min waiting for the merge queue ahead of it (${still.desc}), which did not change, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`;
       break;
     }
-    yield { wait: pollMs };
+    // The poll's pause (#910): the PR read again every FOLLOW_QUICK_MS, conditionally (an unchanged PR answers 304,
+    // which the rate limit does not count); the next pass runs as soon as the PR changed (merged, a label, a push, a
+    // comment), else after `pollMs` as before, so no more passes run than before.
+    // The baseline is the PR as read after this pass, so a change before the first quick read wakes it too.
+    const until = now() + pollMs;
+    const prKey = (p) => (p ? `${p.updated_at}|${p.state}|${p.head?.sha}` : null);
+    let mark = prKey(pr);
+    while (!stopping()) {
+      yield { wait: Math.max(1, Math.min(FOLLOW_QUICK_MS, until - now())) };
+      if (now() >= until) break;
+      let pr = null;
+      try {
+        pr = yield { read: "pr-quick" };
+      } catch {
+        pr = null;
+      }
+      const seen = prKey(pr);
+      if (mark && seen && seen !== mark) break;
+      mark = seen ?? mark;
+    }
   }
   if (stopping()) return false;
   log(`#${issue}: stopped following PR #${prNumber}${stop}`);
@@ -2045,6 +2066,8 @@ export class Local {
     } finally {
       setUp();
       slot?.release();
+      // A probe's window holds a serve start until its first work stage ends (probeStart).
+      if (name === "work") this.probeStarts?.delete(issue);
     }
   }
 
@@ -2146,9 +2169,14 @@ export class Local {
       dropStage();
       return { code: null, exit: null, usd: null, usageDir };
     }
+    // A sandbox gap the probe found that this work stage would meet (stopProbeStart): no process starts, and it Blocks.
+    if (this.probeStopOf(issue, name)) {
+      dropStage();
+      return this.probeStopped(issue, name, { code: null, exit: null, usd: null, usageDir });
+    }
     // With automatic account choice on, the round-robin counts this start (a pinned one too): its process runs now.
     if (this.auto && runs.account) this.startedOn(runs.account);
-    return new Promise((done) => {
+    const ended = await new Promise((done) => {
       if (this.firstSetup.has(issue)) {
         env.PENDULUM_LOCAL_FIRST_SETUP_MS = String(this.firstSetup.get(issue));
         this.firstSetup.delete(issue);
@@ -2176,6 +2204,7 @@ export class Local {
         if (this.notice) serveNotices(child, this.notice);
         // By its Objective, for withLease's heartbeat to end it when another loop holds the lease.
         child.issue = issue;
+        child.stage = name;
         this.children.add(child);
         // One relay per stream, whole lines only, so no value split across two chunks escapes the redaction.
         const relays = [child.stdout, child.stderr].map((stream) => {
@@ -2221,6 +2250,21 @@ export class Local {
         throw Object.assign(e instanceof Error ? e : new Error(String(e)), { stageStarted: true });
       }
     });
+    // Ended for a sandbox gap the probe found meanwhile (stopProbeStart): Blocked naming it, whatever its exit was.
+    return this.probeStopOf(issue, name) ? this.probeStopped(issue, name, ended) : ended;
+  }
+
+  /**
+   * The work stage `ended` that a probe's sandbox gap stopped (stopProbeStart): the Objective Blocked naming the gap. A
+   * Block that could not be written leaves the stage's end as it was.
+   */
+  async probeStopped(issue, name, ended) {
+    const reason = this.probeStopOf(issue, name);
+    this.probeStarts.delete(issue);
+    return this.block(issue, name, reason, { key: PROBE_STOP_KEY }).then(
+      () => ({ ...ended, exit: "blocked" }),
+      (e) => (log(`#${issue}: its Block for the probe's sandbox gap could not be written: ${String(e?.message || e).slice(0, 160)}`), ended),
+    );
   }
 
   /**
@@ -3285,9 +3329,13 @@ export class Local {
    */
   async thirdPartyWait(issue, prNumber, { pollMs = THIRD_PARTY_POLL_MS, gh = { getPr, listComments, addLabels } } = {}) {
     const reads = new Map();
+    // Its PR and comments read conditionally (#910: an unchanged page answers 304, outside the rate limit), so the
+    // first reads come quickly (FOLLOW_QUICK_MS), each pause doubling to `pollMs`.
+    const ropts = { ...this.opts, cache: new ReadCache() };
+    let pause = Math.min(FOLLOW_QUICK_MS, pollMs);
     while (!this.stopping) {
-      const pr = await gh.getPr(this.repo, prNumber, this.opts).catch(() => null);
-      const comments = pr ? await gh.listComments(this.repo, prNumber, this.opts).catch(() => null) : null;
+      const pr = await gh.getPr(this.repo, prNumber, ropts).catch(() => null);
+      const comments = pr ? await gh.listComments(this.repo, prNumber, ropts).catch(() => null) : null;
       if (pr && (pr.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL)) return true;
       if (pr && comments) {
         const state = await waitState({ repo: this.repo, issue, pr, wait: waitOf(comments, issue), opts: this.opts, now: (this.clock ?? Date.now)(), reads });
@@ -3303,16 +3351,14 @@ export class Local {
           }
         }
       }
-      await this.pause(pollMs);
+      await this.pause(pause);
+      pause = Math.min(pause * 2, pollMs);
     }
     return false;
   }
 
-  /**
-   * One Objective, start to delivered review (and, with `wait`, to merged). `named`: a person named it (`pendulum run`),
-   * so its hand-off to review never waits for a sibling (work).
-   */
-  async runObjective(issue, { wait = false, named = false } = {}) {
+  /** One Objective, start to delivered review (and, with `wait`, to merged). */
+  async runObjective(issue, { wait = false } = {}) {
     // A stage of this Objective still running on this machine (an earlier serve's, orphaned): never a second beside it,
     // and its lease stays as it is.
     this.reapHere(issue);
@@ -3322,7 +3368,7 @@ export class Local {
       return { exit: "skipped" };
     }
     try {
-      return await this.withLease(issue, "work", () => this.work(issue, { wait, named }), { onStop: () => this.unpickStopped(issue) });
+      return await this.withLease(issue, "work", () => this.work(issue, { wait }), { onStop: () => this.unpickStopped(issue) });
     } catch (e) {
       if (!e?.startFailed) throw e;
       return this.unstart(issue, e);
@@ -3607,19 +3653,10 @@ export class Local {
         const resumed = await this.withLease(issue, "review", async () => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait }) : null));
         if (resumed) return resumed;
       }
-      // Its hand-off to review waits for a sibling on the same files (overlap.mjs reviewHold): a run named by hand reviews now.
-      const held = reviewWaitOf(prComments, issue);
-      if (held && !held.released) {
-        log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-        return this.withLease(issue, "review", async () => {
-          await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts);
-          return this.review(issue, pr.number, { wait });
-        });
-      }
       if (!wait) return { exit: "delivered" };
       return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
     }
-    return this.runObjective(issue, { wait, named: true });
+    return this.runObjective(issue, { wait });
   }
 
   /**
@@ -3785,10 +3822,9 @@ export class Local {
   }
 
   /**
-   * The work stage, then its review: in a lease this loop holds. `named` (or `wait`): a run a person named, whose review
-   * starts now even when its hand-off waits for a sibling on the same files (overlap.mjs reviewHold, reviewNow).
+   * The work stage, then its review: in a lease this loop holds. `wait`: a run a person named, followed to its merge.
    */
-  async work(issue, { wait = false, named = false } = {}) {
+  async work(issue, { wait = false } = {}) {
     // The stage only rejects before its process starts: a failed start (runObjective).
     const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)]).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startFailed: "work" });
@@ -3800,17 +3836,7 @@ export class Local {
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
-    // (`unreviewed` tells sendBack it conflicts again after its rebase), or its review waits for a sibling on the same
-    // files, which the dispatcher ends; a run a person named reviews now.
-    const held = pr && (named || wait) ? reviewWaitOf(await listComments(this.repo, pr.number, this.opts).catch(() => []), issue) : null;
-    if (held && !held.released) {
-      log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-      const now = await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts).then(
-        () => true,
-        (e) => log(`#${issue}: its review could not be started (${String(e?.message || e).slice(0, 120)}); it waits for the dispatcher`),
-      );
-      if (now) return this.review(issue, pr.number, { wait });
-    }
+    // (`unreviewed` tells sendBack it conflicts again after its rebase).
     return { ...work, unreviewed: true };
   }
 
@@ -3826,7 +3852,7 @@ export class Local {
     const seen = pr?.state === "open" ? await rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts) : {};
     if (seen.unread) return { action: "wait" };
     const facts = await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { pr, label: inputs.objectiveLabel, holder: this.stageOf(issue), queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
-    const merge = { queue: s.queue, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    const merge = { queue: s.queue, siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
     return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
   }
 
@@ -3923,6 +3949,7 @@ export class Local {
         case "entry":
           return mergeQueueEntry(this.repo, prNumber, this.opts);
         case "pr":
+        case "pr-quick":
           return getPr(this.repo, prNumber, reads);
         case "queue-heads":
           return mergeQueueHeads(this.repo, s.base, this.opts);
@@ -4446,10 +4473,11 @@ export class Local {
   }
 
   /**
-   * Serve's hold on NEW starts (#805, lib/probe.mjs probeHold): the probe runs again, in the background, when its inputs
-   * changed since the last one (or none ran for this clone), and no new Objective starts until a probe of these inputs
-   * found no sandbox gap. A failed command alone, or a probe that could not run, holds nothing (said in the log). The
-   * hold's line, said when it changes; null when starts go on. Resumes, reviews and running stages are never held by it.
+   * Serve's hold on NEW starts (#805, #908, lib/probe.mjs probeHold): the probe runs again, in the background, when its
+   * inputs changed since the last one (or none ran for this clone); new work starts go on meanwhile (probeStart), and a
+   * sandbox gap a probe of these inputs found holds them. A failed command alone, or a probe that could not run, holds
+   * nothing (said in the log). The hold's line, said when it changes; null when starts go on. Resumes and reviews are
+   * never held by it.
    */
   probeGate() {
     let current;
@@ -4461,12 +4489,18 @@ export class Local {
     }
     const d = probeHold({ recorded: readProbe(this.dev), current, running: !!this.probeRun });
     if (d.rerun) {
+      // The probe's window (#908): serve's tick puts each work start it makes while the probe runs in it (probeStart),
+      // and `reason` is set once the probe finds a sandbox gap.
+      const window = (this.probeWindow = { reason: null });
       this.probeRun = Promise.resolve()
         .then(() => this.sandboxProbe())
-        .then((r) => {
+        .then(async (r) => {
           if (r.error) log(`probe: ${r.error}; new starts are not held for it`);
           else if (r.passed) log("probe: passed");
           else log(`probe: ${r.gaps} gap(s)${r.hold ? "" : ", none of them the sandbox's (new starts are not held)"}: ${r.rows.map((g) => `${g.subject.split("\n")[0]}: ${g.fix.split("\n")[0]}`).join("; ")}`);
+          if (!r.hold) return;
+          window.reason = probeStopReason(r);
+          for (const [n, w] of this.probeStarts || []) if (w === window) this.stopProbeStart(n);
         })
         .catch((e) => {
           // A probe that could not run holds nothing: serve's own checks still guard each start.
@@ -4475,6 +4509,7 @@ export class Local {
         })
         .finally(() => {
           this.probeRun = null;
+          if (this.probeWindow === window) this.probeWindow = null;
         });
     }
     if (d.line !== this.probeSaid) {
@@ -4482,6 +4517,33 @@ export class Local {
       if (d.line) log(d.line);
     }
     return d.start ? null : d.line;
+  }
+
+  /**
+   * Serve's work start of `n` made while a probe ran (`window`, the tick's probeGate's): held in `probeStarts` until its
+   * first work stage ends, or its run does without one (a run that goes straight to review). Once the probe finds a
+   * sandbox gap, that stage is stopped (stopProbeStart), a start made after the gap was found included.
+   */
+  probeStart(window, n) {
+    const starts = (this.probeStarts ??= new Map());
+    starts.set(n, window);
+    if (window.reason) this.stopProbeStart(n);
+  }
+
+  /**
+   * The probe found a sandbox gap the work stage of `n` would meet: its process, when one runs, is ended (SIGTERM, as a
+   * lost lease ends one), and startStage Blocks the Objective naming the gap (probeStopOf), at the stage's end or before
+   * its process starts. Only the work stage: a review of its delivered PR runs on (its window entry is gone by then).
+   */
+  stopProbeStart(n) {
+    if (!this.probeStarts?.get(n)?.reason) return;
+    log(`#${n}: stopping its work stage: ${this.probeStarts.get(n).reason}`);
+    for (const child of this.children || []) if (child.issue === n && child.stage === "work") child.kill("SIGTERM");
+  }
+
+  /** The Blocked reason of `issue`'s stage `name` when a probe's sandbox gap stops it (stopProbeStart), else null. */
+  probeStopOf(issue, name) {
+    return name === "work" ? (this.probeStarts?.get(issue)?.reason ?? null) : null;
   }
 
   async serve({ once = false, intervalMs = RESUME_POLL_MS } = {}) {
@@ -4492,11 +4554,14 @@ export class Local {
     // fresh read shows it Queued (dispatch.mjs localStopped), so a read from before the exit landed never re-leases one.
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
     const stopped = new Map();
+    // A stage that ends wakes the tick's pause (#910): its slot and its Objective's next step are taken at once, not at
+    // the next interval.
+    let wake = null;
     const track = (n, p) =>
       p.then((r) => {
         const why = stopHold(r);
         if (why) stopped.set(n, { why });
-      });
+      }).finally(() => wake?.());
     const first = this.machineBox(0);
     let shownCap = Math.min(first.cap, first.budget);
     log(`machine budget: ${first.budget} Objective stage(s) at once on this machine, shared by every Pendulum loop here (${first.from === "setting" ? first.file : "from its CPU threads and memory"}); this loop: at most ${Math.min(first.cap, first.budget)}${first.cap > first.budget ? `, the budget (PENDULUM_LOCAL_MAX_CONCURRENT ${first.cap} is above it)` : " (PENDULUM_LOCAL_MAX_CONCURRENT)"}`);
@@ -4588,8 +4653,10 @@ export class Local {
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
-      // The sandbox probe's hold (#805): no NEW Objective until a probe of the current lockfile and settings passed.
+      // The sandbox probe's hold (#805): no NEW Objective while a probe of the current lockfile and settings found a gap.
       const probeLine = switching || machine.work ? null : this.probeGate();
+      // The probe running now, if any: this tick's work starts are its, even when it ends before they launch (#908).
+      const probeWindow = probeLine === null ? this.probeWindow : null;
       const waitLine = switching ? this.pinWait || `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work || probeLine;
       // A switch the stages in flight hold while new ones still start: each tick's line names them (#739).
       const pinLine = !switching && this.pinWait ? `; ${this.pinWait}` : "";
@@ -4710,7 +4777,11 @@ export class Local {
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
-      for (const n of picks) slots.start(n, "work", () => track(n, this.runObjective(n)).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
+      for (const n of picks) {
+        if (probeWindow) this.probeStart(probeWindow, n);
+        const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
+        slots.start(n, "work", () => track(n, run()).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
+      }
       slots.spare();
       if (once) {
         await Promise.all(running.values());
@@ -4723,9 +4794,24 @@ export class Local {
       // newly queued Objective is picked within two minutes instead of thirty seconds.
       const active = new Set(["Running", "In review", "Question"]);
       const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
-      await new Promise((r) => setTimeout(r, idle ? intervalMs * IDLE_TICKS : intervalMs));
+      await tickPause(idle ? intervalMs * IDLE_TICKS : intervalMs, (w) => (wake = w));
+      wake = null;
     }
   }
+}
+
+/**
+ * serve's pause between ticks: `ms`, or until a stage it started ends (`onWake` is handed the function that ends it
+ * early, track's `wake`, #910).
+ */
+export function tickPause(ms, onWake) {
+  return new Promise((done) => {
+    const t = setTimeout(done, ms);
+    onWake(() => {
+      clearTimeout(t);
+      done();
+    });
+  });
 }
 
 /** One account's holds as `pendulum hold` says them (holds.mjs list's entry), at `now`: `state` alone, its state's words. */

@@ -209,7 +209,7 @@ Each review stage records how every finding ended in its progress comment's find
 | `fixed-test` | The test the answer named fails without the fix and passes with it, and the finding is resolved |
 | `fixed-verdict` | The reviewer's re-check judged it `fixed`, and the finding is resolved |
 | `answered` | The re-check judged it `answered` (an entry, rule or maintainer's decision permits the code), and the finding is resolved |
-| `not-fixed` | The named test failed on the head, or the re-check judged it `unresolved` |
+| `not-fixed` | The named test failed on a head not known green, or the re-check judged it `unresolved` |
 | `not-checkable` | No verdict and no deciding test: the answer stands unjudged |
 | `open` | No answer from Pendulum in that stage, or its resolution could not be posted |
 

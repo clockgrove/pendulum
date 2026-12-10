@@ -18,6 +18,7 @@ import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
+import { waitingText } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -519,6 +520,9 @@ function chartSections(rows) {
 /** A row's cost cell: its AI runs' known cents and runs of unknown cost; "—" when no AI ran in it. */
 const costCell = (r) => ((r.usd === null || r.usd === 0) && !r.unknown ? "—" : cellCost(r.cents ? r.cents / 100 : (r.usd ?? 0), r.unknown));
 
+/** The Now row's hidden stamp after its time: the step's start in UTC, to the second ("" when unknown). */
+export const nowStamp = (t) => (Number.isFinite(t) ? `<!-- ${new Date(t).toISOString().replace(/\.\d+Z$/, "Z")} -->` : "");
+
 /** The words of the Now row's step, its model and what its agent last reported. */
 function nowCell(d, at) {
   const c = d.current;
@@ -526,8 +530,9 @@ function nowCell(d, at) {
   const model = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
   const s = d.snapNow?.snap;
   // What the step's agent last reported (its run's activity snapshot), else how long the step has run. An ended run's
-  // snapshot is never the Now row's: its step is closed.
-  const activity = s ? `${s.elapsedMin} min, ${many(s.turns, "turn")}, ${many(s.toolCalls, "tool call")}, ${s.idleMin === 0 || s.idleMin === null ? "active now" : `last activity ${s.idleMin} min ago`}` : minutesText(Math.max(0, d.now - c.since));
+  // snapshot is never the Now row's: its step is closed. A turn that ended on background work names what it waits on (#920).
+  const state = (x) => (x.waiting ? `waiting on ${clean(waitingText(x), 300)}` : x.idleMin === 0 || x.idleMin === null ? "active now" : `last activity ${x.idleMin} min ago`);
+  const activity = s ? `${s.elapsedMin} min, ${many(s.turns, "turn")}, ${many(s.toolCalls, "tool call")}, ${state(s)}` : minutesText(Math.max(0, d.now - c.since));
   const where = (c.kind === "ci" || c.kind === "crossOs") && c.sha ? ` on \`${c.sha}\`` : "";
   return `**Now:** ${tableCell(`${doing}${where}${model ? ` · ${model}` : ""} · ${activity}`)}`;
 }
@@ -574,8 +579,9 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
     const detail = rowDetail(r, { at, max: detailMax, data: d });
     return `| ${at(r.t)} | ${tableCell(`${rowName(r)}${detail ? ` · ${detail}` : ""}`, 400)} | ${r.took === null ? "—" : durationText(r.took)} | ${costCell(r)} |`;
   });
-  // The Now row, last: the step in progress; "starting" before any step; none between steps.
-  if (running && d.current) rows.push(`| ${at(d.current.since)} | ${nowCell(d, at)} | running | ${AI.has(d.current.kind) && d.current.pass !== false ? "when it ends" : "—"} |`);
+  // The Now row, last: the step in progress; "starting" before any step; none between steps. Its time carries the step's
+  // start in a hidden UTC stamp (nowStamp), which `pendulum status` reads (status.mjs progressNowOf).
+  if (running && d.current) rows.push(`| ${at(d.current.since)}${nowStamp(d.current.since)} | ${nowCell(d, at)} | running | ${AI.has(d.current.kind) && d.current.pass !== false ? "when it ends" : "—"} |`);
   else if (running && !d.rows.length) rows.push(`| ${at(d.started)} | **Now:** ${tableCell(clean(status, 400) ?? "starting")} | running | — |`);
   if (!running && d.live) rows.push(`| | **Total** | **${minutesText(wall)}** | **${usd === null ? "—" : cellCost(usd, u.runs)}** |`);
   const table = !showTable ? ["", "The steps are in Run details' Full log: this comment is near GitHub's size limit."] : rows.length ? ["", "| Time | Step | Took | Cost |", "| :-- | :-- | --: | --: |", ...rows] : [];
@@ -632,7 +638,8 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   if (d.live && !d.exit && s) {
     const bits = [];
     if (s.subagentsActive?.length) bits.push(`${many(s.subagentsActive.length, "sub-agent")} running (${s.subagentsActive.map((a) => `${clean(a.type, 60) ?? "?"}: ${clean(a.description, 200) ?? "?"}, ${a.minutes} min`).join("; ")})`);
-    if (s.backgroundCommands) bits.push(`${many(s.backgroundCommands, "background command")} running`);
+    if (s.waiting) bits.push(`its turn ended; waiting on ${clean(waitingText(s), 300)}`);
+    else if (s.backgroundCommands) bits.push(`${many(s.backgroundCommands, "background command")} running`);
     if (clean(s.lastTool, 300)) bits.push(`last tool ${clean(s.lastTool, 300)}`);
     const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
     if (s.tokens) bits.push(`${k(s.tokens.input)} tokens in, ${k(s.tokens.output)} out`);
