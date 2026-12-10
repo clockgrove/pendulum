@@ -1101,7 +1101,7 @@ export const SCENARIOS = [
       const p = pr && (await c.pull(pr.number));
       if (!p?.merged) return c.fail(`#${f.number}'s PR did not merge`);
       // The hand-off record, and the required check on its head: with the push first, CI was running before it.
-      const hand = (await ghApi(`repos/${c.repo}/issues/${pr.number}/comments?per_page=100`)).find((x) => x.body.startsWith(`<!-- pendulum:${f.number}:handed-off:`));
+      const hand = (await ghApi(`repos/${c.repo}/issues/${pr.number}/comments?per_page=100`)).find((x) => x.body.startsWith(`<!-- pendulum:${f.number}:records -->`));
       const sha = hand?.body.match(/handed-off:([0-9a-f]{40})/)?.[1];
       const runs = sha ? ((await ghApi(`repos/${c.repo}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? []) : [];
       const check = runs.find((x) => x.name === "test");
