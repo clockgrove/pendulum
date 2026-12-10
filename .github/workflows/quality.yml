@@ -84,9 +84,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      # Local mode needs ripgrep (the sandboxes' scan for protected paths), so tests of its real stage setup do too.
+      # Local mode needs ripgrep (the sandboxes' scan for protected paths), so tests of its real stage setup do too. Its
+      # own release package, pinned and checked, not apt: some runners have no Ubuntu archive in their apt sources (#985).
       - name: ripgrep, as local mode needs it
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
+        env:
+          RG_VERSION: 16.0.0
+          RG_SHA256: 85805ba7789271983505acf690c9d9dcc53219e71cff87311e84e64cd1632939
+        run: |
+          deb="$RUNNER_TEMP/ripgrep.deb"
+          curl -fsSL --retry 4 -o "$deb" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep_${RG_VERSION}-1_amd64.deb"
+          echo "$RG_SHA256  $deb" | sha256sum -c -
+          sudo dpkg -i "$deb"
+          rm "$deb"
+          rg --version
       # Each slice's own empty temp folder, which it must leave empty, as the bench tests' (above).
       - name: An empty temp folder for the tests
         run: mkdir "$RUNNER_TEMP/tests"
