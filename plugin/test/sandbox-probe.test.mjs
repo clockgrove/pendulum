@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { CI_FIX, gapFixes, holdsStarts, missingWorkerSecrets, probeFile, probeHold, probeInputs, probeRows, readProbe, secretPresence, staleProbeDirs, violationGaps, writeProbe } from "../scripts/lib/probe.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
-import { Local } from "../scripts/local.mjs";
+import { Local, leaseEnd } from "../scripts/local.mjs";
 
 test("probe: srt's violation lines give the refused hosts and the refused sockets or process starts, each once", () => {
   const lines = [
@@ -223,4 +223,19 @@ test("#908 a machine with no budget setting runs one stage per CPU thread; its C
   const { defaultStages } = await import("../scripts/lib/machine.mjs");
   // This machine when measured: 24 CPU threads and 45 GB; the earlier default gave 5.
   assert.equal(defaultStages({ cpus: 24, memBytes: 45 * 2 ** 30 }), 24);
+});
+
+test("#908 serve: a resumed work stage meets the sandbox gap a probe of the current inputs found, as a new start would", () => {
+  const dev = mkdtempSync(join(tmpdir(), "probe-resume-"));
+  execFileSync("git", ["init", "-q", dev]);
+  writeProbe(dev, { key: "k1", passed: false, hold: true, gaps: 1, rows: [{ kind: "host", subject: "cdn.playwright.dev", fix: "add it" }] });
+  const loop = Object.assign(Object.create(Local.prototype), { dev, probeInputsNow: () => ({ key: "k1" }), resuming: new Set([5]) });
+  // A Block reason (any text) is the stop; null is none.
+  assert.notEqual(loop.probeStopOf(5, "work"), null);
+});
+
+test("#908 serve: a probe's Block that could not be written keeps the lease (a lapse), so the stage is never dropped unBlocked", async () => {
+  const loop = Object.assign(Object.create(Local.prototype), { probeStarts: new Map(), probeStopOf: () => "a gap", block: async () => Promise.reject(new Error("POST failed (502)")) });
+  const ended = await loop.probeStopped(7, "work", { code: null, exit: null, usd: null });
+  assert.equal(leaseEnd({ lost: false, stopping: false, failure: null, result: ended }), "lapse");
 });

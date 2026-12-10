@@ -210,6 +210,9 @@ jobs:
         with: { mode: account, rendered_accounts: {{rendered_accounts}}, issue: "${{ matrix.issue }}", harness: "${{ inputs.harness }}", app_id: "${{ secrets.PENDULUM_APP_ID }}", app_private_key: "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}", vars: "${{ toJSON(vars) }}" }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: store # the package managers' download stores an earlier job's install fetched (docs/INSTALL.md, Download store): every install still runs, fetching only what is new
+        with: { path: "${{ runner.temp }}/pendulum-store", key: "pendulum-store-${{ runner.os }}-${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml', '**/yarn.lock', '**/go.sum', '**/uv.lock', '**/poetry.lock') }}", restore-keys: "pendulum-store-${{ runner.os }}-" }
       - uses: {{action}}
         id: f
         with:
@@ -231,6 +234,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: "pendulum-usage-${{ matrix.issue }}", path: "${{ steps.f.outputs.usage_dir }}", retention-days: 90 }
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.store.outputs.cache-hit != 'true' # Pendulum copied the store here after its own install, before any harness ran; none when nothing was installed
+        with: { path: "${{ runner.temp }}/pendulum-store", key: "${{ steps.store.outputs.cache-primary-key }}" }
       - name: Dispatch tick (this worker finished; a conflicting PR fires no review job)
         if: always()
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -251,6 +257,9 @@ jobs:
         with: { mode: account, rendered_accounts: {{rendered_accounts}}, harness: "${{ inputs.harness }}", app_id: "${{ secrets.PENDULUM_APP_ID }}", app_private_key: "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}", vars: "${{ toJSON(vars) }}" }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: store # the work job's saved store (a PR's own save would serve that PR alone)
+        with: { path: "${{ runner.temp }}/pendulum-store", key: "pendulum-store-${{ runner.os }}-${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml', '**/yarn.lock', '**/go.sum', '**/uv.lock', '**/poetry.lock') }}", restore-keys: "pendulum-store-${{ runner.os }}-" }
       - uses: {{action}}
         id: f
         with:

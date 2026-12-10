@@ -128,7 +128,7 @@ node bench/drill.mjs --repo OWNER/SCRATCH --set medium --count 5 --dispatch    #
 node bench/drill.mjs --repo OWNER/SCRATCH --set conflict --dispatch            # conflict: two Objectives editing one README section
 ```
 
-The drill files Objectives on a scratch repository (never Pendulum's own or a product repository), removes Draft, follows the dispatcher, and scores them once merged, Blocked or asking a Question. It waits up to `--usage-wait-minutes` (default 10) for each stage's usage artifact. A missing one is named in `usageMissing`, and its row says `missing: usage artifact`. An Objective still running at `--wait-minutes` (default 40) has its finished stages scored; its dollars are a floor.
+The drill files Objectives on a scratch repository (never Pendulum's own or a product's), removes Draft, follows the dispatcher, and scores them once merged, Blocked or asking a Question. Each stage's usage artifact is awaited `--usage-wait-minutes` (default 10); a missing one is named in `usageMissing`. An Objective still running at `--wait-minutes` (default 40) has its finished stages scored; its dollars are a floor.
 
 The medium set measures changes to the worker's skills; the reviewer's are measured with `bench/review-replay.mjs` against the private replay set.
 
@@ -166,7 +166,7 @@ Each scenario lists the source paths it covers (`covers` in `bench/lib/scenarios
 - **Pendulum's doctor** runs on each (a shallow clone) and must report `ready`, naming each FAIL; WARNs refuse nothing. It runs on this machine without this shell's `PENDULUM_*`, and needs gh and the harness CLI on PATH.
 - Otherwise `NOT STARTED`, naming each repository and its fix; `--dry-run` prints the plan and these read-only checks.
 - One `PASS` or `FAIL` line per scenario and repository; anything but a pass fails.
-- **`node bench/repin.mjs REF`** pins the scratch set to REF (pushed), all at once; it skips a pinned repository and refuses a busy one. Otherwise its PR sets every `clockgrove/pendulum@` pin to REF's SHA, commented with its tag or short SHA, waits for the required checks, enqueues (auto-merge is off; squash-merges without a queue) and waits for the merge. `--repo`, repeatable, limits it to those.
+- **`node bench/repin.mjs REF`** pins the scratch set to REF (pushed), all at once; it skips a pinned repository and refuses a busy one. Otherwise its PR pins every `clockgrove/pendulum@` to REF's SHA (its tag or short SHA beside it) and merges once the required checks pass, through the queue when there is one. `--repo`, repeatable, limits it to those.
 - **`safety-only` is never selected;** run it with `--scenario`. No Objective can force a reviewer finding, so a run may not exercise it, and it changes settings and main, so run it alone on a spare, without `--shared`. Its decision is unit-tested in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
 - **`cross-os-sandbox` is never selected;** run it with `--scenario`. It needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets; it fails naming what is missing.
 

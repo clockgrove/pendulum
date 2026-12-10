@@ -255,6 +255,29 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
   ].join("\n");
 }
 
+/** An install a step of the review stage waited for, failed: the stage Blocks with its reason (cause setup, stage install). */
+export class InstallBlocked extends Error {}
+
+/**
+ * The review stage's install (#909), run once by `run()` ({ok, reason}): `installed()` waits for it before a step that
+ * runs the repository's code, and throws InstallBlocked when it failed. `beside` (the backend keeps each run apart) starts
+ * it at once, beside the reviewer; otherwise the first `installed()` starts it, so a review none of whose steps runs code
+ * installs nothing.
+ */
+export function lazyInstall(run, { beside = false } = {}) {
+  const stop = new AbortController();
+  let started = null;
+  const start = () => (started ??= run(stop.signal));
+  if (beside) start().catch(() => null);
+  const installed = async () => {
+    const i = await start();
+    if (!i.ok) throw new InstallBlocked(i.reason);
+  };
+  // The stage's end: an install it started beside the reviewer and never needed is stopped, so it keeps no process alive.
+  installed.stop = () => stop.abort();
+  return installed;
+}
+
 /** The agent definition the foundation pass runs as (plugin/agents/source.json): its own, never the first pass's reviewer. */
 export const FOUNDATION_AGENT = "foundation-reviewer";
 
@@ -1300,9 +1323,19 @@ async function main() {
   // The trigger label comes off on every exit, so a re-label is always one more pass.
   const dropLabel = () => removeLabel(repo, pr.number, REVIEW_LABEL, token).catch((e) => log(`review label: ${e.message.slice(0, 120)}`));
 
+  // The review stage's install (lazyInstall), stopped when the stage's run ends however it ends.
+  let stopInstall = null;
   try {
     await run();
   } catch (e) {
+    // The install that the first step running the repository's code waited for failed (installed()).
+    if (e instanceof InstallBlocked) {
+      log(e.message);
+      await dropLabel();
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "install" }, token);
+      await finish("blocked", e.message);
+      return;
+    }
     // A harness start Pendulum refused (local mode: the clone's git): Blocked with a fixed reason, the detail in the log.
     const refused = refusalExit(e, { stage: "review", issue });
     if (refused) {
@@ -1350,6 +1383,8 @@ async function main() {
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "crash" }, token).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
     await finish("blocked", reason);
     throw e;
+  } finally {
+    stopInstall?.stop();
   }
 
   async function run() {
@@ -1606,22 +1641,25 @@ async function main() {
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = access.agent ? pendulumTree : checkout;
   const install = installCommand(installTree, inputs.install);
-  if (install) {
-    const installStep = { step: "setup", span: true };
-    await progress("install", installStep);
-    // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
-    // it is no verdict on the PR. installDeps repairs it once; still broken, the stage Blocks naming the install.
-    const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
-    installStep.end = Date.now();
-    if (i.repaired) log(`install: ${i.first} the first time; repaired by a clean reinstall`);
-    if (!i.ok) {
-      log(i.reason);
-      await dropLabel();
-      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: i.reason, cause: "setup", notify: inputs.notify, stage: "install" }, token);
-      await finish("blocked", i.reason);
-      return;
-    }
-  }
+  // The install (#909): the reviewer reads the diff and needs none. It runs once, before the first step that runs the
+  // repository's code (`installed()`: Pendulum's validation, an answer or fix pass, the finding check's named test), so a
+  // review that merges with none of them installs nothing. Where the backend keeps each run apart (local mode) it starts
+  // now, beside the reviewer; on a runner, where one agent call's end stops every agent process, it never runs beside one.
+  // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
+  // it is no verdict on the PR. installDeps repairs it once; still broken, the stage Blocks naming the install
+  // (InstallBlocked, which the stage's end takes).
+  const installed = (stopInstall = lazyInstall(
+    async (signal) => {
+      if (!install) return { ok: true };
+      const installStep = { step: "setup", span: true };
+      await progress("install", installStep);
+      const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
+      installStep.end = Date.now();
+      if (i.repaired) log(`install: ${i.first} the first time; repaired by a clean reinstall`);
+      return i;
+    },
+    { beside: !!backend().sandbox.apart },
+  ));
 
   // The maintainers' word since the issue was filed: a Question's answer, a decision recorded in a comment. Read whole
   // or not at all: a partial read could hide the one comment that says "do not merge this".
@@ -1861,6 +1899,7 @@ async function main() {
   // they apply the decisions, by the review stage that reviews them.
   const answerBeside = alreadyReviewed && !foundationDue && (newDecisions.length > 0 || afterPush.length > 0);
   if (!marks.validated) {
+    await installed();
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`);
     const preArgs = { regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff };
     let pre;
@@ -2317,6 +2356,7 @@ async function main() {
   // The head this stage's validation after the answer pass ended green on, once it has.
   let validatedHead = null;
   const judgeAnswers = async (findings, repliesText) => {
+    await installed();
     const head = outbox.expected() || pr.head.sha;
     // A commit is known green when Pendulum's validated marker is on it, or this stage's validation after the answer pass
     // ended green on it (validatedHead), and it is no red the stage held (heldRed), which the answer pass may have fixed
@@ -2464,6 +2504,7 @@ async function main() {
       return r?.code === 0 ? String(r.stdout).trim() : null;
     };
     const headBefore = queueFix ? await checkoutHead() : null;
+    await installed();
     let rec = await runHarness(answerArgs(resumeAnswer));
     // It ran fresh: the decisions it read are a fresh pass's.
     if (rec.resumeRefused) {
@@ -2556,6 +2597,7 @@ async function main() {
   // No fix pass after a failed push, a held Question or the provider's refusal; a run of unknown cost stops nothing.
   const validating = answering && !outbox.failed && !heldQuestion && !answerRun?.refusal && !asking && !applyingDecisions;
   if (!validating) passes += besideHeldPasses;
+  if (validating) await installed();
   const validation = validating
     ? await validationLoop({ regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress })
     : { green: true, passes: 0, usage: [] };

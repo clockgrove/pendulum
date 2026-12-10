@@ -39,7 +39,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
-import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
@@ -2265,10 +2265,12 @@ export class Local {
    */
   async probeStopped(issue, name, ended) {
     const reason = this.probeStopOf(issue, name);
-    this.probeStarts.delete(issue);
+    this.probeStarts?.delete(issue);
+    // A Block that could not be written ends the stage as a lapse (leaseEnd), whether its process ran or not: the lease
+    // stays, and the resume meets the same gap (probeStopOf) and Blocks again, never running in it.
     return this.block(issue, name, reason, { key: PROBE_STOP_KEY }).then(
       () => ({ ...ended, exit: "blocked" }),
-      (e) => (log(`#${issue}: its Block for the probe's sandbox gap could not be written: ${String(e?.message || e).slice(0, 160)}`), ended),
+      (e) => (log(`#${issue}: its Block for the probe's sandbox gap could not be written: ${String(e?.message || e).slice(0, 160)}`), { ...ended, exit: null, stage: name }),
     );
   }
 
@@ -3232,7 +3234,20 @@ export class Local {
    * request after one more try (serverVerdict), with the cause `pendulum`: GitHub has no incident, so the request fails
    * on its own. `wait` (`run --wait`): the stage resumed follows its PR to the merge, as the run would have.
    */
-  async resume(issue, { wait = false, now: at = null } = {}) {
+  /**
+   * Resume `issue` (pausedHere, waitPaused): while it runs, its work stage is checked against a sandbox gap a probe of
+   * the current inputs found (probeStopOf, lib/probe.mjs resumeGap), since nothing marked it when it first started.
+   */
+  async resume(issue, opts = {}) {
+    (this.resuming ??= new Set()).add(issue);
+    try {
+      return await this.resumeOne(issue, opts);
+    } finally {
+      this.resuming.delete(issue);
+    }
+  }
+
+  async resumeOne(issue, { wait = false, now: at = null } = {}) {
     const off = this.offline?.get(issue);
     // `now`: the moment the caller judged the pause by (waitPaused), so the bound is read at the same time.
     const now = at ?? (this.clock ?? Date.now)();
@@ -4546,9 +4561,21 @@ export class Local {
     for (const child of this.children || []) if (child.issue === n && child.stage === "work") child.kill("SIGTERM");
   }
 
-  /** The Blocked reason of `issue`'s stage `name` when a probe's sandbox gap stops it (stopProbeStart), else null. */
+  /**
+   * The Blocked reason of `issue`'s stage `name` when a probe's sandbox gap stops it, else null: a work start made while
+   * the probe ran (stopProbeStart), or a resumed one (resume) that a probe of the current inputs found a gap for.
+   */
   probeStopOf(issue, name) {
-    return name === "work" ? (this.probeStarts?.get(issue)?.reason ?? null) : null;
+    if (name !== "work") return null;
+    const started = this.probeStarts?.get(issue)?.reason;
+    if (started || !this.resuming?.has(issue)) return started ?? null;
+    let current;
+    try {
+      current = this.probeInputsNow().key;
+    } catch {
+      return null;
+    }
+    return resumeGap({ recorded: readProbe(this.dev), current });
   }
 
   async serve({ once = false, intervalMs = RESUME_POLL_MS } = {}) {
