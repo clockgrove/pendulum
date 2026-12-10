@@ -29,7 +29,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective } from "./lib/stop.mjs";
 import { GENERATED_ATTR, openOutbox } from "./lib/outbox.mjs";
-import { allowAgentEnv } from "./lib/agent.mjs";
+import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
@@ -979,6 +979,8 @@ async function main() {
     await progress(first ? "install (first time on this machine)" : "install", installStep);
     const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install) });
     installStep.end = Date.now();
+    // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs.
+    if (i.ok && access.agent) await keepStore(access.agent).catch((e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
     if (i.repaired) log(`install: ${i.first} the first time; repaired by a clean reinstall`);
     const ended = installEnd(i, { continued: !!continued, command: install });
     if (ended.block) {

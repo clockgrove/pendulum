@@ -8,7 +8,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { ghApi, ghGraphql } from "./gh.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
@@ -17,6 +17,7 @@ import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
+import { leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -362,6 +363,9 @@ async function hostAllowed(c, why) {
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
  * scratch's main), `objectives(names)` its Objective texts, `steps` what it does, `run(c)` the run itself.
  */
+/** The store-cache scenario's lockfile: one dev dependency with no dependencies of its own, pinned by its integrity hash. */
+const STORE_LOCK = `${JSON.stringify({ name: "pendulum-scratch", lockfileVersion: 3, requires: true, packages: { "": { name: "pendulum-scratch", devDependencies: { "is-number": "7.0.0" } }, "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==", dev: true, license: "MIT", engines: { node: ">=0.12.0" } } } }, null, 2)}\n`;
+
 export const SCENARIOS = [
   {
     name: "happy-path",
@@ -385,6 +389,48 @@ export const SCENARIOS = [
       const blocks = await c.blockMarks(f.number);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       return c.pass("merged with no Block");
+    },
+  },
+  {
+    name: "store-cache",
+    issues: "#909",
+    minutes: 50,
+    proves: "the work job saves the package managers' download store to an Actions cache after Pendulum's own install, and the Objective's review job restores it",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main through a PR of the operator's and the queue, unless main has that lockfile; both restored on exit; deletes scratch's pendulum-store- Actions caches",
+    covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs"],
+    bases: ["digitCubeSum"],
+    steps: ["unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency (restores registered first)", "delete scratch's pendulum-store- caches, so the work job's restore misses", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
+    objectives: ([fn]) => [mathObjective(fn, "the sum of the cubes of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 343, \`${fn}(123)\` returns 36 and \`${fn}(-305)\` returns 152 (the sign is ignored).`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const [pkgBefore, lockBefore] = [await c.exact("package.json"), await c.exact("package-lock.json")];
+      if (pkgBefore === null) return c.fail("cannot run: no package.json on main");
+      if (lockBefore !== STORE_LOCK) {
+        try {
+          c.restoreOnMain("package-lock.json", lockBefore);
+          c.restoreOnMain("package.json", pkgBefore);
+          const pr = await c.directPr({ branch: `scenario/store-cache-${c.stamp}`, path: "package.json", edit: (t) => `${JSON.stringify({ ...JSON.parse(t), devDependencies: { "is-number": "7.0.0" } }, null, 2)}\n`, also: [{ path: "package-lock.json", text: STORE_LOCK }], title: "A pinned dev dependency and its lockfile (store-cache scenario)", body: "Gives the store-cache scenario an install that fetches a package; restored when the scenario ends (bench/drill.mjs)." });
+          c.evidence.lockPr = pr.number;
+          await c.mergeQueued(pr);
+        } catch (e) {
+          return c.fail(`cannot run: the lockfile could not be committed on main (${String(e.message).slice(0, 200)})`);
+        }
+      }
+      // An earlier run's cache would be an exact hit, which the work job does not save again: removed, so this run saves.
+      for (const x of (await ghApi(`repos/${c.repo}/actions/caches?key=pendulum-store-&per_page=100`)).actions_caches || []) await c.api(`repos/${c.repo}/actions/caches/${x.id}`, { method: "DELETE" });
+      const since = Date.now();
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${f.number} ended ${end}${pr ? "" : " with no PR"}`);
+      const caches = (await ghApi(`repos/${c.repo}/actions/caches?key=pendulum-store-&ref=refs/heads/main&per_page=100`)).actions_caches || [];
+      const saved = caches.filter((x) => Date.parse(x.created_at) >= since);
+      Object.assign(c.evidence, { caches: caches.length, saved: saved.map((x) => x.key) });
+      if (!saved.length) return c.fail(`no pendulum-store- cache on main was saved after #${f.number} was filed (${caches.length} older)`);
+      const read = saved.filter((x) => Date.parse(x.last_accessed_at) > Date.parse(x.created_at));
+      if (!read.length) return c.fail(`${saved[0].key} was saved but never restored after (the review job's restore)`);
+      return c.pass(`${read[0].key} (${Math.round(read[0].size_in_bytes / 1024)} KiB) saved by the work job and restored after`);
     },
   },
   {
@@ -1350,6 +1396,77 @@ export const SCENARIOS = [
       if (!block) return c.fail(`#${f.number} Blocked without the ${PROBE_STOP_KEY} Blocked comment: something other than the probe's gap stopped it`);
       c.evidence.block = block.html_url;
       return c.pass(`#${f.number} stopped and Blocked for the probe's sandbox gap${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
+    },
+  },
+  {
+    name: "probe-resume",
+    // Never selected for a release check, for probe-stop's reason: it runs `pendulum serve` on this machine.
+    selectable: false,
+    shared: true,
+    issues: "#908",
+    minutes: 40,
+    proves: "on the local route, a work stage serve resumes (its loop killed mid-stage, the lease left behind) while the sandbox probe of new inputs runs is stopped once that probe finds a sandbox gap, and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
+    cost: "the start of one small Objective's work stage on this machine, twice, and the probe's commands",
+    changes: `runs \`pendulum serve\` in a fresh clone of scratch until the Objective's work stage holds its lease, then kills it; sets the repository variable PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies (restored on exit); makes the pendulum:local label when scratch has none; runs \`pendulum serve --once\` in the same clone`,
+    needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
+    covers: ["plugin/scripts/lib/probe.mjs"],
+    bases: ["digitSpanAt"],
+    steps: ["file the Objective labelled pendulum:local", "run `pendulum serve` in a fresh clone until the issue carries a work lease; kill it and its stage", `set PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "run `pendulum serve --once` in the same clone: it resumes the stage while its first tick probes the new inputs", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "restore the variable; sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the difference between the largest and the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    needs: (c) => hostAllowed(c, "the probe finds no gap"),
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const n = f.number;
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-probe-resume-"));
+      const clone = join(dir, "clone");
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      // The work lease on the issue (reconcile.mjs leaseBody): the stage has begun.
+      const leaseOf = (body) => {
+        try {
+          return JSON.parse(/^<!-- pendulum:lease (\{.*\}) -->$/m.exec(body)?.[1] ?? "null");
+        } catch {
+          return null;
+        }
+      };
+      const leased = async () => (await c.issueComments(n)).some((x) => x.body.startsWith(leaseMarker(n)) && ["work", "start work"].includes(leaseOf(x.body)?.action));
+      try {
+        await run("gh", ["repo", "clone", c.repo, clone, "--", "-q"]);
+        // Its own process group, so the kill takes the stage with it and leaves the lease unreleased.
+        const first = await c.write("pendulum serve (killed once its work stage holds the lease)", async () => {
+          const child = spawn(process.execPath, [local, "serve", "--repo", c.repo, "--checkout", clone], { detached: true, stdio: "ignore" });
+          const exited = new Promise((done) => child.once("exit", (code) => done(code ?? 0)));
+          let held = false;
+          for (const until = Date.now() + 20 * 60_000; Date.now() < until && !held; ) {
+            const out = await Promise.race([exited.then((code) => ({ code })), new Promise((done) => setTimeout(done, 15_000))]);
+            if (out) return { exited: out.code };
+            held = await leased();
+          }
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // already gone
+          }
+          await exited;
+          return { held };
+        });
+        if (first.exited !== undefined) return c.fail(`pendulum serve exited ${first.exited} before #${n}'s work stage took its lease`);
+        if (!first.held) return c.notExercised(`serve did not start #${n}'s work stage within its bound`);
+        await c.setVariable("PENDULUM_VALIDATION", `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`);
+        const r = await c.write("pendulum serve --once", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", clone], { timeout: 25 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
+        if (r.code) return c.fail(`pendulum serve --once exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      if (pr && (await c.pull(pr.number)).merged) return c.fail(`PR #${pr.number} merged though the probe found a sandbox gap when its stage resumed`);
+      if (end !== "blocked") return c.notExercised(`#${n} ended ${end}: serve did not resume its stage while the probe ran`);
+      const block = (await c.issueComments(n)).find((x) => x.body.includes(marker(n, "blocked", PROBE_STOP_KEY)));
+      if (!block) return c.fail(`#${n} Blocked without the ${PROBE_STOP_KEY} Blocked comment: something other than the probe's gap stopped its resumed stage`);
+      c.evidence.block = block.html_url;
+      return c.pass(`#${n}'s resumed work stage stopped and Blocked for the probe's sandbox gap${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
     },
   },
 ];
