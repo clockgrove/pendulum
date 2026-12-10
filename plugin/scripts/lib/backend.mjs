@@ -82,11 +82,16 @@ const ACTIONS = {
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
     /**
-     * Two harness runs of a stage never overlap here (review.mjs, a foundation Objective's passes, #906): every run is the
-     * one agent uid's, so the reap after one kills the other (proc.mjs reapSteps), and the clear before one makes the
-     * harness's state afresh under the other (harness.mjs runnerClear).
+     * Not every agent run of a stage ends alone: the reap after a run in the main lane kills the main lane's runs (proc.mjs
+     * laneReap), so the install never runs beside the reviewer here (review.mjs).
      */
     apart: false,
+    /**
+     * A foundation Objective's two review passes run at once (review.mjs, #906): the foundation pass in an agent lane of
+     * its own (proc.mjs inLane), whose runs are reaped apart from the main lane's and whose harness state is its own (the
+     * runner layouts' laneState).
+     */
+    lanes: true,
     /** No local sandbox settings: on a runner each harness's own sandbox comes from its runner (harness.mjs claudeRunner, codexRunner, copilotRunner). */
     harness: () => null,
     /** A hook the agent planted runs as the agent uid, as the harness itself does: nothing to clear. */
@@ -184,6 +189,8 @@ const LOCAL = {
     reap: async () => {},
     /** Each harness run ends alone (its own process group) and nothing is reaped after it: two may overlap (#906). */
     apart: true,
+    /** A foundation Objective's two review passes run at once (#906): every run here is apart. */
+    lanes: true,
     /** A later stage's session comes from the earlier stage directories beside this one on the box. */
     sessions: "stage-dirs",
     /**

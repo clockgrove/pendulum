@@ -469,12 +469,12 @@ export const SCENARIOS = [
     name: "foundation-review",
     issues: "#906",
     minutes: 45,
-    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass; both answers go up in one review that carries the foundation marker, and the Objective merges",
+    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass, on a runner in an agent lane of its own, so neither call's end kills the other and neither is run again; both answers go up in one review that carries the foundation marker, and the Objective merges",
     cost: "one small Objective with two reviewer calls",
     changes: "makes the pendulum:foundation label when scratch has none",
-    covers: ["plugin/scripts/review.mjs"],
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/proc.mjs", "plugin/scripts/lib/backend.mjs"],
     bases: ["digitSquareSumOf"],
-    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker"],
+    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker", "read the finish card: the review stage made two reviewer calls, the first pass's and the foundation pass's, none run again"],
     objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`), labels: ["pendulum:foundation"] }],
     async run(c) {
       const [o] = this.objectives(c.names);
@@ -487,7 +487,15 @@ export const SCENARIOS = [
       const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
       const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
       if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
-      return c.pass(`merged; one review on PR #${pr.number} carries both passes`);
+      // The finish card's summary (finish-card.mjs readSummary): each review stage's reviewer calls. A call that the other
+      // pass's end killed is run again, so a third is that kill (#906, proc.mjs laneReap).
+      const card = await c.waitFor(`#${f.number}'s finish card`, async () => (await c.issueComments(f.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(f.number))), { every: 20_000 });
+      const sum = card && readSummary(card.body, f.number);
+      if (!sum) return c.fail(`#${f.number}'s finish card carries no summary to read its review calls from`);
+      const calls = sum.stages.filter((s) => s.kind === "review").map((s) => (s.passes ?? []).filter((k) => k.kind === "review").reduce((n, k) => n + k.passes, 0));
+      c.evidence.reviewCalls = calls;
+      if (!calls.includes(2) || calls.some((n) => n > 2)) return c.fail(`the review stages made ${calls.join(", ")} reviewer call(s); two in one stage were expected, the first pass's and the foundation pass's`);
+      return c.pass(`merged; one review on PR #${pr.number} carries both passes, from two reviewer calls`);
     },
   },
   {
