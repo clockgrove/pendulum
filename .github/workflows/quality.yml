@@ -85,7 +85,7 @@ jobs:
           node-version: 24
       # Local mode needs ripgrep (the sandboxes' scan for protected paths), so tests of its real stage setup do too.
       - name: ripgrep, as local mode needs it
-        run: sudo apt-get install -y --no-install-recommends ripgrep
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
       # Each slice's own empty temp folder, which it must leave empty, as the bench tests' (above).
       - name: An empty temp folder for the tests
         run: mkdir "$RUNNER_TEMP/tests"
