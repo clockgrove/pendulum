@@ -846,7 +846,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
           restarting[n] = "Blocked: its restart could not delete its branch";
           log(`  #${n}: ${e.message}`);
           const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-          await applyExit(repo, { issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart" }, opts).catch((x) => log(`  #${n}: the Block could not be written (${String(x?.message || x).slice(0, 120)})`));
+          await applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason: e.message, fix: e.fix, cause: "setup", next: "restart", notify: inputs.notify, stage: "restart" }, opts).catch((x) => log(`  #${n}: the Block could not be written (${String(x?.message || x).slice(0, 120)})`));
           await removeLabel(repo, n, RESTART_LABEL, opts).catch(() => {});
           issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
           await reread(issue);
@@ -999,7 +999,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   const blockWait = async (n, { reason, cause }) => {
     const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
     // A Block that cannot be written is tried again next tick.
-    await under(n, "block", () => applyExit(repo, { issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => (log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Block`)));
+    await under(n, "block", () => applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "dispatch" }, opts)).catch((e) => (log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`), retry(`#${n}'s Block`)));
   };
   // In review with its review owed (an open PR, not a draft, labelled pendulum:review, or unlabelled with a third-party
   // wait record no review has taken up since: third-party-review.mjs): only a local loop runs that review, so it waits
@@ -1135,7 +1135,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       relaunchesUsed.push(n);
       if (dryRun) continue;
       const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
-      await applyExit(repo, { issue: n, pr, ...relaunchUsedBlock(d.tries, inputs.notify) }, opts).catch((e) => {
+      await applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr, ...relaunchUsedBlock(d.tries, inputs.notify) }, opts).catch((e) => {
         log(`  #${n}: the Block could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
         retry(`#${n}'s Block`);
       });
@@ -1808,7 +1808,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     if (step === "release") released.push(n);
     else if (step === "read") {
       const fresh = await getIssue(repo, n, opts).catch(() => null);
-      const state = fresh ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder }).then((f) => reconcile(f).state, () => null) : null;
+      const state = fresh ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder, maxParts: inputs.maxParts }).then((f) => reconcile(f).state, () => null) : null;
       if (state === "Queued") {
         released.push(n);
         log(`#${n}: its stop here is not on GitHub (a fresh read shows it Queued); it can run again`);
@@ -1953,7 +1953,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // Read again just before: one that left Queued or the Objectives meanwhile (the Action, turned on mid-tick, took
         // it) is not started; one a person labelled pendulum:local meanwhile is this loop's without a label of its own.
         const fresh = await getIssue(repo, n, opts).catch(() => null);
-        const still = fresh && !stopCause(fresh, inputs.objectiveLabel) ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder }).then((f) => reconcile(f).state === "Queued", () => false) : false;
+        const still = fresh && !stopCause(fresh, inputs.objectiveLabel) ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder, maxParts: inputs.maxParts }).then((f) => reconcile(f).state === "Queued", () => false) : false;
         if (!still) {
           log(`#${n}: ${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}; not started this tick`);
           unlabelled.add(n);
