@@ -44,6 +44,8 @@ When the work must follow another Objective `<N>`, record the GitHub issue depen
 3. Check it: `gh api repos/OWNER/NAME/issues/<new>/dependencies/blocked_by --jq '.[].number'` prints `<N>`. If not, stop and say so.
 4. To start it, follow Start a draft. Keep both labels while the user wants it held.
 
+For a plan of many Objectives (a PRD broken down), write it as the JSON `pendulum file-plan` takes (`pendulum file-plan --help`), show the user the plan, and on a yes run `pendulum file-plan <plan.json>`, then `--release` when they want it started.
+
 The dispatcher then starts it only once `<N>` is closed.
 
 ## The draft label

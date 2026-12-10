@@ -459,6 +459,57 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "plan-release",
+    issues: "#898",
+    minutes: 80,
+    proves: "`pendulum file-plan` files a plan as Drafts with its blocker and sub-issues, a rerun files nothing, and `--release` starts it: the blocked Objective waits for its blocker, then both merge",
+    cost: "two small Objectives, one after the other",
+    changes: "none",
+    covers: ["plugin/scripts/lib/file-plan.mjs"],
+    bases: ["digitRangeOf", "digitParityOf"],
+    steps: ["write a plan: a tracking issue, A, and B blocked by A, both under it", "file it, then file it again: the second files nothing", "release it", "assert B is never picked while A is open; both merge"],
+    async run(c) {
+      const [a, b] = c.names;
+      const plan = {
+        plan: `drill-${String(c.stamp).toLowerCase().replace(/[^a-z0-9-]/g, "-")}`.slice(0, 64),
+        objectives: [
+          { key: "digits", title: "Digit functions (plan-release drill)", objective: false, body: "Tracks the drill's two digit functions." },
+          { key: "a", title: `Add ${a}(n) in its own module`, goal: `Callers can get the largest decimal digit of an integer's absolute value less its smallest with \`${a}(n)\` from \`src/${a}.mjs\`.`, acceptance: [`\`${a}(0)\` returns 0, \`${a}(7)\` returns 0, \`${a}(193)\` returns 8 and \`${a}(-52)\` returns 3 (the sign is ignored).`, `A non-integer argument (\`${a}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${a}.test.mjs\` under \`node:test\`; no file other than \`src/${a}.mjs\` and \`test/${a}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${a}.mjs`, `test/${a}.test.mjs`], parent: "digits", priority: "P1" },
+          { key: "b", title: `Add ${b}(n) in its own module`, goal: `Callers can tell whether an integer has more even decimal digits than odd with \`${b}(n)\` from \`src/${b}.mjs\`.`, acceptance: [`\`${b}(0)\` returns true, \`${b}(7)\` returns false, \`${b}(2461)\` returns true and \`${b}(-135)\` returns false (the sign is ignored).`, `A non-integer argument (\`${b}(1.5)\`) throws a \`RangeError\`.`, `Tests go in \`test/${b}.test.mjs\` under \`node:test\`; no file other than \`src/${b}.mjs\` and \`test/${b}.test.mjs\` changes.`, "The repository's test command (`npm test`) passes."], files: [`src/${b}.mjs`, `test/${b}.test.mjs`], blockedBy: ["a"], parent: "digits", priority: "P1" },
+        ],
+      };
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-plan-"));
+      const file = join(dir, "plan.json");
+      writeFileSync(file, JSON.stringify(plan));
+      const cli = (...more) => c.write(`pendulum file-plan ${more.join(" ")}`, () => run(process.execPath, [new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname, "file-plan", file, "--repo", c.repo, ...more], { timeout: 600_000 }).then((r) => r.stdout));
+      let filed;
+      try {
+        await cli();
+        const second = await cli();
+        const issues = (await ghApi(`repos/${c.repo}/issues?state=open&per_page=100`)) || [];
+        filed = Object.fromEntries(["digits", "a", "b"].map((k) => [k, issues.find((i) => (i.body || "").includes(`<!-- pendulum-plan:${plan.plan}:${k} -->`))?.number]));
+        for (const n of Object.values(filed)) if (n) c.opened.issues.add(n);
+        if (!/, 0 filed now, 0 relation\(s\) added/.test(second)) return c.fail(`the second filing wrote again: ${second.trim().split("\n").at(-1)}`);
+        if (Object.values(filed).some((n) => !n)) return c.fail(`not every entry was filed: ${JSON.stringify(filed)}`);
+        await cli("--release");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      let early = null;
+      const endA = await c.waitFor(`#${filed.a} to end, #${filed.b} held behind it`, async () => {
+        const [va, vb] = [await c.issue(filed.a), await c.issue(filed.b)];
+        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
+        if (early) return "early";
+        return va.state === "CLOSED" ? "closed" : va.labels.includes(BLOCKED) ? "blocked" : va.labels.includes(QUESTION) ? "question" : null;
+      }, { every: 20_000 });
+      if (early) return c.fail(`#${filed.b} was picked (${early}) while its blocker #${filed.a} was open`);
+      if (endA !== "closed") return c.fail(`blocker #${filed.a} ended ${endA}`);
+      const endB = await c.ended(filed.b);
+      if (endB !== "closed") return c.fail(`#${filed.b} ended ${endB}`);
+      return c.pass(`filed once, released, #${filed.b} waited for #${filed.a}; both closed`);
+    },
+  },
+  {
     name: "merge-race",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/github.mjs", "plugin/scripts/lib/stop.mjs"],

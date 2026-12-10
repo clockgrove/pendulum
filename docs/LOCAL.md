@@ -84,6 +84,7 @@ pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
 pendulum status [--json] [--max-calls N] [--app ID]   # the open issues and Objectives, read-only (/pendulum:pendulum-status)
 pendulum report [--since DATE] [--issue N] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
+pendulum file-plan <plan.json> [--release]      # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum doctor [--json] [--probe] [--verbose]    # local readiness, as doctor.mjs --local
 pendulum token set                                # save the local token
 ```
@@ -196,6 +197,14 @@ It exits 0 after the first read with events, or keeps going with `--follow`.
 Run it again with `--since <cursor>` to miss nothing and repeat nothing; `--since` also takes a time with its zone.
 A cursor more than ten pages back gets a `gap` line: older events may be missing.
 Its 30-second conditional reads cost no rate limit while nothing changes.
+
+### Filing a plan
+
+`pendulum file-plan <plan.json>` files many Objectives at once, as a PRD breaks down, with your own token. The JSON holds `plan` (a slug) and `objectives`, each with a `key` (a slug), `title`, `goal`, `acceptance` (a list), and optional `context`, `files` it owns, `priority` (P0 to P2), `labels`, `blockedBy` (keys) and `parent`. An entry with `objective: false` and a `body` is a tracking issue that parents others.
+
+Every Objective is filed as a Draft, its blockers become GitHub issue dependencies and its parent a sub-issue (100 per parent, 8 levels). A plan with an unknown key, a cycle or an entry without acceptance is refused before anything is written. Each issue carries the plan's marker, so a rerun after an interruption files only what is missing. Past GitHub's rate limit it waits and goes on.
+
+`pendulum file-plan <plan.json> --release` removes Draft from every Objective of the plan together, and only once GitHub shows every issue and relation in place.
 
 ### Third-party reviewers
 
