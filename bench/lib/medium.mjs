@@ -1,5 +1,39 @@
 // The medium drill set (bench/drill.mjs --set medium): five Objectives of real size over the scratch adopter's notes
-// CLI, each in the adopter's repository alone, adding files at a discovered extension point.
+// CLI, each in the adopter's repository alone, adding files at a discovered extension point. The notes CLI is the base
+// in bench/medium-base/, which the drill lays on the repository before filing them.
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The medium set's base: the notes CLI, its tests, its CI job (Postgres with pgvector) and its AGENTS.md, by repository path. */
+export const BASE_DIR = fileURLToPath(new URL("../medium-base/", import.meta.url));
+
+/** Git's blob id of `content`: what a tree entry holding exactly these bytes carries as its `sha`. */
+export const blobSha = (content) => createHash("sha1").update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest("hex");
+
+/** The base's files, `{ path, content, sha }`, `path` from the repository root, in path order; node_modules is never part of it. */
+export function mediumBase(dir = BASE_DIR) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((d) => d.isFile())
+    .map((d) => relative(dir, join(d.parentPath, d.name)).split(sep).join("/"))
+    .filter((path) => !path.split("/").includes("node_modules"))
+    .sort()
+    .map((path) => {
+      const content = readFileSync(join(dir, path));
+      return { path, content, sha: blobSha(content) };
+    });
+}
+
+/**
+ * What a branch lacks of the base: `missing`, the base's paths it holds no file at, and `differs`, those it holds with
+ * other bytes. `base`: `{ path, sha }` (mediumBase); `tree`: the branch's recursive tree entries, `{ path, type, sha }`,
+ * as GitHub lists them. A file the base does not name is never a gap.
+ */
+export function baseGaps(base, tree) {
+  const files = new Map(tree.filter((e) => e.type === "blob").map((e) => [e.path, e.sha]));
+  return { missing: base.filter((f) => !files.has(f.path)).map((f) => f.path), differs: base.filter((f) => files.has(f.path) && files.get(f.path) !== f.sha).map((f) => f.path) };
+}
 
 /** The medium set, each `(sfx)`. */
 export const MEDIUM = [

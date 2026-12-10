@@ -132,6 +132,8 @@ The drill files Objectives on a scratch repository (never Pendulum's own or a pr
 
 The medium set measures changes to the worker's skills; the reviewer's are measured with `bench/review-replay.mjs` against the private replay set.
 
+**The medium base.** The medium set builds on the notes CLI in `bench/medium-base/`: its sources, unit and database tests, `AGENTS.md` (the worker's testing guide) and CI's `test` job with a pgvector Postgres service. Before filing, the drill reads the default branch. Each base file missing or different there is laid by one PR, landed as `repin.mjs` lands a pin; the Objectives are filed once it merged. If it cannot be laid, or the repository is outside the scratch set, the drill files nothing and exits 1, naming the files. The base keeps the scratch set's own modules: `npm test` runs `test/*.test.mjs`.
+
 ### Scenarios
 
 ```sh
