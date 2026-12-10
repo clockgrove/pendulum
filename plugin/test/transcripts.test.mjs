@@ -67,7 +67,7 @@ async function workJob({ payload, given: asked = {}, job = {}, before = null }) 
   const out = join(temp, "github-output");
   writeFileSync(out, "");
   const line = runStep.run.split("\n").find((l) => l.includes("usage_dir="));
-  execFileSync("bash", ["-c", line], { env: { PATH: process.env.PATH, PENDULUM_INPUT_MODE: "work", RUNNER_TEMP: temp, GITHUB_OUTPUT: out, PENDULUM_USAGE_DIR: usageDir } });
+  execFileSync("bash", ["-c", line], { env: { HOME: process.env.HOME, PATH: process.env.PATH, PENDULUM_INPUT_MODE: "work", RUNNER_TEMP: temp, GITHUB_OUTPUT: out, PENDULUM_USAGE_DIR: usageDir } });
   const uploaded = /^usage_dir=(.+)$/m.exec(readFileSync(out, "utf8"))[1];
   assert.notEqual(uploaded, usageDir, "the job uploads the sealed copy, never the stage's own directory");
 

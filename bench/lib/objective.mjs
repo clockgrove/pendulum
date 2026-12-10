@@ -1,6 +1,5 @@
-// One Objective's row: the four job-one numbers from what GitHub says about
-// the issue, the PR(s) on pendulum/<issue> and the usage artifact (PLAN.md,
-// "Job one and how 0.6 is measured"). Pure: takes the collected facts
+// One Objective's scorecard row, from what GitHub says about the issue, the
+// PR(s) on pendulum/<issue> and the usage artifact. Pure: takes the collected facts
 // (lib/collect.mjs online, a fixture offline) and returns the row.
 //
 //   walkAway   binary. The clock starts at the first activation, when Draft comes off or an old Objective label is
@@ -624,7 +623,7 @@ export function blockStops(collected, since, { bots = new Set() } = {}) {
 }
 
 /**
- * The walk-away bucket (docs/PLAN.md, Job one): `walk-away`; `external` when every stop was outside Pendulum and the
+ * The walk-away bucket (bench/README.md, Block causes): `walk-away`; `external` when every stop was outside Pendulum and the
  * work: at least one Block, each recording an external cause (BLOCK_CAUSES), no Question, every human action an answer
  * to a Block (asked for by it), no stall and every input source read; else `miss`. Nothing here changes how input is
  * found: it reads the actions, requests and stops the row already has.

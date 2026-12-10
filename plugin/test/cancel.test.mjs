@@ -96,7 +96,7 @@ test("the cancelled stage's record is uploaded readable, outside the seal, and b
 function capture(dir, id, text) {
   mkdirSync(join(dir, "proj"), { recursive: true });
   writeFileSync(join(dir, "proj", `${id}.jsonl`), text);
-  return { tar: execFileSync("tar", ["-cf", "-", "-C", dir, `proj/${id}.jsonl`], { env: { PATH: "/usr/bin:/bin" } }), files: [`proj/${id}.jsonl`] };
+  return { tar: execFileSync("tar", ["-cf", "-", "-C", dir, `proj/${id}.jsonl`], { env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" } }), files: [`proj/${id}.jsonl`] };
 }
 
 /** `fn` with an agent uid set and `PATH` led by a directory whose `tar` and `find` record that they ran. */
@@ -238,7 +238,7 @@ async function cancelledOnRunner({ signal = "SIGINT", hang = false, written = fa
     const cap = ${JSON.stringify(join(root, "cap"))};
     mkdirSync(join(cap, "proj"), { recursive: true });
     writeFileSync(join(cap, "proj", id + ".jsonl"), '{"note":"s3cret-value"}\\n');
-    keepSession(id, { tar: execFileSync("tar", ["-cf", "-", "-C", cap, "proj/" + id + ".jsonl"], { env: { PATH: "/usr/bin:/bin" } }), files: ["proj/" + id + ".jsonl"] });
+    keepSession(id, { tar: execFileSync("tar", ["-cf", "-", "-C", cap, "proj/" + id + ".jsonl"], { env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin" } }), files: ["proj/" + id + ".jsonl"] });
     setAgent({ user: "pendulum-agent", home: ${JSON.stringify(join(root, "agent-home"))}, tmp: ${JSON.stringify(join(root, "agent-home", "tmp"))}, allow: new Set(), launcher: "systemd" });
     const resolve = (name, env) => {
       if (${noTimeout} && name === "timeout") throw new Error("timeout is not in the system directories");

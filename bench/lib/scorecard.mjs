@@ -9,7 +9,7 @@ export const HARNESSES = Object.freeze([
   ["codex", "Codex"],
   ["copilot", "Copilot CLI"],
 ]);
-/** The 1.0 bar: consecutive walk-away merges, pooled across the adopters (docs/PLAN.md, The 1.0 bar). */
+/** The 1.0 bar: consecutive walk-away merges, pooled across the adopters (bench/README.md, The streak). */
 export const BAR = 5;
 
 const ms = (at) => (at ? Date.parse(at) : NaN);
