@@ -12,3 +12,4 @@ A GitHub Action (`action.yml`), a plugin (`plugin/`: skills, agents, task card, 
 - **Harness parity.** Claude Code, Codex and Copilot are peers: build and test a harness feature for all three, or say in the PR why one cannot have it.
 - **Libraries first.** Use an official SDK or a maintained library before hand-writing protocol or format code; if none fits, say in the PR what you looked at.
 - **Docs describe Pendulum as it is now:** no logs, dated narratives or ledgers. File issues with `pendulum file-issue`.
+- **`docs/PLAN.md` is the owner's plan of record** (design rules, release bars). Edit it only when the owner asks for that change.
