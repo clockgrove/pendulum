@@ -86,7 +86,7 @@ test("#402: rebase_limit is a cap a repository variable may set (a whole number 
   assert.deepEqual(resolveInputs({ env: {} }).guessMs, SPENT_GUESS_MS, "Pendulum's default is holds.mjs's");
   assert.deepEqual(resolveInputs({ env: { PENDULUM_GUESS_HOURS: "-1" } }).guessMs, SPENT_GUESS_MS);
   // serve takes a change of either at its next tick, as it does the other scheduling settings.
-  for (const k of ["PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS"]) assert.ok(HOT_SETTINGS.includes(k), k);
+  for (const k of ["PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_LOCAL_MEDIA_MAX_MB"]) assert.ok(HOT_SETTINGS.includes(k), k);
 });
 
 test("on Actions the workflow's `vars` input lays the repository's variables over the env block before any script reads a setting, and the launcher hands them to the cloud sandbox's stage (#284)", () => {
