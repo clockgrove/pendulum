@@ -69,20 +69,21 @@ test("foundationReview: no call starts with max_usd spent or less than a call's 
   assert.deepEqual([capped.stop, capped.recs.length, runs.length], ["cap", 1, 1]);
 });
 
-test("the review job runs the foundation pass on a trusted foundation Objective only, after the first pass's answer and before the post", () => {
+test("#906 the review job runs the foundation pass beside the first pass on a trusted foundation Objective only, and posts both answers together", () => {
   const src = readFileSync(join(ROOT, "plugin", "scripts", "review.mjs"), "utf8");
   const run = src.indexOf("async function run()");
   const at = (s) => src.indexOf(s, run);
   assert.ok(at("const foundation = !!chosen.foundation;") > at("await choiceGate("), "the mark from the trusted choice");
-  const pass = at("if (foundationDue) {");
-  assert.ok(pass > at("const answer = alreadyReviewed ? reviewRec : reviewAnswer(") && pass > at("if (!answer) {"), "after the first pass has a review");
-  assert.ok(at("reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })") > pass, "posted with the first pass's comments");
-  const block = src.slice(pass, at("const post = !alreadyReviewed"));
+  const start = at("const foundationRun = foundationDue");
+  assert.ok(start > 0 && start < at("const reviewRec = alreadyReviewed ? {"), "started before the first pass's call, so the two run together");
+  const wait = at("found = await foundationRun;");
+  assert.ok(wait > at("if (!answer) {"), "its answer read once the first pass has a review");
+  assert.ok(at("reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })") > wait, "posted with the first pass's comments");
+  const block = src.slice(start, at("const reviewLive = alreadyReviewed"));
   assert.match(block, /over: \(\) => over\(\) \|\| overBudget,/, "max_usd: the job's own cap");
-  assert.match(block, /maxUsd: Math\.max\(0, passCap\(\) - sumSpend\(records\)\.usd\),/, "each call capped at what is left of max_usd less the drift reserve");
+  assert.match(block, /maxUsd: capLeft\(\),/, "each call capped at what is left, halved while the first pass runs beside it");
   assert.match(block, /mark\(rec, rec\);\n\s+records\.push\(rec\);/, "each call booked before the next check");
-  assert.match(block, /if \(found\.stop === "cap"\) return blockedAtCap\("the foundation pass"\);\n\s+if \(found\.stop === "time"\) return blockedAtTime\("the foundation pass"\);/);
-  assert.match(block, /exit: "blocked", reason, cause: last\.refusal \? refusalCause\(last\.refusal\) : "pendulum"[\s\S]*await finish\("blocked", reason\);\n\s+return;/, "no answer: nothing posted, Blocked");
+  assert.match(src.slice(wait, at("const post = !alreadyReviewed")), /if \(found\.stop === "cap"\) return blockedAtCap\("the foundation pass"\);\n\s+if \(found\.stop === "time"\) return blockedAtTime\("the foundation pass"\);/);
   assert.match(block, /runHarness\(\n\s+foundationCall\(\{\n\s+harness: inputs\.harness,/, "foundationCall's agent and reviewer mark");
 });
 

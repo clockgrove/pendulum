@@ -411,6 +411,31 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "foundation-review",
+    issues: "#906",
+    minutes: 45,
+    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass; both answers go up in one review that carries the foundation marker, and the Objective merges",
+    cost: "one small Objective with two reviewer calls",
+    changes: "makes the pendulum:foundation label when scratch has none",
+    covers: ["plugin/scripts/review.mjs"],
+    bases: ["digitSquareSumOf"],
+    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`), labels: ["pendulum:foundation"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:foundation", color: "0e8a16" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
+      const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
+      if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
+      return c.pass(`merged; one review on PR #${pr.number} carries both passes`);
+    },
+  },
+  {
     name: "behind-no-queue",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/github.mjs"],
