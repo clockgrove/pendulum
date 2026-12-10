@@ -674,11 +674,12 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
 /**
  * The commands Pendulum's own validation runs: the validation commands, then the budget command when one is set and not
  * already among them (compared with inner whitespace collapsed), as one more command whose red is like any other's (#701).
+ * It is marked `serial:`, so it runs after the validation commands, which run at once (logic.mjs validationGroups).
  */
 export function validationRun(validation = [], budgetCommand = "") {
-  const same = (c) => String(c || "").replace(/^\s*parallel:\s*/, "").replace(/\s+/g, " ").trim();
+  const same = (c) => String(c || "").replace(/^\s*serial:\s*/, "").replace(/\s+/g, " ").trim();
   const budget = String(budgetCommand || "").trim();
-  return budget && !validation.some((c) => same(c) === same(budget)) ? [...validation, budget] : validation;
+  return budget && !validation.some((c) => same(c) === same(budget)) ? [...validation, `serial: ${budget}`] : validation;
 }
 
 /** Every input at once, typed where it matters. */

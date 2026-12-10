@@ -1,6 +1,6 @@
 ---
 name: pendulum-prove-acceptance
-description: "Internal: the third stage of a Pendulum worker run on an Objective, after pendulum-implement-split and before pendulum-deliver-pr, loaded only when a Pendulum task card names it. Proves every acceptance entry through the repository's real path per its testing guide, runs the validation and test-budget commands, applies the base-failure rule and iterates locally before the hand-off."
+description: "Internal: the third stage of a Pendulum worker run on an Objective, after pendulum-implement-split and before pendulum-deliver-pr, loaded only when a Pendulum task card names it. Proves every acceptance entry through the repository's real path per its testing guide, runs the validation the task card asks for, applies the base-failure rule and iterates locally before the hand-off."
 user-invocable: false
 ---
 
@@ -30,7 +30,7 @@ A test that fails identically on the untouched base commit is not yours. Before 
 
 ## Iterate locally
 
-Run every validation command on the task card and the budget command, using the task card’s command-completion instructions for your harness. Read every failure, fix, and rerun until green. Pendulum pushes and re-runs both, sending each red back while your fixes progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your iterations are cheap; Pendulum's are not. Run the formatter before the final run.
+Run what the task card's validation note asks for, using its command-completion instructions for your harness. Read every failure, fix, and rerun until green. Pendulum pushes and runs every validation command and the budget command itself, sending each red back while your fixes progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your iterations are cheap; Pendulum's are not. Run the formatter before the final run.
 
 ## Comments
 
@@ -38,4 +38,4 @@ Comment only what the code does not explain: a non-obvious invariant, a number's
 
 ## Before leaving this step
 
-Every acceptance entry maps to a test that ran and passed through its real path or is in `unproven`; every validation command and the budget command are green or carry a base failure named in your notes; the formatter has run. Then load pendulum-deliver-pr.
+Every acceptance entry maps to a test that ran and passed through its real path or is in `unproven`; what the task card's validation note asks for is green or carries a base failure named in your notes; the formatter has run. Then load pendulum-deliver-pr.

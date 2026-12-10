@@ -824,3 +824,25 @@ test("outbox: a fence that cannot be set refuses every later push", async () => 
   r.run(r.work, "commit", "-q", "-m", "fix");
   assert.equal(await box.push(), false);
 });
+
+test("#907 with required checks on the local route, the head is pushed before the validation commands run, so they run while CI does", async () => {
+  const { validationLoop } = await import("../scripts/lib/session.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "push-first-"));
+  try {
+    execFileSync("git", ["-C", dir, "init", "-q"]);
+    // srt stands where local mode's sandbox would, and runs what it is given.
+    writeFileSync(join(dir, "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
+    const pushed = join(dir, "pushed");
+    const box = { push: async () => (writeFileSync(pushed, ""), true), expected: () => "a".repeat(40) };
+    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
+    const checks = { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t" };
+    const ran = join(dir, "ran");
+    process.env.PENDULUM_LOCAL = "1";
+    const v = await validationLoop({ checkout: dir, commands: [`test -f ${pushed} && touch ${ran}`], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: box, checks, handOff: true });
+    assert.equal(v.handedOff, "a".repeat(40));
+    assert.equal(readdirSync(dir).includes("ran"), true, "the commands ran on the pushed head and passed");
+  } finally {
+    delete process.env.PENDULUM_LOCAL;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

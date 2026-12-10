@@ -1074,6 +1074,45 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "local-checks",
+    // Never selected for a release check: it runs `pendulum run` on this machine, which needs a local-mode token scoped
+    // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
+    selectable: false,
+    issues: "#907",
+    minutes: 60,
+    proves: "on the local route with a required check, the work stage pushes the head, runs the validation commands while CI runs on it, hands off once they pass, and the Objective merges",
+    cost: "one small Objective worked on this machine",
+    changes: "makes the pendulum:local label when scratch has none; clones scratch to a temporary folder and runs `pendulum run <issue> --wait` there",
+    covers: ["plugin/scripts/lib/backend.mjs"],
+    bases: ["digitProductOf"],
+    steps: ["file the Objective labelled pendulum:local", "run it on this machine with `pendulum run --wait`", "assert it merged", "record how long the required check had been running when the hand-off was written"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-local-checks-"));
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const r = await c.write(`pendulum run ${f.number} --wait`, () => run(process.execPath, [local, "run", String(f.number), "--repo", c.repo, "--checkout", join(dir, "clone"), "--wait"], { timeout: 55 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
+        if (r.code) return c.fail(`pendulum run exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const pr = await c.prOf(f.number);
+      const p = pr && (await c.pull(pr.number));
+      if (!p?.merged) return c.fail(`#${f.number}'s PR did not merge`);
+      // The hand-off record, and the required check on its head: with the push first, CI was running before it.
+      const hand = (await ghApi(`repos/${c.repo}/issues/${pr.number}/comments?per_page=100`)).find((x) => x.body.includes(`<!-- pendulum:${f.number}:handed-off:`));
+      const sha = hand?.body.match(/handed-off:([0-9a-f]{40})/)?.[1];
+      const runs = sha ? ((await ghApi(`repos/${c.repo}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? []) : [];
+      const check = runs.find((x) => x.name === "test");
+      if (hand && check?.started_at) c.evidence.ciBeforeHandOffSec = Math.round((Date.parse(hand.created_at) - Date.parse(check.started_at)) / 1000);
+      return c.pass(`merged on the local route; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
+    },
+  },
+  {
     name: "local-skip",
     issues: "#886",
     minutes: 20,

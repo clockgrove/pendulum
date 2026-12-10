@@ -14,19 +14,22 @@ export { refusalCause };
 
 // ---------------------------------------------------------------- validation commands
 
-/** An adopter marks a validation command `parallel:` when it may run at the same time as the marked ones beside it. */
-const PARALLEL = /^parallel:\s*/;
+/**
+ * Validation commands run at the same time by default (#907). An adopter marks a command `serial:` when it must run
+ * alone: after every command before it, and before every command after it.
+ */
+const SERIAL = /^serial:\s*/;
 
-/** A validation command as it runs, without its `parallel:` mark. */
-export const commandText = (command) => String(command).replace(PARALLEL, "");
+/** A validation command as it runs, without its `serial:` mark. */
+export const commandText = (command) => String(command).replace(SERIAL, "");
 
-/** The commands in run order as groups: each run of consecutive `parallel:` commands is one group, every other command its own. */
+/** The commands in run order as groups: each run of consecutive unmarked commands is one group, each `serial:` command its own. */
 export function validationGroups(commands) {
   const groups = [];
   for (const command of commands || []) {
-    const parallel = PARALLEL.test(command);
-    if (parallel && groups.at(-1)?.parallel) groups.at(-1).commands.push(commandText(command));
-    else groups.push({ parallel, commands: [commandText(command)] });
+    const serial = SERIAL.test(command);
+    if (!serial && groups.at(-1) && !groups.at(-1).serial) groups.at(-1).commands.push(commandText(command));
+    else groups.push({ serial, commands: [commandText(command)] });
   }
   return groups.map((g) => g.commands);
 }
@@ -119,7 +122,7 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     command_completion: commandCompletion[harness] ?? commandCompletion.other,
     validation_note: checks.length
       ? `Pendulum's validation pass is the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}) on the head Pendulum pushes, run by CI in parallel; before you stop, run the tests your change touches, not the whole suite.`
-      : `Run the validation commands${budget ? " and the budget command" : ""} before you stop; Pendulum runs them again.`,
+      : `Before you stop, run the tests your change touches, not the whole suite: Pendulum runs every validation command${budget ? " and the budget command" : ""} on the head it pushes and sends each red back to you.`,
     budget_command: budget || "none",
     protected_paths: protectedPaths.join(", "),
     setup_files: setupFilesNote(setupGuard) ? ` ${setupFilesNote(setupGuard)}` : "",
