@@ -91,7 +91,7 @@ pendulum token set                                # save the local token
 ```
 
 - `pendulum issue` writes the issue only when its author, last editor and latest title renamer can push.
-- `pendulum handover --push` commits the diff it showed, without a checkout, pushes it and opens the hand-over's PR once you have read it (PLAN.md, Hand-over of protected paths).
+- `pendulum handover --push` commits the diff it showed, without a checkout, pushes it and opens the hand-over's PR once you have read it ([USAGE.md](USAGE.md#changes-to-protected-paths)).
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
 - `--help` or `-h` prints the usage and exits 0.
@@ -270,7 +270,7 @@ A stage that resumes a killed stage's session counts only what the session added
 
 ### This machine's network
 
-A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage rather than crashing it (PLAN.md).
+A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage rather than crashing it.
 A GitHub 5xx or a busy provider, past the client's own retries, ends the stage `paused` at once.
 A lost network is waited out in place, and a cut-off harness pass reruns from its session, at most twice.
 After `PENDULUM_LOCAL_WAIT_MINUTES` (15), or the stage's wall clock if less, the stage ends `paused`, keeping its lease.
@@ -295,7 +295,7 @@ A stage waits out a reset within 15 minutes in place; a later one ends it `pause
 
 ### A harness's usage limit
 
-A pass that ends on its subscription's usage limit is no crash, and no other model runs it (PLAN.md).
+A pass that ends on its subscription's usage limit is no crash, and no other model runs it.
 - A known reset within `PENDULUM_LOCAL_WAIT_MINUTES` is waited out in place, at most `usage_limit_waits` times (2).
 - A later reset ends the stage `paused`, and the loop posts a pause notice naming free accounts ([Accounts](#accounts)).
 - No reported reset Blocks with External cause `provider-quota`, unless automatic choice picked the account.
@@ -510,11 +510,11 @@ An account is bad when:
 
 ## Worker secrets
 
-A worker that must spend through the repository's own key gets it only when the repository opts in (PLAN.md, Worker secrets):
+A worker that must spend through the repository's own key gets it only when the repository opts in:
 - `PENDULUM_WORKER_SECRETS: AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
 - `export WORKER_AI_GATEWAY_API_KEY=...` in the shell that runs `pendulum serve`.
 
-An AI Gateway key goes through the gateway relay (PLAN.md, The gateway relay), so the worker gets a relay token and `PENDULUM_GATEWAY_URL`.
+An AI Gateway key goes through Pendulum's relay, which keeps the key outside the sandbox, so the worker gets a relay token and `PENDULUM_GATEWAY_URL`.
 That needs `socat` and `bwrap`, but no `PENDULUM_LOCAL_DOMAINS` entry.
 Any other secret reaches the harness as it is; add its provider's host to `PENDULUM_LOCAL_DOMAINS`.
 

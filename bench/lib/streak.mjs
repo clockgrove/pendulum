@@ -1,4 +1,4 @@
-// The 1.0 streak: consecutive walk-away merges per harness from a given Pendulum tag (docs/PLAN.md, the 1.0 bar).
+// The 1.0 streak: consecutive walk-away merges per harness from a given Pendulum tag (bench/README.md, The streak).
 // Pure: takes scored rows (lib/objective.mjs scoreObjective) and returns the streak; score.mjs --streak prints it.
 //
 // Only Objectives whose clock started at or after the tag count: an earlier one ran, at least in part, on an older
@@ -163,7 +163,7 @@ export async function tagTime(api, repo, tag) {
 }
 
 /**
- * The pooled streak across repositories (docs/PLAN.md, the 1.0 bar): every finished row of every repository, in the
+ * The pooled streak across repositories, the 1.0 bar's (bench/README.md, The streak): every finished row of every repository, in the
  * order they ended, on any harness; a walk-away merge (verdict ok) extends it, any miss resets it and an External row is
  * skipped (listed, `ok: null`, `external: true`). `rows` carry
  * their `repository`. Returns `{from, current, best, finished, walkAway, sequence: [{repository, issue, harness,

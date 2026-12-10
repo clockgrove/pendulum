@@ -959,7 +959,7 @@ export function clip(text, max = REASON_MAX) {
 /**
  * Why a stage Blocked, as a code: a closed list, written on each Blocked notice (blockMarker) so the bench scorer decides
  * the External bucket on structure, never on the reason's words. `external`: outside Pendulum and outside the work, so
- * the 1.0 streak skips an Objective whose only stops were these (docs/PLAN.md, Job one). Anything Pendulum cannot place
+ * the 1.0 streak skips an Objective whose only stops were these (bench/README.md, Block causes). Anything Pendulum cannot place
  * is `pendulum`, never external.
  */
 export const BLOCK_CAUSES = Object.freeze({

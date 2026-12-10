@@ -1,6 +1,6 @@
 # Using Pendulum
 
-How to write an Objective, follow it while it runs, and act when it comes back Blocked or with a Question. [INSTALL.md](INSTALL.md) covers setup; [PLAN.md](PLAN.md) has the full contracts.
+How to write an Objective, follow it while it runs, and act when it comes back Blocked or with a Question. [INSTALL.md](INSTALL.md) covers setup.
 
 ## Glossary
 
