@@ -1288,7 +1288,7 @@ async function main() {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "review", pr: pr?.number ?? null, reason, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
-        await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+        await settle(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token);
     }

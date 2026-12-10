@@ -331,7 +331,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   if (ev.kind !== "stage" && hasLocalLabel(issueData)) return { skip: `#${n} is a local loop's (${LOCAL_LABEL})` };
   const [{ project, card }, comments, events, review, headSha, at] = await reads;
   // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs): never a label's.
-  const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder });
+  const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder, maxParts: inputs.maxParts });
   const state = reconcile(facts).state;
   // A stage's own cleanup can still collect usage and stop its sandbox when the Objective is held.
   let hold = null;

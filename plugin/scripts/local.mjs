@@ -3573,7 +3573,7 @@ export class Local {
   /** Back to Queued: the Running label off, the card to Queued, this loop's lease dropped. */
   async requeue(issue) {
     await releaseLease(this.repo, issue, this.holder, this.opts);
-    await settle(this.repo, issue, this.opts, { label: this.objectiveLabel(), holder: this.holder }, { note: log });
+    await settle(this.repo, issue, this.opts, { label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts() }, { note: log });
   }
 
   /** A pick this loop marked and never started, back to Queued: only pendulum:running comes off, and the card to Queued. */
