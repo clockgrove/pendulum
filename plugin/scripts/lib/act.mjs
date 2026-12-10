@@ -57,8 +57,8 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
   let given = read;
   for (;;) {
     const facts = await readFacts(repo, issue, opts, { ...given, holder: who.holder });
-    // What the stage read before it waited is stale by its next look: only the label is kept.
-    given = { label: read.label };
+    // What the stage read before it waited is stale by its next look: only the settings (label, max_parts) are kept.
+    given = { label: read.label, maxParts: read.maxParts };
     const decision = reconcile(facts);
     let verdict = startVerdict({ facts, decision, stage, route: who.route });
     let held = facts.lease;
@@ -177,8 +177,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       return { ...out, sentBack: true };
     case "block": {
       const applied = decision.rebase
-        ? await applyExit(repo, rebaseBlock({ issue, pr: prData, why: decision.rebase, record: ctx.rebase?.stuck || ctx.rebase?.record, since: ctx.rebase?.since, notify, stage, limit: ctx.rebaseLimit }), opts)
-        : await applyExit(repo, { issue, pr: decision.followed ? null : prData, exit: "blocked", reason: decision.reason ?? facts.merge?.reason ?? decision.why, cause: decision.cause, followed: decision.followed ?? null, fix: decision.fix ?? null, next: decision.next ?? null, notify, stage }, opts);
+        ? await applyExit(repo, { maxParts: facts.maxParts, ...rebaseBlock({ issue, pr: prData, why: decision.rebase, record: ctx.rebase?.stuck || ctx.rebase?.record, since: ctx.rebase?.since, notify, stage, limit: ctx.rebaseLimit }) }, opts)
+        : await applyExit(repo, { maxParts: facts.maxParts, issue, pr: decision.followed ? null : prData, exit: "blocked", reason: decision.reason ?? facts.merge?.reason ?? decision.why, cause: decision.cause, followed: decision.followed ?? null, fix: decision.fix ?? null, next: decision.next ?? null, notify, stage }, opts);
       return { ...out, state: "Blocked", applied: { ...applied, cause: decision.cause } };
     }
     case "next part":

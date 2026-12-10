@@ -228,7 +228,7 @@ export const cancelFields = (s, env = process.env) => ({ progressRun: s.progress
  * holds for an answer (lib/local.mjs stopHold). A notice that cannot be written Blocks instead, naming why: a Question
  * with no notice since its label would never resume on a comment. Returns whether the stage ended here.
  */
-export async function answerGuard({ repo, issue, check, decisions, label, appId = null, opts, prepare = null, notify = null, settle = settleExit, finish }) {
+export async function answerGuard({ repo, issue, check, decisions, label, appId = null, opts, prepare = null, notify = null, maxParts, settle = settleExit, finish }) {
   const answer = await answerAtStart({ repo, issue, check, decisions, label, appId, opts, prepare });
   if (!answer.open) return false;
   log(`answer check: ${answer.open}; the Question stays open`);
@@ -239,7 +239,7 @@ export async function answerGuard({ repo, issue, check, decisions, label, appId 
     const code = Number.isInteger(e?.status) ? `HTTP ${e.status}` : String(e?.message || e).slice(0, 120);
     const reason = `the comments since the Question give no decision on it, but its notice could not be written on the issue (${code}), so no comment would resume it`;
     log(reason);
-    await applyExitNow(repo, { issue, pr: null, exit: "blocked", reason, cause: "pendulum", notify, stage: "work" }, opts).catch((x) => log(`exit: ${String(x?.message || x).slice(0, 120)}`));
+    await applyExitNow(repo, { issue, pr: null, exit: "blocked", reason, cause: "pendulum", notify, stage: "work", maxParts }, opts).catch((x) => log(`exit: ${String(x?.message || x).slice(0, 120)}`));
     await finish("blocked", reason);
     return true;
   }
@@ -254,6 +254,8 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   // On an account (#267) its credential is the step's own input alone, never a job-level variable (accounts.mjs routeInputs).
   const inputs = routeInputs(resolveInputs({ args }));
+  // The exit a gate (objective-trust.mjs, objective-cap.mjs, choice and plan gates) applies, with the split's cap it reads.
+  const gateExit = (r, exit, o) => applyExit(r, { ...exit, maxParts: inputs.maxParts }, o);
   if (!inputs.repo) throw new Error("--repo OWNER/NAME (or GITHUB_REPOSITORY) is required");
   if (!inputs.issue) throw new Error("--issue N is required");
   const repo = repoOf(inputs.repo);
@@ -447,7 +449,7 @@ async function main() {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
-        await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+        await settleState(repo, issue, token, { label: inputs.objectiveLabel, holder: leased.holder, maxParts: inputs.maxParts }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
       }
       await endLease(repo, issue, leased, token);
     }
@@ -472,7 +474,7 @@ async function main() {
     const refused = refusalExit(e, { stage: "work", issue });
     if (refused) {
       log(e.message.slice(0, 300));
-      await applyExit(repo, { issue, pr, exit: "blocked", reason: refused.reason, key: refused.key, cause: "setup", notify: inputs.notify, stage: "work" }, token).catch((x) => log(`exit after refusal failed: ${x.message.slice(0, 120)}`));
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: refused.reason, key: refused.key, cause: "setup", notify: inputs.notify, stage: "work" }, token).catch((x) => log(`exit after refusal failed: ${x.message.slice(0, 120)}`));
       await finish("blocked", refused.reason);
       return;
     }
@@ -480,20 +482,20 @@ async function main() {
     // `provider-quota` Block elsewhere (session.mjs usageLimitExit).
     if (e?.code === USAGE_LIMIT) {
       const pause = local && pauseNow ? await pauseNow().catch((x) => log(`the pause's record could not be read, so the next stage starts fresh: ${String(x?.message || x).slice(0, 160)}`) ?? null) : null;
-      await usageLimitExit(e, { local, records, finish, pause, goOn: limits?.limit, block: (reason, cause) => applyExit(repo, { issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "work" }, token) });
+      await usageLimitExit(e, { local, records, finish, pause, goOn: limits?.limit, block: (reason, cause) => applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: inputs.notify, stage: "work" }, token) });
       return;
     }
     // This machine's network or GitHub's spent rate limit, not the stage: paused locally, an External Block elsewhere
     // (session.mjs outageExit): `outage`, which mentions no one (the dispatcher relaunches the stage, and its own notice
     // mentions the person once that is used up), or `provider-quota`, which waits for the person it mentions.
     if (unreachable(e)) {
-      await outageExit(e, { local, records, finish, deadlineAt, block: (reason, cause) => applyExit(repo, { issue, pr, exit: "blocked", reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }, token) });
+      await outageExit(e, { local, records, finish, deadlineAt, block: (reason, cause) => applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause, notify: cause === "outage" ? null : inputs.notify, stage: "outage" }, token) });
       return;
     }
     log(`worker crashed: ${e.message.slice(0, 300)}`);
     // A system error by its code and call alone: its message names a path on this machine (postedError).
     const reason = `worker crashed: ${postedError(e, { log: "the stage's log" }).slice(0, 200)}`;
-    await applyExit(repo, { issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "crash" }, token).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, cause: "pendulum", notify: inputs.notify, stage: "crash" }, token).catch((x) => log(`exit after crash failed: ${x.message.slice(0, 120)}`));
     await finish("blocked", reason);
     throw e;
   }
@@ -528,7 +530,7 @@ async function main() {
   // This stage's own holder (reconcile.mjs stageHolder), unless its parent handed it one (a local loop's stage): the
   // pass that started it never shares it, so that pass's next tick waits for this stage's lease.
   if (!process.env.PENDULUM_LEASE_HOLDER) setHolder(stageHolder(self().holder, "work", issue));
-  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel }, left: () => remainingMs(deadlineAt) });
+  const begun = await beginStage(repo, issue, "work", token, { read: { issue: issueData, label: inputs.objectiveLabel, maxParts: inputs.maxParts }, left: () => remainingMs(deadlineAt) });
   if (!begun.ok) {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
     // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
@@ -561,7 +563,7 @@ async function main() {
   // No agent uid on this runner (no sudo, no systemd): an admitted run Blocks here.
   if (access.agentError) {
     const block = doctorBlock([access.agentError]);
-    await applyExit(repo, { issue, pr: null, exit: "blocked", ...block, notify: inputs.notify }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", ...block, notify: inputs.notify }, token);
     await finish("blocked", block.reason);
     return;
   }
@@ -600,7 +602,7 @@ async function main() {
   // Only text a writer wrote reaches a harness (objective-trust.mjs): the stage acts on the title and body read with their
   // author, last editor and latest title renamer, and Blocks before any harness when one cannot push and is not a pinned
   // maintainer.
-  const trusted = await authorGate({ repo, issue, issueData, notify: inputs.notify, opts: token, apply: applyExit });
+  const trusted = await authorGate({ repo, issue, issueData, notify: inputs.notify, opts: token, apply: gateExit });
   if (!trusted.ok) {
     log(trusted.reason);
     await finish("blocked", trusted.reason);
@@ -612,7 +614,7 @@ async function main() {
   // The harness and models this Objective runs on (objective-trust.mjs choiceGate): its harness and model labels, read
   // with the text, over the repository's defaults; a label no writer applied, two of one kind, a model the harness cannot
   // run, or a harness other than the one this stage was prepared for Blocks before any harness.
-  const chosen = await choiceGate({ repo, issue, labels: trusted.labels, args, pr: prNow, notify: inputs.notify, opts: token, apply: applyExit, stage: "work" });
+  const chosen = await choiceGate({ repo, issue, labels: trusted.labels, args, pr: prNow, notify: inputs.notify, opts: token, apply: gateExit, stage: "work" });
   if (!chosen.ok) {
     log(chosen.reason);
     await finish("blocked", chosen.reason);
@@ -627,7 +629,7 @@ async function main() {
   if (chosen.hosts.length) log(`this Objective's host labels open ${chosen.hosts.join(", ")} to its sandboxes`);
   // The account it runs on off local mode (objective-trust.mjs accountGate, #267): the one its labels pick, when the
   // repository declares accounts, must be the one whose credential this stage was given, or it Blocks before any harness.
-  const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: prNow, notify: inputs.notify, opts: token, apply: applyExit, stage: "work" });
+  const acct = await accountGate({ repo, issue, harness: inputs.harness, labels: trusted.labels, local, pr: prNow, notify: inputs.notify, opts: token, apply: gateExit, stage: "work" });
   if (acct.wait) {
     log(acct.wait);
     await finish("skipped", acct.wait);
@@ -656,14 +658,14 @@ async function main() {
   if (failed.length) {
     // The rows decide the Block (doctorBlock): each failing check named once, and the step its row names as the fix.
     const block = doctorBlock(failed);
-    await applyExit(repo, { issue, pr: null, exit: "blocked", ...block, notify: inputs.notify }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", ...block, notify: inputs.notify }, token);
     await finish("blocked", block.reason);
     return;
   }
   // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
   // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, this stage starts nothing and the
   // Objective Blocks naming the cap and the total.
-  const capped = await stageStart({ inputs, repo, issue, pr: prNow, opts: token, apply: applyExit, stage: "work", self: `work:${progress.runId}` });
+  const capped = await stageStart({ inputs, repo, issue, pr: prNow, opts: token, apply: gateExit, stage: "work", self: `work:${progress.runId}` });
   afterBlock = capped.afterBlock;
   prBefore = !!prNow;
   if (!capped.ok) {
@@ -710,7 +712,7 @@ async function main() {
   // this text. An edit by people who vouch for it is judged first (the edit check): wording only keeps the plan.
   // The edit check's line goes out with the stage's first write (progress.note): the stage does not know yet whether it is
   // a send-back's rebase.
-  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, labeledAt, work: true, pr: prNow, objectiveLabel: inputs.objectiveLabel, notify: inputs.notify, opts: token, apply: applyExit, stage: "work", check: editCheck, progress: progress.note });
+  const planned = await planGate({ repo, issue, sha: trusted.sha, text: { title: issueData.title, body: issueData.body, labels: trusted.labels }, editedAt: trusted.editedAt, labeledAt, work: true, pr: prNow, objectiveLabel: inputs.objectiveLabel, notify: inputs.notify, opts: token, apply: gateExit, stage: "work", check: editCheck, progress: progress.note });
   if (!planned.ok) {
     log(planned.reason);
     await finish("blocked", planned.reason);
@@ -729,7 +731,7 @@ async function main() {
   if (named) {
     log(`plan-time Question: ${named}`);
     const asking = await findPr(repo, `pendulum/${issue}`, token).catch(() => null);
-    await applyExit(repo, { issue, pr: asking, exit: "question", reason: named, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: named, notify: inputs.notify, stage: "work", askOnIssue: true }, token);
     await finish("question", named);
     return;
   }
@@ -749,7 +751,7 @@ async function main() {
     }
   };
   const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
-  if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, finish })) return;
+  if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, maxParts: inputs.maxParts, finish })) return;
 
   // A protected path the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
   // harness runs, and how it goes instead (the hand-over). Most needs show only in the plan or the work: the plan's
@@ -768,13 +770,13 @@ async function main() {
   const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   let outbox;
   try {
-    outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum });
+    outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt: srtConfined(inputs.harness, process.env), protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum });
     // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
     outbox.beforePush = () => beforeExit?.();
   } catch (e) {
     if (e.code !== "ref-collision") throw e;
     log(e.message);
-    await applyExit(repo, { issue, pr: null, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
     await finish("blocked", e.message);
     return;
   }
@@ -820,7 +822,7 @@ async function main() {
   } catch (e) {
     if (e?.code !== "clone-clean") throw e;
     log(e.message);
-    await applyExit(repo, { issue, pr: null, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
     await finish("blocked", e.message);
     return;
   }
@@ -837,7 +839,7 @@ async function main() {
   if (access.agent) await pinRunnerGit(checkout, childBase);
   if (lfs.used) log(!lfs.ok ? lfs.reason : lfs.warning ? `warning: ${lfs.warning}; the run goes on with pointer files` : "Git LFS: filters set up in the checkout, objects handed over");
   if (!lfs.ok) {
-    await applyExit(repo, { issue, pr: null, exit: "blocked", reason: lfs.reason, cause: "setup", notify: inputs.notify, stage: "lfs" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: lfs.reason, cause: "setup", notify: inputs.notify, stage: "lfs" }, token);
     await finish("blocked", lfs.reason);
     return;
   }
@@ -885,7 +887,7 @@ async function main() {
     await handoverRebase(repo, issue, { paths, defaultBranch }, token).catch((e) => log(`hand-over notice: ${String(e?.message || e).slice(0, 120)}`));
     const reason = `rebasing ${branch} onto ${defaultBranch} conflicts in protected paths, which its agent never resolves: ${paths.slice(0, 10).join(", ")}`;
     const fix = `Fix by rebasing \`${branch}\` onto \`origin/${defaultBranch}\` by hand, resolving those files, and pushing it.`;
-    await applyExit(repo, { issue, pr: openPr, exit: "blocked", reason, fix, cause: "work", notify: inputs.notify, stage: "rebase" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: openPr, exit: "blocked", reason, fix, cause: "work", notify: inputs.notify, stage: "rebase" }, token);
     await finish("blocked", reason);
     return true;
   };
@@ -959,7 +961,7 @@ async function main() {
     const s = await runSetup({ tree, command: inputs.setup, env: access.agent ? { ...childBase, TMPDIR: tmp.pendulum } : childBase, asRunner: !!access.agent, deadlineAt, head: "setup failed:" });
     if (!s.ok) {
       const reason = s.reason;
-      await applyExit(repo, { issue, pr: null, exit: "blocked", reason, cause: "setup", notify: inputs.notify, stage: "setup" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason, cause: "setup", notify: inputs.notify, stage: "setup" }, token);
       await finish("blocked", reason);
       return;
     }
@@ -985,7 +987,7 @@ async function main() {
     const ended = installEnd(i, { continued: !!continued, command: install });
     if (ended.block) {
       const reason = ended.block;
-      await applyExit(repo, { issue, pr: null, exit: "blocked", reason, cause: "setup", notify: inputs.notify, stage: "install" }, token);
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason, cause: "setup", notify: inputs.notify, stage: "install" }, token);
       await finish("blocked", reason);
       return;
     }
@@ -1014,7 +1016,7 @@ async function main() {
   // The token, the other values, and the key itself (which the shell no longer holds): masked in what the stage saves.
   shellSecretValues = [...Object.values(shellSecrets), ...opened.masked];
   if (opened.blocked) {
-    await applyExit(repo, { issue, pr: null, exit: "blocked", reason: opened.blocked, cause: "setup", notify: inputs.notify, stage: "work" }, token);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: opened.blocked, cause: "setup", notify: inputs.notify, stage: "work" }, token);
     await finish("blocked", opened.blocked);
     return;
   }
@@ -1606,7 +1608,7 @@ async function main() {
   // A Block that came from an outage (an exit step that met it) ends the stage on that outage instead (session.mjs
   // outageFirst, outageExit); any other Block stands.
   outageFirst(decision);
-  const applied = await applyExit(repo, { issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? validation?.lastOutput : "", notify: inputs.notify, stage: "work", askOnIssue: askedAtPlan, fix, cause: decision.cause, next: decision.next ?? null, delivers }, token);
+  const applied = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? validation?.lastOutput : "", notify: inputs.notify, stage: "work", askOnIssue: askedAtPlan, fix, cause: decision.cause, next: decision.next ?? null, delivers }, token);
   await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
   }
 }

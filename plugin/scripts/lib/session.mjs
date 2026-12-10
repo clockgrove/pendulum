@@ -72,7 +72,7 @@ import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
-import { closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
+import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, siblingTrials } from "./overlap.mjs";
@@ -2956,7 +2956,9 @@ export async function stateCard(repo, issue, { exit, reason, form = null, next =
   await endCard(repo, issue, { token }, { exit, reason, form, next, appId: input("app_id") || process.env.PENDULUM_LOCAL_APP_ID || process.env.PENDULUM_NOTICE_APP_ID || null, log, timeoutMs: STATE_CARD_MS }).catch((e) => log(`#${issue}: the ${exit} card was not written (${String(e?.message || e).slice(0, 120)})`));
 }
 
-export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null }, { token, notice = null, holder = undefined }) {
+export async function applyExit(repo, { issue, pr, exit, reason, detail = "", notify, stage = "work", key = null, askOnIssue = false, fix = null, cause = "pendulum", next = null, card = true, delivers = null, followed = null, maxParts }, { token, notice = null, holder = undefined }) {
+  // The split's cap the drawn state reads (reconcile.mjs partCap): checked first, so no exit is half written without it.
+  partCap(maxParts);
   // The reason and the output can carry the harness's words (its exit record, a command's output): published as
   // Pendulum, they are sanitised like every other harness text (handoff.mjs sanitize).
   reason = sanitize(reason || "", { max: 2000 });
@@ -2966,7 +2968,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
   // The exit's one fact about what happens next: its record (reconcile.mjs writeExit). The label and the card are then
   // drawn from it (settle), never set here.
   const record = (fields) => writeExit(repo, issue, { kind: exit, stage, pr: pr?.number ?? null, reason, delivers, followed, ...fields }, { token });
-  const draw = () => settleState(repo, issue, { token }, holder ? { holder } : {}, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
+  const draw = () => settleState(repo, issue, { token }, { maxParts, ...(holder ? { holder } : {}) }, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
   // One comment per run (not per stage): a second notice must be a new comment so the @mention notifies again.
   const runId = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT || 1}` : String(Date.now());
   if (exit === "blocked") {
@@ -2989,7 +2991,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     if (undrafted) {
       log(`draft: ${String(undrafted.message || undrafted).slice(0, 120)}`);
       // No PR to the Block: it would try the same draft again, and say the PR is one.
-      return applyExit(repo, { issue, pr: null, exit: "blocked", ...undraftedBlock(pr, undrafted, reason), notify, stage, cause: "pendulum" }, { token, notice, holder });
+      return applyExit(repo, { maxParts, issue, pr: null, exit: "blocked", ...undraftedBlock(pr, undrafted, reason), notify, stage, cause: "pendulum" }, { token, notice, holder });
     }
     // Where it is answered (logic.mjs questionForm): its notice's text, its marker, its record, and so whether a
     // maintainer's comment alone resumes it (reconcile.mjs), all come from this one decision.

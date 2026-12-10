@@ -331,7 +331,7 @@ export async function readContext({ repo, n, ev, inputs, opts, readEventTime, ru
   if (ev.kind !== "stage" && hasLocalLabel(issueData)) return { skip: `#${n} is a local loop's (${LOCAL_LABEL})` };
   const [{ project, card }, comments, events, review, headSha, at] = await reads;
   // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs): never a label's.
-  const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder });
+  const facts = factsOf({ issue: issueData, comments, now: githubNow(), label: inputs.objectiveLabel, holder: self().holder, maxParts: inputs.maxParts });
   const state = reconcile(facts).state;
   // A stage's own cleanup can still collect usage and stop its sandbox when the Objective is held.
   let hold = null;
@@ -969,7 +969,7 @@ export const failedStartCause = (kind) => (kind === "quota" ? "provider-quota" :
 
 /** The Objective Blocked with Pendulum's own reason (codes and times) and its cause (logic.mjs BLOCK_CAUSES). */
 async function block({ repo, n, inputs, opts }, reason, cause = "pendulum", fix = null) {
-  await applyExit(repo, { issue: n, pr: null, exit: "blocked", reason, cause, notify: inputs.notify, stage: "launch", ...(fix ? { fix } : {}) }, opts).catch((x) => log(`exit: ${x.message.slice(0, 120)}`));
+  await applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr: null, exit: "blocked", reason, cause, notify: inputs.notify, stage: "launch", ...(fix ? { fix } : {}) }, opts).catch((x) => log(`exit: ${x.message.slice(0, 120)}`));
   return { exit: "blocked", reason, failed: true };
 }
 
@@ -1356,7 +1356,7 @@ async function dropQuotaNote({ repo, n, opts }, comments = null) {
 async function quotaWait(run, ctx, { stage, error, quota }) {
   const { inputs, repo, n, opts, adapter, repoId } = run;
   const { sweep, storageReport, storageLine } = await import("./sweep.mjs");
-  const swept = await sweep({ adapter, repo, repoId, opts, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot: tmpdir(), harness: inputs.harness, collectSlots: 0 }).catch((e) => {
+  const swept = await sweep({ adapter, repo, repoId, opts, objectiveLabel: inputs.objectiveLabel, maxParts: inputs.maxParts, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot: tmpdir(), harness: inputs.harness, collectSlots: 0 }).catch((e) => {
     log(`#${n}: the quota sweep failed (${e.code ?? e.status ?? "error"}): ${String(e.message).slice(0, 200)}`);
     return { results: [], images: [] };
   });
