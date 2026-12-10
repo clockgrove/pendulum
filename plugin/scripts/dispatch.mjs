@@ -1487,6 +1487,25 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     // The queue's own check timeout (minutes, null when unread), read once per tick with the bound it sets.
     let queueTimeout;
     const cache = {};
+    // Each In-review Objective's own reads, made a few at a time before the loop (#911): its timeline, its open PR, that
+    // PR settled and its rebase markers. They read only that Objective's issue and PR, so none waits on another's; the
+    // loop below then decides and writes one Objective at a time, in order, as before (a merge pass still sees the queue
+    // entries the passes before it made). As many at once as the relation reads, for the same cause (GitHub's secondary
+    // rate limit on concurrent requests). A read that throws is made again in the loop, which says it.
+    const owed = (issue) => backend().trigger.routes(issue) && !restarting[issue.number] && statuses[issue.number] === "In review" && !!recon[issue.number];
+    const pre = new Map();
+    await pooled(issues.filter(owed), RELATION_READS, async (issue) => {
+      try {
+        timelines[issue.number] ??= await timelineOf(repo, issue.number, cached).catch(() => null);
+        let prRead = true;
+        const open = await findPr(repo, `pendulum/${issue.number}`, opts).catch(() => ((prRead = false), null));
+        const pr = open ? await getPrSettled(repo, open.number, opts).catch(() => null) : null;
+        const marks = open ? await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts) : null;
+        pre.set(issue.number, { prRead, open, pr, marks });
+      } catch {
+        // Read again in the loop, where a failure is said.
+      }
+    });
     for (const issue of issues) {
       // One Objective whose read or decision throws is said and read again next tick; the rest of the tick goes on.
       try {
@@ -1499,17 +1518,18 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         if (statuses[issue.number] !== "In review" || !recon[issue.number]) continue;
         timelines[issue.number] ??= await timelineOf(repo, issue.number, cached).catch(() => null);
         if (await draftHeld(issue.number, timelines[issue.number])) continue;
-        let prRead = true;
-        const open = await findPr(repo, `pendulum/${issue.number}`, opts).catch(() => ((prRead = false), null));
+        const got = pre.get(issue.number);
+        let prRead = got ? got.prRead : true;
+        const open = got ? got.open : await findPr(repo, `pendulum/${issue.number}`, opts).catch(() => ((prRead = false), null));
         // Read once this tick: the sibling ordering below takes it rather than read it again (overlap.mjs prFinder).
         if (prRead) prsSeen[issue.number] = open;
         // No open PR: a merged one is followed by the pass above, on the next read of its facts.
         if (!open) continue;
-        const pr = await getPrSettled(repo, open.number, opts).catch(() => null);
+        const pr = got?.marks ? got.pr : await getPrSettled(repo, open.number, opts).catch(() => null);
         // A send-back marker names the head it saw. One whose head is still the PR's head produced no push (the
         // worker job never ran, or died), so it is no rebase toward the bound; the issue is sent again.
         // A human recovery (re-applying pendulum:objective) starts the count over (session.mjs rebaseMarkers).
-        const marks = await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts);
+        const marks = got?.marks ?? (await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts));
         const { recent, already, since, record, stuck, unread, wait, accountWait, rebaseWait, baseWait } = marks;
         const reviewing = (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
         // A review stage that ended waiting for a third-party reviewer (third-party-review.mjs): its PR is left as it is
