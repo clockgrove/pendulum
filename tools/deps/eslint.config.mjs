@@ -157,6 +157,31 @@ const SOURCE_TEXT_BASELINE = {
   "plugin/test/wake.test.mjs": 1,
 };
 
+// A decision on an error's prose (`e.message.includes("rate limit")`, `/timeout/.test(err.message)`): the wording is a
+// library's or a server's, and changes under us. Decide on the code, the status or the structure the error carries.
+const MATCHERS = new Set(["includes", "match", "matchAll", "startsWith", "endsWith", "search", "test"]);
+const isMessage = (n) => {
+  while (n && (n.type === "ChainExpression" || (n.type === "CallExpression" && n.callee.type === "Identifier" && n.callee.name === "String"))) n = n.type === "ChainExpression" ? n.expression : n.arguments[0];
+  return n?.type === "MemberExpression" && !n.computed && n.property.name === "message" && n.object.type !== "ThisExpression";
+};
+const noMessageDecision = {
+  meta: { type: "problem", messages: { prose: "A decision on an error's message text; decide on its code, status or structure." } },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const c = node.callee.type === "ChainExpression" ? node.callee.expression : node.callee;
+        if (c.type !== "MemberExpression" || !MATCHERS.has(c.property.name)) return;
+        if (isMessage(c.object) || (c.property.name === "test" && node.arguments.some(isMessage))) context.report({ node, messageId: "prose" });
+      },
+      BinaryExpression(node) {
+        if (!["===", "!==", "==", "!="].includes(node.operator)) return;
+        const lit = (n) => n.type === "Literal" && typeof n.value === "string";
+        if ((isMessage(node.left) && lit(node.right)) || (isMessage(node.right) && lit(node.left))) context.report({ node, messageId: "prose" });
+      },
+    };
+  },
+};
+
 export default [
   { ignores: ["plugin/vendor/**", "**/node_modules/**"] },
   {
@@ -164,7 +189,7 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
     // Directives name rules this config leaves off on purpose; an unused one is no fault.
     linterOptions: { reportUnusedDisableDirectives: "off" },
-    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport } } },
+    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-message-decision": noMessageDecision } } },
     rules: {
       "pendulum/no-shadowed-import": "error",
       "no-undef": "error",
@@ -218,6 +243,8 @@ export default [
       "valid-typeof": "error",
     },
   },
+  // The product decides on structure; the bench may read a server's words where it proves what GitHub did.
+  { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error" } },
   {
     files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
     plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-long-sleep": noLongSleep, "child-env-home": childEnvHome } } },

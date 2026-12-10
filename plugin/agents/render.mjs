@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Render agents/source.json into the three harness formats. Node 22, no dependencies.
 //   node agents/render.mjs            writes claude/, codex/, copilot/ beside this file
+//   node agents/render.mjs --check    writes nothing; exits 1 naming each file that differs from its render
 // The model is pinned in every file and never passed at spawn time (Codex drops a
 // spawn-time model for role agents). A null copilot model means Copilot's default:
 // the file then carries no model line and no model-policy, since there is nothing to require.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,11 +69,21 @@ const targets = [
   ["copilot", (a) => `${a.name}.agent.md`, copilot],
 ];
 
+const check = process.argv.includes("--check");
+const stale = [];
 for (const [dir, fileName, render] of targets) {
-  mkdirSync(join(here, dir), { recursive: true });
+  if (!check) mkdirSync(join(here, dir), { recursive: true });
   for (const a of agents) {
     const file = join(here, dir, fileName(a));
+    if (check) {
+      if (!existsSync(file) || readFileSync(file, "utf8") !== render(a)) stale.push(file);
+      continue;
+    }
     writeFileSync(file, render(a));
     console.log(`wrote ${file}`);
   }
+}
+if (stale.length) {
+  console.error(`not as source.json renders them (run node plugin/agents/render.mjs):\n${stale.join("\n")}`);
+  process.exit(1);
 }

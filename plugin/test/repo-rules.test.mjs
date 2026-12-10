@@ -32,3 +32,45 @@ test("the jobs a pull request runs are the pinned set", () => {
   }
   assert.deepEqual(shape, PER_PR);
 });
+
+test("every issue form files its issue with a native type", () => {
+  const forms = tracked(".github/ISSUE_TEMPLATE/*.yml").filter((f) => !f.endsWith("/config.yml"));
+  assert.ok(forms.length);
+  assert.deepEqual(forms.filter((f) => !["Feature", "Bug", "Task"].includes(parseYaml(readFileSync(join(ROOT, f), "utf8")).type)), []);
+});
+
+test("the committed agent files are what plugin/agents/source.json renders", () => {
+  execFileSync(process.execPath, [join(ROOT, "plugin", "agents", "render.mjs"), "--check"], { env: { HOME: process.env.HOME, PATH: process.env.PATH }, stdio: "pipe" });
+});
+
+// GitHub's heading anchors: lower case, punctuation but `-` and `_` dropped, each space a hyphen; a repeat gets -1, -2.
+const anchorsOf = (md) => {
+  const seen = new Map();
+  return new Set(md.replace(/^```[\s\S]*?^```/gm, "").split("\n").filter((l) => /^#{1,6} /.test(l)).map((l) => {
+    const base = l.replace(/^#+ /, "").trim().toLowerCase().replace(/[`*]/g, "").replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/ /g, "-");
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return n ? `${base}-${n}` : base;
+  }));
+};
+test("every relative link in the docs and skills names a file that exists, and a heading it has", () => {
+  const broken = [];
+  for (const f of tracked("*.md").filter((p) => !p.startsWith("plugin/vendor/") && !p.includes("/fixtures/"))) {
+    const md = readFileSync(join(ROOT, f), "utf8").replace(/^```[\s\S]*?^```/gm, "").replace(/`[^`\n]*`/g, "");
+    for (const [, target] of md.matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^[a-z]+:/i.test(target)) continue;
+      const [path, anchor] = target.split("#");
+      const file = path ? join(ROOT, f, "..", decodeURIComponent(path)) : join(ROOT, f);
+      let text = null;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (e) {
+        if (e.code === "EISDIR") continue;
+        broken.push(`${f}: ${target} (no such file)`);
+        continue;
+      }
+      if (anchor && file.endsWith(".md") && !anchorsOf(text).has(anchor.toLowerCase())) broken.push(`${f}: ${target} (no such heading)`);
+    }
+  }
+  assert.deepEqual(broken, []);
+});

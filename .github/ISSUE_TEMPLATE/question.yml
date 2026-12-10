@@ -1,5 +1,6 @@
 name: Question or idea
 description: Ask how to do something with Pendulum, or suggest a change.
+type: Task
 body:
   - type: markdown
     attributes:
