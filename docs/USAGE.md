@@ -89,6 +89,7 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 
 - **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
 - **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
+- **Locally it runs beside the usual pass** (on a runner, after it): the review takes as long as the slower.
 - **It costs one more reviewer call,** within `max_usd`. Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
 - **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review` to start one now). A PR already waiting to merge merges on its earlier review.
 

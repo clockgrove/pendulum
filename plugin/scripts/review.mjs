@@ -268,6 +268,36 @@ export function foundationCall({ harness, model, effort, label, timeoutMs, promp
 }
 
 /**
+ * A reviewer call's cap while a foundation Objective's two passes run beside each other (#906): what the pass has left
+ * (`left`), less the cap of the other pass's call in flight (`otherCap`), halved while the other pass is still to start a
+ * call (`otherWaiting`), so the calls never spend past `left` together.
+ */
+export const besideCap = ({ left, otherCap = 0, otherWaiting = false }) => Math.max(0, left - otherCap) / (otherWaiting ? 2 : 1);
+
+/**
+ * A pass started beside the stage's own calls (#906): `start(signal)` runs now. Its failure is held, never an unhandled
+ * rejection, and `onFail` is told at once, so the stage stops its own call and ends on it (`failed`). `end()` stops the
+ * pass and waits for it, so no call outlives the stage.
+ */
+export function besidePass(start, { onFail = () => {} } = {}) {
+  const stop = new AbortController();
+  let failed = null;
+  const run = (async () => start(stop.signal))();
+  run.catch((error) => {
+    failed = { error };
+    onFail(error);
+  });
+  return {
+    run,
+    failed: () => failed,
+    end: async () => {
+      stop.abort();
+      await run.catch(() => null);
+    },
+  };
+}
+
+/**
  * The foundation pass (foundationPrompt): one reviewer call, rerun once like the first pass when it misses (no answer,
  * or no JSON: handoff.mjs reviewMissed with `judges` false, as it judges no entry; on the fallback reviewer where the harness has one),
  * never after a provider's refusal. Each call starts only with budget and time left: `over()` true (max_usd spent) ends
@@ -1876,13 +1906,88 @@ async function main() {
     log(`reviewer on ${inputs.reviewerModel || `${inputs.harness}'s default model`} at ${inputs.reviewerEffort || `${inputs.harness}'s default effort`}`);
     await progress(`reviewer ${inputs.reviewerModel || inputs.harness}${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, beside: !!overlap?.besideText() });
   }
+  // A foundation Objective's second pass (foundationReview). Where the backend keeps each harness run apart (local mode,
+  // backend.mjs `apart`), it starts beside the first (#906): neither reads the other's answer, so the review takes about
+  // as long as the slower of the two; on a runner it starts once the first pass has an answer. Its comments go up in the
+  // same review as the first pass's; without an answer from it nothing is posted, so a later run reviews the PR again
+  // whole. Each pass's call in flight holds its cap (`lanes`), and the other pass's next call gets what that leaves
+  // (besideCap), so together they never spend past what the pass has left. Its failure stops the first pass's call
+  // (`firstStop`) and ends the stage once that call returns; the stage ending first stops it and waits (endFoundation).
+  const lanes = { review: { on: !alreadyReviewed, cap: null }, foundation: { on: false, cap: null } };
+  const capFor = (lane) => {
+    const other = lanes[lane === "review" ? "foundation" : "review"];
+    return besideCap({ left: Math.max(0, passCap() - sumSpend(records).usd), otherCap: other.cap ?? 0, otherWaiting: other.on && other.cap === null });
+  };
+  // A capped stage starts no call with nothing left for it: a cap of 0 would be no cap.
+  const noShare = (lane) => Number(passCap()) > 0 && !(capFor(lane) > 0);
+  const firstStop = new AbortController();
+  const startFoundation = () =>
+    besidePass(
+      async (stop) => {
+        lanes.foundation.on = true;
+        const signal = overlap?.signal ? AbortSignal.any([overlap.signal, stop]) : stop;
+        log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
+        await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
+        const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
+        try {
+          return await foundationReview({
+            model: inputs.reviewerModel,
+            effort: inputs.reviewerEffort,
+            fallback: inputs.reviewerFallback,
+            over: () => over() || overBudget || noShare("foundation"),
+            timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
+            run: async ({ model, effort, label, timeoutMs }) => {
+              lanes.foundation.cap = capFor("foundation");
+              const rec = await runHarness(
+                foundationCall({
+                  harness: inputs.harness,
+                  model,
+                  effort,
+                  label,
+                  timeoutMs,
+                  prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
+                  maxUsd: lanes.foundation.cap,
+                  cwd: checkout,
+                  env: harnessEnv,
+                  eventsFile,
+                  onLine: foundationLive.onLine,
+                  onPass: foundationLive.onPass,
+                  signal,
+                }),
+              );
+              mark(rec, rec);
+              records.push(rec);
+              lanes.foundation.cap = null;
+              return rec;
+            },
+          });
+        } finally {
+          lanes.foundation.on = false;
+          await foundationLive.finish();
+        }
+      },
+      { onFail: () => firstStop.abort() },
+    );
+  let foundationPass = foundationDue && !alreadyReviewed && backend().sandbox.apart ? startFoundation() : null;
+  const endFoundation = async () => foundationPass?.end();
+  // The foundation pass beside it failed: the stage ends on that failure, with the first pass's call booked.
+  const foundationFailed = () => {
+    if (foundationPass?.failed()) throw foundationPass.failed().error;
+  };
+  // A first-pass call that throws stops the foundation pass beside it and waits for it first.
+  const firstCall = (call) =>
+    call.catch(async (e) => {
+      await endFoundation();
+      throw e;
+    });
+  const firstSignal = overlap ? AbortSignal.any([overlap.signal, firstStop.signal]) : firstStop.signal;
   const reviewLive = alreadyReviewed ? null : liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
-  const reviewRec = alreadyReviewed ? { ok: true, noRun: true, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no reviewer run: already reviewed" } : await reviewerCall(io, {
+  const reviewRec = alreadyReviewed ? { ok: true, noRun: true, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no reviewer run: already reviewed" } : await firstCall(reviewerCall(io, {
     harness: inputs.harness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
     prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
-    maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
+    maxUsd: (lanes.review.cap = capFor("review")),
     agent: inputs.harness === "codex" ? undefined : "reviewer",
     reviewer: true,
     cwd: checkout,
@@ -1893,19 +1998,24 @@ async function main() {
     onLine: reviewLive?.onLine,
     onPass: reviewLive?.onPass,
     // The pass beside it ending the stage (a conflict, checks that never start, a red that stays) ends the reviewer too.
-    ...(overlap ? { signal: overlap.signal } : {}),
-  });
+    signal: firstSignal,
+  }));
   await reviewLive?.finish();
-  if (!alreadyReviewed) mark(reviewRec, reviewRec);
+  if (!alreadyReviewed) {
+    mark(reviewRec, reviewRec);
+    records.push(reviewRec);
+    lanes.review.cap = null;
+  }
+  foundationFailed();
   // The pass beside the reviewer ended the stage: its end, with nothing posted (the next stage reviews the head it works on).
-  const overlapEnded = async (...recs) => {
-    records.push(...recs);
+  const overlapEnded = async () => {
+    await endFoundation();
     const pre = await overlap.reviewerDone();
     overlap = null;
     stopOverlap = null;
     await preSettled(pre);
   };
-  if (overlap?.ends()) return overlapEnded(reviewRec);
+  if (overlap?.ends()) return overlapEnded();
   // A pass that missed (handoff.mjs reviewMissed: the call failed, as a crash, a non-zero exit, a cap or an idle kill
   // does; its answer held no JSON; or it judged none of the issue's acceptance entries) reruns once in a fresh session,
   // on every harness: on the fallback reviewer where the harness has one (Claude's Opus 5.5 at xhigh), else on the same
@@ -1924,14 +2034,16 @@ async function main() {
   else if (reviewRerun({ missed, refusal: reviewRec.refusal, retryTimeout })) {
     const again = reviewRetry({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, fallback: inputs.reviewerFallback });
     log(`reviewer on ${inputs.reviewerModel || inputs.harness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.harness}${again.effort ? ` at ${again.effort}` : ""}`);
-    records.push(reviewRec);
-    if (over() || overBudget) return blockedAtCap("the reviewer's rerun");
-    retryRec = await reviewerCall(io, {
+    if (over() || overBudget || noShare("review")) {
+      await endFoundation();
+      return blockedAtCap("the reviewer's rerun");
+    }
+    retryRec = await firstCall(reviewerCall(io, {
       harness: inputs.harness,
       model: again.model,
       effort: again.effort,
       prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
-      maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
+      maxUsd: (lanes.review.cap = capFor("review")),
       agent: inputs.harness === "codex" ? undefined : "reviewer",
       reviewer: true,
       cwd: checkout,
@@ -1939,17 +2051,21 @@ async function main() {
       timeoutMs: retryTimeout,
       eventsFile,
       label: again.label,
-      ...(overlap ? { signal: overlap.signal } : {}),
-    });
+      signal: firstSignal,
+    }));
     mark(retryRec, retryRec);
-    if (overlap?.ends()) return overlapEnded(retryRec);
+    records.push(retryRec);
+    lanes.review.cap = null;
+    foundationFailed();
+    if (overlap?.ends()) return overlapEnded();
   }
-  if (!alreadyReviewed) records.push(retryRec || reviewRec);
+  lanes.review.on = false;
   // The call whose answer goes up: the rerun's when it produced a review, else the first pass's when that did (a pass that
   // ran but judged nothing, then a rerun that failed). Neither did: no review exists, so nothing is posted (no placeholder
   // stands in for it) and the stage Blocks; Pendulum never merges past the review (handoff.mjs reviewAnswer).
   const answer = alreadyReviewed ? reviewRec : reviewAnswer(reviewRec, retryRec, reviewOf);
   if (!answer) {
+    await endFoundation();
     const reason = reviewRec.refusal && !retryRec ? refusalReason(reviewRec.refusal) : noReviewReason([reviewRec, retryRec], reviewOf);
     const cause = reviewRec.refusal && !retryRec ? refusalCause(reviewRec.refusal) : "pendulum";
     log(reason);
@@ -1959,43 +2075,11 @@ async function main() {
     return;
   }
   if (retryRec && answer === reviewRec) log(`the reviewer's rerun ended in ${reviewCallEnd(retryRec, reviewOf(retryRec))}; posting the first pass's answer`);
-  // A foundation Objective's second pass (foundationReview): its comments go up in the same review as the first pass's.
-  // Without an answer from it nothing is posted, as for the first pass, so a later run reviews the PR again whole.
+  // The foundation pass's answer: the one started beside the first pass, once it ends, or one started now.
   let found = null;
   if (foundationDue) {
-    log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
-    await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
-    const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
-    found = await foundationReview({
-      model: inputs.reviewerModel,
-      effort: inputs.reviewerEffort,
-      fallback: inputs.reviewerFallback,
-      over: () => over() || overBudget,
-      timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
-      run: async ({ model, effort, label, timeoutMs }) => {
-        const rec = await runHarness(
-          foundationCall({
-            harness: inputs.harness,
-            model,
-            effort,
-            label,
-            timeoutMs,
-            prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
-            maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
-            cwd: checkout,
-            env: harnessEnv,
-            eventsFile,
-            onLine: foundationLive.onLine,
-            onPass: foundationLive.onPass,
-            signal: overlap?.signal ?? null,
-          }),
-        );
-        mark(rec, rec);
-        records.push(rec);
-        return rec;
-      },
-    });
-    await foundationLive.finish();
+    foundationPass ??= startFoundation();
+    found = await foundationPass.run;
     if (overlap?.ends()) return overlapEnded();
     if (found.stop === "cap") return blockedAtCap("the foundation pass");
     if (found.stop === "time") return blockedAtTime("the foundation pass");
