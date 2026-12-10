@@ -17,7 +17,7 @@ import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
-import { leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
+import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -396,6 +396,35 @@ export const SCENARIOS = [
       const blocks = await c.blockMarks(f.number);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       return c.pass("merged with no Block");
+    },
+  },
+  {
+    name: "checks-wait",
+    issues: "#908",
+    minutes: 45,
+    proves: "a review stage with nothing to answer while the head's required checks still run ends waiting on that head, holding no runner or slot; once the checks end the dispatcher puts the review label back, and the review stage that takes it up merges the PR with no Block",
+    cost: "one small Objective (a work stage and two review stages, the second with no reviewer)",
+    changes: "none",
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/reconcile.mjs"],
+    bases: ["digitProductOf"],
+    steps: ["file the Objective; wait for it to end", "read its exit records for a review stage that ended waiting on its head's checks", "assert merged, closed, no Block written"],
+    objectives: ([fn]) => [mathObjective(fn, "the product of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(234)\` returns 24 and \`${fn}(-305)\` returns 0 (the sign is ignored)`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const blocks = await c.blockMarks(n);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      // Every exit record by its kind and event (reconcile.mjs exitsOf): a checks wait is one of them (checksWaitOf).
+      const records = exitsOf(await c.issueComments(n), n).records ?? [];
+      const waits = records.filter((r, i) => checksWaitOf(records.slice(0, i + 1)));
+      c.evidence.checksWaits = waits.map((r) => ({ on: r.on, at: r.at }));
+      if (!waits.length) return c.notExercised(`#${n}'s review never waited on its checks alone: they ended before its reviewer did, or it had findings to answer`);
+      return c.pass(`#${n}'s review ended ${waits.length} time(s) waiting on its head's checks, and the Objective merged with no Block`);
     },
   },
   {
