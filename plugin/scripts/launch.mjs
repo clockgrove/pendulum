@@ -1356,7 +1356,7 @@ async function dropQuotaNote({ repo, n, opts }, comments = null) {
 async function quotaWait(run, ctx, { stage, error, quota }) {
   const { inputs, repo, n, opts, adapter, repoId } = run;
   const { sweep, storageReport, storageLine } = await import("./sweep.mjs");
-  const swept = await sweep({ adapter, repo, repoId, opts, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot: tmpdir(), harness: inputs.harness, collectSlots: 0 }).catch((e) => {
+  const swept = await sweep({ adapter, repo, repoId, opts, objectiveLabel: inputs.objectiveLabel, maxParts: inputs.maxParts, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot: tmpdir(), harness: inputs.harness, collectSlots: 0 }).catch((e) => {
     log(`#${n}: the quota sweep failed (${e.code ?? e.status ?? "error"}): ${String(e.message).slice(0, 200)}`);
     return { results: [], images: [] };
   });
