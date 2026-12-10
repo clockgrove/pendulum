@@ -72,7 +72,7 @@ import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
-import { LEASE_RENEW_MS, closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
+import { closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
@@ -1084,9 +1084,13 @@ export function stoppedRebase(progress, conflict, recs = []) {
 
 /**
  * How often a running pass's live line is written at most, and, with no write meanwhile, at least (progress.heartbeat,
- * #891): as often as the stage's lease renews, so the comment moves whenever the stage proves itself alive.
+ * #891, #899). The limit it answers: GitHub allows 900 points a minute per endpoint and a PATCH costs 5, so one
+ * installation edits comments (\`PATCH issues/comments/{id}\`) at most 180 times a minute, and every running stage's
+ * lease renewal takes one of them each LEASE_RENEW_MS (2 minutes). A heartbeat at that cadence as well took a stage to
+ * 1 edit a minute (180 stages filled it); every 5 minutes it is 0.7 (about 250 stages), and a person reading the issue
+ * still sees the elapsed time and spend move on a silent pass.
  */
-export const LIVE_EVERY_MS = LEASE_RENEW_MS;
+export const LIVE_EVERY_MS = 5 * 60_000;
 
 /** How long a stage stopped by a signal waits on its last spend line (progressReporter `soFarNow`) before it exits. */
 export const STOP_WRITE_MS = 5_000;
@@ -1169,6 +1173,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let liveQueued = false;
   // The comment as the last write that landed left it: its id and the spend its line shows.
   let commentId = null;
+  // The body the last write that landed sent: a write that would send it again sends nothing (#899).
+  let landed = null;
   let shown = { usd: 0, unknown: 0 };
   // The spend part of the last body that landed (bodyOf `interim`), and whether that body carried the rebase line.
   let shownInterim = {};
@@ -1272,9 +1278,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const body = bodyOf(interim);
     const withRebase = rebase !== null;
     lastWrite = Date.now();
-    const wrote = await out.write(body).then(
+    const wrote = await (body === landed && commentId !== null ? Promise.resolve(commentId) : out.write(body)).then(
       (id) => {
         if (Number.isInteger(id)) commentId = id;
+        landed = body;
         shown = { usd: Number(interim.spend) || 0, unknown: interim.spendParts?.usdUnknown ?? 0 };
         shownInterim = interim;
         if (withRebase) rebaseShown = true;
@@ -1367,7 +1374,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (!force && (Date.now() - lastWrite < everyMs || pending > 0)) return;
     if (liveQueued) return;
     liveQueued = true;
-    queued(() => (liveQueued = false)).catch((e) => log(`progress: ${String(e?.message || e).slice(0, 120)}`));
+    // The write, for a caller that waits on it; none does on a stage's path.
+    return queued(() => (liveQueued = false)).catch((e) => log(`progress: ${String(e?.message || e).slice(0, 120)}`));
   };
   /**
    * While a pass runs (liveActivity), `fn` writes its live line again: called once LIVE_EVERY_MS passes with no write,
@@ -3420,11 +3428,52 @@ export async function observe(repo, outbox, { branch, prNumber }, { token }) {
 /** The harness's last message, for a PR body when the harness opened none. */
 export const lastMessage = (harness, rec) => rec?.finalText ?? finalText(harness, rec?.stdoutTail || "");
 
+/**
+ * Pendulum's records on a PR (#897): one comment of its own, edited in place, one line per record, each starting with
+ * its marker (`validated`, `handed-off` and `no-progress` per head, `mergeable` once). GitHub limits how many comments an
+ * identity creates an hour (500), and a comment per record made each head cost three; an edit is no new content.
+ * Readers find a record by its marker in a trusted comment (headMarksOf, overlap.mjs, reds.mjs lastGreenHead), never
+ * by the comment's time: `covered` keeps its own comment because coveredHead orders it by `updated_at`.
+ */
+const RECORDS = (issue) => marker(issue, "records");
+
+/**
+ * The records comment's body with `line` added: a record the body already holds is not added again, and with `replace`
+ * (a marker's prefix) the line that starts with it goes first. Past GitHub's size limit the oldest lines go, never the
+ * newest. Returns null when nothing changes.
+ */
+export function recordsBody(body, issue, line, { replace = null } = {}) {
+  const old = String(body || "").split("\n").slice(1).filter(Boolean);
+  if (old.includes(line)) return null;
+  const lines = [...old.filter((l) => !(replace && l.startsWith(replace))), line];
+  while (lines.length > 1 && [RECORDS(issue), ...lines].join("\n").length > GITHUB_COMMENT_MAX) lines.shift();
+  return [RECORDS(issue), ...lines].join("\n");
+}
+
+// One write at a time per PR in this process, so two records written together both land.
+const recordWrites = new Map();
+
+/** Add `line` to the PR's records comment (recordsBody), creating it on the first record. */
+export function recordOnPr(repo, prNumber, issue, line, opts, { replace = null } = {}) {
+  const key = `${repo.full}#${prNumber}`;
+  const next = (recordWrites.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(RECORDS(issue));
+      const mine = ((await listComments(repo, prNumber, opts)) || []).find(ours);
+      const body = recordsBody(mine?.body, issue, line, { replace });
+      if (body === null) return mine;
+      return mine ? rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } }) : prComment(repo, prNumber, body, opts);
+    });
+  recordWrites.set(key, next);
+  return next;
+}
+
 /** The marker that says validation is green on a head (the review job waits for it). */
 export const validatedMarker = (issue, sha) => marker(issue, "validated", sha);
 
 export async function postValidated(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${validatedMarker(issue, sha)}\nPendulum: validation green on ${sha.slice(0, 7)}; ready for the reviewer.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${validatedMarker(issue, sha)} Pendulum: validation green on ${sha.slice(0, 7)}; ready for the reviewer.`, { token });
 }
 
 export async function isValidated(repo, prNumber, issue, sha, { token }) {
@@ -3435,7 +3484,7 @@ export async function isValidated(repo, prNumber, issue, sha, { token }) {
 export const handedOffMarker = (issue, sha) => marker(issue, "handed-off", sha);
 
 export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${handedOffMarker(issue, sha)}\nPendulum: ${sha.slice(0, 7)} goes to the review while its required checks run; the review stage waits for them beside its reviewer.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${handedOffMarker(issue, sha)} Pendulum: ${sha.slice(0, 7)} goes to the review while its required checks run; the review stage waits for them beside its reviewer.`, { token });
 }
 
 /**
@@ -3445,7 +3494,7 @@ export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
 export const noProgressMarker = (issue, sha) => marker(issue, "no-progress", sha);
 
 export async function postNoProgress(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${noProgressMarker(issue, sha)}\nPendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${noProgressMarker(issue, sha)} Pendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
 }
 
 /**
@@ -3470,10 +3519,7 @@ const MERGEABLE = (issue) => `<!-- pendulum:${issue}:mergeable:`;
 
 /** Record on the PR the head Pendulum reviewed and validated: the only head it merges (or GitHub's update of it). */
 export async function recordMergeable(repo, prNumber, issue, sha, opts) {
-  const body = `${MERGEABLE(issue)}${sha} -->\nPendulum: ${sha.slice(0, 7)} is reviewed and validated; it merges once its required checks are green.`;
-  const mine = (await listComments(repo, prNumber, opts)).find((c) => isSelf(c) && (c.body || "").startsWith(MERGEABLE(issue)));
-  if (mine) return rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } });
-  return prComment(repo, prNumber, body, opts);
+  return recordOnPr(repo, prNumber, issue, `${MERGEABLE(issue)}${sha} --> Pendulum: ${sha.slice(0, 7)} is reviewed and validated; it merges once its required checks are green.`, opts, { replace: MERGEABLE(issue) });
 }
 
 const COVERED = (issue) => `<!-- pendulum:${issue}:covered:`;
@@ -3494,8 +3540,13 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
 
 /** The head recorded as mergeable on the PR, from Pendulum's own comment only, or null. */
 export async function recordedMergeable(repo, prNumber, issue, opts) {
-  const mine = (await listComments(repo, prNumber, opts)).find((c) => isSelf(c) && (c.body || "").startsWith(MERGEABLE(issue)));
-  return /^<!-- pendulum:\d+:mergeable:([0-9a-f]{40,64}) -->/.exec(mine?.body || "")?.[1] ?? null;
+  return mergeableOf(await listComments(repo, prNumber, opts), issue);
+}
+
+/** recordedMergeable from the PR's `comments` as read: the mergeable line of Pendulum's own records comment. */
+export function mergeableOf(comments, issue) {
+  const mine = (comments || []).find((c) => isSelf(c) && (c.body || "").startsWith(RECORDS(issue)));
+  return new RegExp(`^${MERGEABLE(issue)}([0-9a-f]{40,64}) -->`, "m").exec(mine?.body || "")?.[1] ?? null;
 }
 
 const errCode = (e) => (Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error");
