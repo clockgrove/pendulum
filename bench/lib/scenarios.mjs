@@ -366,6 +366,13 @@ async function hostAllowed(c, why) {
 /** The store-cache scenario's lockfile: one dev dependency with no dependencies of its own, pinned by its integrity hash. */
 const STORE_LOCK = `${JSON.stringify({ name: "pendulum-scratch", lockfileVersion: 3, requires: true, packages: { "": { name: "pendulum-scratch", devDependencies: { "is-number": "7.0.0" } }, "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==", dev: true, license: "MIT", engines: { node: ">=0.12.0" } } } }, null, 2)}\n`;
 
+/**
+ * The pass kinds (pass-figures.mjs passLabel) of a review stage's two passes' calls: the first pass's (review.mjs) and
+ * the foundation pass's (foundationReview), each with its retry and its fallback (handoff.mjs). Not the finding check's
+ * recheck (finding-check.mjs), which a stage may run whatever its passes did.
+ */
+const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "review-foundation", "review-foundation-retry", "review-foundation-fallback"]);
+
 export const SCENARIOS = [
   {
     name: "happy-path",
@@ -487,12 +494,13 @@ export const SCENARIOS = [
       const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
       const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
       if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
-      // The finish card's summary (finish-card.mjs readSummary): each review stage's reviewer calls. A call that the other
-      // pass's end killed is run again, so a third is that kill (#906, proc.mjs laneReap).
+      // The finish card's summary (finish-card.mjs readSummary): each review stage's calls of the two passes, the pass
+      // kinds REVIEW_CALLS names. A call that the other pass's end killed is run again, so a third is that kill (#906,
+      // proc.mjs laneReap).
       const card = await c.waitFor(`#${f.number}'s finish card`, async () => (await c.issueComments(f.number)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(f.number))), { every: 20_000 });
       const sum = card && readSummary(card.body, f.number);
       if (!sum) return c.fail(`#${f.number}'s finish card carries no summary to read its review calls from`);
-      const calls = sum.stages.filter((s) => s.kind === "review").map((s) => (s.passes ?? []).filter((k) => k.kind === "review").reduce((n, k) => n + k.passes, 0));
+      const calls = sum.stages.filter((s) => s.kind === "review").map((s) => (s.passes ?? []).filter((k) => REVIEW_CALLS.has(k.kind)).reduce((n, k) => n + k.passes, 0));
       c.evidence.reviewCalls = calls;
       if (!calls.includes(2) || calls.some((n) => n > 2)) return c.fail(`the review stages made ${calls.join(", ")} reviewer call(s); two in one stage were expected, the first pass's and the foundation pass's`);
       return c.pass(`merged; one review on PR #${pr.number} carries both passes, from two reviewer calls`);
