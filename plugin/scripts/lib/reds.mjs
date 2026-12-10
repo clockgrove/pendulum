@@ -73,12 +73,15 @@ export function capped(text, cap = RED_FILE_CAP) {
   return s.length <= cap ? s : `(the first ${s.length - cap} characters are cut; the rest is the end of the file)\n${s.slice(-cap)}`;
 }
 
-/** The newest head of the PR that Pendulum recorded as validation green (its validated marker), or null. */
+/**
+ * The newest head of the PR that Pendulum recorded as validation green (its validated marker), or null: the last such
+ * line of the newest trusted comment that has one (session.mjs recordOnPr appends each record as a line).
+ */
 export function lastGreenHead(comments, issue) {
-  const re = new RegExp(`<!-- pendulum:${issue}:validated:([0-9a-f]{40}) -->`);
+  const re = new RegExp(`<!-- pendulum:${issue}:validated:([0-9a-f]{40}) -->`, "g");
   let best = null;
   for (const c of comments || []) {
-    const m = re.exec(c?.body || "");
+    const m = [...String(c?.body || "").matchAll(re)].at(-1);
     if (!m || !trustedAuthor(c)) continue;
     if (!best || Date.parse(c.created_at) >= Date.parse(best.at)) best = { sha: m[1], at: c.created_at };
   }

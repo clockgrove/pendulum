@@ -359,7 +359,7 @@ export const keyOf = (since, issue) => [since, priorityOf(issue), issue.number];
 const before = (a, b) => (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) < 0;
 
 /** Whether a trusted comment among `comments` starts with marker `mark` (any id after it). */
-const hasMark = (comments, mark) => (comments || []).some((c) => trustedAuthor(c) && String(c.body || "").startsWith(mark.replace(/ -->$/, ":")));
+const hasMark = (comments, mark) => (comments || []).some((c) => trustedAuthor(c) && String(c.body || "").split("\n").some((l) => l.startsWith(mark.replace(/ -->$/, ":"))));
 /** Whether issue `n`'s PR was handed to review before (its worker's validated or handed-off marker, on any head). */
 const handedOff = (comments, n) => hasMark(comments, marker(n, "validated")) || hasMark(comments, marker(n, "handed-off"));
 
