@@ -84,7 +84,6 @@ import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitRecord } from "./lib/base-wait.mjs";
-import { reviewNow, reviewWaitOf } from "./lib/overlap.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { AUTO_ACCOUNT_ENV, HARNESS_NAMES, STAGE_AUTO_ENV, accountEnv, accountLabels, accountPin, accountReason, accountToken, autoAccountSetting, chooseAccount, defaultAccount, harnessAccounts, implicitAccount, loadAccounts, pinLabelText, pinnedAccount, sandboxRoots, validAccountName } from "./lib/accounts.mjs";
 import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
@@ -3326,11 +3325,8 @@ export class Local {
     return false;
   }
 
-  /**
-   * One Objective, start to delivered review (and, with `wait`, to merged). `named`: a person named it (`pendulum run`),
-   * so its hand-off to review never waits for a sibling (work).
-   */
-  async runObjective(issue, { wait = false, named = false } = {}) {
+  /** One Objective, start to delivered review (and, with `wait`, to merged). */
+  async runObjective(issue, { wait = false } = {}) {
     // A stage of this Objective still running on this machine (an earlier serve's, orphaned): never a second beside it,
     // and its lease stays as it is.
     this.reapHere(issue);
@@ -3340,7 +3336,7 @@ export class Local {
       return { exit: "skipped" };
     }
     try {
-      return await this.withLease(issue, "work", () => this.work(issue, { wait, named }), { onStop: () => this.unpickStopped(issue) });
+      return await this.withLease(issue, "work", () => this.work(issue, { wait }), { onStop: () => this.unpickStopped(issue) });
     } catch (e) {
       if (!e?.startFailed) throw e;
       return this.unstart(issue, e);
@@ -3625,19 +3621,10 @@ export class Local {
         const resumed = await this.withLease(issue, "review", async () => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait }) : null));
         if (resumed) return resumed;
       }
-      // Its hand-off to review waits for a sibling on the same files (overlap.mjs reviewHold): a run named by hand reviews now.
-      const held = reviewWaitOf(prComments, issue);
-      if (held && !held.released) {
-        log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-        return this.withLease(issue, "review", async () => {
-          await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts);
-          return this.review(issue, pr.number, { wait });
-        });
-      }
       if (!wait) return { exit: "delivered" };
       return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
     }
-    return this.runObjective(issue, { wait, named: true });
+    return this.runObjective(issue, { wait });
   }
 
   /**
@@ -3803,10 +3790,9 @@ export class Local {
   }
 
   /**
-   * The work stage, then its review: in a lease this loop holds. `named` (or `wait`): a run a person named, whose review
-   * starts now even when its hand-off waits for a sibling on the same files (overlap.mjs reviewHold, reviewNow).
+   * The work stage, then its review: in a lease this loop holds. `wait`: a run a person named, followed to its merge.
    */
-  async work(issue, { wait = false, named = false } = {}) {
+  async work(issue, { wait = false } = {}) {
     // The stage only rejects before its process starts: a failed start (runObjective).
     const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)]).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startFailed: "work" });
@@ -3818,17 +3804,7 @@ export class Local {
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
-    // (`unreviewed` tells sendBack it conflicts again after its rebase), or its review waits for a sibling on the same
-    // files, which the dispatcher ends; a run a person named reviews now.
-    const held = pr && (named || wait) ? reviewWaitOf(await listComments(this.repo, pr.number, this.opts).catch(() => []), issue) : null;
-    if (held && !held.released) {
-      log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-      const now = await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts).then(
-        () => true,
-        (e) => log(`#${issue}: its review could not be started (${String(e?.message || e).slice(0, 120)}); it waits for the dispatcher`),
-      );
-      if (now) return this.review(issue, pr.number, { wait });
-    }
+    // (`unreviewed` tells sendBack it conflicts again after its rebase).
     return { ...work, unreviewed: true };
   }
 
@@ -3844,7 +3820,7 @@ export class Local {
     const seen = pr?.state === "open" ? await rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts) : {};
     if (seen.unread) return { action: "wait" };
     const facts = await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { pr, label: inputs.objectiveLabel, holder: this.stageOf(issue), queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
-    const merge = { queue: s.queue, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    const merge = { queue: s.queue, siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
     return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
   }
 
