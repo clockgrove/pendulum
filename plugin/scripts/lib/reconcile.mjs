@@ -10,7 +10,7 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
+import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow, verifyAuthors } from "./github.mjs";
 import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, planHomeIn } from "./ledger.mjs";
@@ -187,14 +187,15 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
  * Renew `holder`'s lease (its own, or one of its stages': `holds`): its `renewed` stamp is written anew, so the text
  * always changes. The lease is read first, and one that names another live holder is that holder's (`{lost}`:
  * this pass's action ends, nothing is written); else its own comment is rewritten, which moves its expiry. A lease gone
- * (released by a pass that took this one for expired) is `{lost: null}`.
+ * (released by a pass that took this one for expired) is `{lost: null}`. `comments`: the issue's comments as a read made
+ * after this holder's last write gave them (serve's kept reads), so none is made; `{ok, comment}` carries the edit.
  */
-export async function renewLease(repo, issue, who, opts, { now = githubNow } = {}) {
-  const lease = leaseOf(await listComments(repo, issue, opts), issue, now());
+export async function renewLease(repo, issue, who, opts, { now = githubNow, comments = null } = {}) {
+  const lease = leaseOf(comments ?? (await listComments(repo, issue, opts)), issue, now());
   if (lease?.unread) return { ok: false, unread: true };
   if (!lease || !holds(lease.holder, who.holder)) return { ok: false, lost: lease?.live ? lease.holder : null };
-  await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now() }) } });
-  return { ok: true };
+  const comment = await rest(`repos/${repo.full}/issues/comments/${lease.commentId}`, { ...opts, method: "PATCH", body: { body: leaseBody(issue, { holder: lease.holder, route: who.route ?? lease.route, action: who.action ?? lease.action, since: lease.since, renewed: now() }) } });
+  return { ok: true, comment };
 }
 
 /** Release `holder`'s lease, live or expired: only its own comments go (its stages' with it: `holds`); another holder's is not this pass's to clear. */
@@ -607,6 +608,55 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
   }
   // `read`: the comments and timeline this read made, which a later reader of the same tick may take (#911).
   return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, maxParts, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
+}
+
+/**
+ * An Objective's comments and timeline as a loop last read them (#996), kept across its ticks (serve's): `{at, count,
+ * labels, comments, events}`, where `at`, `count` and `labels` are the issue's `updated_at`, comment count and label
+ * names (labelsKey) the read was made against, as its listing gave them.
+ */
+export const keptOf = (issue, read) => ({ at: issue?.updated_at ?? null, count: issue?.comments ?? null, labels: labelsKey(issue), comments: read.comments, events: read.events ?? null });
+
+/**
+ * What a pass keeps of a facts read against `issue` as its listing (asked for at `listedAt`) gave it: keptOf, unless
+ * the comments came from another reader (`given`: an earlier listing's reads, serve's pendingReviews), which may be
+ * older than this listing: stamped with it they would pass for current and hide what came between. Null then.
+ */
+export const keptStamp = (issue, read, { given = false, listedAt }) => (given ? null : { ...keptOf(issue, read), checked: listedAt });
+
+/** An issue's label names, sorted, as one string. */
+export const labelsKey = (issue) => names(issue).sort().join("\n");
+
+/**
+ * The kept reads (keptOf) still current for `issue` as a listing gives it now, as readFacts takes them (`{comments,
+ * events}`), else null. GitHub moves an issue's `updated_at` for every comment written, edited or deleted, label, close
+ * and edit of it, so the same `updated_at`, comment count and labels mean nothing they show has changed: no read is
+ * made. readFacts still decides on the time now (githubNow), so a lease's expiry, a stall and a wake still fall due.
+ */
+export function keptReads(kept, issue) {
+  if (!kept?.at || kept.at !== issue?.updated_at || kept.count !== issue.comments || kept.labels !== labelsKey(issue)) return null;
+  return { comments: kept.comments, ...(kept.events ? { events: kept.events } : {}) };
+}
+
+/** keptReads as readFacts takes them (`{}` when not current), their authors' access checked as a read's would be (verifyAuthors). */
+export async function keptGiven(repo, kept, issue, opts) {
+  const reads = keptReads(kept, issue);
+  if (!reads) return {};
+  return { comments: await verifyAuthors(repo, reads.comments, opts), ...(reads.events ? { events: await verifyAuthors(repo, reads.events, opts) } : {}) };
+}
+
+/**
+ * The kept reads after this loop's own edit of one of its comments (`c`, GitHub's answer to the PATCH): that comment as
+ * edited, and the issue's `updated_at` moved to the edit's, which is what GitHub moves it to. So the loop's own lease
+ * renewal is never read back. Only for kept reads a listing found current after the loop's last write (local.mjs
+ * renewHere): another comment, a deletion or a label change since then still differs in count or labels, and the next
+ * change to the issue that is not this loop's renewal (a stage's progress line, at least every LIVE_EVERY_MS) reads it
+ * all again. Null when the comment is not among them.
+ */
+export function keptAfterEdit(kept, c) {
+  if (!kept || !c?.updated_at || !kept.comments.some((x) => x.id === c.id)) return null;
+  const edit = (x) => (x.id === c.id ? { ...x, body: c.body, updated_at: c.updated_at } : x);
+  return { ...kept, at: c.updated_at, comments: kept.comments.map(edit), events: kept.events?.map((e) => (e.event === "commented" ? edit(e) : e)) ?? null };
 }
 
 /**

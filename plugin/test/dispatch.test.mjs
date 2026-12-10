@@ -287,7 +287,7 @@ test("#715: GitHub's 304 is counted apart from the calls its rate limit counts, 
   assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted, 1 answered 304 (not counted): repo 2 (+1 304); quota left: core@e3b98a 4321");
   // Every read of a tick goes with its page's last ETag, and serve keeps the pages across its ticks.
   assert.match(source("dispatch.mjs"), /const opts = \{ token, notice, cache: readCache \?\? new Map\(\) \};/);
-  assert.match(source("local.mjs"), /readCache: \(this\.timelines \?\?= new ReadCache\(\)\) \}\);/);
+  assert.match(source("local.mjs"), /readCache: \(this\.timelines \?\?= new ReadCache\(\)\), kept: \(this\.kept \?\?= new Map\(\)\) \}\);/);
 });
 
 test("#911: a settle-loop read made before the tick's first merge is not used after it", async () => {

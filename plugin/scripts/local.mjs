@@ -44,12 +44,12 @@ import { triageKey } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
+import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations, verifyAuthors } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_RENEW_MS, closesWith, exitsOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { LEASE_RENEW_MS, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1341,9 +1341,15 @@ export class Local {
     this.notice = app ? noticeMinter({ appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name }) : null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
+    // Every GET this loop repeats is conditional (rest's `cache`, #715, #996): a page unchanged since its last read answers
+    // 304, which GitHub's rate limit does not count. `kept`: each Objective's comments and timeline as last read
+    // (reconcile.mjs keptOf), taken while its listing shows it unchanged (keptReads).
+    this.timelines = new ReadCache();
+    this.kept = new Map();
     this.opts = {
       token: this.token,
       notice: this.notice,
+      cache: this.timelines,
       get project() {
         return settings().PENDULUM_PROJECT || "";
       },
@@ -2375,10 +2381,11 @@ export class Local {
    * read that fails or cannot check its author is read again after a pause, never taken for "no lease". Throws when
    * every read failed.
    */
-  async readLease(issue, tries = 3, opts = this.opts) {
+  async readLease(issue, tries = 3, opts = this.opts, { listed = null, listedAt = 0 } = {}) {
     for (let i = 1; ; i += 1) {
       try {
-        const lease = leaseOf(await listComments(this.repo, issue, opts), issue, githubNow(), { writersKnown: await primeWriters(this.repo, opts) });
+        const comments = listed ? await this.commentsOf(listed, opts, listedAt) : await listComments(this.repo, issue, opts);
+        const lease = leaseOf(comments, issue, githubNow(), { writersKnown: await primeWriters(this.repo, opts) });
         if (lease?.unread) throw new Error("the Objective's lease could not be checked (its author's access is unread)");
         return lease;
       } catch (e) {
@@ -2386,6 +2393,43 @@ export class Local {
         await new Promise((r) => setTimeout(r, this.leaseRetryMs ?? 2000));
       }
     }
+  }
+
+  /**
+   * An Objective's comments, for `listed` as this tick's listing (asked for at `listedAt`) gives it: its kept read while
+   * that listing shows it unchanged (reconcile.mjs keptReads, #996), its authors' access checked as a read's would be;
+   * else read, and kept.
+   */
+  async commentsOf(listed, opts, listedAt) {
+    const n = listed.number;
+    const kept = (this.kept ??= new Map()).get(n);
+    const given = await keptGiven(this.repo, kept, listed, opts);
+    if (given.comments) {
+      kept.checked = listedAt;
+      return given.comments;
+    }
+    const comments = await listComments(this.repo, n, opts);
+    this.kept.set(n, { ...keptOf(listed, { comments }), checked: listedAt });
+    return comments;
+  }
+
+  /**
+   * One renewal of this loop's lease on `issue` (reconcile.mjs renewLease), `wroteAt` when its last renewal was
+   * answered. Serve's bound on its own calls per active Objective (#996): one PATCH a LEASE_RENEW_MS (30 an hour) and
+   * no read for it, once a tick's listing asked for after that write found the issue unchanged (the kept read's
+   * `checked`); the edit is then kept as GitHub made it (keptAfterEdit), so neither this renewal nor the tick reads the
+   * issue back. Its comments and timeline are read again only when something other than this loop's renewal changed
+   * the issue, once each per change, plus each tick's one listing of the open Objectives and one of the open PRs, shared
+   * by every Objective. Without such a listing (a tick still to come) the renewal reads the comments (conditionally).
+   */
+  async renewHere(issue, who, opts, wroteAt) {
+    const kept = (this.kept ??= new Map()).get(issue);
+    const known = kept && kept.checked > wroteAt;
+    const comments = known ? await verifyAuthors(this.repo, kept.comments, opts) : null;
+    const r = await renewLease(this.repo, issue, who, opts, { comments });
+    const next = r.ok && known && this.kept.get(issue) === kept ? keptAfterEdit(kept, r.comment) : null;
+    if (next) this.kept.set(issue, next);
+    return r;
   }
 
   /**
@@ -2461,11 +2505,14 @@ export class Local {
     let lost = null;
     const stop = new AbortController();
     const opts = { ...this.opts, stopSignal: stop.signal };
+    // When this loop's last write of the lease was answered (renewHere): the take, then each renewal.
+    let wroteAt = Date.now();
     const heartbeat = async () => {
-      const r = await renewLease(this.repo, issue, who, opts);
+      const r = await this.renewHere(issue, who, opts, wroteAt);
+      if (r.ok) wroteAt = Date.now();
       if (stop.signal.aborted || r.ok || r.unread) return r.ok ? this.backfillMark(issue, opts) : null;
       // Gone with no other holder (a person deleted the comment): written again, as a new lease.
-      if (!r.lost) return void (await takeLease(this.repo, issue, who, opts, { gone }));
+      if (!r.lost) return void (await takeLease(this.repo, issue, who, opts, { gone }).finally(() => (wroteAt = Date.now())));
       lost = r.lost;
       clearInterval(beat);
       log(`#${issue}: ${lost} holds it now; ending this loop's stage of it`);
@@ -3136,8 +3183,11 @@ export class Local {
     const issues = [];
     // Read every tick, so conditionally (#715): an unchanged list or lease answers 304, which the rate limit does not count.
     const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
-    // Every open Objective: the one a loop of this machine left is known by its lease, never by a label.
+    // Every open Objective: the one a loop of this machine left is known by its lease, never by a label. The listing is
+    // this tick's (pendingReviews takes it), and its lease is read from the kept comments while it shows them current.
+    const listedAt = Date.now();
     issues.push(...(await listIssuesByLabel(this.repo, this.objectiveLabel(), cached).catch(() => [])));
+    this.listing = { at: listedAt, issues: new Map(issues.map((i) => [i.number, i])) };
     for (const issue of issues) {
       if (running.has(issue.number) || out.includes(issue.number)) continue;
       if (!BACKENDS.local.trigger.routes(issue, this.baseEnv())) continue;
@@ -3147,7 +3197,7 @@ export class Local {
         this.offline?.delete(issue.number);
         continue;
       }
-      const c = await this.readLease(issue.number, 1, cached).catch(() => null);
+      const c = await this.readLease(issue.number, 1, cached, { listed: issue, listedAt }).catch(() => null);
       // Only this machine's leases; not one this loop stepped aside from (cede): another loop's under its name until that
       // loop's next heartbeat.
       if (!leaseHere(c, { holder: this.holder, ceded: !!this.ceded?.has(issue.number) })) continue;
@@ -3946,9 +3996,15 @@ export class Local {
       const issue = objectiveOfPr(pr, this.repo.full);
       if (!issue || pr.draft) return;
       try {
-        const data = await getIssue(this.repo, issue, cached);
+        // The issue as this tick's listing gave it (pausedHere), with its kept comments and timeline while that shows
+        // them current (keptReads, #996); else read.
+        const listing = this.listing;
+        const listed = listing?.issues.get(issue) ?? null;
+        const data = listed ?? (await getIssue(this.repo, issue, cached));
         if (!data || data.state !== "open" || !BACKENDS.local.trigger.routes(data, this.baseEnv())) return;
-        const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts() });
+        const given = listed ? await keptGiven(this.repo, this.kept?.get(issue), listed, cached) : {};
+        const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts(), ...given });
+        if (listed) (this.kept ??= new Map()).set(issue, { ...keptOf(listed, facts.read), checked: listing.at });
         reads.set(issue, { ...facts.read, openPr: pr });
         const decision = reconcile(facts);
         if (decision.action !== "start review" && decision.action !== "answer pass") return;
@@ -4723,6 +4779,8 @@ export class Local {
       const pinLine = !switching && this.pinWait ? `; ${this.pinWait}` : "";
       // Resumes and reviews too, unless the hold is a clone's (they run in the clone their work made).
       const holdAll = switching || !!machine.all;
+      // This tick's listing of the open Objectives (pausedHere's), or none: pendingReviews never takes an earlier tick's.
+      this.listing = null;
       const paused = holdAll ? [] : await this.pausedHere(running);
       const resumes = paused.slice(0, slots.take(paused.length));
       for (const n of resumes) {
@@ -4767,7 +4825,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()), kept: (this.kept ??= new Map()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.

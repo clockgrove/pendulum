@@ -36,7 +36,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -577,7 +577,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -672,6 +672,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // a read that fails is `{failed}`.
   let liveJobsRead = null;
   const liveJobs = () => (liveJobsRead ??= activePendulumJobs(repo, readToken0, { strict: true }).catch(() => ({ failed: true })));
+  // Each Objective's comments and timeline as last read (reconcile.mjs keptOf), by number: a local loop keeps the Map
+  // across its ticks (#996), so one its listing shows unchanged is not read again. `checked`: when the listing that
+  // last found it current was asked for.
+  const keptReadsOf = kept ?? new Map();
+  const listedAt = Date.now();
   const listed = await listIssuesByLabel(repo, inputs.objectiveLabel, opts);
   // A draft (pendulum:draft, lib/stop.mjs) is never run, its Objective label on or not: no pass below sees it. A Running
   // or In-review one (a person made a running Objective a draft) is stopped: the stopped pass tidies it.
@@ -748,13 +753,17 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const me = self();
   const recon = {};
   const openPrOf = prFinder(repo, cached, {});
-  const reread = async (issue, extra = {}) => {
+  // `given`: its comments came from another reader's earlier listing (`known`), so they are not kept (keptStamp).
+  const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
       const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
+      const stamp = keptStamp(issue, facts.read, { given, listedAt });
+      if (stamp) keptReadsOf.set(n, stamp);
     } catch (e) {
+      keptReadsOf.delete(n);
       delete recon[n];
       delete statuses[n];
       log(`  #${n}: its facts could not be read (${String(e?.message || e).slice(0, 120)}); left alone this tick`);
@@ -767,7 +776,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // have written one since the listing.
   // A few at a time (RELATION_READS); `known`: what a local loop read this tick for an Objective none of its stages
   // has touched since (serve's pendingReviews, #911), taken rather than read again.
-  await pooled(issues, RELATION_READS, (issue) => reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(known?.get(issue.number) ?? {}) }));
+  // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again.
+  await pooled(issues, RELATION_READS, async (issue) => {
+    const theirs = known?.get(issue.number) ?? null;
+    return reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(theirs ?? {}) }, { given: !!theirs });
+  });
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
