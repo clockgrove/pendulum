@@ -16,7 +16,7 @@ Read the issue and its state before exploring source or preparing a branch. Foll
 Show the issue's number, title and state (`gh issue view <issue> --json number,title,state,labels`) and what `pendulum run <issue> --wait` does; wait for a yes:
 
 - It is the Action's worker, reviewer and merge on this machine, every command in a sandbox, on this machine's harness login: it works the Objective from the stage its state calls for, reviews the PR, answers the review, and with `auto_merge` on merges the PR once green.
-- It pushes `pendulum/<issue>`, opens the PR and posts on the issue as the user (local mode's token).
+- It pushes `pendulum/<issue>`, opens the PR and posts on the issue as the user (local mode's token); with a Pendulum App set up for local mode, its @mention notices post as the App.
 - Each stage stops at `max_usd` (doctor's `settings` row) and books its spend on the issue toward `daily_usd`.
 
 ### Run

@@ -103,7 +103,7 @@ Each `objectives` row holds:
 | `stopped-before-records`, `ledger-stopped`, `model-stopped` | Usage records, ledgers or models the budget did not reach (`ledger-stopped` lists `stages`) |
 | `legacy-records` | Stages from before the rename, unread |
 | `app-unreadable`, `app-not-given` | No App id: the variable gave 403, or is not set |
-| `self-unknown` | A `--self` login could not be checked |
+| `self-unknown` | The login the token belongs to could not be read |
 | `unattributed` | Stage comments Pendulum cannot attribute to itself |
 | `author-unchecked`, `author-unverifiable` | Records by a member or collaborator whose permission was not read, or gave 403 |
 | `label-untrusted`, `label-unverifiable`, `label-unchecked` | An arm's label whose applier cannot push, could not be read, or was not reached |
@@ -127,7 +127,7 @@ Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md]
 
 `totals.perMerged` measures the Objectives merged in the period (their merge at or after `--since`, before `--until`; with no period, every merged Objective of the set). Each counts with all its stages, even those outside the period, so its figures may exceed its row's.
 
-It holds `n`, then `usd` (per kind, over those with no run of unknown cost), `reviewRounds`, `fixPasses` and `wallMinutes`, each `{median, p25, p75, n, leftOut}`. `leftOut` lists `{issue, why}`, with `why` one of:
+It holds `n`, then `usd` (per kind, over those with no run of unknown cost), `reviewRounds`, `fixPasses` and `wallMinutes`, each `{median, p25, p75, n, leftOut}`, `leftOut` the count it leaves out. `perMerged.leftOut` lists `{issue, why}`, `why` a list of:
 
 - `comments-stopped`: the budget stopped before its comments were read.
 - `legacy-records`: it has stages from before the rename.
@@ -148,7 +148,7 @@ Each finish card ([USAGE.md](USAGE.md#the-finish-card)) carries one hidden line 
 | Field | What it holds |
 | --- | --- |
 | `v`, `pendulum`, `issue` | Version, the Pendulum release that posted the card, the issue |
-| `started`, `merged`, `wallMs` | The card's clock and its wall time; null when the issue has label events from before the rename |
+| `started`, `merged`, `wallMs` | The card's clock and its wall time; `wallMs` is null when the issue has label events from before the rename or no recorded activation |
 | `workMs`, `waitMs`, `waits` | The wall time's parts, and its recorded waits, oldest first: `{kind, why, start, end, blockers}`. `kind` is `blocked-by`, `paused`, `blocked` or `question`. `why` is `blocked-by`, `usage-limit`, `outage`, `you` or null. `blockers` names the blocking issues. No time is in two waits |
 | `prs`, `commits`, `additions`, `deletions`, `files` | The merged PRs and their change, summed over a split |
 | `checks`, `reviews` | `{passed, failed, required}` of the gating checks; `{count, findings}` of Pendulum's reviews |
