@@ -9,7 +9,9 @@ import { FOUNDATION_LABEL, foundationLabel } from "../scripts/lib/choice.mjs";
 import { CHOICE_FIX, choiceGate, choiceTrusted, foundationTrusted } from "../scripts/lib/objective-trust.mjs";
 import { reviewPost, reviewsCover } from "../scripts/lib/handoff.mjs";
 import { parseReview } from "../scripts/lib/logic.mjs";
-import { foundationCall, foundationReview } from "../scripts/review.mjs";
+import { besideCap, besidePass, foundationCall, foundationReview } from "../scripts/review.mjs";
+import { clearTurn } from "../scripts/lib/harness.mjs";
+import { BACKENDS } from "../scripts/lib/backend.mjs";
 
 const repo = { owner: "acme", name: "app", full: "acme/app" };
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -69,22 +71,38 @@ test("foundationReview: no call starts with max_usd spent or less than a call's 
   assert.deepEqual([capped.stop, capped.recs.length, runs.length], ["cap", 1, 1]);
 });
 
-test("#906 the review job runs the foundation pass beside the first pass on a trusted foundation Objective only, and posts both answers together", () => {
-  const src = readFileSync(join(ROOT, "plugin", "scripts", "review.mjs"), "utf8");
-  const run = src.indexOf("async function run()");
-  const at = (s) => src.indexOf(s, run);
-  assert.ok(at("const foundation = !!chosen.foundation;") > at("await choiceGate("), "the mark from the trusted choice");
-  const start = at("const foundationRun = foundationDue");
-  assert.ok(start > 0 && start < at("const reviewRec = alreadyReviewed ? {"), "started before the first pass's call, so the two run together");
-  const wait = at("found = await foundationRun;");
-  assert.ok(wait > at("if (!answer) {"), "its answer read once the first pass has a review");
-  assert.ok(at("reviewPost({ issue, review: reviewOf(answer), diff, entries, ok: answer.ok, deferred: part?.deferred ?? [], foundation: found?.review ?? null, since: sinceReviewed, decisions, open: openFindings, policy: inputs.reviewPolicy })") > wait, "posted with the first pass's comments");
-  const block = src.slice(start, at("const reviewLive = alreadyReviewed"));
-  assert.match(block, /over: \(\) => over\(\) \|\| overBudget,/, "max_usd: the job's own cap");
-  assert.match(block, /maxUsd: capLeft\(\),/, "each call capped at what is left, halved while the first pass runs beside it");
-  assert.match(block, /mark\(rec, rec\);\n\s+records\.push\(rec\);/, "each call booked before the next check");
-  assert.match(src.slice(wait, at("const post = !alreadyReviewed")), /if \(found\.stop === "cap"\) return blockedAtCap\("the foundation pass"\);\n\s+if \(found\.stop === "time"\) return blockedAtTime\("the foundation pass"\);/);
-  assert.match(block, /runHarness\(\n\s+foundationCall\(\{\n\s+harness: inputs\.harness,/, "foundationCall's agent and reviewer mark");
+test("#906 a call beside the other pass's never takes what that pass's call in flight may still spend", () => {
+  // $10 left: the reviewer starts with the foundation pass still to start a call, then the foundation call starts.
+  const review = besideCap({ left: 10, otherWaiting: true });
+  const first = besideCap({ left: 10, otherCap: review });
+  // The foundation call fails after spending $2 while the reviewer's still runs: its rerun leaves the reviewer's cap.
+  const rerun = besideCap({ left: 10 - 2, otherCap: review });
+  assert.ok(2 + rerun + review <= 10 && first + review <= 10);
+});
+
+test("#906 the pass beside the stage's calls: a failure is held and told at once, and the stage's end stops it and waits", async () => {
+  const unhandled = [];
+  const seen = (e) => unhandled.push(e);
+  process.on("unhandledRejection", seen);
+  let told = null;
+  const failing = besidePass(async () => Promise.reject(new Error("usage limit")), { onFail: (e) => (told = e) });
+  await new Promise((r) => setImmediate(r));
+  let stopped = false;
+  const stoppable = besidePass((signal) => new Promise((r) => signal.addEventListener("abort", () => r((stopped = true)))));
+  await stoppable.end();
+  process.off("unhandledRejection", seen);
+  assert.deepEqual([unhandled.length, told?.message, failing.failed()?.error.message, stopped], [0, "usage limit", "usage limit", true]);
+});
+
+test("#906 harness starts take turns at the pre-start clear, and runs overlap only where the backend keeps each apart", async () => {
+  const order = [];
+  let release;
+  const first = clearTurn(() => new Promise((r) => (release = r)).then(() => order.push("first done")));
+  const second = clearTurn(() => order.push("second starts"));
+  await new Promise((r) => setImmediate(r));
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual([order, BACKENDS.actions.sandbox.apart, BACKENDS.local.sandbox.apart], [["first done", "second starts"], false, true]);
 });
 
 test("a session's review: post-review takes the foundation pass under `foundation` on a trusted foundation Objective only", async () => {
