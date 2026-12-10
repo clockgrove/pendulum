@@ -275,6 +275,12 @@ export const twoAccountsHold = (labels, { accounts, local }) => !local && routeA
 /** Whether an Objective carries two account labels on GitHub Actions or the cloud sandbox with accounts declared (#267). */
 const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process.env.PENDULUM_ACCOUNTS, local: backend().name === "local" });
 /** A tick that named one issue it does not dispatch (a draft, no Objective): every list main() reports, empty. */
+/**
+ * An In-review Objective's reads made before the settle loop (#911): taken only while no PR of this tick has merged
+ * (`landed`), since a merge moves the default branch that a rebase marker's verdict and a PR's state were read against.
+ */
+export const prefetched = (pre, n, landed) => (landed.length ? null : (pre.get(n) ?? null));
+
 const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
@@ -1491,7 +1497,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     // PR settled and its rebase markers. They read only that Objective's issue and PR, so none waits on another's; the
     // loop below then decides and writes one Objective at a time, in order, as before (a merge pass still sees the queue
     // entries the passes before it made). As many at once as the relation reads, for the same cause (GitHub's secondary
-    // rate limit on concurrent requests). A read that throws is made again in the loop, which says it.
+    // rate limit on concurrent requests). A read that throws is made again in the loop, which says it, and so is every
+    // read after a PR of this tick merged (landed).
     const owed = (issue) => backend().trigger.routes(issue) && !restarting[issue.number] && statuses[issue.number] === "In review" && !!recon[issue.number];
     const pre = new Map();
     await pooled(issues.filter(owed), RELATION_READS, async (issue) => {
@@ -1518,7 +1525,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         if (statuses[issue.number] !== "In review" || !recon[issue.number]) continue;
         timelines[issue.number] ??= await timelineOf(repo, issue.number, cached).catch(() => null);
         if (await draftHeld(issue.number, timelines[issue.number])) continue;
-        const got = pre.get(issue.number);
+        // Prefetched before any merge: once a PR of this tick has merged, the default branch moved, and what was read
+        // against the old one (a rebase marker's `stuck`, a PR's mergeable state) is read again.
+        const got = prefetched(pre, issue.number, landed);
         let prRead = got ? got.prRead : true;
         const open = got ? got.open : await findPr(repo, `pendulum/${issue.number}`, opts).catch(() => ((prRead = false), null));
         // Read once this tick: the sibling ordering below takes it rather than read it again (overlap.mjs prFinder).
