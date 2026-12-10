@@ -216,3 +216,28 @@ test("#897 a PR's records share one comment of Pendulum's: each head's records a
     setSelf(null);
   }
 });
+
+test("#908: reviewOverlap reads as only waiting once its pass waits for the head's required checks, and not while it runs its commands", async () => {
+  const g = gate();
+  let wait;
+  const waited = new Promise((r) => (wait = r));
+  let inWait;
+  const waiting = new Promise((r) => (inWait = r));
+  const run = async ({ onRead, onPhase }) => {
+    onRead({ failed: [] }, [going]);
+    await onPhase("validation pass 1 (required checks)", { step: "ci", begin: true, sha: SHA });
+    wait();
+    await g.ended;
+    await onPhase(`waiting for required checks (quality) on ${SHA.slice(0, 7)}`, { step: "ci", sha: SHA, wait: true });
+    inWait();
+    await new Promise(() => {});
+  };
+  const o = reviewOverlap({ run, progress: async () => {}, head: () => SHA });
+  await o.beside();
+  await waited;
+  const before = o.waiting();
+  g.open();
+  await waiting;
+  assert.deepEqual([before, o.waiting()], [false, true]);
+  o.stop();
+});

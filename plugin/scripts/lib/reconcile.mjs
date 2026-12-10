@@ -330,10 +330,28 @@ const EXITS = (issue) => marker(issue, "exits");
  * another account: over at once, `until` is the record's own time), `usage-limit` (a local stage's limit: `until` its
  * reset, none when the provider gave none), `base` (the default branch's failing jobs to pass), `third-party` (a
  * reviewer's review, `until` its bound), `account-labels` (two account labels on the issue), `outage` (this machine's
- * network). A wait with a ready PR is over when its review label is back on (the pass that read the event puts it
+ * network), `checks` (the required checks on the head `on`, `until` the review stage's own deadline: checksWaitResume).
+ * A wait with a ready PR is over when its review label is back on (the pass that read the event puts it
  * there, or a person does), a work stage's when its time has come; a person's go ends any of them.
  */
-export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease"]);
+export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease", "checks"]);
+
+/**
+ * A review stage that ended only waiting for the required checks on its head (#908): `{sha, until}` from the Objective's
+ * last exit record (`exits`, facts' `exits`), or null when the last exit is any other.
+ */
+export const checksWaitOf = (exits) => {
+  const last = exits?.at?.(-1);
+  return last?.kind === "waiting" && last.event === "checks" && typeof last.on === "string" && last.on ? { sha: last.on, until: Number.isFinite(Date.parse(last.until)) ? Date.parse(last.until) : null } : null;
+};
+
+/**
+ * When that wait is over, so the review label goes back on and a review stage takes the PR up again: the PR's head
+ * moved (`head`), the required checks on the waited head all ended (`done`, github.mjs checksOn), or the stage's own
+ * deadline passed (`now` past `until`: a check that never starts is the resumed stage's to bound, as it would have been
+ * the stage's). Returns why, or null while it waits.
+ */
+export const checksWaitResume = ({ wait, head, done, now = Date.now() }) => (head && head !== wait.sha ? "head" : done ? "done" : wait.until !== null && now >= wait.until ? "deadline" : null);
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
 const REASON_MAX = 300;

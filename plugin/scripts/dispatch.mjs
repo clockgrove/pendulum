@@ -36,7 +36,7 @@ import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
+import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
 import { openAnswerCheck, screenAnswer } from "./lib/answer-check.mjs";
@@ -1549,6 +1549,26 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         const marks = got?.marks ?? (await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts));
         const { recent, already, since, record, stuck, unread, wait, accountWait, rebaseWait, baseWait } = marks;
         const reviewing = (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
+        // A review stage that ended only waiting for the required checks on its head (#908: a slot is held only by a stage
+        // doing work): its PR is left as it is until those checks end, its head moves or the stage's deadline passes
+        // (checksWaitResume); then the review label goes back on and a review stage takes it up, which merges on green
+        // or gives a red its fix pass. A check's end ticks this job by its event (check_suite, workflow_run).
+        const checksWait = !reviewing ? checksWaitOf(recon[issue.number]?.facts?.exits) : null;
+        if (checksWait) {
+          const head = pr?.head?.sha ?? open.head?.sha ?? null;
+          checkNames ??= inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []);
+          const done = head === checksWait.sha && checkNames.length ? ((await checksOn(repo, head, checkNames, opts).catch(() => null))?.done ?? false) : false;
+          const resume = checksWaitResume({ wait: checksWait, head, done });
+          if (!resume || dryRun) continue;
+          try {
+            await addLabels(repo, open.number, [REVIEW_LABEL], opts);
+            log(`  #${issue.number}: PR #${open.number}: ${{ head: `its head moved from ${checksWait.sha.slice(0, 7)}`, done: `the required checks on ${checksWait.sha.slice(0, 7)} ended`, deadline: `the wait for the required checks on ${checksWait.sha.slice(0, 7)} reached its stage's deadline` }[resume]}; the review label is back on`);
+          } catch (e) {
+            log(`  #${issue.number}: the review label could not be put back (${String(e.message).slice(0, 120)}); the next tick tries again`);
+            retry(`#${issue.number}'s review label`);
+          }
+          continue;
+        }
         // A review stage that ended waiting for a third-party reviewer (third-party-review.mjs): its PR is left as it is
         // (no merge pass, no update, no send-back) until that review of the head exists or the bound passes; then the
         // review label goes back on, which starts the review stage again on this route (the review job, a sandbox launch,

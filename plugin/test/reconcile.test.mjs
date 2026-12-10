@@ -4,7 +4,7 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LEASE_MS, PROJECTION, STATES, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
+import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
 import { drawn, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
@@ -600,4 +600,11 @@ test("on Actions an Objective's work job and its review job (which merges) share
   // The work job names its Objective by issue, the review job by its PR's branch (pendulum/<issue>): one group.
   assert.match(template, /concurrency: \{ group: "pendulum-pendulum\/\$\{\{ matrix\.issue \}\}", cancel-in-progress: false \}/);
   assert.match(template, /name: review \(\$\{\{ github\.head_ref \}\}\)[^]*?startsWith\(github\.head_ref, 'pendulum\/'\)[^]*?concurrency: \{ group: "pendulum-\$\{\{ github\.head_ref \}\}", cancel-in-progress: false \}/);
+});
+
+test("#908: a review stage that ended only waiting for its head's checks is taken up again once they end, not before", () => {
+  const sha = "b".repeat(40);
+  const wait = checksWaitOf([exitRecord({ kind: "waiting", stage: "review", event: "checks", on: sha, until: "2026-12-10T12:00:00Z" })]);
+  const now = Date.parse("2026-12-10T10:00:00Z");
+  assert.deepEqual([checksWaitResume({ wait, head: sha, done: false, now }), checksWaitResume({ wait, head: sha, done: true, now })], [null, "done"]);
 });
