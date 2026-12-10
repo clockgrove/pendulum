@@ -38,3 +38,11 @@ test("install: still incomplete after the reinstall, it fails as infrastructure 
   assert.match(r.reason, /again after a clean reinstall/);
 });
 
+test("#909: on a runner the review stage installs nothing until a step that runs the repository's code waits for it", async () => {
+  const { lazyInstall } = await import("../scripts/review.mjs");
+  let runs = 0;
+  const installed = lazyInstall(async () => ((runs += 1), { ok: true }));
+  assert.equal(runs, 0);
+  await installed();
+  assert.equal(runs, 1);
+});
