@@ -1304,6 +1304,7 @@ test("report (#566 S3): a merged Objective whose PR lies past the PR list's earl
 });
 
 test("status: needs an owner on the evidence alone, owners and linked PRs, a parent's blocked child by number with Pendulum's own reason, the unreadable as unknown; reads only", async () => {
+  const HEAD = "a".repeat(40);
   const at = (n) => `https://github.com/${REPO.full}/issues/${n}`;
   const issue = (number, title, { labels = [], assignees = [], subs = null, type = null } = {}) => ({ number, title, type: type && { name: type }, state: "open", html_url: at(number), repository_url: `https://api.github.com/repos/${REPO.full}`, labels: labels.map((name) => ({ name })), assignees: assignees.map((login) => ({ login })), sub_issues_summary: subs ?? { total: 0, completed: 0, percent_completed: 0 }, user: ME });
   const notice = "<!-- pendulum:14:blocked:work:61 -->\nBlocked (work): the validation command fails on the default branch. Fix by pushing to `pendulum/14` or editing the issue.";
@@ -1314,7 +1315,14 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
       issue(12, "Tune the loader", { assignees: ["dana"], labels: ["P2"], type: "Task" }),
       issue(13, "Add export", { labels: ["pendulum:objective"] }),
       issue(14, "Add import", { labels: ["pendulum:objective", "pendulum:blocked"] }),
+      issue(15, "Add sync", { labels: ["pendulum:objective", "pendulum:in-review", "P2"], type: "Task" }),
     ],
+    // #925: #15's PR head has no run of the required check `test` (another check ran, and its workflow run ended).
+    pulls: [{ number: 50, state: "open", html_url: "https://github.com/acme/app/pull/50", head: { ref: "pendulum/15", sha: HEAD }, base: { ref: "main" } }],
+    rules: { main: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }] },
+    checkRuns: { [HEAD]: [{ name: "lint", status: "completed", conclusion: "success", started_at: "2026-12-09T10:01:00Z" }] },
+    workflowRuns: { [HEAD]: [{ status: "completed", created_at: "2026-12-09T10:00:30Z" }] },
+    activity: { "refs/heads/pendulum/15": [{ after: HEAD, timestamp: "2026-12-09T10:00:00Z" }] },
     // #10's fourth sub-issue is one this token cannot read: GitHub counts it and does not list it.
     parents: { 10: [12, 13, 14] },
     // #12's open linked PR, and a closed one that is not listed.
@@ -1334,7 +1342,10 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   // 1: the unassigned issue needs an owner, with its evidence and nothing more; the assigned one shows its owner and PR.
   assert.deepEqual(v.needsOwner.map((r) => [r.number, r.evidence, r.linkedPrs]), [[10, ["no assignee", "no pendulum:objective label"], []], [11, ["no assignee", "no pendulum:objective label"], []]]);
   assert.deepEqual(v.assigned.map((r) => [r.number, r.assignees, r.linkedPrs.map((p) => p.number)]), [[12, ["dana"], [40]]]);
-  assert.deepEqual(v.objectives.map((o) => [o.number, o.state, o.blockedReason?.stage ?? null]), [[13, "Queued", null], [14, "Blocked", "work"]]);
+  assert.deepEqual(v.objectives.map((o) => [o.number, o.state, o.blockedReason?.stage ?? null]), [[13, "Queued", null], [14, "Blocked", "work"], [15, "In review", null]]);
+  // #925: no check run or status of the required check on #15's head and no workflow run going there: the check, the
+  // commit and its push, from the branch's activity.
+  assert.deepEqual(v.objectives.find((o) => o.number === 15).now, { kind: "check-no-run", check: "test", checks: ["test"], sha: HEAD, pushedAt: "2026-12-09T10:00:00Z", pr: 50 });
   // 2: the parent's progress, its blocked child by number and link with Pendulum's recorded reason, the unreadable child unknown.
   const [p] = v.parents;
   assert.deepEqual([p.number, p.total, p.completed, p.children.map((c) => [c.number, c.kind, c.pendulumState]), p.unknown], [10, 4, 0, [[12, "ordinary", null], [13, "objective", "Queued"], [14, "objective", "Blocked"]], 1]);
@@ -1346,7 +1357,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   assert.deepEqual(v.incomplete.map((r) => [r.number, r.lacks.length]), [[10, 2], [11, 2], [13, 2], [14, 2]]);
   assert.ok(text.includes("- #13 (https://github.com/acme/app/issues/13): needs exactly one priority label (P0, P1, P2), not none; an issue type: one of Task, Bug; title `Add export`"), text);
   // 3: every request a read: the login, the owner's issue types, pages, a linked-PR query; no write of any kind.
-  assert.deepEqual([...new Set(steps.map((s) => s.read))], ["user", "issue-types", "issues", "linked", "sub-issues", "comments"]);
+  assert.deepEqual([...new Set(steps.map((s) => s.read))], ["user", "issue-types", "issues", "linked", "sub-issues", "comments", "blocked-by", "workflow", "setting", "pulls", "rules", "check-runs", "status", "workflow-runs", "activity"]);
   assert.ok(steps.every((s) => s.read === "linked" ? /^query\(/.test(s.query) : !s.method), "GETs and GraphQL queries only");
   assert.equal(v.calls, steps.length);
   // A parent whose sub-issues the token may not read: all of them unknown, and why.

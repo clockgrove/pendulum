@@ -520,6 +520,9 @@ function chartSections(rows) {
 /** A row's cost cell: its AI runs' known cents and runs of unknown cost; "—" when no AI ran in it. */
 const costCell = (r) => ((r.usd === null || r.usd === 0) && !r.unknown ? "—" : cellCost(r.cents ? r.cents / 100 : (r.usd ?? 0), r.unknown));
 
+/** The Now row's hidden stamp after its time: the step's start in UTC, to the second ("" when unknown). */
+export const nowStamp = (t) => (Number.isFinite(t) ? `<!-- ${new Date(t).toISOString().replace(/\.\d+Z$/, "Z")} -->` : "");
+
 /** The words of the Now row's step, its model and what its agent last reported. */
 function nowCell(d, at) {
   const c = d.current;
@@ -576,8 +579,9 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
     const detail = rowDetail(r, { at, max: detailMax, data: d });
     return `| ${at(r.t)} | ${tableCell(`${rowName(r)}${detail ? ` · ${detail}` : ""}`, 400)} | ${r.took === null ? "—" : durationText(r.took)} | ${costCell(r)} |`;
   });
-  // The Now row, last: the step in progress; "starting" before any step; none between steps.
-  if (running && d.current) rows.push(`| ${at(d.current.since)} | ${nowCell(d, at)} | running | ${AI.has(d.current.kind) && d.current.pass !== false ? "when it ends" : "—"} |`);
+  // The Now row, last: the step in progress; "starting" before any step; none between steps. Its time carries the step's
+  // start in a hidden UTC stamp (nowStamp), which `pendulum status` reads (status.mjs progressNowOf).
+  if (running && d.current) rows.push(`| ${at(d.current.since)}${nowStamp(d.current.since)} | ${nowCell(d, at)} | running | ${AI.has(d.current.kind) && d.current.pass !== false ? "when it ends" : "—"} |`);
   else if (running && !d.rows.length) rows.push(`| ${at(d.started)} | **Now:** ${tableCell(clean(status, 400) ?? "starting")} | running | — |`);
   if (!running && d.live) rows.push(`| | **Total** | **${minutesText(wall)}** | **${usd === null ? "—" : cellCost(usd, u.runs)}** |`);
   const table = !showTable ? ["", "The steps are in Run details' Full log: this comment is near GitHub's size limit."] : rows.length ? ["", "| Time | Step | Took | Cost |", "| :-- | :-- | --: | --: |", ...rows] : [];

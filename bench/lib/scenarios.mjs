@@ -1237,6 +1237,40 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "status-no-run",
+    issues: "#925",
+    minutes: 20,
+    proves: "`pendulum status` gives an In-review Objective whose PR head has no run of the required check the now line `check-no-run`: the check, the head commit and when it was pushed, all read from GitHub",
+    cost: "no model run and no Actions run (the PR's one commit says [skip ci])",
+    changes: "none (makes the pendulum:local label when scratch has none; opens a PR of the operator's on pendulum/<issue> whose commit skips CI and labels the issue pendulum:in-review, as a local loop would; no local loop runs, so nothing else happens until the sweep closes both)",
+    covers: ["plugin/scripts/lib/status.mjs"],
+    bases: ["statusNoRunMark"],
+    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> whose commit message says [skip ci]; label the issue pendulum:in-review", "assert GitHub lists no workflow run on the PR's head", `read \`pendulum status\` (lib/status.mjs readStatus) and assert the Objective's now line: check-no-run, \`${CHECK}\`, the head, its push time`, "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      // The label a local loop adds through the API, which makes it on first use; `gh issue create` will not.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const n = f.number;
+      // `[skip ci]` in the head commit's message: GitHub starts no push or pull_request workflow run for it.
+      const pr = await c.directPr({ branch: `pendulum/${n}`, path: `src/${o.fn}.mjs`, edit: () => `// status-no-run scenario ${c.startedAt}\n`, title: `[skip ci] status-no-run scenario: PR for #${n}`, body: `Refs #${n}. Stands in for a local loop's PR whose CI never started (bench/drill.mjs --scenario status-no-run).` });
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:in-review");
+      const sha = pr.head.sha;
+      c.evidence.pr = pr.number;
+      const runs = await ghApi(`repos/${c.repo}/actions/runs?head_sha=${sha}&per_page=100`);
+      if (runs.total_count) return c.notExercised(`GitHub lists ${runs.total_count} workflow run(s) on ${sha.slice(0, 7)} despite [skip ci]`);
+      const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
+      const token = (await run("gh", ["auth", "token"])).stdout.trim();
+      const [owner, name] = c.repo.split("/");
+      const view = await readStatus({ owner, name, full: c.repo }, { token, maxCalls: 300 });
+      const now = view.objectives.find((x) => x.number === n)?.now ?? null;
+      c.evidence.now = now;
+      if (now?.kind !== "check-no-run" || !now.checks.includes(CHECK) || now.sha !== sha || now.pr !== pr.number || !now.pushedAt) return c.fail(`#${n}'s now line is ${JSON.stringify(now)}, not check-no-run for ${CHECK} on ${sha.slice(0, 7)} with its push time`);
+      return c.pass(`#${n}'s now line names ${CHECK} with no run on ${sha.slice(0, 7)} (PR #${pr.number}), pushed at ${now.pushedAt}`);
+    },
+  },
+  {
     name: "probe-stop",
     // Never selected for a release check: it runs `pendulum serve` on this machine, which needs a local-mode token scoped
     // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
@@ -1688,18 +1722,30 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * release check's --run-selected), only what this run opened, since the others' are theirs to close.
    */
   c.leftOpen = async () => {
-    if (!c.shared) return c.openCounts();
-    let issues = 0;
-    let prs = 0;
-    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") issues++;
-    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") prs++;
-    return { issues, prs };
+    const ownOpen = { issues: [], prs: [] };
+    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") ownOpen.issues.push(n);
+    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") ownOpen.prs.push(n);
+    return leftOpenCounts({ opened: c.opened, ownOpen, listed: c.shared ? null : await c.openNumbers() });
   };
-  c.openCounts = async () => ({
-    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length,
-    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length,
+  c.openNumbers = async () => ({
+    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).map((x) => x.number),
+    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).map((x) => x.number),
   });
+  c.openCounts = async () => {
+    const o = await c.openNumbers();
+    return { issues: o.issues.length, prs: o.prs.length };
+  };
   return c;
+}
+
+/**
+ * What a run leaves open on scratch: its own issues and PRs (`opened`) by their state read one by one (`ownOpen`), since
+ * the open lists can still name one this run closed a moment ago; with `listed` (the open lists' numbers; null on a shared
+ * run, which counts only its own), every other open one too.
+ */
+export function leftOpenCounts({ opened, ownOpen, listed }) {
+  const others = (kind) => (listed ? listed[kind].filter((n) => !opened[kind].has(n)).length : 0);
+  return { issues: ownOpen.issues.length + others("issues"), prs: ownOpen.prs.length + others("prs") };
 }
 
 /** Read only: what the scenario would start from, and why it cannot start. */
