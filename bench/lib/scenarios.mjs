@@ -213,7 +213,7 @@ export function addedLine(patch, re) {
   return first;
 }
 
-const objectiveBody = ({ goal, acceptance, sources = ["`src/math.mjs` and `test/math.test.mjs` (the module's digit functions are the pattern; this Objective changes neither)"] }) => `## Goal
+const objectiveBody = ({ goal, acceptance, sources = ["`src/math.mjs` and `test/math.test.mjs` (the module's digit functions are the pattern; this Objective changes neither)"], by = "a Pendulum bench scenario (bench/drill.mjs)" }) => `## Goal
 ${goal}
 
 ## Acceptance
@@ -224,20 +224,22 @@ ${acceptance.map((a) => `- ${a}`).join("\n")}
 ${sources.map((s) => `- ${s}`).join("\n")}
 
 ## Context
-Filed by a Pendulum bench scenario (bench/drill.mjs) at ${new Date().toISOString()}.
+Filed by ${by} at ${new Date().toISOString()}.
 `;
 
 /**
  * A digit function in a module of its own (`src/<fn>.mjs`, tested in `test/<fn>.test.mjs`), shaped as the scratch
  * adopter's digit functions in src/math.mjs are. Every scenario's Objective writes only files named after its own
- * functions, so scenarios run side by side (--run-selected) never change the same lines.
+ * functions, so scenarios run side by side (--run-selected) never change the same lines. The drill's small and
+ * conflict sets (lib/small.mjs) file the same shape, `by` naming who filed it.
  */
-const mathObjective = (fn, goal, cases, { extra = [], also = [] } = {}) => ({
+export const mathObjective = (fn, goal, cases, { extra = [], also = [], by } = {}) => ({
   fn,
   title: `Add ${fn}(n) in its own module`,
   body: objectiveBody({
     goal: `Callers can get ${goal} with \`${fn}(n)\` from \`src/${fn}.mjs\`.`,
     acceptance: [`${cases}.`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the digit functions in \`src/math.mjs\` do.`, ...extra, `Tests go in \`test/${fn}.test.mjs\` under \`node:test\`; no file other than \`src/${fn}.mjs\`, \`test/${fn}.test.mjs\`${also.map((f) => `, \`${f}\``).join("")} changes.`],
+    ...(by ? { by } : {}),
   }),
 });
 
