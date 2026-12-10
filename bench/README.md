@@ -88,7 +88,9 @@ Consecutive walk-away merges per harness from a Pendulum tag (its Release's time
 - **Candidates:** issues with `pendulum:objective`, plus issues whose label was removed after Pendulum took them (parked: never a walk-away, counted once ended). Objectives whose clock started before the tag are left out.
 - **Pin:** score a repository only while it is pinned to the tag; the pin is not read.
 
-Several `--repo` values also give the pooled streak, the 1.0 bar (docs/PLAN.md): one streak over every repository's finished Objectives, on any harness. `--out` writes `streak.pooled` (`current`, `best`, `walkAway`, `finished`, `sequence`, `inFlight`, `before`) and `streak.repositories`. Per-issue options and `--md`, `--snapshot` and `--replay` take one repository.
+Several `--repo` values also give the pooled streak: one streak over every repository's finished Objectives, on any harness. `--out` writes `streak.pooled` (`current`, `best`, `walkAway`, `finished`, `sequence`, `inFlight`, `before`) and `streak.repositories`. Per-issue options and `--md`, `--snapshot` and `--replay` take one repository.
+
+**The 1.0 bar.** 1.0.0 is tagged when the pooled streak over the real adopters `.github/workflows/scorecard.yml` lists, never the scratch set, reaches five consecutive walk-away merges with zero operator input (`BAR` in `bench/lib/scorecard.mjs`). It counts from v0.10.0 across later 0.10.x releases: a new tag does not restart it, a miss on any adopter does.
 
 ## Prompt cache after a CI wait
 

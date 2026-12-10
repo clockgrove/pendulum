@@ -1,4 +1,4 @@
-// The three interfaces every stage runs behind (PLAN.md): Trigger, which process takes an Objective; Sandbox, where
+// The three interfaces every stage runs behind: Trigger, which process takes an Objective; Sandbox, where
 // Pendulum's own commands and the harness run and where a saved session comes from; Gate, how validation decides.
 // Two backends implement them: `actions`, a hosted runner (the default), and `local`, a developer's box
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one

@@ -68,7 +68,7 @@ export const GATEWAY_ORIGIN = "https://ai-gateway.vercel.sh";
 export const RELAYED_NAME = "AI_GATEWAY_API_KEY";
 /** The relay's address in the worker's shell (`http://127.0.0.1:<port>`): the AI SDK's createGateway takes `${it}/v4/ai` as baseURL. */
 export const RELAY_URL_ENV = "PENDULUM_GATEWAY_URL";
-/** The worker's own state directory, outside the checkout, kept for the stage (docs/PLAN.md, Worker secrets). */
+/** The worker's own state directory, outside the checkout, kept for the stage. */
 export const STATE_DIR_ENV = "PENDULUM_STATE_DIR";
 /** A path the relay answers without the token, with its probe id: Pendulum's probes check a command reaches this relay. */
 export const RELAY_PING = "/.pendulum-relay/ping";

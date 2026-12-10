@@ -21,7 +21,7 @@ Nothing goes to the AI Gateway without a key. Each use has its own:
 - **Codex's provider:** `codex_gateway_key`; Codex's whole conversation goes through the gateway.
 - **Your code's calls:** an `AI_GATEWAY_API_KEY` opted in through `worker_secrets`, which Pendulum relays to the gateway alone.
 
-See [ADAPTERS.md](ADAPTERS.md) and [PLAN.md](PLAN.md), The gateway relay.
+See [ADAPTERS.md](ADAPTERS.md) and [LOCAL.md](LOCAL.md#worker-secrets).
 
 ## The cloud sandbox (optional)
 

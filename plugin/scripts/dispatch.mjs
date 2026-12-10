@@ -1322,7 +1322,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   }
 
   watch.mark("running");
-  // Integration failures go back to the worker (PLAN.md "Merge"): with a merge queue, a PR the queue evicted as
+  // Integration failures go back to the worker: with a merge queue, a PR the queue evicted as
   // conflicting; without one, a PR that fell behind or conflicts after other PRs merged, which strict required checks
   // refuse and nothing updates. The worker rebases, revalidates and pushes, and records the rebased head as the one to
   // merge. Each new base is a new send-back; it Blocks only when rebasing cannot progress or at the bound
