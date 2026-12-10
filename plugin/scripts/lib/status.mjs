@@ -14,7 +14,7 @@ import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { overlapOf } from "./overlap.mjs";
-import { labeledAtIn, statusChecks } from "./github.mjs";
+import { labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 
 /** The view's JSON schema: its name and major version. */
@@ -306,7 +306,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
       stop = e;
     }
     view.issuesRead = !stop;
-    const open = listed.filter((i) => !i.pull_request);
+    const open = openIssuesOf(listed);
     const rows = statusRows(open, { repoFull: repo.full, objectiveLabel });
     for (const k of ["needsOwner", "assigned", "objectives"]) view[k].push(...rows[k]);
     view.incomplete.push(...metaRows(open, types));

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WAIT_KINDS, jsonLine, parseCursor, waitSteps } from "../scripts/lib/wait.mjs";
 import { noAnswer, stepsOf } from "./fixtures/steps.mjs";
+import { openIssuesOf } from "../scripts/lib/github.mjs";
 
 const OBJ = "pendulum:objective";
 const T0 = Date.parse("2026-11-14T14:00:00Z");
@@ -139,4 +140,9 @@ test("jsonLine escapes U+2028, U+2029 and U+0085, and parses back to the same va
   const line = jsonLine(o);
   assert.doesNotMatch(line, /[\u2028\u2029\u0085\n\r]/);
   assert.deepEqual(JSON.parse(line), o);
+});
+
+test("#989: an issue GitHub's open list still returns after it closed is not open; its own state decides", () => {
+  const listed = [{ number: 43, state: "closed" }, { number: 44, state: "open" }, { number: 45, state: "open", pull_request: {} }];
+  assert.deepEqual(openIssuesOf(listed).map((i) => i.number), [44]);
 });

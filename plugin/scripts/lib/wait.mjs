@@ -5,7 +5,7 @@
 // conditional: an unchanged page is a 304, which GitHub's rate limit does not count. Blocks, Questions, In review and
 // closes are events, each told once by id; drained is the open Objectives' state. Decided on structure only: the
 // event's type, the label it names, the issue's labels and its PR's merge time.
-import { rest as restCall } from "./github.mjs";
+import { openIssuesOf, rest as restCall } from "./github.mjs";
 import { drive } from "./steps.mjs";
 import { readFacts, reconcile, STATE_LABELS } from "./reconcile.mjs";
 import { DRAFT_LABEL, isDraft } from "./stop.mjs";
@@ -187,7 +187,7 @@ export function* waitSteps(repo, { objectiveLabel = "pendulum:objective", issues
   const watched = issues?.length ? new Set(issues) : null;
   const deadline = timeoutMs ? now() + timeoutMs : Infinity;
   const openRead = function* (states = new Map()) {
-    const open = (yield { read: "open" }) || [];
+    const open = openIssuesOf(yield { read: "open" });
     for (const i of watchedOf(open, watched)) if (!states.has(i.number)) states.set(i.number, yield { read: "state", issue: i.number });
     return drainedOf(open, watched, states);
   };
