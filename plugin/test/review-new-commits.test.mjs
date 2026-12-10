@@ -14,7 +14,7 @@ import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead } from "../scripts/review.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -461,4 +461,10 @@ test("#350: a moved head honours a stop before the review label goes back on", a
   assert.deepEqual((await runSteps(headMovedSteps("a".repeat(40)), { pr, unlabel: new Error("HTTP 404") })).names, ["pr", "stop", "unlabel", "label"]);
   const same = await runSteps(headMovedSteps(pr.head.sha), { pr });
   assert.deepEqual([same.result, same.names], [null, ["pr"]]);
+});
+
+test("#911: a review stage takes the next answer round itself only while the time the last round took is still left", () => {
+  const round = { conflict: false, cover: { review: false, block: false }, overBudget: false, leftUsd: Infinity, roundUsd: 2, roundMs: 600_000 };
+  assert.equal(roundHere({ ...round, leftMs: 900_000 }), true);
+  assert.equal(roundHere({ ...round, leftMs: 300_000 }), false);
 });

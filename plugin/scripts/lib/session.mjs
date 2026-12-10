@@ -4790,8 +4790,8 @@ export const checkCause = (error) => (error === "auth" ? "setup" : error === "ra
  * so do follow-up findings that cannot be listed or resolved.
  * Returns `decision`, changed.
  */
-export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, policy = "all", thirdParty = [] }, opts) {
-  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, model, limit, sendBack, policy, thirdParty }), (s) =>
+export async function openFindingsExit(decision, { repo, issue, prNumber, objectiveLabel, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all", thirdParty = [] }, opts) {
+  return drive(findingsExitSteps(decision, { issue, prNumber, open, unjudged, found, model, limit, sendBack, stay, policy, thirdParty }), (s) =>
     s.write === "follow-ups"
       ? listFollowUps(repo, { issue, prNumber, findings: s.findings, thirdParty }, opts)
       : s.read === "rounds"
@@ -4806,9 +4806,10 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * openFindingsExit's reads and writes as steps (steps.mjs), its whole decision: `{write: "follow-ups", findings}` (the
  * follow-up findings to list on the Objective and resolve: finding-check.mjs listFollowUps), `{read: "rounds"}` (the answer rounds record:
  * readAnswerRounds), `{write: "record", body}` (that record, written whole: answerRecordBody) and `{write: "label"}`
- * (the review label back on). A step that fails Blocks as exitStep does. Returns `decision`, changed.
+ * (the review label back on; with `stay`, a round taken is marked `decision.stay` instead). A step that fails Blocks
+ * as exitStep does. Returns `decision`, changed.
  */
-export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
+export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
   delete decision.findingsOpen;
   if (policy === SAFETY_ONLY) {
     const follow = open.filter((c) => findingClass(c, { thirdParty }) === "follow-up");
@@ -4876,7 +4877,9 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
   Object.assign(decision, { exit: "delivered", rerun: !sendBack, reason: `${judged.length} reviewer finding(s) still open after the answer pass (${where(judged)})${pending.length ? `, and ${pending.length} answer(s) still to be judged` : ""}; ${sendBack ? "the review after the rebase answers them" : "the review runs again to answer them"} (round ${round.round} of ${ANSWER_ROUNDS})` });
   delete decision.cause;
   note(decision.reason);
-  if (!sendBack) yield* relabel(`${judged.length} reviewer finding(s) are still open`);
+  // `stay`: the review stage takes this round itself (review.mjs roundHere, #911), so no label starts another.
+  if (stay && !sendBack) decision.stay = true;
+  else if (!sendBack) yield* relabel(`${judged.length} reviewer finding(s) are still open`);
   return decision;
 }
 
