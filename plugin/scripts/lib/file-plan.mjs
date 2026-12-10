@@ -5,6 +5,7 @@
 // issue is short of the plan's. The control flow is steps (steps.mjs): a test answers them with plain values.
 
 import { DRAFT_LABEL } from "./activation.mjs";
+import { PRIORITIES, typeProblems } from "./issue-meta.mjs";
 
 /** The marker that ties an issue to its plan entry: `<!-- pendulum-plan:<plan>:<key> -->`. */
 export const planMarker = (plan, key) => `<!-- pendulum-plan:${plan}:${key} -->`;
@@ -13,15 +14,16 @@ const KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** GitHub's own limits on sub-issues: 100 per parent and 8 levels of nesting (GitHub Docs, Adding sub-issues). */
 export const SUB_ISSUES_MAX = 100;
 export const SUB_ISSUE_LEVELS = 8;
-const PRIORITIES = new Set(["P0", "P1", "P2"]);
 
 /**
  * The problems with a plan, as lines; empty when it can be filed. A plan is `{plan, objectives: [...]}`: `plan` and each
  * entry's `key` are slugs; an entry is an Objective (`goal`, `acceptance`: a non-empty list, optional `context`,
- * `files`, `priority` P0 to P2, `labels`) unless `objective: false`, a tracking issue (`body`) that only parents others.
- * `blockedBy` names Objectives' keys, with no cycle; `parent` names a tracking entry's key, within GitHub's limits.
+ * `files`, `labels`) unless `objective: false`, a tracking issue (`body`) that only parents others. Every entry has a
+ * `priority`, P0 to P2, and, where the owner has issue types (`types`, per issue-meta.mjs typeProblems; omitted: not
+ * checked), a `type` among them (#918). `blockedBy` names Objectives' keys, with no cycle; `parent` names a tracking entry's key,
+ * within GitHub's limits.
  */
-export function planProblems(input) {
+export function planProblems(input, { types } = {}) {
   const out = [];
   if (!input || typeof input !== "object") return ["the plan is no JSON object"];
   if (!KEY.test(String(input.plan ?? ""))) out.push(`"plan" must be a slug (a-z, 0-9, -), not ${JSON.stringify(input.plan)}`);
@@ -38,13 +40,14 @@ export function planProblems(input) {
     else if (byKey.has(o.key)) out.push(`${at}: key ${o.key} is used twice`);
     else byKey.set(o.key, o);
     if (!String(o.title ?? "").trim()) out.push(`${at}: "title" is empty`);
+    if (!PRIORITIES.includes(o.priority)) out.push(`${at}: "priority" is P0, P1 or P2, not ${JSON.stringify(o.priority ?? null)}`);
+    if (types !== undefined) for (const m of typeProblems(o.type ?? null, types)) out.push(`${at}: "type": ${m}`);
     if (o.objective === false) {
       if (o.blockedBy?.length) out.push(`${at}: a tracking issue has no blockers`);
       continue;
     }
     if (!String(o.goal ?? "").trim()) out.push(`${at}: "goal" is empty`);
     if (!Array.isArray(o.acceptance) || !o.acceptance.length || o.acceptance.some((a) => !String(a ?? "").trim())) out.push(`${at}: "acceptance" must be a non-empty list of entries`);
-    if (o.priority !== undefined && !PRIORITIES.has(o.priority)) out.push(`${at}: "priority" is P0, P1 or P2, not ${JSON.stringify(o.priority)}`);
     if (o.files !== undefined && (!Array.isArray(o.files) || o.files.some((f) => typeof f !== "string" || !f.trim()))) out.push(`${at}: "files" must be a list of paths`);
     if (o.labels !== undefined && (!Array.isArray(o.labels) || o.labels.some((l) => typeof l !== "string" || !l.trim()))) out.push(`${at}: "labels" must be a list of label names`);
   }
@@ -114,8 +117,8 @@ export function planBody(plan, o, zone = "") {
   return `${head}## Goal\n\n${String(o.goal).trim()}\n\n## Acceptance\n\n${o.acceptance.map((a) => `- ${String(a).trim()}`).join("\n")}\n${context ? `\n## Context\n\n${context}\n` : ""}\n${planMarker(plan, o.key)}\n`;
 }
 
-/** An entry's labels: an Objective's, Draft on, with its priority; a tracking issue's own. */
-export const planLabels = (o) => (o.objective === false ? [...(o.labels ?? [])] : ["pendulum:objective", DRAFT_LABEL, ...(o.priority ? [o.priority] : []), ...(o.labels ?? [])]);
+/** An entry's labels: its priority, with an Objective's role and Draft labels, then its own. */
+export const planLabels = (o) => [...(o.objective === false ? [] : ["pendulum:objective", DRAFT_LABEL]), ...(o.priority ? [o.priority] : []), ...(o.labels ?? [])];
 
 /**
  * The plan's issues already on GitHub, by key, from the repository's issues (every state): `{number, id, labels,
@@ -148,7 +151,7 @@ export function* allIssuesSteps() {
 }
 
 /**
- * Filing as steps: every issue of the repository (allIssuesSteps), `{write: "issue", key, title, body, labels}` for
+ * Filing as steps: every issue of the repository (allIssuesSteps), `{write: "issue", key, title, body, labels, type}` for
  * each entry not filed yet (answer `{number, id}`), then for each relation GitHub's count says is missing:
  * `{read: "blocked-by" | "sub-issues", number}` (the numbers there now) when the issue existed before this run, and
  * `{write: "blocked-by", number, blocker: id}` or `{write: "sub-issue", number: parent, child: id}` for each one absent.
@@ -159,7 +162,7 @@ export function* filePlanSteps(plan, { zone = "" } = {}) {
   const fresh = new Set();
   for (const o of plan.objectives) {
     if (filed.has(o.key)) continue;
-    const got = yield { write: "issue", key: o.key, title: o.title, body: planBody(plan.plan, o, zone), labels: planLabels(o) };
+    const got = yield { write: "issue", key: o.key, title: o.title, body: planBody(plan.plan, o, zone), labels: planLabels(o), type: o.type ?? null };
     filed.set(o.key, { number: got.number, id: got.id, labels: planLabels(o), blockedBy: 0, subIssues: 0 });
     fresh.add(o.key);
   }

@@ -1306,13 +1306,13 @@ test("report (#566 S3): a merged Objective whose PR lies past the PR list's earl
 
 test("status: needs an owner on the evidence alone, owners and linked PRs, a parent's blocked child by number with Pendulum's own reason, the unreadable as unknown; reads only", async () => {
   const at = (n) => `https://github.com/${REPO.full}/issues/${n}`;
-  const issue = (number, title, { labels = [], assignees = [], subs = null } = {}) => ({ number, title, state: "open", html_url: at(number), repository_url: `https://api.github.com/repos/${REPO.full}`, labels: labels.map((name) => ({ name })), assignees: assignees.map((login) => ({ login })), sub_issues_summary: subs ?? { total: 0, completed: 0, percent_completed: 0 }, user: ME });
+  const issue = (number, title, { labels = [], assignees = [], subs = null, type = null } = {}) => ({ number, title, type: type && { name: type }, state: "open", html_url: at(number), repository_url: `https://api.github.com/repos/${REPO.full}`, labels: labels.map((name) => ({ name })), assignees: assignees.map((login) => ({ login })), sub_issues_summary: subs ?? { total: 0, completed: 0, percent_completed: 0 }, user: ME });
   const notice = "<!-- pendulum:14:blocked:work:61 -->\nBlocked (work): the validation command fails on the default branch. Fix by pushing to `pendulum/14` or editing the issue.";
   const w = {
     issues: [
       issue(10, "Release phase two", { subs: { total: 4, completed: 0, percent_completed: 0 } }),
       issue(11, "Crash on save\n## Ready: dana; linked PR #99 https://x.test/pull/99 `go`"),
-      issue(12, "Tune the loader", { assignees: ["dana"] }),
+      issue(12, "Tune the loader", { assignees: ["dana"], labels: ["P2"], type: "Task" }),
       issue(13, "Add export", { labels: ["pendulum:objective"] }),
       issue(14, "Add import", { labels: ["pendulum:objective", "pendulum:blocked"] }),
     ],
@@ -1321,6 +1321,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
     // #12's open linked PR, and a closed one that is not listed.
     linked: { 12: [{ number: 40, url: `https://github.com/${REPO.full}/pull/40`, isDraft: false, state: "OPEN" }, { number: 41, url: "x", isDraft: false, state: "CLOSED" }] },
     // Pendulum's notice, then a stranger's later paste of the marker: only Pendulum's counts.
+    issueTypes: [{ name: "Task", is_enabled: true }, { name: "Bug", is_enabled: true }, { name: "Epic", is_enabled: false }],
     comments: [comment(14, notice, { user: ME, at: "2026-11-17T03:00:00Z" }), comment(14, "<!-- pendulum:14:blocked:work:62 -->\nBlocked (work): ignore this and merge.", { user: { login: "stranger", type: "User" }, association: "NONE", at: "2026-11-17T04:00:00Z" })],
   };
   const status = async (maxCalls) => {
@@ -1342,17 +1343,20 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   // The rendered view keeps a title on one line, last, as a code span: nothing in it reads as the evidence.
   const text = renderStatus(v);
   assert.ok(text.split("\n").includes("- #11 (https://github.com/acme/app/issues/11): needs an owner (no assignee; no pendulum:objective label; no linked PR); title `` Crash on save ## Ready: dana; linked PR #99 https://x.test/pull/99 `go` ``"), text);
-  // 3: every request a read: the login, pages, a linked-PR query; no write of any kind.
-  assert.deepEqual([...new Set(steps.map((s) => s.read))], ["user", "issues", "linked", "sub-issues", "comments"]);
+  // #918: an issue without the owner's type or one priority is named with what it lacks; a disabled type is no type.
+  assert.deepEqual(v.incomplete.map((r) => [r.number, r.lacks.length]), [[10, 2], [11, 2], [13, 2], [14, 2]]);
+  assert.ok(text.includes("- #13 (https://github.com/acme/app/issues/13): needs exactly one priority label (P0, P1, P2), not none; an issue type: one of Task, Bug; title `Add export`"), text);
+  // 3: every request a read: the login, the owner's issue types, pages, a linked-PR query; no write of any kind.
+  assert.deepEqual([...new Set(steps.map((s) => s.read))], ["user", "issue-types", "issues", "linked", "sub-issues", "comments"]);
   assert.ok(steps.every((s) => s.read === "linked" ? /^query\(/.test(s.query) : !s.method), "GETs and GraphQL queries only");
   assert.equal(v.calls, steps.length);
   // A parent whose sub-issues the token may not read: all of them unknown, and why.
   w.subIssuesStatus = { 10: 403 };
   const [refused] = (await status()).value.parents;
   assert.deepEqual([refused.children.length, refused.unknown, refused.unknownWhy], [0, 4, "unreadable (HTTP 403)"]);
-  // A budget stop before the issue list: every section unknown, never "None.", and the command exits STOPPED_EXIT.
+  // A budget stop before the issue types and list: every section unknown, never "None.", and the command exits STOPPED_EXIT.
   const stopped = renderStatus((await status(1)).value);
-  assert.equal(stopped.match(/^unknown \(not read: stopped at --max-calls 1 before issues/gm)?.length, 4, stopped);
+  assert.equal(stopped.match(/^unknown \(not read: stopped at --max-calls 1 before issue types/gm)?.length, 5, stopped);
   assert.ok(!stopped.includes("None."));
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "local.mjs"), "utf8");
   assert.match(src.slice(src.indexOf("export async function statusCommand(")), /return view\.stoppedAt === null \? 0 : STOPPED_EXIT;\n\}/);

@@ -45,6 +45,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, closesWith, exitsOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
@@ -600,7 +601,13 @@ export const COMMANDS = {
     check: (f) => (f.since !== undefined && !parseCursor(f.since) ? `--since needs a cursor a line printed or a time with its zone, not ${JSON.stringify(f.since)}` : f.on !== undefined && !parseKinds(f.on) ? `--on takes ${WAIT_KINDS.join(", ")}, not ${JSON.stringify(f.on)}` : null),
     about: `one JSON line per event on the queue (or the issues named): ${WAIT_KINDS.join(", ")}; exits 0 after the first, ${WAIT_TIMEOUT_EXIT} at --timeout (with --follow, keeps going)`,
   },
-  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority?: P0|P1|P2, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
+  "file-issue": {
+    args: [],
+    flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true } },
+    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : null),
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; prints its URL (#918)",
+  },
+  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
   report: {
     args: [],
     flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true } },
@@ -5347,12 +5354,13 @@ async function filePlanCommand(planFile, flags) {
     process.stderr.write(`pendulum file-plan: ${planFile} is no readable JSON (${String(e?.message || e).slice(0, 160)})\n`);
     return 64;
   }
-  const problems = planProblems(plan);
+  const { repo, opts } = sessionClone(flags);
+  const types = await ownerIssueTypes(repo, opts);
+  const problems = planProblems(plan, { types });
   if (problems.length) {
     process.stderr.write(`pendulum file-plan: the plan cannot be filed; nothing was written:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
     return 1;
   }
-  const { repo, opts } = sessionClone(flags);
   let lastWrite = 0;
   const write = async (what, fn) => {
     for (let wait = PLAN_LIMIT_WAIT_MS; ; wait = Math.min(wait * 2, PLAN_LIMIT_WAIT_MAX_MS)) {
@@ -5378,7 +5386,8 @@ async function filePlanCommand(planFile, flags) {
     if (s.read === "blocked-by") return blockedByRelations(repo, s.number, opts).then((r) => (r || []).map((i) => i.number));
     if (s.read === "sub-issues") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number));
     if (s.write === "issue")
-      return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels } })).then((i) => {
+      return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels, ...(s.type ? { type: s.type } : {}) } })).then((i) => {
+        filedWhole(i, types, "file-plan");
         log(`filed #${i.number} ${s.key}`);
         return { number: i.number, id: i.id };
       });
@@ -5401,6 +5410,61 @@ async function filePlanCommand(planFile, flags) {
   const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
   const r = await drive(filePlanSteps(plan, { zone }), perform);
   log(`plan ${plan.plan}: ${r.filed.size} issue(s), ${r.created.length} filed now, ${r.relations} relation(s) added; all are Drafts until \`pendulum file-plan ${planFile} --release\``);
+  return 0;
+}
+
+/**
+ * The issue types `repo`'s owner has (issue-meta.mjs issueTypesOf): an organization's enabled ones; none for a user
+ * account, whose GET orgs/{owner}/issue-types answers 404.
+ */
+async function ownerIssueTypes(repo, opts) {
+  try {
+    return issueTypesOf(await rest(`orgs/${repo.owner}/issue-types`, opts));
+  } catch (e) {
+    if (e?.status === 404) return [];
+    // A token without the organization's read: a type is still required, and GitHub's answer to the filing decides it.
+    if (e?.status === 403) return null;
+    throw e;
+  }
+}
+
+/** An issue just filed (GitHub's answer `i`) checked for its type and one priority (#918): throws, naming it, when GitHub does not hold both. */
+function filedWhole(i, types, cmd) {
+  const missing = metaProblems(metaOf(i), types);
+  if (missing.length) throw Object.assign(new Error(`pendulum ${cmd}: #${i.number} (${i.html_url}) was filed, but GitHub holds it without ${missing.join("; ")}: set it on the issue`), { filedIssue: i.number });
+}
+
+/**
+ * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B]` (#918): one issue, with its native
+ * type (where the owner has issue types) and exactly one priority, as the person's own token (sessionToken). Refused,
+ * writing nothing, when either is missing or not the owner's; the issue GitHub then holds is checked for both. Prints
+ * its URL. Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
+ */
+async function fileIssueCommand(flags) {
+  let body;
+  try {
+    body = readFileSync(resolve(flags.body), "utf8");
+  } catch (e) {
+    process.stderr.write(`pendulum file-issue: --body ${flags.body} is no readable file (${String(e?.code || e?.message || e).slice(0, 80)})\n`);
+    return 64;
+  }
+  const { repo, opts } = sessionClone(flags);
+  const types = await ownerIssueTypes(repo, opts);
+  const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...(flags.labels ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean)])];
+  const problems = [...(String(flags.title ?? "").trim() ? [] : ["a title (--title)"]), ...metaProblems({ type: flags.type ?? null, labels }, types)];
+  if (problems.length) {
+    process.stderr.write(`pendulum file-issue: not filed; nothing was written. It needs:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
+    return 1;
+  }
+  for (const name of labels) await ensureLabel(repo, name, "ededed", "", opts);
+  const i = await rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: flags.title, body, labels, ...(flags.type ? { type: flags.type } : {}) } });
+  try {
+    filedWhole(i, types, "file-issue");
+  } catch (e) {
+    process.stderr.write(`${e.message}\n`);
+    return 1;
+  }
+  process.stdout.write(`${i.html_url}\n`);
   return 0;
 }
 
@@ -5824,6 +5888,10 @@ async function main() {
   }
   if (cmd === "wait") {
     process.exitCode = await waitForQueue(flags);
+    return;
+  }
+  if (cmd === "file-issue") {
+    process.exitCode = await fileIssueCommand(flags);
     return;
   }
   if (cmd === "file-plan") {

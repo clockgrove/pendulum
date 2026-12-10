@@ -72,6 +72,10 @@ export function answerFrom(w, { login = null } = {}) {
         return page(step, (w.artifacts?.[step.name] ?? []).map(({ record, ...a }) => a), (artifacts, total) => ({ total_count: total, artifacts }));
       case "download":
         return Object.values(w.artifacts ?? {}).flat().find((a) => a.id === step.artifact.id)?.record ?? null;
+      case "issue-types":
+        // An organization's issue types; none given reads as a user account's 404.
+        if (!w.issueTypes) throw refusal(404);
+        return w.issueTypes;
       case "linked":
         return { repository: Object.fromEntries(step.batch.map((n) => [`i${n}`, { closedByPullRequestsReferences: { nodes: w.linked?.[n] ?? [] } }])) };
       default:

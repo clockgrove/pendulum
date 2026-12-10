@@ -18,12 +18,20 @@ test("#898: a rerun of a plan cut short files only what is missing and links onl
   const plan = {
     plan: "app",
     objectives: [
-      { key: "mod", title: "Customers module", objective: false, body: "The customers module." },
-      { key: "db", title: "Database", goal: "Data persists.", acceptance: ["A row written is read back."], parent: "mod" },
-      { key: "api", title: "API", goal: "Callers list customers.", acceptance: ["GET /customers lists them."], blockedBy: ["db"], parent: "mod", files: ["src/customers/api.ts"] },
+      { key: "mod", title: "Customers module", objective: false, priority: "P1", type: "Feature", body: "The customers module." },
+      { key: "db", title: "Database", goal: "Data persists.", acceptance: ["A row written is read back."], parent: "mod", priority: "P1", type: "Feature" },
+      { key: "api", title: "API", goal: "Callers list customers.", acceptance: ["GET /customers lists them."], blockedBy: ["db"], parent: "mod", files: ["src/customers/api.ts"], priority: "P2", type: "Feature" },
     ],
   };
   assert.deepEqual(planProblems(plan), []);
+  // #918: every entry carries one priority, and the owner's issue type when it has types.
+  assert.deepEqual(planProblems(plan, { types: ["Task", "Bug", "Feature"] }), []);
+  const bare = { ...plan, objectives: [{ ...plan.objectives[0], priority: undefined, type: "Epic" }, ...plan.objectives.slice(1)] };
+  assert.deepEqual(planProblems(bare, { types: ["Task", "Bug", "Feature"] }).length, 2);
+  assert.match(planProblems(bare, { types: ["Task", "Bug", "Feature"] }).join("\n"), /mod.*priority[\s\S]*"Epic" is not one of/);
+  // A user account has no types, so none may be set; an unreadable list still requires one.
+  assert.match(planProblems(plan, { types: [] }).join("\n"), /owner has none/);
+  assert.match(planProblems({ ...plan, objectives: [{ ...plan.objectives[0], type: undefined }, ...plan.objectives.slice(1)] }, { types: null }).join("\n"), /mod.*an issue type/);
   assert.match(planProblems({ ...plan, objectives: [...plan.objectives, { ...plan.objectives[1], key: "x", blockedBy: ["y"] }, { ...plan.objectives[1], key: "y", blockedBy: ["x"] }] }).join("\n"), /cycle: x → y → x/);
   // The first run filed the module and db, linked db under it, then stopped before api.
   const issues = [
