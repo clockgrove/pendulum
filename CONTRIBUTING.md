@@ -26,4 +26,4 @@ Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Working in this repository
 
-[AGENTS.md](AGENTS.md) holds the rules for maintainers and their agents, and [docs/PLAN.md](docs/PLAN.md) the design.
+[AGENTS.md](AGENTS.md) holds the rules for maintainers and their agents; the code, its header comments and its tests hold the design.
