@@ -58,10 +58,10 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
-import { decide, extraSpend, falseHoldCost, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
+import { decide, extraSpend, falseHoldCost, historyClass, majority, meanHoldCost, meanScores, scoreArms, stability } from "./lib/finding-score.mjs";
 import { findingInput, judgeAnswers, openFindingCheck } from "../plugin/scripts/lib/finding-check.mjs";
 import { answerDiff, bodyAt, bodyChanges, fileAt, lineMoves } from "../plugin/scripts/lib/session.mjs";
-import { findingAsks, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
+import { findingAsks, findingLine, findingMark, findingsOf, maintainerDecisions, protectedPaths } from "../plugin/scripts/lib/logic.mjs";
 import { credentialPaths, harnessInstall, harnessOuterSettings, ownLogin, pinGitDir, readGitPin, srtSettings, stageLogin, workflowEnv } from "../plugin/scripts/lib/local.mjs";
 import { whichSync } from "../plugin/scripts/lib/proc.mjs";
 import { CLAUDE_PROBE_SCRIPT, runHarness, scrubbedEnv } from "../plugin/scripts/lib/harness.mjs";
@@ -350,11 +350,15 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
     if (then === null) approximate.push("PR body: its version at the check is not in GitHub's edit history");
     bodyDiffOf = bodyChanges(git, async () => (h && then !== null ? { ...h, now: then } : h));
   }
+  // A finding posted before #962 has no review-finding record, only its class line (finding-score.mjs historyClass): the
+  // check is given today's form of it, that class as the record, so its class and ask are not lost.
+  const hist = findingMark(root) ? null : historyClass(root.body);
+  const own = hist ? { ...root, body: `${findingLine(hist)}\n${root.body}` } : root;
   // A test-only finding's answer may have named a test (replies.json `test`), which Pendulum never posts: its facts
   // (finding-check.mjs testFactLines) cannot be rebuilt, so the question here lacks them when the stage judged one.
-  if (findingAsks({ ...root, ...(j.from ? { from: j.from } : {}) }) === "test" && j.namedTests) approximate.push("test facts: the answer's named test is only in replies.json, which is not on GitHub");
+  if (findingAsks({ ...own, ...(j.from ? { from: j.from } : {}) }) === "test" && j.namedTests) approximate.push("test facts: the answer's named test is only in replies.json, which is not on GitHub");
   // As session.mjs openFindings shapes it: a finding of a reviewer outside Pendulum (a bot, code scanning) carries `from`.
-  const finding = { ...root, ...(j.from ? { from: j.from } : {}), raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
+  const finding = { ...own, ...(j.from ? { from: j.from } : {}), raisedOn: root.original_commit_id, ...(Number.isInteger(root.original_line) ? { raisedLine: root.original_line } : {}), raisedAt: root.created_at };
   const repliesText = JSON.stringify([{ id: j.findingId, body: replyText, fixed: prBody || /^(fixed|restored|done)\b/i.test(replyText), ...(prBody ? { pr_body: true } : {}) }]);
   // Every read the judging makes, kept so arm A replays judgeAnswers on exactly these.
   const reads = { diffs: {}, files: {}, moves: {}, bodies: {} };
@@ -381,7 +385,7 @@ async function rebuild(j, { full, comments, prOf, git, prCache, issueCache }) {
     bodyDiffOf: bodyDiffOf ? keep(reads.bodies, (at) => String(at), bodyDiffOf) : null,
   });
   if (!asked.length) return { error: "the check asked no question on the rebuilt inputs" };
-  const cls = findingMark(root)?.class ?? null;
+  const cls = findingMark(own)?.class ?? null;
   return { finding: { id: j.findingId, from: j.from ?? null, author: root.user?.login ?? null, path: root.path, line: root.line ?? root.original_line ?? null, body: root.body, class: cls, raisedOn: root.original_commit_id, raisedAt: root.created_at, url: root.html_url }, answer: { body: replyText, at: reply.created_at, url: reply.html_url }, head, base, diff: reads.diffs[root.original_commit_id]?.v ?? null, question: asked[0].question, input: asked[0].input, decisions: decisions.length, handover: !!handover, context: approximate.length ? "approximate" : "exact", approximate, replay };
 }
 

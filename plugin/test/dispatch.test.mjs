@@ -224,15 +224,20 @@ test("requeueLine: the issue's one line at a re-enqueue, codes and times only", 
   assert.equal(requeueLine(300, { at: "2026-11-09T10:40:04.123Z", code: "failed_checks" }, 2).includes("\n"), false);
 });
 
-test("#962: a work job is finishing once its final tick step has started, by GitHub's step number, whatever the step is named; the number is the template's", async () => {
-  const { FINAL_TICK_STEP, liveJobsOf } = await import("../scripts/lib/github.mjs");
+test("#962: a work job is finishing once its final tick step has started, by GitHub's step number from the run's own workflow file, whatever the step is named", async () => {
+  const { finalTickStep, liveJobsOf } = await import("../scripts/lib/github.mjs");
   const { parseYaml } = await import("../scripts/lib/yaml.mjs");
   const { renderWorkflow } = await import("../scripts/setup.mjs");
   const doc = parseYaml(renderWorkflow(readFileSync(new URL("../workflow-template.yml", import.meta.url), "utf8"), { harness: "claude", runs_on: "ubuntu-latest", action: "clockgrove/pendulum@v1.2.3", ci_workflow: "Quality", default_branch: "main" }));
-  // GitHub's "Set up job" is step 1; the template's steps follow in order, the final tick last.
-  assert.equal(doc.jobs.work.steps.length + 1, FINAL_TICK_STEP);
+  // GitHub's "Set up job" is step 1; the template's steps follow in order, so the tick, its last step, has the last number.
+  const tick = finalTickStep(doc);
+  assert.equal(doc.jobs.work.steps[tick - 2], doc.jobs.work.steps.at(-1));
+  // A file rendered from an older template, or one whose work job runs in a container, numbers the tick differently.
+  const steps = (n) => Array.from({ length: n }, () => ({ run: "x" }));
+  assert.deepEqual([finalTickStep({ jobs: { work: { steps: steps(5) } } }), finalTickStep({ jobs: { work: { container: "node:24", steps: steps(5) } } }), finalTickStep({ jobs: {} })], [6, 7, null]);
   const job = (number, status) => ({ name: "work (12)", status: "in_progress", steps: [{ name: "renamed", number, status }] });
-  assert.deepEqual([job(FINAL_TICK_STEP, "in_progress"), job(FINAL_TICK_STEP - 1, "completed"), job(FINAL_TICK_STEP, "queued")].map((j) => liveJobsOf([j]).finishing.has(12)), [true, false, false]);
+  assert.deepEqual([job(tick, "in_progress"), job(tick - 1, "completed"), job(tick, "queued")].map((j) => liveJobsOf([j], undefined, tick).finishing.has(12)), [true, false, false]);
+  assert.equal(liveJobsOf([job(tick, "in_progress")], undefined, null).finishing.has(12), false);
 });
 
 test("activePendulumJobs: a run's jobs not yet completed are live, by Objective; a failed listing throws for the strict callers, so the dispatcher leaves a Running Objective alone instead of Blocking it as vanished", async () => {

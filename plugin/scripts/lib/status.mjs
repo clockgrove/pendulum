@@ -125,13 +125,14 @@ export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum
 
 /**
  * Blocked Objective `number`'s reason from its `comments`: the newest Blocked notice of Pendulum's own (`own`), never
- * anyone else's paste, as {stage, cause, text, url}, from its record (logic.mjs blockMarker, blockReasonOf); null when
- * there is none.
+ * anyone else's paste, as {stage, cause, text, url}, from its record (logic.mjs blockMarker, blockReasonOf): a notice
+ * written before its record held the stage and reason gives those as null. Null when there is no notice.
  */
 export function blockedReasonOf(comments, number, own) {
   const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).at(-1);
-  const r = notice ? blockReasonOf(notice.body) : null;
-  return r ? { stage: r.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r.reason ? plain(r.reason, 300) : null, url: notice.html_url ?? null } : null;
+  if (!notice) return null;
+  const r = blockReasonOf(notice.body);
+  return { stage: r?.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r?.reason ? plain(r.reason, 300) : null, url: notice.html_url ?? null };
 }
 
 /** The newest of `comments` that is Pendulum's own (`own`) and whose body starts with `prefix`. */
@@ -509,7 +510,14 @@ export const codeSpan = (t) => {
 /** The title last on its line, as a code span, so nothing in it reads as the evidence before it. */
 const titled = (r) => `; title ${codeSpan(r.title)}`;
 const prsText = (prs) => (prs === null ? "linked PRs unknown" : prs.length ? `linked PR ${prs.map((p) => `#${p.number}${p.draft ? " (draft)" : ""} ${p.url}`).join(", ")}` : "no linked PR");
-const reasonText = (r) => (r?.unknown ? `reason unknown: ${r.unknown}` : r ? `Blocked (${r.stage}${r.cause ? `, cause ${r.cause}` : ""}): ${codeSpan(r.text)}` : "reason unknown");
+/** A Blocked reason (blockedReasonOf) in words: a notice with no stage or reason recorded gives its cause and its link. */
+function reasonText(r) {
+  if (r?.unknown) return `reason unknown: ${r.unknown}`;
+  if (!r) return "reason unknown";
+  const why = [r.stage, r.cause ? `cause ${r.cause}` : null].filter(Boolean).join(", ");
+  const text = r.text ? codeSpan(r.text) : `its reason is in the notice${r.url ? ` (${r.url})` : ""}`;
+  return `Blocked${why ? ` (${why})` : ""}: ${text}`;
+}
 const at = (t, none = "an unknown time") => t ?? none;
 const short = (sha) => codeSpan(String(sha).slice(0, 7));
 /** An Objective's now line (nowOf's value) in words; `o` its row (a Blocked one's reason, its route). */

@@ -776,6 +776,12 @@ test("Block causes: each Block carries a code from the one closed list; refusals
   assert.equal(blockCauseOf(`${blockMarker("max-usd")}\n${blockMarker("work")}`), "work", "the last line is Pendulum's");
 });
 
+test("#962: a record line still reads after the comment is saved in GitHub's web editor, with CRLF line ends", async () => {
+  const { blockCauseOf, blockMarker, blockReasonOf } = await import("../scripts/lib/logic.mjs");
+  const body = `@dev Blocked (work): x.\r\n${blockMarker("max-usd", 4, { stage: "work", reason: "cap" })}\r\n`;
+  assert.deepEqual([blockCauseOf(body), blockReasonOf(body)], ["max-usd", { stage: "work", reason: "cap" }]);
+});
+
 test("exitRecord: with no exit record and no budget left, the stage is blocked and the harness is not asked", async () => {
   const r = await exitRecord({ text: undefined, harness: "claude", model: "m", session: null, cwd: "/nonexistent", env: {}, eventsFile: null, deadlineAt: Date.now() + 60 * 60_000, maxUsd: 1, spentUsd: 1 });
   assert.deepEqual(r.record, { exit: "blocked", reason: "no exit record and no budget left to ask", questions: [] });

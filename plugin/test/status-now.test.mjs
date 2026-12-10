@@ -3,7 +3,7 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blockedReasonOf, nowOf, progressNowOf, questionOf } from "../scripts/lib/status.mjs";
+import { blockedReasonOf, nowOf, nowText, progressNowOf, questionOf } from "../scripts/lib/status.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
 import { blockMarker, questionMarker } from "../scripts/lib/logic.mjs";
@@ -66,6 +66,13 @@ test("a fact GitHub refused is unknown, with why, never a guess", () => {
 test("#962: a Blocked notice's stage and reason are its record's, whatever its line says", () => {
   const body = `<!-- pendulum:7:blocked:work:r1 -->\nStopped in work, reworded.\n${blockMarker("work", 8, { stage: "work", reason: "validation red after Pendulum's second pass" })}`;
   assert.deepEqual(blockedReasonOf([{ user: ME, html_url: "b1", body }], 7, own), { stage: "work", cause: "work", text: "validation red after Pendulum's second pass", url: "b1" });
+});
+
+test("#962: a Blocked notice from before its record held the stage and reason still counts, with its cause and link", () => {
+  const body = `<!-- pendulum:7:blocked:work:r0 -->\n@dev Blocked (work): validation red.\n<!-- pendulum:block {"cause":"work"} -->`;
+  const reason = blockedReasonOf([{ user: ME, html_url: "b0", body }], 7, own);
+  assert.deepEqual(reason, { stage: null, cause: "work", text: null, url: "b0" });
+  assert.equal(nowText({ now: { kind: "blocked" }, blockedReason: reason }), "Blocked (cause work): its reason is in the notice (b0)");
 });
 
 test("#962: a running stage's step and its start are its Now row's record, with no table to read them from", () => {

@@ -1056,7 +1056,7 @@ export const SCENARIOS = [
       if (!pr) return c.fail(`#${n} ended ${end} with no PR`);
       const p = await c.pull(pr.number);
       const roots = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/comments?per_page=100`, { paginate: true })).filter((x) => !x.in_reply_to_id && x.user?.type === "Bot");
-      // Each finding's class from its class line (logic.mjs findingClass), and whether its thread is resolved.
+      // Each finding's class from its review-finding record (logic.mjs findingClass), and whether its thread is resolved.
       const findings = [];
       for (const r of roots) findings.push({ id: r.id, cls: findingClass({ body: r.body }), resolved: !!(await c.thread(pr.number, r.id))?.isResolved });
       const listing = (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "follow-ups")));

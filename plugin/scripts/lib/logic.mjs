@@ -2649,9 +2649,12 @@ export const marker = (issue, kind, id = "") => `<!-- pendulum:${issue}:${kind}$
  */
 export const recordLine = (name, v) => `<!-- pendulum:${name} ${markerJson(v)} -->`;
 const RECORD_LINE = /^<!-- pendulum:([a-z][a-z-]*) (\{[^\n]*\}) -->$/;
-/** The value of record line `line` (recordLine) when it is one named `name`, an object; else null. */
+/**
+ * The value of record line `line` (recordLine) when it is one named `name`, an object; else null. A trailing carriage
+ * return is dropped: GitHub's web editor saves a comment edited there with CRLF line ends.
+ */
 export function markerRecord(line, name) {
-  const m = RECORD_LINE.exec(String(line ?? ""));
+  const m = RECORD_LINE.exec(String(line ?? "").replace(/\r$/, ""));
   if (!m || m[1] !== name) return null;
   try {
     const v = JSON.parse(m[2]);
