@@ -702,10 +702,13 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // Today's spend is read beside everything below: it decides only the picks at the end. It never rejects.
   const spend = todaysSpend(repo, inputs, { token, now, cache: opts.cache });
 
-  // Blocking: REST relations when the API answers, else body lines. Recorded per issue; a few read at a time, so the
-  // reads beside them stay clear of GitHub's secondary rate limit. A rate-limited one leaves its issue unpicked this tick.
+  // Blocking: GitHub's count of open blockers in the listing when it carries one (logic.mjs openBlockersOf), which needs no
+  // read (#895); else REST relations when the API answers, else body lines. Recorded per issue; a few read at a time, so
+  // the reads beside them stay clear of GitHub's secondary rate limit. A rate-limited one leaves its issue unpicked this tick.
   let relationSource = "body lines";
-  await pooled(wanted, RELATION_READS, async (issue) => {
+  const counted = (i) => Number.isInteger(i.issue_dependencies_summary?.blocked_by);
+  if (wanted.some(counted)) relationSource = "issue dependency counts";
+  await pooled(wanted.filter((i) => !counted(i)), RELATION_READS, async (issue) => {
     // A rate limit is this tick's to skip (a retry wake follows), not the client's to wait out.
     const rel = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).catch((e) => {
       if (!e.rateLimited) throw e;
@@ -749,7 +752,10 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     }
     return recon[n] ?? null;
   };
-  for (const issue of issues) await reread(issue);
+  // An issue its listing shows with no comments has no record, plan, lease or Pendulum PR yet: its comments are known
+  // without a read (#895), as knownFiles (overlap.mjs) already takes them. Later rereads read them, since a pass may
+  // have written one since the listing.
+  for (const issue of issues) await reread(issue, issue.comments === 0 ? { comments: [] } : {});
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));

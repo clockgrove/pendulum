@@ -19,6 +19,14 @@ test("priority: P0 before P1 before P2 before unlabelled, then by number", () =>
   assert.equal(priorityOf(issue(1, ["P2", "P0"])), 0);
 });
 
+test("#895: GitHub's open blocker count in the listing decides blocking, with no relations read", () => {
+  const counted = (n, open, total = open) => issue(n, [], "Blocked by #99", { issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
+  // #1: two open blockers; #2: its one blocker closed (counted in the total only), so its body line no longer decides.
+  const { ready, skipped } = selectReady({ issues: [counted(1, 2), counted(2, 0, 1)], openIssues: new Set([99]), maxConcurrent: 5, dailyUsd: 100 });
+  assert.deepEqual(ready, [2]);
+  assert.deepEqual(skipped.map((s) => s.number), [1]);
+});
+
 test("blocked by an open issue (body lines) is skipped; closed blockers do not block", () => {
   const issues = [issue(1, [], "Blocked by #5"), issue(2, [], "- blocked-by: #6, #7"), issue(3, [], "Blocked by: #9")];
   const { ready, skipped } = selectReady({ issues, openIssues: new Set([5, 7]), maxConcurrent: 5, dailyUsd: 100 });

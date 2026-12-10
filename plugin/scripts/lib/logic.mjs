@@ -791,6 +791,20 @@ export function parseBlockedBy(body) {
   return [...out];
 }
 
+/**
+ * The open issues that block `issue` (#895): GitHub's own count of its open blockers when its listing carries one
+ * (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by` counts closed ones too),
+ * so a tick reads no relations for it; else its read relations (`blockedBy`); else its body lines, where issue
+ * dependencies are unavailable. `{count, numbers}`, `numbers` null when only the count is known.
+ */
+export function openBlockersOf(issue, openIssues = new Set()) {
+  const counted = issue.issue_dependencies_summary?.blocked_by;
+  if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, numbers: null };
+  const relations = issue.blockedBy ?? parseBlockedBy(issue.body).map((n) => ({ number: n, state: openIssues.has(n) ? "open" : "closed" }));
+  const numbers = relations.filter((r) => r.state === "open").map((r) => r.number);
+  return { count: numbers.length, numbers };
+}
+
 /** The states that keep an issue out of the ready list. */
 export const NOT_READY_STATUSES = new Set(["Running", "Blocked", "Question", "In review", "Done"]);
 /** The label Pendulum puts on an Objective it is working. */
@@ -863,10 +877,9 @@ export function selectReady({ issues, statuses = {}, openIssues = new Set(), hel
       skipped.push({ number: issue.number, reason: deferred[issue.number] });
       continue;
     }
-    const relations = issue.blockedBy ?? parseBlockedBy(issue.body).map((n) => ({ number: n, state: openIssues.has(n) ? "open" : "closed" }));
-    const open = relations.filter((r) => r.state === "open").map((r) => r.number);
-    if (open.length) {
-      skipped.push({ number: issue.number, reason: `blocked by #${open.join(", #")}` });
+    const open = openBlockersOf(issue, openIssues);
+    if (open.count) {
+      skipped.push({ number: issue.number, reason: open.numbers ? `blocked by #${open.numbers.join(", #")}` : `blocked by ${open.count} open issue${open.count === 1 ? "" : "s"}` });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {
