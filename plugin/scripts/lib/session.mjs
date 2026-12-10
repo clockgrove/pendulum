@@ -1103,12 +1103,14 @@ export const PROGRESS_LEDGER_ROOM = 60_000;
 export const GITHUB_COMMENT_MAX = 65_536;
 
 /**
- * The progress comment on GitHub as progressReporter writes it: `write(body)` puts `body` under `key` (upsertComment)
- * and resolves to the comment's id; `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process that is
- * stopping) and returns restSync's answer.
+ * The progress comment on GitHub as progressReporter writes it: `write(body)` puts `body` under `key` (upsertComment:
+ * it lists the issue's comments to find its own) and resolves to the comment's id; `patch(id, body)` writes comment `id`
+ * by that id alone (#911), resolving to it; `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process
+ * that is stopping) and returns restSync's answer.
  */
 export const progressWriter = (repo, issue, key, { token }) => ({
   write: async (body) => (await upsertComment(repo, issue, key, body, { token }))?.id,
+  patch: async (id, body) => (await rest(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }))?.id ?? id,
   writeNow: (id, body) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }, { ms: STOP_WRITE_MS }),
 });
 
@@ -1278,7 +1280,9 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const body = bodyOf(interim);
     const withRebase = rebase !== null;
     lastWrite = Date.now();
-    const wrote = await (body === landed && commentId !== null ? Promise.resolve(commentId) : out.write(body)).then(
+    // The comment's id once known: PATCHed by it (#911), with no listing; one gone since (a 404) is found or made again.
+    const send = () => (commentId !== null && out.patch ? out.patch(commentId, body).catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body));
+    const wrote = await (body === landed && commentId !== null ? Promise.resolve(commentId) : send()).then(
       (id) => {
         if (Number.isInteger(id)) commentId = id;
         landed = body;
@@ -1306,24 +1310,41 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (step?.step === "exit" && typeof step.exit === "string") ended = step.exit;
     lines.push([Date.now(), text, step && typeof step === "object" ? step : null]);
   };
-  /** A write after every write asked before it (the final spend line never lands under a status write). */
+  /**
+   * A write after every write asked before it (the final spend line never lands under a status write). Asks that come
+   * while a write waits its turn join it (#911): it reads the newest lines and state when it runs, so the comment shows
+   * every line, in one write instead of several.
+   */
+  let next = null;
   const queued = (before = null) => {
+    if (next) {
+      if (before) next.befores.push(before);
+      return next.p;
+    }
     pending += 1;
-    const p = chain.then(() => {
-      before?.();
+    const n = { befores: before ? [before] : [] };
+    n.p = chain.then(() => {
+      if (next === n) next = null;
+      for (const b of n.befores) b();
       return write();
     });
-    chain = p.then(
+    next = n;
+    chain = n.p.then(
       () => (pending -= 1),
       () => (pending -= 1),
     );
-    return p;
+    n.p.catch((e) => log(`progress: ${String(e?.message || e).slice(0, 120)}`));
+    return n.p;
   };
+  // A line goes out with the next write, which the stage does not wait for (#911): `progress.settled()` waits for every
+  // write asked so far, where the stage hands on or ends.
   const progress = async (phase, step = null) => {
     addLine(phase, step);
     status = "";
-    await queued();
+    queued();
   };
+  /** Every write asked so far, landed or failed. */
+  progress.settled = () => chain;
   /**
    * A line and its step that go out with the stage's next write, not one of their own: what a stage says before it knows
    * what it is (a work stage that may be a send-back's rebase, #617), so no write names it wrongly.

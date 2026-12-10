@@ -37,6 +37,7 @@ async function endStage(usage, { phases = [] } = {}) {
   const line = stageSpendLine(usage);
   progress.spend(line.usd, line.parts, line.ledger);
   await progress("exit: delivered");
+  await progress.settled();
   return written.at(-1);
 }
 

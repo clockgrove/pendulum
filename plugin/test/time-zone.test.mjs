@@ -49,12 +49,15 @@ async function progressBody(vars, objectiveBody = null) {
     return await withEnv(vars, async () => {
       const progress = progressReporter(repoOf("acme/app"), 7, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar: null, writer });
       await progress("install");
+      await progress.settled();
       useObjectiveZone(objectiveBody);
       t += 3600_000;
       await progress("harness claude (claude-opus-5-5) attempt 1");
+      await progress.settled();
       t += 125 * 60_000;
       progress.spend(1.25, { usdByBilling: { api: 1.25 } });
       await progress("exit: delivered");
+      await progress.settled();
       return posted.at(-1);
     });
   } finally {
