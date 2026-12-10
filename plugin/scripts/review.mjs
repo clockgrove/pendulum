@@ -24,7 +24,7 @@ import { addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, 
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
-import { SRT_GONE, agentUser } from "./lib/proc.mjs";
+import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
@@ -1644,7 +1644,8 @@ async function main() {
   // The install (#909): the reviewer reads the diff and needs none. It runs once, before the first step that runs the
   // repository's code (`installed()`: Pendulum's validation, an answer or fix pass, the finding check's named test), so a
   // review that merges with none of them installs nothing. Where the backend keeps each run apart (local mode) it starts
-  // now, beside the reviewer; on a runner, where one agent call's end stops every agent process, it never runs beside one.
+  // now, beside the reviewer; on a runner, where an agent call's end stops every run in its lane (proc.mjs laneReap), and
+  // the install would share the reviewer's, it never runs beside one.
   // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
   // it is no verdict on the PR. installDeps repairs it once; still broken, the stage Blocks naming the install
   // (InstallBlocked, which the stage's end takes).
@@ -2010,58 +2011,60 @@ async function main() {
   // between the check and the reserve; null when there is none even once the other pass's call is booked (besideShare).
   const claim = (lane) => claimShare(() => noShare(lane), lanes[lane === "review" ? "foundation" : "review"], () => hold(lane));
   const firstStop = new AbortController();
+  // The foundation pass runs in an agent lane of its own (proc.mjs inLane): on a runner, its runs are reaped apart from
+  // the first pass's and its harness state is its own (#906).
   const startFoundation = () =>
     besidePass(
-      async (stop) => {
-        lanes.foundation.on = true;
-        const signal = overlap?.signal ? AbortSignal.any([overlap.signal, stop]) : stop;
-        log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
-        await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
-        const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
-        try {
-          return await foundationReview({
-            model: inputs.reviewerModel,
-            effort: inputs.reviewerEffort,
-            fallback: inputs.reviewerFallback,
-            over: () => over() || overBudget,
-            timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
-            run: async ({ model, effort, label, timeoutMs }) => {
-              // No share even once the first pass's call is booked: no call, and the pass stops at the cap.
-              if ((await claim("foundation")) === null) return { noShare: true };
-              try {
-                const rec = await runHarness(
-                  foundationCall({
-                    harness: inputs.harness,
-                    model,
-                    effort,
-                    label,
-                    timeoutMs,
-                    prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
-                    maxUsd: lanes.foundation.cap,
-                    cwd: checkout,
-                    env: harnessEnv,
-                    eventsFile,
-                    onLine: foundationLive.onLine,
-                    onPass: foundationLive.onPass,
-                    signal,
-                  }),
-                );
-                mark(rec, rec);
-                records.push(rec);
-                return rec;
-              } finally {
-                release("foundation");
-              }
-            },
-          });
-        } finally {
-          lanes.foundation.on = false;
-          await foundationLive.finish();
-        }
-      },
+      (stop) => inLane("foundation", async () => {
+          lanes.foundation.on = true;
+          const signal = overlap?.signal ? AbortSignal.any([overlap.signal, stop]) : stop;
+          log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
+          await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
+          const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
+          try {
+            return await foundationReview({
+              model: inputs.reviewerModel,
+              effort: inputs.reviewerEffort,
+              fallback: inputs.reviewerFallback,
+              over: () => over() || overBudget,
+              timeout: () => reviewCallTimeout(remainingMs(deadlineAt)),
+              run: async ({ model, effort, label, timeoutMs }) => {
+                // No share even once the first pass's call is booked: no call, and the pass stops at the cap.
+                if ((await claim("foundation")) === null) return { noShare: true };
+                try {
+                  const rec = await runHarness(
+                    foundationCall({
+                      harness: inputs.harness,
+                      model,
+                      effort,
+                      label,
+                      timeoutMs,
+                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
+                      maxUsd: lanes.foundation.cap,
+                      cwd: checkout,
+                      env: harnessEnv,
+                      eventsFile,
+                      onLine: foundationLive.onLine,
+                      onPass: foundationLive.onPass,
+                      signal,
+                    }),
+                  );
+                  mark(rec, rec);
+                  records.push(rec);
+                  return rec;
+                } finally {
+                  release("foundation");
+                }
+              },
+            });
+          } finally {
+            lanes.foundation.on = false;
+            await foundationLive.finish();
+          }
+      }),
       { onFail: () => firstStop.abort() },
     );
-  let foundationPass = foundationDue && !alreadyReviewed && backend().sandbox.apart ? startFoundation() : null;
+  let foundationPass = foundationDue && !alreadyReviewed && backend().sandbox.lanes ? startFoundation() : null;
   const endFoundation = async () => foundationPass?.end();
   // The foundation pass beside it failed: the stage ends on that failure, with the first pass's call booked.
   const foundationFailed = () => {

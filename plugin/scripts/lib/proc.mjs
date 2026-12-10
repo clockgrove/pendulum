@@ -1,5 +1,6 @@
 // Child processes: run to completion with optional stdin, a wall clock, and captured
 // stdout/stderr. Used for gh, git and the harness CLIs. No dependencies.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -42,6 +43,42 @@ export const bin = (name) => (AGENT ? `/usr/bin/${name}` : name);
 const UNIT_PREFIX = "pendulum-agent-";
 
 /**
+ * The agent lanes (#906): a foundation Objective's two review passes run at once as the one agent uid, the first in the
+ * main lane and the foundation pass in a lane of its own (inLane). Every agent run is named for its lane: its unit
+ * `pendulum-agent-<lane>-…`, and on the namespace launcher its cgroup AGENT_CGROUP/<lane>. So the reap after a run kills
+ * its lane's processes alone while another lane runs (laneReap), and the other pass's run lives on.
+ */
+export const MAIN_LANE = "main";
+const LANE_OF = new AsyncLocalStorage();
+/** The lanes other than the main one with a run in flight, each with its count. */
+const BESIDE = new Map();
+/** The lane the caller runs in. */
+export const agentLane = () => LANE_OF.getStore() ?? MAIN_LANE;
+/** The lanes beside the main one: their names go into unit names, cgroup paths and state directories. */
+const LANES = new Set(["foundation"]);
+/** `fn` run in lane `lane` (one of LANES), every agent run it starts named for that lane. */
+export async function inLane(lane, fn) {
+  if (!LANES.has(lane)) throw new Error(`no agent lane ${lane}`);
+  BESIDE.set(lane, (BESIDE.get(lane) ?? 0) + 1);
+  try {
+    return await LANE_OF.run(lane, fn);
+  } finally {
+    const left = BESIDE.get(lane) - 1;
+    if (left) BESIDE.set(lane, left);
+    else BESIDE.delete(lane);
+  }
+}
+/**
+ * The lane a reap from `lane` is kept to, or null for a reap of every agent process: another lane's reap is always its
+ * own, and the main lane's is its own while another lane runs (`beside`, the lanes in flight).
+ */
+export const laneReap = (lane, beside = [...BESIDE.keys()]) => (lane !== MAIN_LANE || beside.length ? lane : null);
+/** A per-start state directory of the agent's (the runner layouts' `state`), one for each lane: `dir`, or `dir-<lane>`. */
+export const laneState = (dir, lane = agentLane()) => (lane === MAIN_LANE ? dir : `${dir}-${lane}`);
+/** The cgroup a namespace-launched run in lane `lane` joins. */
+const laneCgroup = (lane) => `${AGENT_CGROUP}/${lane}`;
+
+/**
  * `cmd args` as the agent, in a transient systemd unit of its own:
  * `sudo -n systemd-run --uid=pendulum-agent --pipe --wait --collect -p ... -E NAME ... -- env cmd args`.
  * The unit sees the file system read-only except the agent's home (ProtectSystem=strict, ProtectHome=tmpfs with only
@@ -73,7 +110,7 @@ export function asAgent(cmd, args, env = {}, extra = [], cwd = null) {
     "KillMode=control-group",
     "UMask=0077",
   ];
-  const unit = `${UNIT_PREFIX}${randomBytes(6).toString("hex")}`;
+  const unit = `${UNIT_PREFIX}${agentLane()}-${randomBytes(6).toString("hex")}`;
   const runArgs = [
     "-n",
     `--preserve-env=${keys.join(",")}`,
@@ -107,17 +144,20 @@ export const AGENT_CGROUP = "/sys/fs/cgroup/pendulum-agent";
  * no systemd (a cloud sandbox VM). It gives the agent what the systemd unit gives it on Actions: every mount read-only
  * and nosuid (and nodev, but for /dev) except its home (nosuid, nodev) and private /tmp, /var/tmp, /dev/shm and
  * /run/lock; its own process tree (when the command ends, the kernel kills every process left in the namespace);
- * membership of AGENT_CGROUP (reapAgent kills it whole); no new privileges, no capabilities and umask 077.
+ * membership of its lane's cgroup under AGENT_CGROUP (a reap kills the lane's or the whole); no new privileges, no
+ * capabilities and umask 077.
  * As root it touches only what root owns: the cgroup file and mount points. Its home is refused when it is a symlink;
  * the working directory and the temp directory are the agent's own paths (it can swap either for a symlink), so they
  * are entered and created after setpriv, as the agent, and a temp directory that is a symlink is refused.
- * Arguments: home, tmp, cwd, user, PATH, then the command. Values of the environment never appear here.
+ * Arguments: home, tmp, cwd, user, PATH, the lane's cgroup, then the command. Values of the environment never appear here.
  */
 export const NAMESPACE_WRAP = [
   "set -eu",
-  'home=$1; tmp=$2; cwd=$3; user=$4; path=$5; shift 5',
+  'home=$1; tmp=$2; cwd=$3; user=$4; path=$5; cg=$6; shift 6',
   '[ -d "$home" ] && [ ! -L "$home" ] || { echo "pendulum: the agent home is not a plain directory" >&2; exit 126; }',
-  `echo $$ > ${AGENT_CGROUP}/cgroup.procs`,
+  `case "$cg" in ${AGENT_CGROUP}/*) ;; *) echo "pendulum: the agent cgroup is not Pendulum's" >&2; exit 126 ;; esac`,
+  'mkdir -p -- "$cg"',
+  'echo $$ > "$cg/cgroup.procs"',
   "mount --make-rprivate /",
   'private="/tmp /var/tmp /dev/shm /run/lock"',
   'for d in $private; do [ -d "$d" ] && [ ! -L "$d" ] && mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$d"; done',
@@ -141,7 +181,7 @@ export const NAMESPACE_WRAP = [
 function asAgentInNamespace(cmd, args, env, keys, cwd) {
   return [
     "/usr/bin/sudo",
-    ["-n", `--preserve-env=${keys.join(",")}`, "/usr/bin/unshare", "--mount", "--pid", "--ipc", "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", NAMESPACE_WRAP, "pendulum-agent-wrap", AGENT.home, AGENT.tmp, cwd || AGENT.home, AGENT.user, env.PATH || process.env.PATH, cmd, ...args],
+    ["-n", `--preserve-env=${keys.join(",")}`, "/usr/bin/unshare", "--mount", "--pid", "--ipc", "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", NAMESPACE_WRAP, "pendulum-agent-wrap", AGENT.home, AGENT.tmp, cwd || AGENT.home, AGENT.user, env.PATH || process.env.PATH, laneCgroup(agentLane()), cmd, ...args],
   ];
 }
 
@@ -177,12 +217,13 @@ export function runnerCommand(cmd, env) {
 
 /**
  * After an agent run: every unit the agent runs in is stopped (its whole cgroup killed) and any process of the agent's
- * left is killed, before Pendulum reads anything it left.
+ * left is killed, before Pendulum reads anything it left. While another lane runs, only the caller's lane (laneReap).
  */
 export async function reapAgent() {
   if (!AGENT) return;
-  if (AGENT.launcher === "namespace") return reapNamespace(AGENT.user);
-  for (const { args } of reapSteps("systemd", AGENT.user, FIXED_TOOL)) await exec("/usr/bin/sudo", args, { env: { PATH: SAFE_PATH } });
+  const lane = laneReap(agentLane());
+  if (AGENT.launcher === "namespace" && lane === null) return reapNamespace(AGENT.user);
+  for (const { args } of reapSteps(AGENT.launcher === "namespace" ? "namespace" : "systemd", AGENT.user, FIXED_TOOL, lane)) await exec("/usr/bin/sudo", args, { env: { PATH: SAFE_PATH } });
 }
 
 /**
@@ -200,16 +241,19 @@ const FIXED_TOOL = (name) => ({ systemctl: "/usr/bin/systemctl", pkill: "/usr/bi
  * A reap's steps in order, each {step: what it does, args: sudo's arguments}, `tool(name)` the absolute path of each tool
  * sudo runs: on the systemd launcher every unit named UNIT_PREFIX killed whole and stopped, on the namespace launcher
  * AGENT_CGROUP killed whole; then whatever of the agent's uid is left. Nothing outside the agent's units, cgroup and uid.
+ * Kept to lane `lane` (laneReap), only that lane's units or cgroup, and no uid kill: the other lane's run is the agent's too.
  */
-function reapSteps(launcher, user, tool) {
-  const units =
+export function reapSteps(launcher, user, tool, lane = null) {
+  const cg = lane ? laneCgroup(lane) : AGENT_CGROUP;
+  const units = `${UNIT_PREFIX}${lane ? `${lane}-` : ""}*`;
+  const steps =
     launcher === "namespace"
-      ? [{ step: "cgroup kill", args: ["-n", tool("sh"), "-c", `[ -e ${AGENT_CGROUP}/cgroup.kill ] && echo 1 > ${AGENT_CGROUP}/cgroup.kill || true`] }]
+      ? [{ step: "cgroup kill", args: ["-n", tool("sh"), "-c", `[ -e ${cg}/cgroup.kill ] && echo 1 > ${cg}/cgroup.kill || true`] }]
       : [
-          { step: "units kill", args: ["-n", tool("systemctl"), "kill", "--signal=SIGKILL", `${UNIT_PREFIX}*`] },
-          { step: "units stop", args: ["-n", tool("systemctl"), "stop", `${UNIT_PREFIX}*`] },
+          { step: "units kill", args: ["-n", tool("systemctl"), "kill", "--signal=SIGKILL", units] },
+          { step: "units stop", args: ["-n", tool("systemctl"), "stop", units] },
         ];
-  return [...units, { step: "uid kill", args: ["-n", tool("pkill"), "-KILL", "-u", user] }];
+  return lane ? steps : [...steps, { step: "uid kill", args: ["-n", tool("pkill"), "-KILL", "-u", user] }];
 }
 
 /** The most the cancel path's reap (reapAgentNow) takes: it comes after the stage's record, inside the runner's grace. */
@@ -761,7 +805,7 @@ async function psRows() {
 
 /**
  * The agent route an asAgent command runs on, from its own argv: `{unit: {name, user}}` for a systemd unit
- * (`--unit=pendulum-agent-…`, `--user` for a user manager's), `{cgroup: AGENT_CGROUP}` for the namespace wrapper, or
+ * (`--unit=pendulum-agent-…`, `--user` for a user manager's), `{cgroup}` for the namespace wrapper (the lane's cgroup it joins), or
  * null for any other command.
  */
 export function agentRoute(args) {
@@ -769,7 +813,8 @@ export function agentRoute(args) {
   const own = end < 0 ? args : args.slice(0, end);
   const name = own.find((a) => String(a).startsWith(`--unit=${UNIT_PREFIX}`))?.slice("--unit=".length);
   if (name) return { unit: { name, user: own.includes("--user") } };
-  return args.includes("pendulum-agent-wrap") ? { cgroup: AGENT_CGROUP } : null;
+  const w = args.indexOf("pendulum-agent-wrap");
+  return w >= 0 ? { cgroup: args[w + 6] } : null;
 }
 
 /**

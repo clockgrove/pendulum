@@ -29,7 +29,8 @@ import { constants as osConstants, homedir, hostname, platform, tmpdir } from "n
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
-import { dispatch } from "./dispatch.mjs";
+import { RELATION_READS, dispatch } from "./dispatch.mjs";
+import { objectiveOfPr } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
@@ -58,7 +59,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
@@ -787,6 +788,17 @@ export const stopAfterMark = (read, holder) => (read && (!read.lease || holdsLea
 export function releaseStops(stopped, given, released) {
   for (const n of released || []) if (stopped.get(n) === given.get(n)) stopped.delete(n);
 }
+
+/**
+ * What serve's dispatch may take of pendingReviews' reads this tick (#911): each Objective's comments, timeline and
+ * open PR, unless a stage of this loop touched it since they were read, which writes its lease and exit records: one
+ * running when the reads began (`before`), a review this tick started after them (`started`, ended by now or not), or
+ * one running now (`running`).
+ */
+export const reusableReads = (reads, { before = [], started = [], running = [] }) => {
+  const skip = new Set([...before, ...started, ...running]);
+  return new Map([...(reads || [])].filter(([n]) => !skip.has(n)));
+};
 
 /** What serve's dispatch holds (localHeld): a failed start's backoff (`starts`, startHolds), every review this loop owes (`pending`) and each stage running here (`running`). */
 export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Object.fromEntries(pending.map((r) => [r.issue, "its review runs on this box"])), ...Object.fromEntries(running.map((n) => [n, "its stage runs on this box"])) });
@@ -3923,24 +3935,29 @@ export class Local {
     // a PR may be one's), each review's issue, timeline and lease.
     const cached = { ...this.opts, cache: (this.timelines ??= new ReadCache()) };
     const prs = (await rest(`repos/${this.repo.full}/pulls?state=open&per_page=100`, { ...cached, paginate: true }).catch(() => [])) || [];
-    const out = [];
+    // In the listing's order, whatever order the reads end in.
+    const due = [];
     const hold = labelTrust(this.repo, cached);
-    for (const pr of prs) {
-      const issue = Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0;
-      if (!issue || pr.draft) continue;
+    // Each Objective's reads, kept for this tick's dispatch (tickReads, reusableReads, #911); a few at a time.
+    const reads = (this.tickReads = new Map());
+    await pooled(prs.map((pr, at) => ({ pr, at })), RELATION_READS, async ({ pr, at }) => {
+      // A fork's PR on a pendulum/<n> branch is not the Objective's (objectiveOfPr, as prFinder reads it).
+      const issue = objectiveOfPr(pr, this.repo.full);
+      if (!issue || pr.draft) return;
       try {
         const data = await getIssue(this.repo, issue, cached);
-        if (!data || data.state !== "open" || !BACKENDS.local.trigger.routes(data, this.baseEnv())) continue;
+        if (!data || data.state !== "open" || !BACKENDS.local.trigger.routes(data, this.baseEnv())) return;
         const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts() });
+        reads.set(issue, { ...facts.read, openPr: pr });
         const decision = reconcile(facts);
-        if (decision.action !== "start review" && decision.action !== "answer pass") continue;
+        if (decision.action !== "start review" && decision.action !== "answer pass") return;
         const events = facts.events ?? (await timelineOf(this.repo, issue, cached));
-        if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) out.push({ issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null });
+        if (reviewDue({ decision, routed: true, hold: await draftActivationHold(events, issue, this.objectiveLabel(), hold) })) due[at] = { issue, pr: pr.number, labels: data.labels || [], updatedAt: data.updated_at ?? null };
       } catch {
         // A read that failed is no review due: the next tick reads again.
       }
-    }
-    return out;
+    });
+    return due.filter(Boolean);
   }
 
   /**
@@ -4711,6 +4728,9 @@ export class Local {
         log(`#${n}: resuming (this machine held it when it went away)`);
         slots.start(n, "resume", () => track(n, this.resume(n)).catch((e) => log(`#${n} resume failed: ${e.message.slice(0, 200)}`)));
       }
+      // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
+      // reviews this tick starts join them below, ended by the dispatch or not.
+      const readWhile = new Set(running.keys());
       const pending = (await this.pendingReviews()).filter((r) => !running.has(r.issue));
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
@@ -4738,7 +4758,7 @@ export class Local {
       // Work waiting this tick, which keeps the next one at its interval (idle, below): a pick the machine had no slot
       // left for, a Queued Objective its account's usage limit holds, or a dispatch that failed.
       let waiting = false;
-      const tick = () => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
+      const tick = (fresh = false) => dispatch(inputs, { token: this.token, decisionRole: "serve", adopt, notice: this.notice, localSlots: waitLine ? 0 : slots.left(), localTake: (n) => {
           const got = slots.take(n);
           if (got < n) waiting = true;
           return got;
@@ -4746,7 +4766,7 @@ export class Local {
           const held = this.limitHold(issue.labels, issue.number, issue.updated_at ?? null);
           if (held) waiting = true;
           return held;
-        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), readCache: (this.timelines ??= new ReadCache()) });
+        }, localStopped, localLive: (n) => !!liveStage(this.ws(n)), localStopping: () => !!this.stopping, localMarked: (n) => marked.push(n), thirdPartyReads: (this.thirdPartyReads ??= new Map()), known: fresh ? new Map() : reusableReads(this.tickReads, { before: readWhile, started: reviews.map((r) => r.issue), running: running.keys() }), readCache: (this.timelines ??= new ReadCache()) });
       // A 401 on the dispatch: the local token is read again at once. GitHub refusing it again means it no longer takes it
       // (said once, by source). GitHub taking it means the 401 was GitHub's for a moment (#659): the tick's dispatch runs
       // again, once; a second 401 is checked the same way and, taken again, fails the tick.
@@ -4762,7 +4782,8 @@ export class Local {
         if (verdict === "rerun") {
           log(`GitHub refused the local token once (HTTP 401: ${e.message.slice(0, 160)}) and accepted it on the re-check; the tick runs again`);
           slots.reclaim();
-          return tick().catch(failed(false));
+          // The first try's reads came before the refusal: the rerun reads afresh.
+          return tick(true).catch(failed(false));
         }
         log(`dispatch failed: ${e.message.slice(0, 200)}`);
         waiting = true;

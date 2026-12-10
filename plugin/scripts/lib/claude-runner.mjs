@@ -15,10 +15,10 @@
 //   refuses the start.
 // - Its commands get the agent's own HOME and TMPDIR back through CLAUDE_ENV_FILE, which Claude Code sources inside the
 //   sandbox before each command, so package caches and the agent's read-only gh login work as before.
-import { chmodSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { backend } from "./backend.mjs";
-import { asAgent, exec, SAFE_PATH } from "./proc.mjs";
+import { agentLane, asAgent, exec, laneState, SAFE_PATH } from "./proc.mjs";
 import { GitRefusal } from "./local.mjs";
 import { tarAsAgent, untarAsAgent } from "./untar.mjs";
 import { log } from "./inputs.mjs";
@@ -45,7 +45,8 @@ export function uidOf(user, passwd = () => readFileSync("/etc/passwd", "utf8")) 
  * which its own git reads outside the sandbox, so its commands must not write it.
  */
 export function runnerLayout(agent, claudeHome = CLAUDE_HOME) {
-  const state = join(agent.home, ".pendulum-claude");
+  // Each agent lane its own (proc.mjs laneState, #906): a start beside another never makes the other's state afresh.
+  const state = join(agent.home, laneState(".pendulum-claude"));
   const uid = agent.uid ?? uidOf(agent.user);
   return {
     editDiffs: uid === null || uid === undefined ? null : join(state, "cmd", `claude-${uid}`, "bash-edit-diff"),
@@ -169,9 +170,12 @@ const RELAY = [
 ].join("\n");
 
 /** Pendulum's env file for Claude Code, written (or rewritten before a start) with the current service ports. */
+// Written beside it and renamed over it: a run in another agent lane (#906) reads either file whole, never one half written.
 export function writeEnvFile(layout, ports = []) {
-  writeFileSync(layout.envFile, envFileText(layout, ports));
-  chmodSync(layout.envFile, 0o644);
+  const next = `${layout.envFile}.${process.pid}.${agentLane()}`;
+  writeFileSync(next, envFileText(layout, ports));
+  chmodSync(next, 0o644);
+  renameSync(next, layout.envFile);
 }
 
 /**

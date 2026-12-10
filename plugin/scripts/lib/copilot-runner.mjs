@@ -31,7 +31,7 @@ import http from "node:http";
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { exec, SAFE_PATH } from "./proc.mjs";
+import { exec, laneState, SAFE_PATH } from "./proc.mjs";
 import { GitRefusal, HARNESS_CONFIG, LOCAL_DOMAINS, TOOLCHAIN_RULE, codexReadOnly, copilotHomeFiles, copilotLocalSettings, credentialPaths, gitGuards } from "./local.mjs";
 import { RUNNER_CACHES, SESSIONS_HELD, preparePendulumHome } from "./claude-runner.mjs";
 import { CONFINEMENT_PROBE, PROBE_MARKER, decoyLaunch } from "./codex-runner.mjs";
@@ -57,7 +57,8 @@ const LOGIN = [".gitconfig", ".config/gh", ".pendulum"];
 
 /** Where everything lives for one agent: Pendulum's HOME for Copilot, and the per-start state in the agent's home. */
 export function copilotRunnerLayout(agent, home = COPILOT_RUNNER_HOME) {
-  const state = join(agent.home, ".pendulum-copilot");
+  // Each agent lane its own (proc.mjs laneState, #906); the main lane's sessions are COPILOT_RUNNER_SESSION_ROOT.
+  const state = join(agent.home, laneState(".pendulum-copilot"));
   return {
     home,
     bin: join(home, "bin"),
@@ -67,7 +68,7 @@ export function copilotRunnerLayout(agent, home = COPILOT_RUNNER_HOME) {
     state,
     copilotHome: join(state, "home"),
     probeHome: join(state, "probe"),
-    sessions: join(agent.home, COPILOT_RUNNER_SESSION_ROOT),
+    sessions: join(state, "home", "session-state"),
     sessionDepth: 1,
     caches: RUNNER_CACHES.map((c) => join(agent.home, c)),
     login: LOGIN.map((p) => join(agent.home, p)),
