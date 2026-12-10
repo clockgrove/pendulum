@@ -2352,7 +2352,7 @@ export function machineChecks({ env = process.env, local, home = homedir(), proc
   const inForce = { ...limits, guessMs: limits.from.guess === "setting" ? limits.guessMs : resolveInputs({ env: settings }).guessMs };
   const set = `the pressure limits from ${limits.from.pressure === "setting" ? limits.file : `Pendulum's defaults (set them in ${limits.file})`}, the guess from ${limits.from.guess === "setting" ? limits.file : repoGuess ? "the repository's PENDULUM_GUESS_HOURS" : "Pendulum's default"}`;
   const what = (h) => h.pid === undefined ? `a holder whose record cannot be read yet (${h.file})` : `pid ${h.pid} ${h.repo || "(no repository)"} ${h.issue ? `#${h.issue}` : h.pr ? `PR #${h.pr}` : "(starting)"}${h.stage ? ` ${h.stage}` : ""}`;
-  const from = budget.from === "setting" ? budget.file : `from its ${budget.cpus} CPU threads and ${Math.round(budget.memBytes / 2 ** 30)} GB: a quarter of the threads, at most one per 8 GB; set it in ${budget.file}`;
+  const from = budget.from === "setting" ? budget.file : `from its ${budget.cpus} CPU threads: one per thread, CPU and memory pressure holding starts on a loaded machine; set it in ${budget.file}`;
   const cap = loopCap(env.PENDULUM_LOCAL_MAX_CONCURRENT, budget.stages);
   return [
     ...(cap > budget.stages ? [WARN("PENDULUM_LOCAL_MAX_CONCURRENT", `${cap} is above this machine's stage budget of ${budget.stages}, which every Pendulum loop here shares, so a loop runs at most ${budget.stages}`, `to run more stages on this machine, raise the budget: write {"stages": ${cap}} to ${budget.file}; else lower PENDULUM_LOCAL_MAX_CONCURRENT to ${budget.stages} or less`)] : []),

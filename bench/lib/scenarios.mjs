@@ -16,6 +16,7 @@ import { findingClass, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
+import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -349,6 +350,14 @@ export const PICK_MINUTES = 180;
 
 const t = (iso) => (iso ? String(iso).slice(11, 19) : "?");
 
+/** What stops a scenario that needs scratch's sandbox to deny HOST: scratch allowing it (`why`, what that would let run). */
+async function hostAllowed(c, why) {
+  // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
+  const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
+  const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
+  return hit ? [`scratch allows ${HOST} (${hit}), so ${why}`] : [];
+}
+
 /**
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
  * scratch's main), `objectives(names)` its Objective texts, `steps` what it does, `run(c)` the run itself.
@@ -451,6 +460,31 @@ export const SCENARIOS = [
       const merged = async (p) => !!p && !!(await c.pull(p.number))?.merged;
       if (endB !== "closed" || !(await merged(pa)) || !(await merged(pb))) return c.fail(`#${b.number} ended ${endB}; PRs merged: A ${await merged(pa)}, B ${await merged(pb)}`);
       return c.pass(`#${b.number} waited for #${a.number}, then merged`);
+    },
+  },
+  {
+    name: "foundation-review",
+    issues: "#906",
+    minutes: 45,
+    proves: "a pendulum:foundation Objective's review runs the foundation pass beside the first pass; both answers go up in one review that carries the foundation marker, and the Objective merges",
+    cost: "one small Objective with two reviewer calls",
+    changes: "makes the pendulum:foundation label when scratch has none",
+    covers: ["plugin/scripts/review.mjs"],
+    bases: ["digitSquareSumOf"],
+    steps: ["file the Objective labelled pendulum:foundation", "wait for it to end", "assert it merged and Pendulum's one review carries the foundation marker"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the sum of the squares of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 49, \`${fn}(123)\` returns 14 and \`${fn}(-34)\` returns 25 (the sign is ignored)`), labels: ["pendulum:foundation"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:foundation", color: "0e8a16" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`the Objective ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      const reviews = (await ghApi(`repos/${c.repo}/pulls/${pr.number}/reviews?per_page=100`)) || [];
+      const both = reviews.filter((r) => (r.body || "").includes(`<!-- pendulum:${f.number}:foundation -->`));
+      if (both.length !== 1) return c.fail(`${both.length} review(s) on PR #${pr.number} carry the foundation marker; one was expected`);
+      return c.pass(`merged; one review on PR #${pr.number} carries both passes`);
     },
   },
   {
@@ -1164,12 +1198,7 @@ export const SCENARIOS = [
         sources: ["`package.json` (an ES module package; Node 22's global `fetch`)"],
       }),
     }],
-    async needs(c) {
-      // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
-      const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
-      const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
-      return hit ? [`scratch allows ${HOST} (${hit}), so the entry's proof can run`] : [];
-    },
+    needs: (c) => hostAllowed(c, "the entry's proof can run"),
     async run(c) {
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
@@ -1248,6 +1277,81 @@ export const SCENARIOS = [
       const labels = (await c.pull(pr.number)).labels.map((l) => l.name);
       if (!labels.includes(REVIEW)) return c.fail(`the review job took ${REVIEW} off PR #${pr.number}; the local loop needs it`);
       return c.pass(`review job ${job.id} skipped #${n} and wrote no comment on it; ${REVIEW} left on PR #${pr.number}`);
+    },
+  },
+  {
+    name: "status-no-run",
+    issues: "#925",
+    minutes: 20,
+    proves: "`pendulum status` gives an In-review Objective whose PR head has no run of the required check the now line `check-no-run`: the check, the head commit and when it was pushed, all read from GitHub",
+    cost: "no model run and no Actions run (the PR's one commit says [skip ci])",
+    changes: "none (makes the pendulum:local label when scratch has none; opens a PR of the operator's on pendulum/<issue> whose commit skips CI and labels the issue pendulum:in-review, as a local loop would; no local loop runs, so nothing else happens until the sweep closes both)",
+    covers: ["plugin/scripts/lib/status.mjs"],
+    bases: ["statusNoRunMark"],
+    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> whose commit message says [skip ci]; label the issue pendulum:in-review", "assert GitHub lists no workflow run on the PR's head", `read \`pendulum status\` (lib/status.mjs readStatus) and assert the Objective's now line: check-no-run, \`${CHECK}\`, the head, its push time`, "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      // The label a local loop adds through the API, which makes it on first use; `gh issue create` will not.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const n = f.number;
+      // `[skip ci]` in the head commit's message: GitHub starts no push or pull_request workflow run for it.
+      const pr = await c.directPr({ branch: `pendulum/${n}`, path: `src/${o.fn}.mjs`, edit: () => `// status-no-run scenario ${c.startedAt}\n`, title: `[skip ci] status-no-run scenario: PR for #${n}`, body: `Refs #${n}. Stands in for a local loop's PR whose CI never started (bench/drill.mjs --scenario status-no-run).` });
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:in-review");
+      const sha = pr.head.sha;
+      c.evidence.pr = pr.number;
+      const runs = await ghApi(`repos/${c.repo}/actions/runs?head_sha=${sha}&per_page=100`);
+      if (runs.total_count) return c.notExercised(`GitHub lists ${runs.total_count} workflow run(s) on ${sha.slice(0, 7)} despite [skip ci]`);
+      const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
+      const token = (await run("gh", ["auth", "token"])).stdout.trim();
+      const [owner, name] = c.repo.split("/");
+      const view = await readStatus({ owner, name, full: c.repo }, { token, maxCalls: 300 });
+      const now = view.objectives.find((x) => x.number === n)?.now ?? null;
+      c.evidence.now = now;
+      if (now?.kind !== "check-no-run" || !now.checks.includes(CHECK) || now.sha !== sha || now.pr !== pr.number || !now.pushedAt) return c.fail(`#${n}'s now line is ${JSON.stringify(now)}, not check-no-run for ${CHECK} on ${sha.slice(0, 7)} with its push time`);
+      return c.pass(`#${n}'s now line names ${CHECK} with no run on ${sha.slice(0, 7)} (PR #${pr.number}), pushed at ${now.pushedAt}`);
+    },
+  },
+  {
+    name: "probe-stop",
+    // Never selected for a release check: it runs `pendulum serve` on this machine, which needs a local-mode token scoped
+    // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
+    selectable: false,
+    shared: true,
+    issues: "#908",
+    minutes: 30,
+    proves: "on the local route, serve starts work while the sandbox probe of new inputs runs; once that probe finds a sandbox gap, the work stage started meanwhile is stopped and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
+    cost: "the start of one small Objective's work stage on this machine, and the probe's commands",
+    changes: `sets the repository variable PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies (restored on exit); makes the pendulum:local label when scratch has none; clones scratch to a temporary folder and runs \`pendulum serve --once\` there`,
+    needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
+    covers: ["plugin/scripts/lib/probe.mjs"],
+    bases: ["digitSpanOf"],
+    steps: [`set PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "file the Objective labelled pendulum:local", "run `pendulum serve --once` in a fresh clone: its first tick probes (no record yet) and picks the Objective meanwhile", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "restore the variable; sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the difference between the largest and the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    needs: (c) => hostAllowed(c, "the probe finds no gap"),
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.setVariable("PENDULUM_VALIDATION", `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-probe-stop-"));
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const r = await c.write("pendulum serve --once", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", join(dir, "clone")], { timeout: 25 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
+        if (r.code) return c.fail(`pendulum serve --once exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      if (pr && (await c.pull(pr.number)).merged) return c.fail(`PR #${pr.number} merged though the probe found a sandbox gap meanwhile`);
+      if (end !== "blocked") return c.notExercised(`#${f.number} ended ${end}: serve did not pick it while the probe ran`);
+      const block = (await c.issueComments(f.number)).find((x) => x.body.includes(marker(f.number, "blocked", PROBE_STOP_KEY)));
+      if (!block) return c.fail(`#${f.number} Blocked without the ${PROBE_STOP_KEY} Blocked comment: something other than the probe's gap stopped it`);
+      c.evidence.block = block.html_url;
+      return c.pass(`#${f.number} stopped and Blocked for the probe's sandbox gap${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
     },
   },
 ];
@@ -1661,18 +1765,30 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * release check's --run-selected), only what this run opened, since the others' are theirs to close.
    */
   c.leftOpen = async () => {
-    if (!c.shared) return c.openCounts();
-    let issues = 0;
-    let prs = 0;
-    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") issues++;
-    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") prs++;
-    return { issues, prs };
+    const ownOpen = { issues: [], prs: [] };
+    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") ownOpen.issues.push(n);
+    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") ownOpen.prs.push(n);
+    return leftOpenCounts({ opened: c.opened, ownOpen, listed: c.shared ? null : await c.openNumbers() });
   };
-  c.openCounts = async () => ({
-    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length,
-    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length,
+  c.openNumbers = async () => ({
+    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).map((x) => x.number),
+    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).map((x) => x.number),
   });
+  c.openCounts = async () => {
+    const o = await c.openNumbers();
+    return { issues: o.issues.length, prs: o.prs.length };
+  };
   return c;
+}
+
+/**
+ * What a run leaves open on scratch: its own issues and PRs (`opened`) by their state read one by one (`ownOpen`), since
+ * the open lists can still name one this run closed a moment ago; with `listed` (the open lists' numbers; null on a shared
+ * run, which counts only its own), every other open one too.
+ */
+export function leftOpenCounts({ opened, ownOpen, listed }) {
+  const others = (kind) => (listed ? listed[kind].filter((n) => !opened[kind].has(n)).length : 0);
+  return { issues: ownOpen.issues.length + others("issues"), prs: ownOpen.prs.length + others("prs") };
 }
 
 /** Read only: what the scenario would start from, and why it cannot start. */

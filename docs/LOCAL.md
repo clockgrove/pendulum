@@ -82,7 +82,7 @@ pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-re
 pendulum handover <issue> [--push] [--app ID]     # apply a hand-over of protected paths (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
-pendulum status [--json] [--max-calls N] [--app ID]   # the open issues and Objectives, read-only (/pendulum:pendulum-status)
+pendulum status [--json] [--max-calls N] [--app ID]   # open issues, each Objective's now line, read-only (/pendulum:pendulum-status)
 pendulum report [--since DATE] [--issue N] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
 pendulum file-plan <plan.json> [--release]      # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
@@ -340,7 +340,7 @@ When the start time is unreadable, it refuses too and names the record file; del
 
 Every Pendulum loop on a machine shares one stage budget; each running stage holds one slot.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
-  The default is a quarter of the CPU threads, at most one per 8 GB of memory, at least 1.
+  Default: one per CPU thread; pressure (below) holds starts on a loaded machine.
   `PENDULUM_LOCAL_MAX_CONCURRENT` caps one loop below it.
 - **The machine's limits,** optional in machine.json:
   - `"pressure": {"cpu_psi": 15, "load": 0.9, "memory_psi": 10, "available_gb": 4}` (the defaults);
@@ -594,8 +594,9 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 
 On Linux srt refuses a Unix socket silently, so that shows only as a failed command.
 A first setup runs the probe once at its end.
-`serve` reruns it in the background whenever its inputs (lockfiles, commands, hosts, secrets) change, and starts no new Objective until it ends.
-A sandbox gap then holds new starts until the inputs change.
+`serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
+Work starts meanwhile; on a sandbox gap, that work is stopped and Blocked naming it, and new work waits until the inputs change.
+Reviews and resumes never wait.
 
 ### Git LFS media is uploaded by Pendulum, not the sandbox
 

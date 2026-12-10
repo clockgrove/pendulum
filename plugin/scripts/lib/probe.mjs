@@ -127,18 +127,26 @@ export const HOLDING_GAPS = ["host", "socket", "secret"];
 export const holdsStarts = (rows = []) => rows.some((r) => HOLDING_GAPS.includes(r.kind));
 
 /**
- * Serve's decision before it starts NEW Objectives (#805): `recorded`, the probe record kept for this clone (null for
- * none: {key, hold, gaps}); `current`, probeInputs' key now; `running`, whether a probe runs now. Returns {start, rerun,
- * line}: `rerun` when the inputs changed (or no probe ran yet) and none is running; `start` once a probe of these same
- * inputs found no sandbox gap (holdsStarts); `line` the hold's log line otherwise. A probe that met only failed
- * commands, or could not run at all (its record's `error`), holds nothing. Running Objectives are never this decision's.
+ * Serve's decision before it starts NEW Objectives (#805, #908): `recorded`, the probe record kept for this clone (null
+ * for none: {key, hold, gaps}); `current`, probeInputs' key now; `running`, whether a probe runs now. Returns {start,
+ * rerun, line}: `rerun` when the inputs changed (or no probe ran yet) and none is running. Only a gap a probe of these
+ * same inputs found holds new starts (`start` false, `line` the hold's log line): while the probe of new inputs runs,
+ * starts go on, and serve stops a work stage it started meanwhile once that probe finds a sandbox gap (Local.probeGate).
+ * A probe that met only failed commands, or could not run at all (its record's `error`), holds nothing. Reviews, resumes
+ * and running Objectives are never this decision's: a gap holds only the new work starts that would meet it.
  */
 export function probeHold({ recorded = null, current, running = false }) {
   const same = !!recorded && recorded.key === current;
-  if (same && !recorded.hold) return { start: true, rerun: false, line: null };
-  if (same && !running) return { start: false, rerun: false, line: `the sandbox probe found ${recorded.gaps ?? "?"} sandbox gap(s) (a refused host or socket, a missing worker secret): no new Objective starts here until a probe passes; pendulum doctor --probe names each with its fix` };
-  return { start: false, rerun: !running, line: `the sandbox probe runs again (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): no new Objective starts here until it finds no sandbox gap; running ones go on` };
+  if (same && recorded.hold) return { start: false, rerun: false, line: `the sandbox probe found ${recorded.gaps ?? "?"} sandbox gap(s) (a refused host or socket, a missing worker secret): no new Objective starts here until a probe passes; pendulum doctor --probe names each with its fix` };
+  if (same) return { start: true, rerun: false, line: null };
+  return { start: true, rerun: !running, line: `the sandbox probe runs (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): new Objectives start meanwhile, and one it then finds a sandbox gap for is stopped and Blocked naming it` };
 }
+
+/** The key of that Block's comment (its marker's id), so a repeat updates one comment and a drill can find it. */
+export const PROBE_STOP_KEY = "sandbox-probe";
+
+/** The Blocked reason of a work stage serve started while a probe ran that then found a sandbox gap (Local.probeGate). */
+export const probeStopReason = (record) => `this work stage started while the sandbox probe of the repository's current lockfile and settings ran, and that probe found ${record?.gaps ?? "?"} sandbox gap(s) (a refused host or socket, a missing worker secret) the stage would meet, so it was stopped; \`pendulum doctor --probe\` names each with its fix, and new work starts once a probe passes`;
 
 /** The probe record for `dev`, or null when none can be read. */
 export function readProbe(dev) {

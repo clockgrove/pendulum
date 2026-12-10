@@ -313,7 +313,7 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const passes = [{ label: "work-1", model: "claude-sonnet-5.5", usd: 0.085139, started: iso(t0 + 5_000), ended: iso(t0 + 21_000) }];
   const ci = (c) => c.card.split("\n").filter((l) => /\bCI\b/.test(l));
   const args = { stage: "work", issue: 38, started: t0, lines, passes, spend: 0.085139, parts: { usdByBilling: { credits: 0.085139 }, running: true } };
-  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM<!-- 2026-11-18T19:32:20Z --> | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
   // The wait over (its step's end and outcome set, as the stage sets them), the stage still running: its finished row alone.
   Object.assign(wait, { end: t0 + 106_000, outcome: "passed" });
   assert.deepEqual(ci(render({ ...args, now: t0 + 107_000 })), ["| 11:32 AM | Waited for CI · passed on `21ae7e1` | 1 min 2 s | — |"]);
@@ -325,13 +325,13 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const two = [...lines, [t0 + 108_000, "validation pass 1 red: test; fix run", { step: "fix", check: "test" }], [t0 + 200_000, "validation pass 2 (required checks)", { step: "ci", begin: true }], [t0 + 260_000, "waiting for required checks (test) on 0c0ffee", again]];
   const fixed = [...passes, { label: "validation-fix-1", model: "claude-sonnet-5.5", usd: 0.05, started: iso(t0 + 109_000), ended: iso(t0 + 199_000) }];
   const second = render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 });
-  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
+  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM<!-- 2026-11-18T19:34:56Z --> | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
   // Both over: the wait after the fix is a row of its own, from its round's first line.
   Object.assign(again, { end: t0 + 290_000, outcome: "passed" });
   assert.match(render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 }).card, /^\| 11:34 AM \| Waited for CI · passed on `0c0ffee` \| 1 min 30 s \| — \|$/m);
   // A cross-OS round's first line is its own wait's too.
   const cross = [[t0, "cross-os-validation pass 1 (cross-OS legs)", { step: "ci", begin: true, crossOs: true }], [t0 + 1_000, "waiting for cross-OS legs", { step: "ci", sha: "21ae7e1", wait: true, crossOs: true }]];
-  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM<!-- 2026-11-18T19:31:36Z --> | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
 });
 
 // assetgrove#432's review stage (PR #455): a wait, the merge queue's fix, a wait again.
@@ -571,4 +571,22 @@ test("#899 a progress write whose rendered comment equals the last one that land
   await progress.live("reading the issue", { force: true });
   await progress.live("reading the issue", { force: true });
   assert.equal(bodies.length, 1);
+});
+
+test("#911 progress lines do not wait for their write; lines asked while one waits go in it, and later writes PATCH the comment by its id", { timeout: 5_000 }, async () => {
+  const calls = [];
+  let release;
+  const held = new Promise((r) => (release = r));
+  const writer = { write: async (b) => (calls.push(["write", b]), await held, 7), patch: async (id, b) => (calls.push(["patch", id, b]), id), writeNow: () => ({ ok: true }) };
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer });
+  await progress("planning");
+  // The first write is still in flight: the stage goes on, and these three wait their turn as one write.
+  await progress("implementing");
+  await progress("validating");
+  await progress("pushing");
+  release();
+  await progress.settled();
+  assert.deepEqual(calls.map((c) => c[0]), ["write", "patch"]);
+  assert.equal(calls[1][1], 7);
+  assert.match(calls[1][2], /implementing[\s\S]*validating[\s\S]*pushing/);
 });
