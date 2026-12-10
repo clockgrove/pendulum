@@ -15,10 +15,10 @@ Findings to look for where the repository has a design checklist or checklist qu
 
 ## Split parts
 
-Only when the prompt says the PR is a part of a split Objective: it names the plan items the PR claims, each with the entries it serves, and the entries Pendulum defers because only items a later part delivers serve them.
+Only when the prompt says the PR is a part of a split Objective: it names the plan items the PR claims, each with the entries it serves, and the entries Pendulum defers because only items a later part delivers serve them, and, unless it is the last part, the items left for a later part.
 
 - An entry the prompt defers is judged `"met": false, "deferred": true`, its evidence naming the later items, and gets no comment. No other entry is deferred, whatever the PR body says: Pendulum counts any other deferred judgment as not met.
-- An entry a claimed item serves is judged on what the claimed items deliver of it.
+- An entry a claimed item serves is judged on what the claimed items deliver of it. An item the prompt leaves for a later part is not this part's to deliver: its work missing is no finding.
 - Still a finding: a claimed item, or a piece of one, the diff does not deliver; a deferred entry this part's own changes depend on; a schema, constraint, signature or error this part adds that a deferred entry cannot be built on as it stands (a column that cannot hold a record the entry needs, a call with no way to bound or stop it, a refusal whose reason is lost). Put it on this part's line, naming the entry.
 - Deferring changes only those judgments. Every line this part changes is reviewed as in any PR: a defect in this part's code, a claim its body makes for this part (a test, a refusal, a bound), a design-checklist answer, a repository rule. A finding on this part's code is posted even when the entry it falls under is deferred.
 

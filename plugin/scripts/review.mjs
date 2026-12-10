@@ -388,9 +388,14 @@ export async function foundationReview({ run, model, effort, fallback = null, ov
  */
 export const splitPartBrief = (part) => {
   const items = part.claimed.map((i) => `- ${i.id}: ${i.text} (acceptance ${i.acceptance.join(", ")})`).join("\n") || "- none";
-  const later = part.deferred.length
-    ? ` Pendulum defers acceptance ${part.deferred.length === 1 ? "entry" : "entries"} ${part.deferred.join(", ")}: only plan items a later part delivers serve ${part.deferred.length === 1 ? "it" : "them"}. Judge each \`"met": false, "deferred": true\` with no comment, as the pendulum-review-pr reference says under "Split parts"; any other entry deferred counts as not met. An entry a claimed item serves is judged on what the claimed items deliver of it.`
-    : " Nothing is left after it: judge every entry, none deferred.";
+  const deferred = part.deferred.length
+    ? ` Pendulum defers acceptance ${part.deferred.length === 1 ? "entry" : "entries"} ${part.deferred.join(", ")}: only plan items a later part delivers serve ${part.deferred.length === 1 ? "it" : "them"}. Judge each \`"met": false, "deferred": true\` with no comment, as the pendulum-review-pr reference says under "Split parts"; any other entry deferred counts as not met.`
+    : "";
+  // Not the last part while the ledger has an item open after it (#957), even when a claimed item serves every entry.
+  const open = (part.open || []).map((i) => `${i.id} (acceptance ${i.acceptance.join(", ")})`).join(", ");
+  const later = part.last
+    ? " Nothing is left after it: judge every entry, none deferred."
+    : `${deferred} It is not the last part: plan ${(part.open || []).length === 1 ? "item" : "items"} ${open} ${(part.open || []).length === 1 ? "is" : "are"} left for a later part, and their work is not this part's to deliver. An entry a claimed item serves is judged on what the claimed items deliver of it.`;
   return `This PR is part ${part.number} of this Objective, which is split into sequential PRs by its plan ledger. It claims these plan items, and they are what it delivers:\n${items}\n${later} That changes only those judgments: review every line this part changes, every claim its body makes for this part, and the repository's rules and checklist answers exactly as for any PR. A defect in this part's own lines is a finding on those lines even when the entry it relates to is deferred: a schema, constraint, signature or error this part adds that a later part's entry cannot be built on as it stands (a column that cannot hold a record that entry needs, a call with no way to bound or stop it, a refusal whose reason is lost) is raised now, not left for that part.`;
 };
 

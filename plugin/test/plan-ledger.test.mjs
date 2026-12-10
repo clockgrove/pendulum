@@ -10,6 +10,7 @@ import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
 import { acceptanceEntries, mergeChecked, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
 import { ledgerOf } from "../scripts/lib/reconcile.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
+import { splitPartBrief } from "../scripts/review.mjs";
 
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
 const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance });
@@ -236,4 +237,16 @@ test("#858: a usage limit the re-ask meets ends the stage on it, never as the le
   assert.match(decision.reason, /the plan ledger could not be read or written: 502/);
   const at = { head: "a1", status: "" };
   assert.deepEqual([planFixChanged(at, { ...at }), !!planFixChanged(at, { head: "b2", status: "" }), !!planFixChanged(at, { head: "a1", status: " M src/x.ts\0" }), !!planFixChanged(at, null)], ["", true, true, true]);
+});
+
+test("#957 a part is the last only when no plan item is left after it, even when a claimed item serves every entry", () => {
+  // i3 and i4 open, and part 3 claims i5, which serves every entry: nothing is deferred, yet i3 and i4 are left.
+  const plan = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"]), item("i4", ["1", "2"]), item("i5", ["1", "2", "B"])] };
+  const ledger = book(book(exitOf({ planText: text(plan) }).ledger, 40, ["i1"]), 41, ["i2"]);
+  const part = partBrief(ledger, ["i5"], { parts: 2 });
+  assert.deepEqual([part.number, part.last, part.deferred, part.open.map((i) => i.id)], [3, false, [], ["i3", "i4"]]);
+  // The brief differs from the last part's: the same part with nothing left after it.
+  const last = partBrief(book(book(ledger, 42, ["i3"]), 43, ["i4"]), ["i5"], { parts: 4 });
+  assert.deepEqual([last.last, last.open], [true, []]);
+  assert.notEqual(splitPartBrief(part), splitPartBrief({ ...part, last: true, open: [] }));
 });
