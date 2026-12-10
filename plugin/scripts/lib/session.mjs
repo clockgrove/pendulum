@@ -71,7 +71,7 @@ import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
-import { closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
+import { LEASE_RENEW_MS, closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
 import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
@@ -1081,6 +1081,12 @@ export function stoppedRebase(progress, conflict, recs = []) {
   progress.rebase({ ...rebaseCost(usage, { records: recs }), conflict });
 }
 
+/**
+ * How often a running pass's live line is written at most, and, with no write meanwhile, at least (progress.heartbeat,
+ * #891): as often as the stage's lease renews, so the comment moves whenever the stage proves itself alive.
+ */
+export const LIVE_EVERY_MS = LEASE_RENEW_MS;
+
 /** How long a stage stopped by a signal waits on its last spend line (progressReporter `soFarNow`) before it exits. */
 export const STOP_WRITE_MS = 5_000;
 /**
@@ -1167,6 +1173,20 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let shownInterim = {};
   let rebaseShown = false;
   let stopHook = null;
+  // The heartbeat while a pass runs (progress.heartbeat): what writes the live line again, and its timer, set again
+  // after every write, so a pass that streams nothing (waiting on a background command) still has its comment move.
+  let heart = null;
+  let beat = null;
+  const arm = () => {
+    clearTimeout(beat);
+    beat = null;
+    if (!heart) return;
+    beat = setTimeout(() => {
+      beat = null;
+      heart?.();
+    }, LIVE_EVERY_MS);
+    beat.unref?.();
+  };
   const clock = (t) => lineClock(t, { env });
   // The workflow run the header and Run details link, from the stage's own environment (`env`).
   const runUrl = env.GITHUB_RUN_ID && env.GITHUB_SERVER_URL ? `${env.GITHUB_SERVER_URL}/${repo.full}/actions/runs/${env.GITHUB_RUN_ID}` : null;
@@ -1267,6 +1287,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // Only a line that landed says what was counted: the session totals it counted are recorded after it, never before.
     if (wrote && counted) live.commit?.();
     if (wrote && soFarNow && commentId !== null) stopHook ??= atStop(stopWrite);
+    arm();
     return wrote;
   };
   // A line and its step (progress-card.mjs STEPS: `{step, ...fields}`; none is a `note`), sanitised like all harness
@@ -1338,7 +1359,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    * is queued or in flight. A forced one (a pass's end, liveActivity) is queued after them instead, never dropped: it is
    * what puts an ended run's record on the card.
    */
-  progress.live = (text, { everyMs = 120_000, force = false, snap = null, model: liveModel = null } = {}) => {
+  progress.live = (text, { everyMs = LIVE_EVERY_MS, force = false, snap = null, model: liveModel = null } = {}) => {
     status = sanitize(text, { max: 2000 });
     // An ended run's snapshot (its result line, or a pass killed with none: liveActivity onPass) is no live state.
     liveNow = snap && !snap.ended ? { snap, model: liveModel } : null;
@@ -1346,6 +1367,15 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (liveQueued) return;
     liveQueued = true;
     queued(() => (liveQueued = false)).catch((e) => log(`progress: ${String(e?.message || e).slice(0, 120)}`));
+  };
+  /**
+   * While a pass runs (liveActivity), `fn` writes its live line again: called once LIVE_EVERY_MS passes with no write,
+   * so the elapsed time and the spend so far (the relay's included, stageSpendSoFar) move while the harness streams
+   * nothing (#891). `null` stops it.
+   */
+  progress.heartbeat = (fn) => {
+    heart = typeof fn === "function" ? fn : null;
+    arm();
   };
   /** A run with no usage artifact (local mode) records its final dollars here, where any dispatcher can sum them. */
   /**
@@ -1471,6 +1501,10 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
     tick?.();
   };
   say(true);
+  // A pass that streams nothing for a while (a background command) still has its line written (progress.heartbeat).
+  progress?.heartbeat?.(() => {
+    if (!tracker.snapshot().ended) say(false);
+  });
   return {
     onLine,
     onResume: tracker.since,
@@ -1494,6 +1528,7 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
     // The drift check in flight lands first, its decision record in the stage's usage (shown from the next write). A run
     // whose pass ends were not heard (no runHarness hook) is ended and written here.
     finish: async () => {
+      progress?.heartbeat?.(null);
       await drift?.stop();
       if (endSaid) return;
       tracker.passEnd();
