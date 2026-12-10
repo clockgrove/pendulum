@@ -441,7 +441,14 @@ runs:
         # and change the whole host, so doctor names the one-time admin step instead.
         case "$HARNESS" in claude) PKGS="bubblewrap socat ripgrep" ;; codex) PKGS="bubblewrap socat" ;; copilot) PKGS="bubblewrap slirp4netns socat" ;; *) PKGS="" ;; esac
         if [ -n "$PKGS" ] && [ "$RUNNER_OS" = Linux ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
-          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null || { sudo -n apt-get update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null; } || echo "::warning::$PKGS did not install; doctor names what is missing"
+          # Some hosted runners come up with no Ubuntu archive in their apt sources (only packages.microsoft.com), so
+          # nothing installs from apt (#999): the third try adds Ubuntu's own archive for the runner's release and arch.
+          ubuntu_archive() {
+            . /etc/os-release && [ "${ID:-}" = ubuntu ] && [ -n "${VERSION_CODENAME:-}" ] || return 1
+            case "$(dpkg --print-architecture)" in amd64|i386) uri=http://archive.ubuntu.com/ubuntu ;; *) uri=http://ports.ubuntu.com/ubuntu-ports ;; esac
+            printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$uri" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" | sudo -n tee /etc/apt/sources.list.d/pendulum-ubuntu.sources >/dev/null
+          }
+          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null || { sudo -n apt-get update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null; } || { ubuntu_archive && sudo -n apt-get update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null; } || echo "::warning::$PKGS did not install; doctor names what is missing"
           if [ -d /sys/kernel/security/apparmor ]; then
             if sudo -n grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles; then sudo -n apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || echo "::warning::bwrap-userns-restrict could not be unloaded"; fi
             if [ "$HARNESS" = copilot ]; then
