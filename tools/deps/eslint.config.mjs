@@ -42,6 +42,121 @@ const tempImportFirst = {
   },
 };
 
+// The string pieces of an expression (literals, template parts), in source order: what a path built by join() names.
+const piecesOf = (node, out = []) => {
+  if (!node || typeof node !== "object") return out;
+  if (node.type === "Literal" && typeof node.value === "string") out.push(node.value);
+  else if (node.type === "TemplateElement") out.push(node.value.cooked ?? "");
+  for (const [k, v] of Object.entries(node)) if (k !== "parent" && v && typeof v === "object") (Array.isArray(v) ? v : [v]).forEach((c) => piecesOf(c, out));
+  return out;
+};
+
+// A test that reads one of Pendulum's own scripts as text, to match its source: it passes on a comment and breaks on a
+// rename, and proves nothing the code does. A test calls the code instead. `baseline`: the reads each file held when the
+// rule came in, by path; a file over its count fails, so the count only goes down.
+const noSourceText = {
+  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { source: "This test reads Pendulum's source as text ({{path}}); call the code instead.{{over}}" } },
+  create(context) {
+    const baseline = context.options[0]?.baseline ?? {};
+    const file = context.filename.split(/[\\/]/).slice(-3).join("/");
+    const allowed = Object.entries(baseline).find(([k]) => file.endsWith(k))?.[1] ?? 0;
+    const hits = [];
+    return {
+      CallExpression(node) {
+        const name = node.callee.type === "MemberExpression" ? node.callee.property.name : node.callee.name;
+        if (name !== "readFileSync" && name !== "readFile") return;
+        const pieces = piecesOf(node.arguments[0]);
+        const path = pieces.join("/");
+        // A directory named by a constant (join(SCRIPTS, "local.mjs")) counts as its name says.
+        const named = JSON.stringify(node.arguments[0] ?? null, (k, v) => (k === "parent" ? undefined : v)).match(/"name":"(\w*(?:SCRIPTS|ROOT|PLUGIN|BENCH|LIB)\w*)"/i);
+        if (/\.(mjs|js)$/.test(pieces.at(-1) ?? "") && (/(^|\/)(scripts|bench|lib|bin)(\/|$)/.test(path) || named)) hits.push({ node, path: named ? `${named[1]}/${path}` : path });
+      },
+      "Program:exit"() {
+        if (hits.length <= allowed) return;
+        for (const { node, path } of hits) context.report({ node, messageId: "source", data: { path, over: allowed ? ` This file may hold ${allowed} such read${allowed === 1 ? "" : "s"} (its baseline), and holds ${hits.length}.` : "" } });
+      },
+    };
+  },
+};
+
+// A fixed wait of a second or more in a test's own process (`await new Promise((r) => setTimeout(r, 1000))`): the test
+// is slow by design and its outcome rides on the box's speed. Mock the clock (t.mock.timers) or wait on the event.
+const noLongSleep = {
+  meta: { type: "problem", messages: { sleep: "A fixed {{ms}} ms wait in a test; mock the clock or wait on the event." } },
+  create(context) {
+    return {
+      CallExpression(node) {
+        if (node.callee.type !== "Identifier" || node.callee.name !== "setTimeout") return;
+        const [cb, delay] = node.arguments;
+        const ms = delay?.type === "Literal" && typeof delay.value === "number" ? delay.value : null;
+        if (ms === null || ms < 1000 || cb?.type !== "Identifier") return;
+        // The callback is the resolve of the Promise this call sits in: a sleep, not a deadline guard.
+        for (let p = node.parent; p; p = p.parent) {
+          if ((p.type === "ArrowFunctionExpression" || p.type === "FunctionExpression") && p.params[0]?.type === "Identifier" && p.params[0].name === cb.name && p.parent?.type === "NewExpression" && p.parent.callee.name === "Promise") {
+            context.report({ node, messageId: "sleep", data: { ms } });
+            return;
+          }
+        }
+      },
+    };
+  },
+};
+
+// A child process a test starts with an env of its own and no HOME: the child's tools fall back to the account's real
+// home (getpwuid), past the fake one temp.mjs set, and read the developer's real logins and settings.
+const CHILD_CALLS = new Set(["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"]);
+const childEnvHome = {
+  meta: { type: "problem", messages: { home: "This child gets an env of its own with no HOME; add HOME: process.env.HOME (the test's fake home)." } },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const name = node.callee.type === "MemberExpression" ? node.callee.property.name : node.callee.name;
+        if (!CHILD_CALLS.has(name)) return;
+        const opts = node.arguments.find((a) => a.type === "ObjectExpression" && a.properties.some((p) => p.type === "Property" && p.key.name === "env"));
+        const env = opts?.properties.find((p) => p.type === "Property" && p.key.name === "env")?.value;
+        if (env?.type !== "ObjectExpression") return;
+        if (env.properties.some((p) => p.type === "SpreadElement" || (p.type === "Property" && (p.key.name === "HOME" || p.key.value === "HOME")))) return;
+        context.report({ node: env, messageId: "home" });
+      },
+    };
+  },
+};
+
+// The reads of Pendulum's source as text each test file held when no-source-text came in: the count only goes down.
+const SOURCE_TEXT_BASELINE = {
+  "plugin/test/choice.test.mjs": 1,
+  "plugin/test/cross-os.test.mjs": 1,
+  "plugin/test/delivered-pr.test.mjs": 1,
+  "plugin/test/edit-check.test.mjs": 4,
+  "plugin/test/finding-check.test.mjs": 1,
+  "plugin/test/foundation.test.mjs": 2,
+  "plugin/test/handoff.test.mjs": 1,
+  "plugin/test/handover-dir.test.mjs": 3,
+  "plugin/test/handover.test.mjs": 1,
+  "plugin/test/local-exact.test.mjs": 1,
+  "plugin/test/lock.test.mjs": 1,
+  "plugin/test/member-trust.test.mjs": 1,
+  "plugin/test/merge-conflict.test.mjs": 1,
+  "plugin/test/objective-trust.test.mjs": 1,
+  "plugin/test/outbox-rebase.test.mjs": 1,
+  "plugin/test/progress-card.test.mjs": 1,
+  "plugin/test/question-answer.test.mjs": 1,
+  "plugin/test/reds.test.mjs": 1,
+  "plugin/test/relaunch.test.mjs": 2,
+  "plugin/test/report.test.mjs": 3,
+  "plugin/test/review-new-commits.test.mjs": 2,
+  "plugin/test/route-accounts.test.mjs": 2,
+  "plugin/test/route-holds.test.mjs": 1,
+  "plugin/test/serve-hold.test.mjs": 1,
+  "plugin/test/serve-pickup.test.mjs": 1,
+  "plugin/test/sibling-files.test.mjs": 2,
+  "plugin/test/stuck-checks.test.mjs": 1,
+  "plugin/test/third-party-review.test.mjs": 2,
+  "plugin/test/token-refresh.test.mjs": 1,
+  "plugin/test/triage.test.mjs": 1,
+  "plugin/test/wake.test.mjs": 1,
+};
+
 export default [
   { ignores: ["plugin/vendor/**", "**/node_modules/**"] },
   {
@@ -105,7 +220,12 @@ export default [
   },
   {
     files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
-    plugins: { tests: { rules: { "temp-import-first": tempImportFirst } } },
-    rules: { "tests/temp-import-first": "error" },
+    plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-long-sleep": noLongSleep, "child-env-home": childEnvHome } } },
+    rules: {
+      "tests/temp-import-first": "error",
+      "tests/no-source-text": ["error", { baseline: SOURCE_TEXT_BASELINE }],
+      "tests/no-long-sleep": "error",
+      "tests/child-env-home": "error",
+    },
   },
 ];
