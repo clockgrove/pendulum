@@ -736,20 +736,23 @@ export const fixScopeReason = (files, unknown = [], judged = [], { checks = fals
 export const workflowScopeReason = ({ branch, defaultBranch, paths = [], own = [] }) => {
   const list = (p) => `${p.slice(0, 3).join(", ")}${p.length > 3 ? ` and ${p.length - 3} more` : ""}`;
   if (own.length) return `push rejected (workflow scope): GitHub refused ${branch} because it changes ${list(own)}, and Pendulum's token may not create or update workflow files; the worker makes a workflow change in $PENDULUM_HANDOVER instead, which Pendulum hands over (pendulum-deliver-pr), so resume through Draft to rerun`;
-  if (paths.length) return `push rejected (workflow scope): GitHub refused ${branch} because its ${list(paths)} is not the version ${defaultBranch} has, and Pendulum's token may not create or update workflow files; bring the branch up to date with ${defaultBranch} (resume through Draft to rerun)`;
-  // The branch's workflow files match the default branch as Pendulum last read it: it moved again before the push.
-  return `push rejected (workflow scope): GitHub refused ${branch} for a workflow file Pendulum's token may not create or update, though its workflow files matched ${defaultBranch} when Pendulum read it; ${defaultBranch} likely changed one again during the push (resume through Draft to rerun)`;
+  return `push rejected (workflow scope): GitHub refused ${branch} because its ${list(paths)} is not the version ${defaultBranch} has, and Pendulum's token may not create or update workflow files; bring the branch up to date with ${defaultBranch} (resume through Draft to rerun)`;
 };
 
 /**
- * Whether `line` is git's porcelain line for refs/heads/`branch` carrying GitHub's refusal of a workflow file a token may
- * not write ("refusing to allow a Personal Access Token / a GitHub App / an OAuth App to create or update workflow ...").
- * Only GitHub's own phrase on the ref's own line counts: a `remote:` line or another reason that mentions a workflow does not.
+ * Whether GitHub's refusal of a push of refs/heads/`branch` is for a workflow file the token may not write: git's
+ * porcelain line for the ref (among `out`, the push's output lines) has the status `[remote rejected]`, the branch's
+ * workflow files are not the default branch's (`paths`, git's diff names under .github/workflows/), and the token
+ * holds no `workflows: write` (`workflows`, the minted token's permission; null when unknown, as Pendulum's App asks for
+ * none). GitHub's reason on the line is never read: such a push is refused whatever GitHub calls it.
  */
-export const workflowScopeRefused = (line, branch) => {
-  const [flag, refs, rest = ""] = String(line).split("\t");
-  return flag === "!" && !!refs?.endsWith(`:refs/heads/${branch}`) && /^\[remote rejected\] \(refusing to allow an? [A-Za-z ]{2,40} to create or update workflow /.test(rest);
-};
+export const workflowScopeRefused = ({ out = [], branch, paths = [], workflows = null }) =>
+  paths.length > 0 &&
+  workflows !== "write" &&
+  out.some((l) => {
+    const [flag, refs, rest = ""] = String(l).split("\t");
+    return flag === "!" && !!refs?.endsWith(`:refs/heads/${branch}`) && rest.split(" (")[0].trim() === "[remote rejected]";
+  });
 
 /** The reasons git itself gives on a refused ref's porcelain line; anything else on it is the remote's text. */
 const GIT_REASONS = ["non-fast-forward", "fetch first", "stale info", "already exists"];

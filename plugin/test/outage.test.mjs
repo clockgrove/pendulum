@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, networkBack, quotaKey, resetNetwork, stopWaiting, unreachable, waitOutages } from "../scripts/lib/network.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
 import { outageExit, crashed } from "../scripts/lib/session.mjs";
 import { parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
@@ -416,6 +416,16 @@ const behind = (proxy, args, extraEnv = {}) =>
     child.on("close", (code) => (clearTimeout(timer), done({ code, out })));
   });
 
+test("#965: a proxy's refusal of the tunnel is its status on Node's own CONNECT, never undici's message", () => {
+  // undici's abort for a refused tunnel, in its words: the code alone, the status not read from them.
+  const aborted = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("Proxy response (502) !== 200 when HTTP Tunneling"), { code: "UND_ERR_ABORTED" }) });
+  assert.equal(causeCode(aborted), "UND_ERR_ABORTED");
+  assert.equal(unreachableCode(causeCode(aborted)), false);
+  // Node's ERR_PROXY_TUNNEL to Pendulum's own CONNECT (fetchFailureCode's probe), its statusCode a plain value.
+  assert.equal(unreachableCode(tunnelCode(Object.assign(new Error("reworded"), { code: "ERR_PROXY_TUNNEL", statusCode: 503 }))), true);
+  assert.equal(unreachableCode(tunnelCode(Object.assign(new Error("reworded"), { code: "ERR_PROXY_TUNNEL", statusCode: 407 }))), false);
+});
+
 test("#594: Node's fetch through a real proxy: its 5xx to CONNECT is the host unreached, its 4xx is not, and a host's own 502 through it is an answer", async () => {
   const upstream = createServer((req, res) => res.writeHead(502, { "content-type": "application/json" }).end('{"message":"Server Error"}'));
   await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
@@ -423,11 +433,11 @@ test("#594: Node's fetch through a real proxy: its 5xx to CONNECT is the host un
   const proxy = await proxyOf((host) => (statuses[host] ? { status: statuses[host] } : { port: upstream.address().port }));
   const net = pathToFileURL(join(import.meta.dirname, "..", "scripts", "lib", "network.mjs")).href;
   const origins = [...Object.keys(statuses).map((h) => `https://${h}`), "http://working.github.test"];
-  const code = `import { causeCode, probe, unreachable } from ${JSON.stringify(net)};
+  const code = `import { fetchFailureCode, probe, unreachableCode } from ${JSON.stringify(net)};
 const out = {};
 for (const o of ${JSON.stringify(origins)}) {
   try { const r = await fetch(o, { signal: AbortSignal.timeout(20000) }); out[o] = { status: r.status }; }
-  catch (e) { out[o] = { code: causeCode(e), unreachable: unreachable(e) }; }
+  catch (e) { const code = await fetchFailureCode(e, o); out[o] = { code, unreachable: unreachableCode(code) }; }
 }
 out.probe = await probe("https://api.github.test");
 console.log(JSON.stringify(out));`;

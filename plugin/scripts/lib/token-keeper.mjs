@@ -113,6 +113,8 @@ export class TokenKeeper {
       get.refresh = () => this.refresh();
       get.mintedAt = (token) => (token && token === this.token ? this.mintedAt : null);
       get.expired = () => this.expiresAt !== null && this.expiresAt - githubNow() < 60_000;
+      // The minted write token's permissions as GitHub granted them (the outbox reads `workflows`); a fixed one's are unknown.
+      get.permissions = () => this.app?.permissions ?? null;
     }
     return get;
   }

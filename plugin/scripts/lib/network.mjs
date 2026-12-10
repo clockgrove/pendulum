@@ -22,28 +22,21 @@ import { BARE_BUSY_TYPES } from "./usage.mjs";
 /** Node fetch's connect-level failures: no byte of the request left this machine, or its connect timed out. */
 const UNREACHABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
 
-// Node's fetch behind a proxy (NODE_USE_ENV_PROXY, as local mode's stages run: undici's EnvHttpProxyAgent) fails a
-// request whose CONNECT the proxy answered with anything but 200 with undici's RequestAbortedError, code
-// UND_ERR_ABORTED, the code of any aborted request. The proxy's status is on no field of it: undici builds it into this
-// one message (lib/dispatcher/proxy-agent.js, `Proxy response (${statusCode}) !== 200 when HTTP Tunneling`), so that
-// exact text, whole, on an error with that code, is read for it, and nothing else of any message. A proxy that closes
-// the socket before it answers CONNECT gives no error at all: undici asks again until the caller's own signal ends the
-// request, and that TimeoutError or AbortError says nothing of where it waited (a host slow to answer gives the same),
-// so it is not read as this machine's network.
-const PROXY_TUNNEL = /^Proxy response \((\d{3})\) !== 200 when HTTP Tunneling$/;
-
 /**
- * The first system or undici code on an error or its causes (fetch wraps them as TypeError("fetch failed")). A tunnel
- * the proxy would not open (PROXY_TUNNEL) is `PROXY_TUNNEL_<status>`, its status the proxy's answer to CONNECT.
+ * The first system or undici code on an error or its causes (fetch wraps them as TypeError("fetch failed")). No
+ * message is read: a request undici's proxy agent ended because the proxy would not open its tunnel is UND_ERR_ABORTED,
+ * as any aborted request is, and fetchFailureCode asks the proxy itself what it answers.
  */
 export const causeCode = (e) => {
-  for (let c = e, i = 0; c && i < 4; c = c.cause, i += 1) {
-    if (typeof c.code !== "string" || !/^[A-Z0-9_]+$/.test(c.code)) continue;
-    const tunnel = c.code === "UND_ERR_ABORTED" && typeof c.message === "string" ? PROXY_TUNNEL.exec(c.message) : null;
-    return tunnel ? `PROXY_TUNNEL_${tunnel[1]}` : c.code;
-  }
+  for (let c = e, i = 0; c && i < 4; c = c.cause, i += 1) if (typeof c.code === "string" && /^[A-Z0-9_]+$/.test(c.code)) return c.code;
   return "";
 };
+
+/**
+ * The code of a proxy's refusal to open a tunnel, from Node's own CONNECT (freshProbe): its ERR_PROXY_TUNNEL carries the
+ * proxy's status as `statusCode`, read as `PROXY_TUNNEL_<status>`. Null for any other error.
+ */
+export const tunnelCode = (e) => (e?.code === "ERR_PROXY_TUNNEL" && Number.isInteger(e.statusCode) ? `PROXY_TUNNEL_${e.statusCode}` : null);
 
 /**
  * Whether a code (causeCode) says the request never reached its host from this machine: a connect-level failure
@@ -370,6 +363,21 @@ export const spentOn = (key) => {
   return g && Number.isFinite(g.resetAt) && g.resetAt > OUTAGE.now() ? new NetworkDown(g) : null;
 };
 
+/**
+ * The code of a fetch to `url` that failed with `e` (causeCode), with a proxy's refusal to open the tunnel read from the
+ * proxy itself. Behind the proxy Node's fetch takes from the environment (NODE_USE_ENV_PROXY 1, as local mode's stages
+ * run), undici ends a request whose CONNECT the proxy answered with anything but 200 as UND_ERR_ABORTED, the code of any
+ * aborted request, and puts the proxy's status on no field. Pendulum then sends its own CONNECT for the same origin
+ * through the same proxy settings (freshProbe) and takes the status the proxy answers it (PROXY_TUNNEL_<status>,
+ * tunnelCode). A proxy that opens that tunnel leaves the code as it was: no outage of this machine's network.
+ */
+export async function fetchFailureCode(e, url, env = process.env) {
+  const code = causeCode(e);
+  if (code !== "UND_ERR_ABORTED" || env.NODE_USE_ENV_PROXY !== "1") return code;
+  const tunnel = await tunnelProbe(new URL(url).origin, env);
+  return tunnel ?? code;
+}
+
 /** One probe: null when `origin` gives any HTTP answer, else why not (a connect-level code, or "no answer"). */
 export async function probe(origin) {
   try {
@@ -377,7 +385,7 @@ export async function probe(origin) {
     await r.body?.cancel?.().catch(() => {});
     return null;
   } catch (e) {
-    return causeCode(e) || "no answer";
+    return (await fetchFailureCode(e, origin)) || "no answer";
   }
 }
 
@@ -673,16 +681,23 @@ export function gitProxyEnv(env = process.env, remote = "") {
  * NODE_USE_ENV_PROXY is 1, as local mode's stages run, else directly; never a setting of the checkout's. Directly, it
  * makes its own DNS lookup (OUTAGE.lookup) and, unless `privateOk`, connects to no private, loopback or link-local
  * address (privateAddress): such an origin gets null, no claim either way. Through the proxy, the proxy resolves the
- * origin, and the proxy's failure to reach it is the origin unreached: a tunnel it could not open (ERR_PROXY_TUNNEL, its
- * 502 to CONNECT) or, for an http origin it forwarded (the request sent as an absolute URL), its 502 (ERR_PROXY_502).
+ * origin, and the proxy's failure to reach it is the origin unreached: a tunnel it could not open (Node's
+ * ERR_PROXY_TUNNEL, its status read as PROXY_TUNNEL_<status>, tunnelCode) or, for an http origin it forwarded (the
+ * request sent as an absolute URL), its 502 (ERR_PROXY_502).
  * null on any other HTTP answer, else why not (a connect-level code, or "no answer"). The general check (OUTAGE.check)
  * is `privateOk`: its origin is the operator's own (GITHUB_API_URL; a GitHub Enterprise Server on a private network).
  */
-export function freshProbe(origin, env = process.env, { privateOk = false } = {}) {
+export const freshProbe = (origin, env = process.env, { privateOk = false } = {}) => headCheck(origin, env, { privateOk }).then((r) => r.code);
+
+/** The proxy's status to Pendulum's own CONNECT for `origin` (freshProbe's check), as PROXY_TUNNEL_<status> when it refused the tunnel, else null. */
+const tunnelProbe = (origin, env) => headCheck(origin, env, { privateOk: true }).then((r) => r.tunnel);
+
+/** freshProbe's check: {code, tunnel}, `tunnel` the proxy's refusal of the tunnel (tunnelCode) or null. */
+function headCheck(origin, env, { privateOk }) {
   const u = new URL(origin);
   // An address given as such is never looked up: judged as written.
   const literal = u.hostname.replace(/^\[|\]$/g, "");
-  if (!privateOk && isIP(literal) && privateAddress(literal)) return Promise.resolve(null);
+  if (!privateOk && isIP(literal) && privateAddress(literal)) return Promise.resolve({ code: null, tunnel: null });
   const mod = u.protocol === "https:" ? https : http;
   const proxyEnv = env.NODE_USE_ENV_PROXY === "1" ? Object.fromEntries(PROXY_VARS.filter((k) => env[k]).map((k) => [k, env[k]])) : null;
   const agent = new mod.Agent({ keepAlive: false, ...(proxyEnv ? { proxyEnv } : {}) });
@@ -700,10 +715,14 @@ export function freshProbe(origin, env = process.env, { privateOk = false } = {}
       });
     const req = mod.request({ protocol: u.protocol, hostname: u.hostname, port: u.port || undefined, path: "/", method: "HEAD", agent, lookup, headers: { "user-agent": "clockgrove-pendulum" } }, (res) => {
       res.resume();
-      resolve(proxyEnv && /^https?:\/\//.test(req.path) && res.statusCode === 502 ? "ERR_PROXY_502" : null);
+      resolve({ code: proxyEnv && /^https?:\/\//.test(req.path) && res.statusCode === 502 ? "ERR_PROXY_502" : null, tunnel: null });
     });
     req.setTimeout(OUTAGE.probeTimeoutMs, () => req.destroy(Object.assign(new Error("no answer"), { code: "" })));
-    req.on("error", (e) => resolve(refused ? null : causeCode(e) || "no answer"));
+    req.on("error", (e) => {
+      if (refused) return resolve({ code: null, tunnel: null });
+      const tunnel = tunnelCode(e);
+      resolve({ code: tunnel ?? (causeCode(e) || "no answer"), tunnel });
+    });
     req.on("close", () => agent.destroy());
     req.end();
   });

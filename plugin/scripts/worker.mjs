@@ -53,6 +53,7 @@ import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay
 import { GOALS, openDrift } from "./lib/drift.mjs";
 import { stageTime } from "./lib/stage-time.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
+import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
@@ -1033,6 +1034,8 @@ async function main() {
   const drift = openDrift({ inputs, progress, stage: decisionStage });
   // The fence check (lib/fence-check.mjs): a fix pass's toolchain change outside its scope goes only on its yes.
   if (outbox) outbox.fenceCheck = openFenceCheck({ inputs, stage: decisionStage });
+  // The Git LFS refusal check (lib/lfs.mjs): a refused upload whose status names no cause.
+  if (outbox) outbox.lfsCheck = openLfsCheck({ inputs, stage: decisionStage });
   // A rerun after a Question or Blocked exit: the maintainers' answers may be comments on the issue or the open PR.
   const decisions = await objectiveDecisions(repo, { issue, prNumber: openPr?.number ?? null }, token);
   if (decisions.length) log(`${decisions.length} maintainer decision(s) from the issue and PR comments go to the harness`);

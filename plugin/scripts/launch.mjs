@@ -62,24 +62,36 @@ import { pendulumBuild } from "./lib/release.mjs";
 
 /** The launcher's claim lasts this long; the stage's heartbeat extends it while the stage runs (stage.mjs). */
 export const CLAIM_LEASE_MS = 10 * 60_000;
-/** What a refused create asks for next when the refusal states no cap: the session Vercel grants on every plan. */
+/** What a refused create asks for next when the plan's cap is unknown: the session Vercel grants on every plan. */
 const CREATE_FALLBACK_MS = 45 * 60_000;
 
 /**
- * A sandbox for a stage, asking for its whole session (`spec.timeoutMs`). A plan that caps sessions lower refuses that
- * (`invalid`, HTTP 400): the create is asked once more at the cap the refusal states (`limitMs`), or at
- * CREATE_FALLBACK_MS when it states none, and the caller extends toward the rest as far as the plan allows. Decided on
- * the error's code and status only; any other failure, or a second refusal, is thrown. Returns the adapter's
- * {id, expiresAt} and `timeoutMs`, the session the granted create asked for.
+ * The session a create refused `e` asks for next, or null when it is not asked again: only a refusal of the session's
+ * length (`invalid`, HTTP 400), at the plan's cap (`planMs`, the adapter's account().sessionMs, from the plan the vendor
+ * names), else CREATE_FALLBACK_MS when the plan is unknown, and only when that is shorter than what was refused
+ * (`timeoutMs`). Decided on the error's code and status and the plan; the refusal's words are never read.
  */
-export async function createSession(adapter, spec) {
+export function createRetryMs(e, timeoutMs, planMs = null) {
+  const cap = Number.isInteger(planMs) && planMs >= 60_000 ? planMs : CREATE_FALLBACK_MS;
+  return e?.code === "invalid" && e.status === 400 && cap < timeoutMs ? cap : null;
+}
+
+/**
+ * A sandbox for a stage, asking for its whole session (`spec.timeoutMs`). A plan that caps sessions lower refuses that
+ * (`invalid`, HTTP 400): the create is asked once more at the plan's cap (createRetryMs; `vendorAccount`, the adapter's
+ * account() answer or a promise of it, null when unread), and the caller extends toward the rest as far as the plan
+ * allows. Any other failure, or a second refusal, is thrown. Returns the adapter's {id, expiresAt} and `timeoutMs`, the
+ * session the granted create asked for.
+ */
+export async function createSession(adapter, spec, vendorAccount = null) {
   try {
     return { ...(await adapter.create(spec)), timeoutMs: spec.timeoutMs };
   } catch (e) {
-    const cap = Number.isInteger(e?.limitMs) && e.limitMs >= 60_000 ? e.limitMs : CREATE_FALLBACK_MS;
-    if (e?.code !== "invalid" || e.status !== 400 || cap >= spec.timeoutMs) throw e;
+    const planMs = e?.code === "invalid" && e.status === 400 ? ((await Promise.resolve(vendorAccount).catch(() => null))?.sessionMs ?? null) : null;
+    const cap = createRetryMs(e, spec.timeoutMs, planMs);
+    if (cap === null) throw e;
     const min = (ms) => Math.round(ms / 60_000);
-    log(`the vendor refused a ${min(spec.timeoutMs)}-minute session (HTTP 400${e.vendorCode ? `, ${e.vendorCode}` : ""}); asking for ${min(cap)} minutes, ${e.limitMs ? "the cap it states" : "the session every plan grants"}, and extending toward the rest`);
+    log(`the vendor refused a ${min(spec.timeoutMs)}-minute session (HTTP 400${e.vendorCode ? `, ${e.vendorCode}` : ""}); asking for ${min(cap)} minutes, ${planMs ? "the plan's cap" : "the session every plan grants"}, and extending toward the rest`);
     return { ...(await adapter.create({ ...spec, timeoutMs: cap })), timeoutMs: cap };
   }
 }
@@ -505,7 +517,7 @@ export const START = [
  * books each vendor step's time. `handoff` is {progress, launch}: the record's progress key and the start's launch entry
  * (all but `found`, which this fills in), handed to the stage with the rest of its record fields (stage.mjs startedFields).
  */
-export async function startInSandbox({ adapter, repo, repoId, issue, recordedId, recordedImage = null, image: imageP = null, baseImage, claim, env, budgetMs, vcpus, harness, harnessVersion, plugin, maxUsd = 0, stoppedAt = null, listing = null, settled = null, handoff = null, watch = NO_WATCH }) {
+export async function startInSandbox({ adapter, repo, repoId, issue, recordedId, recordedImage = null, image: imageP = null, baseImage, claim, env, budgetMs, vcpus, harness, harnessVersion, plugin, maxUsd = 0, stoppedAt = null, listing = null, settled = null, handoff = null, vendorAccount = null, watch = NO_WATCH }) {
   const listed = await (listing ?? adapter.list({ tag: ["pendulum-issue", String(issue)] }));
   watch.mark("list");
   let id = pickSandbox(listed, { repoId, issue, recordedId });
@@ -527,14 +539,14 @@ export async function startInSandbox({ adapter, repo, repoId, issue, recordedId,
       let made = null;
       if (image?.snapshot) {
         try {
-          made = await createSession(adapter, { ...spec, snapshot: image.snapshot });
+          made = await createSession(adapter, { ...spec, snapshot: image.snapshot }, vendorAccount);
           from = { snapshot: image.snapshot, sha: image.sha };
         } catch (e) {
           if (e.code !== "not_found") throw e;
           log(`the image's snapshot is gone (expired or deleted); starting from ${baseImage} with a cold setup`);
         }
       }
-      made ??= await createSession(adapter, { ...spec, image: baseImage });
+      made ??= await createSession(adapter, { ...spec, image: baseImage }, vendorAccount);
       id = made.id;
       sessionEnd = made.expiresAt ?? new Date(t0 + made.timeoutMs).toISOString();
       watch.mark("create");
@@ -1209,7 +1221,11 @@ async function startLocked(run, ctx, { stage, pr: wanted, cue }) {
     log(`the sandbox image record could not be read (${e.status || "error"}); starting from the base image`);
     return null;
   });
-  adapter.account().then((a) => log(`${inputs.sandbox}: account ${a.account ?? "?"}, plan ${a.plan ?? "?"}${a.status ? ` (${a.status})` : ""}`), (e) => log(`${inputs.sandbox}: account not read (${e.code || "error"})`));
+  // The plan's session cap (account().sessionMs) is what a create refused for its length asks for again (createSession).
+  const vendorAccount = adapter.account().then(
+    (a) => (log(`${inputs.sandbox}: account ${a.account ?? "?"}, plan ${a.plan ?? "?"}${a.status ? ` (${a.status})` : ""}`), a),
+    (e) => (log(`${inputs.sandbox}: account not read (${e.code || "error"})`), null),
+  );
   const claim = randomBytes(6).toString("hex");
   run.claim = claim;
   const leaseUntil = () => new Date(Date.now() + CLAIM_LEASE_MS).toISOString();
@@ -1239,7 +1255,7 @@ async function startLocked(run, ctx, { stage, pr: wanted, cue }) {
     // Stopped since the earlier stage's end when the record says it stopped then; its storage is this stage's to book.
     const stoppedAt = prior?.state === "stopped" && !prior.stopError ? (prior.stoppedAt ?? null) : null;
     const handoff = { progress: stageProgressKey(runId, claim), launch: startEntry({ stage, event: eventName, eventAt: ctx.eventAt, run: runId, cue }) };
-    result = await startInSandbox({ adapter, repo, repoId, issue: n, recordedId: prior?.id ?? null, recordedImage: prior?.image ?? null, image, baseImage: adapter.baseImage(inputs.nodeVersion), claim, env, budgetMs, vcpus, harness: inputs.harness, harnessVersion: version.version, plugin, maxUsd: inputs.maxUsd, stoppedAt, listing, settled: run.settled ?? null, handoff, watch });
+    result = await startInSandbox({ adapter, repo, repoId, issue: n, recordedId: prior?.id ?? null, recordedImage: prior?.image ?? null, image, baseImage: adapter.baseImage(inputs.nodeVersion), claim, env, budgetMs, vcpus, harness: inputs.harness, harnessVersion: version.version, plugin, maxUsd: inputs.maxUsd, stoppedAt, listing, settled: run.settled ?? null, handoff, vendorAccount, watch });
   } catch (e) {
     // The log gets the whole message; GitHub gets the error's code and HTTP status only.
     log(`#${n}: the stage did not start: ${String(e.message).slice(0, 800)}`);

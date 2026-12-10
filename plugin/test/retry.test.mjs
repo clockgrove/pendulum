@@ -277,22 +277,13 @@ test("#820: GitHub's refusal on the ref goes again whatever its reason; past the
   assert.equal(pushOutage(rule, ref, null), null);
 });
 
-test("#420 gitTransport: a failure goes again unless the remote answered: the ref's porcelain line or an HTTP 4xx refusal", () => {
+test("#965 gitTransport: a failure goes again within the bound unless the push's porcelain line for the ref answered; git's words are never read", () => {
   const fail = (stderr, stdout = "") => ({ code: 128, stdout, stderr });
-  // No answer from the remote, in any words: DNS, a 5xx, LFS's server error, and ones no list of words had.
-  assert.equal(gitTransport(fail("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com")), true);
-  assert.equal(gitTransport(fail("error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502")), true);
-  assert.equal(gitTransport(fail("batch response: Fatal error: Server error: https://github.com/o/r.git/info/lfs/objects/batch")), true);
-  assert.equal(gitTransport(fail("fatal: unable to access 'https://github.com/o/r.git/': OpenSSL SSL_connect: SSL_ERROR_ZERO_RETURN in connection to github.com:443")), true);
-  assert.equal(gitTransport(fail("error: 7124 bytes of body are still expected\nfetch-pack: invalid index-pack output")), true);
-  assert.equal(gitTransport(fail("fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 408")), true, "a 408 is the request timing out");
-  // The remote's answer: an HTTP 4xx, or the push's porcelain line for the ref.
-  assert.equal(gitTransport(fail("fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403")), false);
-  assert.equal(gitTransport(fail("error: RPC failed; HTTP 413 curl 22\nfatal: the remote end hung up unexpectedly")), false);
-  assert.equal(gitTransport(fail("fatal: the remote end hung up unexpectedly", "To o\n!\trefs/heads/incoming:refs/heads/f\t[rejected] (stale info)\nDone\n"), "refs/heads/f"), false);
-  // git's own porcelain status for a remote that never reported the ref's outcome: no answer.
-  assert.equal(gitTransport(fail("fatal: the remote end hung up unexpectedly", "To o\n!\trefs/heads/incoming:refs/heads/f\t[remote failure] (remote failed to report status)\nDone\n"), "refs/heads/f"), true);
-  assert.equal(gitTransport({ code: 0, stdout: "", stderr: "" }), false);
+  // An HTTP 4xx in curl's words is no answer Pendulum reads: the bounded retries, then GitHub's probe, decide.
+  assert.equal(gitTransport(fail("fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403")), true);
+  // The push's porcelain status for the ref: git's own [rejected] is an answer; [remote failure] is none.
+  assert.equal(gitTransport(fail("", "To o\n!\trefs/heads/incoming:refs/heads/f\t[rejected] (stale info)\nDone\n"), "refs/heads/f"), false);
+  assert.equal(gitTransport(fail("", "To o\n!\trefs/heads/incoming:refs/heads/f\t[remote failure] (remote failed to report status)\nDone\n"), "refs/heads/f"), true);
   assert.equal(gitTransport({ code: null, stdout: "", stderr: "", timedOut: true }), false, "a command Pendulum timed out is not sent again");
 });
 

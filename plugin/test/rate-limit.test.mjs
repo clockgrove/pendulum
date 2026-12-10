@@ -181,13 +181,21 @@ test("#534: a count read that crosses a second puts the reset no earlier than Gi
   assert.ok(spentResetOf(headers, count, START) < reset * 1000, "read against the refusal's time it would be early");
 });
 
+test("#965: a 403 is the rate limit by its headers alone (Retry-After, x-ratelimit-remaining 0), never its message", () => {
+  // GitHub's words for a secondary limit, with neither header: a refusal for another reason, not retried as a rate limit.
+  const said = JSON.stringify({ message: "You have exceeded a secondary rate limit." });
+  assert.equal(answerError("GET /x", 403, new Headers({ "x-ratelimit-remaining": "4999" }), said).rateLimited, false);
+  assert.equal(answerError("GET /x", 403, new Headers({ "x-ratelimit-remaining": "4999", "retry-after": "60" }), "{}").rateLimited, true);
+  assert.equal(answerError("GET /x", 429, new Headers(), "{}").rateLimited, true);
+});
+
 test("#420: GitHub's count of the quota (GET /rate_limit), not the answer's words, says a refusal is the primary limit spent", () => {
   const reset = Math.ceil((START + 20 * 60_000) / 1000);
   const headers = new Headers(spentHeaders(START + 20 * 60_000));
   const left = (remaining) => quotaNow({ resources: { core: { limit: 5000, remaining, reset } } }, "core");
   // A 403 on the last quota point for another reason (no access, abuse detection), and a 429 with no Retry-After whose
   // quota still has points (a secondary limit): rate limited, a candidate, but the count has some left: not spent.
-  for (const [status, message] of [[403, "Resource not accessible by integration"], [403, "You have triggered an abuse detection mechanism."], [429, "Too many requests."]]) assert.equal(rateLimitOf(status, headers, message), true, message);
+  for (const status of [403, 429]) assert.equal(rateLimitOf(status, headers), true, String(status));
   assert.equal(spentCandidate(headers), true);
   assert.equal(spentResetOf(headers, left(4999), START), null);
   // GitHub's primary limit in words the client has never seen: the count has none left, so it is spent until its reset.
