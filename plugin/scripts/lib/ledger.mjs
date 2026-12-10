@@ -335,7 +335,7 @@ export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter
  * an Objective one PR delivers whole (nothing booked before it, nothing left after it, no merged part) or with no
  * ledger. Else `{number, last, claimed, deferred, left}`: its 1-based part number (`parts`, the merged parts before it),
  * whether nothing is left after it, the claimed items, the acceptance entries only items left for a later part serve
- * (deferred, not "not met"; none when it claims nothing), and those items' ids.
+ * (deferred, not "not met"; none when it claims nothing), the ids of the items left after it, and those items (open).
  */
 export function partBrief(ledger, claim = [], { parts = 0 } = {}) {
   if (!ledger || ledger.unread) return null;
@@ -344,5 +344,5 @@ export function partBrief(ledger, claim = [], { parts = 0 } = {}) {
   const live = ledger.items.filter((i) => !i.dropped);
   const entries = [...new Map(live.flatMap((i) => i.acceptance).map((a) => [entryKey(a), a])).values()];
   const deferred = !claim?.length ? [] : entries.filter((e) => live.filter((i) => i.acceptance.some((a) => entryKey(a) === entryKey(e))).every((i) => left.includes(i.id)));
-  return { number: parts + 1, last: !left.length, claimed: live.filter((i) => (claim || []).includes(i.id)), deferred, left };
+  return { number: parts + 1, last: !left.length, claimed: live.filter((i) => (claim || []).includes(i.id)), deferred, left, open: live.filter((i) => left.includes(i.id)) };
 }
