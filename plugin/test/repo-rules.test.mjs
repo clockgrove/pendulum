@@ -74,3 +74,14 @@ test("every relative link in the docs and skills names a file that exists, and a
   }
   assert.deepEqual(broken, []);
 });
+
+// The Vercel adapter overrides @vercel/cli-config's zod for GHSA-mrhx-c7xc-m3w5 only while @vercel/sandbox pins an
+// @vercel/oidc below 4.0.9, whose own pin is fixed; once the lockfile has 4.0.9 or later, the override goes.
+test("the Vercel adapter's zod override stands only while @vercel/oidc is below 4.0.9", () => {
+  const dir = join(ROOT, "plugin", "scripts", "lib", "adapters", "vercel");
+  const lock = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"));
+  const overridden = !!JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).overrides?.["@vercel/cli-config"]?.zod;
+  const [major, minor, patch] = lock.packages["node_modules/@vercel/oidc"].version.split(".").map(Number);
+  const fixed = major > 4 || (major === 4 && (minor > 0 || patch >= 9));
+  assert.ok(!(overridden && fixed), "@vercel/oidc is 4.0.9 or later: drop the zod override from the adapter's package.json");
+});
