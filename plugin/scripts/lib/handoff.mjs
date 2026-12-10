@@ -73,8 +73,15 @@ const classed = (c) => {
   return `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
 };
 
-/** The comment's entry: its `entry` field, else an "acceptance X:" prefix of its body. */
-const commentEntry = (c) => entryKey(c.entry ?? /^\s*acceptance\s+([^:\n]+):/i.exec(typeof c.body === "string" ? c.body : "")?.[1]);
+/**
+ * The marker after the text of each of Pendulum's review comments that names an acceptance entry (the reviewer's
+ * `entry`, entryKey): how a later review knows which entry a finding still open on the PR is about, by Pendulum's own
+ * structure, never by the comment's wording. The key is URI-encoded, so it cannot end the marker early.
+ */
+export const entryMarker = (issue, entry) => {
+  const key = entryKey(entry);
+  return key ? marker(issue, "entry", encodeURIComponent(key)) : "";
+};
 
 /** The ids of the issue's acceptance entries (acceptanceEntries) that a parsed answer (parseReview) does not judge. */
 export function unjudgedEntries(review, entries = []) {
@@ -163,15 +170,15 @@ export function noReviewReason(recs, reviewOf) {
 /**
  * What Pendulum posts for one reviewer pass, from its parsed answer (parseReview): the review body (the marker, the count
  * and the reviewer's judgment of each acceptance entry, one line each) and the line comments, sanitised and fitted to the
- * diff. An entry judged not met with no comment of its own (its `entry`, or an "acceptance X:" body prefix) gets one at
+ * diff. An entry judged not met with no comment of its own (a comment whose `entry` is it) gets one at
  * the judgment's path and line, so the answer pass handles it, except one judged `deferred` whose entry is among
  * `deferred` (the entry ids Pendulum defers on a split Objective's part: ledger.mjs partBrief), which the body lists as such. Two more get none:
  * an entry judged `"met": false, "decision": "<key>"`, where the key is exactly the key of one of `decisions` (the
  * stage's trusted decisions: session.mjs objectiveDecisions, authors with write access; an exact lookup, so no text in
  * the answer, the PR or a comment can supply one), which the body lists as assigned by that decision, with its author
  * and link, and which stays not met; any other key is a plain not met. And an entry whose finding is already open on
- * the PR (`open`: Pendulum's own open findings there, session.mjs unaddressedReviewComments), which the answer pass
- * takes from that thread. An entry of the issue (acceptanceEntries) the reviewer
+ * the PR (`open`: Pendulum's own open findings there, session.mjs unaddressedReviewComments, each read by the entry
+ * marker after its text, entryMarker), which the answer pass takes from that thread. An entry of the issue (acceptanceEntries) the reviewer
  * left unjudged is named in the body and returned in `unjudged`. With no comment at all, no line comment goes up (#708):
  * Pendulum's placeholder text ends the review body, the header says `no line findings`, and `placeholder` is true:
  * nothing to answer. The placeholder only ever stands for a
@@ -197,24 +204,33 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   const extra = own(foundation?.comments);
   const raw = [...own(review?.comments), ...extra];
   // Only the first pass's comments cover its not-met judgments: a foundation comment on the same entry is another finding.
-  const commented = new Set(own(review?.comments).map(commentEntry).filter(Boolean));
+  const commented = new Set(own(review?.comments).map((c) => entryKey(c.entry)).filter(Boolean));
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
   const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
   const assignedBy = (a) => (!a.met && typeof a.decision === "string" ? (byKey.get(a.decision) ?? null) : null);
-  const openEntries = new Set(own(open).map(commentEntry).filter(Boolean));
+  // The entries Pendulum's open findings are about, by the entry marker it put after each one's text.
+  const openBodies = own(open).map((c) => (typeof c.body === "string" ? c.body : ""));
+  const openEntries = new Set(judged.map((a) => entryKey(a.entry)).filter((k) => k && openBodies.some((b) => b.includes(entryMarker(issue, k)))));
   // An entry is deferred only when Pendulum deferred it (served only by plan items left after this part's claim:
   // ledger.mjs partBrief) and the reviewer judged it so.
   const later = new Set((deferred || []).map(entryKey));
   const isDeferred = (a) => !a.met && a.deferred === true && later.has(entryKey(a.entry));
   // No comment is added for an entry judged deferred that Pendulum deferred (a later part delivers it),
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
-  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
+  const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", entry: a.entry, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
   // `decision`: the marker after its text lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
   const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? `\n\n${marker(issue, "decision", c.decision.trim())}` : "");
+  // A first-pass comment that names an entry, and each one Pendulum adds, ends with its entry marker (entryMarker), which
+  // the next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
+  const firstPass = new Set([...own(review?.comments), ...unmet]);
+  const entryOf = (c) => {
+    const m = firstPass.has(c) ? entryMarker(issue, c.entry) : "";
+    return m ? `\n\n${m}` : "";
+  };
   const comments = snapComments(
-    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${decidedBy(c)}` : c.body })),
+    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${decidedBy(c)}${entryOf(c)}` : c.body })),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];
@@ -1112,13 +1128,13 @@ export function handoverChecker(read, outbox, keeper = () => null) {
 
 
 /**
- * Before any work, the issue's hand-over notice when its text or plan names protected paths (handover.mjs
- * handoverPathsNamed, plannedHandovers). Written only when the Objective has no hand-over notice yet: a PR's notice
- * stands. Returns whether it was written.
+ * Before any code, the issue's hand-over notice when the plan's Needs-Handover lines name protected paths (handover.mjs
+ * plannedHandovers). Written only when the Objective has no hand-over notice yet: a PR's notice stands. Returns whether
+ * it was written.
  */
-export async function handoverUpFront(repo, issue, { named, from = "issue" }, opts) {
+export async function handoverUpFront(repo, issue, { named }, opts) {
   if (!named.length) return false;
-  const text = upFrontText({ issue, named, from }, await handoverPosted(repo, issue, opts));
+  const text = upFrontText({ issue, named }, await handoverPosted(repo, issue, opts));
   if (!text) return false;
   await upsertComment(repo, issue, handoverMarker(issue), text, opts);
   return true;
@@ -1135,7 +1151,7 @@ export async function handoverRebase(repo, issue, { paths, defaultBranch }, opts
 }
 
 /** The up-front notice's text (handoverUpFront), sanitised; null when nothing is named or Pendulum's notice (`posted`) stands. */
-export const upFrontText = ({ issue, named, from = "issue" }, posted) => (named.length && !posted ? sanitize(handoverText({ issue, named, from })) : null);
+export const upFrontText = ({ issue, named }, posted) => (named.length && !posted ? sanitize(handoverText({ issue, named })) : null);
 
 /**
  * The whole change is a hand-over (nothing to push, so no PR): Pendulum's comment on the issue carries it, with the
@@ -1378,10 +1394,10 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     reviewer: () => writeIn(dirs, reviewerIn({ issue, issueTitle: issueData.title, issueBody: issueData.body, decisions }), env),
     collect,
     /**
-     * What names a fix pass's scope (outbox.mjs fence), as of the last render: the plan comment, and the issue and the
-     * maintainers' decisions. Pendulum's own reads from GitHub, never a file the harness could have edited during the pass.
+     * The plan a fix pass's scope is read from (outbox.mjs fence: its `Files:` lines), as of the last render: the plan
+     * comment, Pendulum's own read from GitHub, never a file the harness could have edited during the pass.
      */
-    scope: () => ({ plan: plan || "", texts: [`${issueData.title || ""}\n${issueData.body || ""}`, ...decisions.map((d) => d?.body || "")] }),
+    scope: () => ({ plan: plan || "" }),
     // The output as Pendulum holds it in memory; never a file a command could have swapped.
     beforeFix: (failures, { diff = null } = {}) => render({ checks: failures.map((f) => ({ name: f.command, output: f.full || f.output })), diff }),
     /** `onPlan` (optional): called with the plan.md this stage's harness has written, when it has written one. */

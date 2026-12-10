@@ -43,7 +43,7 @@ To split it:
 
 ## Blocking Objectives
 
-When the work must follow another Objective `<N>`, record the GitHub issue dependency while Draft is on. The dispatcher reads that dependency. A `Blocked by #N` line counts only on a host without dependencies. In this order:
+When the work must follow another Objective `<N>`, record the GitHub issue dependency while Draft is on. The dispatcher reads only that dependency, never a `Blocked by #N` line. In this order:
 
 1. Create the issue with both `pendulum:objective` and `pendulum:draft`.
 2. Add the dependency: `gh api -X POST repos/OWNER/NAME/issues/<new>/dependencies/blocked_by -F issue_id=$(gh api repos/OWNER/NAME/issues/<N> --jq .id)`.

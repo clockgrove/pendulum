@@ -36,9 +36,9 @@
       "words": 700,
       "files": {
         "reference.md": {
-          "sha256": "6a52f03351f4f70bc650917dafeaedb407371bd03776267682727fa26f1efa3a",
+          "sha256": "4a649db37b641050359a10b635d48c3288df13805a43e9a6bc456b86df0cafbc",
           "lines": 96,
-          "words": 1875
+          "words": 1870
         }
       }
     },
@@ -205,9 +205,9 @@
       "words": 622,
       "files": {
         "reference.md": {
-          "sha256": "ee29be99d00edc9d54adda4e5ef8b1ddf1f6dc764029692c951341e011df077d",
+          "sha256": "2d15ee8f7ecf33d56d64814fa1d7d347e218e8bfa7074b47a79fa5c6a245c6cd",
           "lines": 85,
-          "words": 1687
+          "words": 1680
         }
       }
     },

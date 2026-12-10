@@ -139,7 +139,7 @@ test("setup files: what the setup command may run that Pendulum cannot name FAIL
 test("fix-pass scope: an unresolved setup or install makes every file out of scope toolchain; membership stays the pass's; scripts compare by value", () => {
   const refs = setupPaths({ setup: "bash $SETUP", install: "npm run deps" });
   assert.deepEqual(refs.unresolved.map((u) => u.replace(/ \(.*/, "")), ["$SETUP"]);
-  const fence = { prior: ["src/a.ts"], texts: ["FAIL src/b.ts"], extra: refs.paths, named: refs.named, unknown: refs.unresolved };
+  const fence = { prior: ["src/a.ts"], scoped: ["src/b.ts"], extra: refs.paths, named: refs.named, unknown: refs.unresolved };
   assert.deepEqual(fixScopeRefused(["src/a.ts", "src/b.ts", "src/c.ts"], fence), ["src/c.ts"], "only what the scope reaches; anything else may be what setup runs");
   assert.deepEqual(fixScopeRefused(["src/c.ts"], { ...fence, unknown: [] }), [], "a resolved command fences only its own files");
   assert.match(fixScopeReason(["src/c.ts"], refs.unresolved), /The setup or install command runs \$SETUP .*which Pendulum cannot resolve/);

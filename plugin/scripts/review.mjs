@@ -125,7 +125,8 @@ import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHo
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
-import { asksQuestion, stageSpendLine, usdText } from "./lib/logic.mjs";
+import { stageSpendLine, usdText } from "./lib/logic.mjs";
+import { plannedFiles } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
@@ -595,15 +596,16 @@ export function answerPass({ comments = 0, thirdParty = 0, decisions = 0, questi
 }
 
 /**
- * What the comments an answer pass is given add to its fix-pass scope (outbox.mjs fence): each comment's file and text,
- * but of code scanning's alert only its file, and never a protected or toolchain one: an alert there is fixed by no
- * answer pass, and the scope's refusal Blocks it.
+ * What the comments an answer pass is given add to its fix-pass scope (outbox.mjs fence): each comment's file (GitHub's
+ * `path`), never what its body says; of code scanning's alert never a protected or toolchain file: an alert there is
+ * fixed by no answer pass, and the scope's refusal Blocks it.
  */
 export function answerScope(comments, protectedList, toolchainPaths = []) {
   return comments.flatMap((c) => {
-    if (c.from !== CODE_SCANNING) return [`${c.path || ""}\n${c.body || ""}`];
     const path = String(c.path || "");
-    return path && !protectedTouched([path], protectedList).length && !toolchainFile(path, toolchainPaths) ? [path] : [];
+    if (!path) return [];
+    if (c.from !== CODE_SCANNING) return [path];
+    return !protectedTouched([path], protectedList).length && !toolchainFile(path, toolchainPaths) ? [path] : [];
   });
 }
 
@@ -617,6 +619,14 @@ export function readyMark({ action = null, sender = null, decision = null }) {
   if (action === "ready_for_review" && sender?.type === "Bot") return false;
   return action === "ready_for_review" || !!decision?.answers;
 }
+
+/**
+ * Whether a person's ready mark sends the PR back to its Question: Pendulum's records hold a Question its PR asks, open
+ * (`decision`: reconcile.mjs questionReady, `answers`), and no maintainer decision came after it (`answers`, the
+ * decisions dated after the Question). Never the PR body's text: leftover wording does not hold an answered Question,
+ * and other wording does not let an unanswered one merge.
+ */
+export const questionStands = ({ decision = null, answers = [] }) => !!decision?.answers && !answers.length;
 
 /**
  * What the reviewer reads and where its review goes up (#350): `head`, the head Pendulum's checkout is on when the reviewer
@@ -1715,7 +1725,8 @@ async function main() {
   }
   if (decisions.length) log(`${decisions.length} maintainer decision(s) from the issue and PR`);
   // A person marked a Question ready: only what a maintainer said after the Question answers it. With nothing new and
-  // the question still in the body, the PR goes back to a Question rather than merging an unanswered one.
+  // the Question still open by Pendulum's records (questionStands), the PR goes back to a Question rather than merging
+  // an unanswered one.
   const questionAt = humanReady ? await questionRaisedAt(repo, pr, token) : null;
   // An earlier comment edited after the Question counts as its answer.
   let newDecisions = humanReady ? decisions.filter((d) => Date.parse(d.seen ?? d.at) > Date.parse(questionAt)) : [];
@@ -1724,7 +1735,7 @@ async function main() {
   // answer pass applies it before anything merges, review or no review. A Question answered keeps its own rule above.
   let afterPush = humanReady && newDecisions.length ? [] : unread;
   if (afterPush.length) log(`${afterPush.length} maintainer decision(s) no pass has read yet; the answer pass applies them`);
-  if (humanReady && !newDecisions.length && asksQuestion(pr.body)) {
+  if (questionStands({ decision: begun.decision, answers: newDecisions })) {
     const reason = "marked ready, but no maintainer answer since the question; answer in a comment on the issue or the PR, then mark it ready again";
     log(`PR #${pr.number}: ${reason}`);
     await dropLabel();
@@ -2564,9 +2575,9 @@ async function main() {
           label: afterPass.label,
         };
       };
-      // The answer pass is a fix pass (outbox.mjs fence): the plan, the issue, the decisions and the comments it answers name its scope.
+      // The answer pass is a fix pass (outbox.mjs fence): the plan's `Files:` lines and the files of the comments it answers are its scope.
       const scope = io.scope();
-      await outbox.fence({ plan: scope.plan, texts: [...scope.texts, ...answerScope(toAnswer, protectedList, inputs.toolchainPaths), ...(heldRed ? heldRed.failures.map((f) => f.output || "") : [])], lead: heldRed?.lead || "", comments: toAnswer.map((c) => ({ path: c.path || "", line: c.line ?? c.original_line ?? null, body: c.body || "" })) }).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
+      await outbox.fence({ plan: scope.plan, planFiles: plannedFiles(scope.plan), files: answerScope(toAnswer, protectedList, inputs.toolchainPaths), lead: heldRed?.lead || "", comments: toAnswer.map((c) => ({ path: c.path || "", line: c.line ?? c.original_line ?? null, body: c.body || "" })) }).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
       // The checkout's HEAD before the pass: a queue fix counts once the pass itself committed and that went up
       // (recordQueueFix), never for a merge commit Pendulum makes at the push.
       const checkoutHead = async () => {

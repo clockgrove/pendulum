@@ -171,7 +171,7 @@ The caps count every figure whatever its billing.
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. |
 | `sibling_hold` | `on`: a reviewed PR waits to enter the merge queue while a sibling's PR in it conflicts with it ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: the queue takes it out on conflict. |
 | `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the AI Gateway with `ai_gateway_api_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses a fixed rule. A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
-| `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when its scope names them. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
+| `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when the plan's `Files:` lines or a review comment's file list them. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. |
 | `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |
 | `usage_limit_waits` | `2`: times a pass waits for its usage limit to reset before the stage ends. 0 to 10. |

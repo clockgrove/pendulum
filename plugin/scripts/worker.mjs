@@ -45,7 +45,7 @@ import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
-import { handoverPathsNamed, plannedHandovers } from "./lib/handover.mjs";
+import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
@@ -57,7 +57,7 @@ import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
-import { answeredRepos, declaredQuestion, planNeeds as planNeedsOf, plannedRepos } from "./lib/one-repo.mjs";
+import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
@@ -754,12 +754,6 @@ async function main() {
   const decisionsNow = () => objectiveDecisions(repo, { issue, prNumber: prNow?.number ?? null }, token);
   if (await answerGuard({ repo, issue, check: answerCheck, decisions: decisionsNow, label: inputs.objectiveLabel, appId: inputs.appId || process.env.PENDULUM_NOTICE_APP_ID || null, opts: token, prepare: readyDecisions, notify: inputs.notify, maxParts: inputs.maxParts, finish })) return;
 
-  // A protected path the Objective names (handover.mjs): Pendulum never pushes one, so the issue says so now, before any
-  // harness runs, and how it goes instead (the hand-over). Most needs show only in the plan or the work: the plan's
-  // Needs-Handover line is said as the harness writes it, and the PR's hand-over carries any found later.
-  const namedHandover = handoverPathsNamed(`${issueData.title || ""}\n${issueData.body || ""}`, protectedList);
-  if (await handoverUpFront(repo, issue, { named: namedHandover }, token).catch((e) => log(`hand-over notice: ${e.message.slice(0, 120)}`))) log(`the issue names ${namedHandover.join(", ")}: the hand-over notice is on the issue`);
-
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
   // checkout needs (the default branch, the Objective's branch, Pendulum's rebase) reaches it as a bundle, and every git
   // command there runs in the agent's sandbox (backend.mjs sandbox.git).
@@ -1049,10 +1043,10 @@ async function main() {
   const askedAt = rebaseMode ? {} : planAskedOf(await listComments(repo, issue, token).catch(() => []), { issue, self: await progress.self() });
   const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: openPlanAnswerCheck({ inputs, stage: decisionStage }) });
   if (answered.size) log(`plan-time Question answered since it was asked: ${[...answered].join(", ")}`);
-  // The mid-run stop counts any maintainer decision since the ask, naming the repository or not: until the harness has
-  // re-planned with the answer, its plan.md (a copy of the plan comment, a first draft) may still carry the line, and
-  // stopping there would ask again what the owner just answered. The end of the run decides with `answered` alone.
-  const replied = answeredRepos(askedAt, decisions, { named: false });
+  // The mid-run stop counts any maintainer decision since the ask: until the harness has re-planned with the answer, its
+  // plan.md (a copy of the plan comment, a first draft) may still carry the line, and stopping there would ask again
+  // what the owner just answered. The end of the run decides with `answered` alone.
+  const replied = repliedRepos(askedAt, decisions);
   const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen }));
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
@@ -1124,7 +1118,7 @@ async function main() {
     const named = plannedHandovers(plan, protectedList);
     if (handoverNoticed || !named.length) return;
     handoverNoticed = true;
-    handoverUpFront(repo, issue, { named, from: "plan" }, token).then(
+    handoverUpFront(repo, issue, { named }, token).then(
       (wrote) => wrote && log(`the plan needs ${named.join(", ")}: the hand-over notice is on the issue`),
       (e) => log(`hand-over notice: ${e.message.slice(0, 120)}`),
     );
@@ -1597,7 +1591,7 @@ async function main() {
     decision.cause = stageBlockCause(decision.cause, relay.totals());
   }
   const askedAtPlan = decision.exit === "question" && !!planNeeds;
-  // Recorded with the ask, so the rerun knows which answer is to it (one-repo.mjs answeredRepos).
+  // Recorded with the ask, so the rerun knows which answer is to it (plan-answer.mjs judgedAnswers).
   if (askedAtPlan) await progress.planAsked(needs.repos);
   // Hosts the worker's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS). Variables
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.

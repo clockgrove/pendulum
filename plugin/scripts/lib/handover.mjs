@@ -7,8 +7,8 @@
 // published (outbox.mjs handoverLay). The worker writes no patch: Pendulum builds git's own diff of that directory
 // (handoverBuild), checks it in its own mirror (checkHandover) and publishes git's diff of the result in its own comment on the issue, with a fixed command that applies it
 // (`pendulum handover <issue>`) and stops for a person to read it before anything is pushed. The PR body gets one line
-// of Pendulum's, first, pointing to that comment. Up front, before any harness runs, an issue that names a protected
-// path gets a notice in the same comment, and so does a plan with a Needs-Handover line.
+// of Pendulum's, first, pointing to that comment. Before any code, a plan with a Needs-Handover line gets a notice in
+// the same comment; the issue's prose never does: a path named in passing is no need.
 // Pure text here; handoff.mjs posts it, outbox.mjs checks it, local.mjs applies it.
 import { WORKFLOWS_DIR, marker, protectedTouched } from "./logic.mjs";
 import { keyedLines } from "./one-repo.mjs";
@@ -45,25 +45,6 @@ export function handoverName(path) {
 
 /** Whether `path` is a file Pendulum hands over: a name it shows (handoverName) under a protected path (`protectedList`). */
 export const handedOver = (path, protectedList) => handoverName(path) && protectedTouched([path], protectedList).length > 0;
-
-const TOKEN = /(?<![\w./-])[\w./-]+/g;
-
-/**
- * The protected paths a text names as whole tokens, in order, at most ten: a file a protected entry covers, or a
- * directory below a protected directory entry (`.github/workflows/`, `.agents/skills/review/`). A protected directory
- * entry itself (a bare `.github/`) names nothing.
- */
-export function handoverPathsNamed(text, protectedList) {
-  const out = [];
-  const roots = new Set(protectedList.map((p) => p.replace(/^\.?\/+/, "")));
-  for (const m of String(text ?? "").matchAll(TOKEN)) {
-    const path = m[0].replace(/\.+$/, "");
-    const dir = path.endsWith("/");
-    const named = dir ? handoverName(path.slice(0, -1)) && !roots.has(path) && protectedTouched([path], protectedList).length > 0 : handedOver(path, protectedList);
-    if (named && !out.includes(path)) out.push(path);
-  }
-  return out.slice(0, NAMED_MAX);
-}
 
 /** The protected files a plan's Needs-Handover lines name (the first word of each, when it is such a file). */
 export function plannedHandovers(plan, protectedList) {
@@ -163,7 +144,7 @@ const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the 
 
 /**
  * The hand-over comment's text after its marker line, by what Pendulum knows:
- *  - `named` (paths), `from` "issue" or "plan": before the work, the issue or the plan names protected paths
+ *  - `named` (paths): before the work, the plan's Needs-Handover lines name protected paths (plannedHandovers)
  *  - `patch` (git's own, checked) and its checked `files` with `pr`: the PR leaves this change for a person, after it
  *    merges (`pr: true` for a PR whose number is not known yet)
  *  - `patch` with no `pr`: the whole change is the hand-over, and there is no PR
@@ -171,9 +152,9 @@ const SIGNAL = (issue) => `The hand-over is this comment of Pendulum's with the 
  * The patch sits in a fenced block longer than any backtick run in it; the steps name a fixed command, and the by-hand
  * steps quote every value they carry.
  */
-export function handoverText({ issue, named = [], from = "issue", pr = null, patch = null, files = null, defaultBranch = "main" }) {
+export function handoverText({ issue, named = [], pr = null, patch = null, files = null, defaultBranch = "main" }) {
   if (!patch && pr) return `Pendulum: PR #${pr} carries no hand-over.`;
-  if (!patch) return `Pendulum: this Objective's ${from === "plan" ? "plan needs a change to" : "text names"} ${list(named)}. ${why(named)} So the worker hands that part over: Pendulum posts the exact change here for a person to apply after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
+  if (!patch) return `Pendulum: this Objective's plan needs a change to ${list(named)}. ${why(named)} So the worker hands that part over: Pendulum posts the exact change here for a person to apply after the PR merges, and the Objective's other outcomes land as usual. To have Pendulum build on that change instead, stop this Objective, land that part yourself and start it again.`;
   const body = patch.endsWith("\n") ? patch : `${patch}\n`;
   const fence = "`".repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   const branch = handoverBranch(issue);

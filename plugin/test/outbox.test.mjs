@@ -96,8 +96,8 @@ test("outbox: a fix pass's toolchain change outside its fence is refused; put ba
   r.run(r.work, "commit", "-q", "-m", "work");
   assert.equal(await box.push(), true, box.error);
   assert.deepEqual(await box.outside(), [], "no fence before a fix pass");
-  // The first fix pass: the plan and the red name app.txt only.
-  await box.fence({ plan: "1. owns `app.txt`", texts: ["Objective: fix app", "FAIL app.txt:1 expected v3"] });
+  // The first fix pass: the plan's Files: line lists app.txt only.
+  await box.fence({ plan: "1. Files: app.txt", planFiles: ["app.txt"] });
   const since = box.fenceStart();
   r.put(r.work, "app.txt", "v3\n");
   r.put(r.work, ".nvmrc", "20\n");
@@ -110,14 +110,14 @@ test("outbox: a fix pass's toolchain change outside its fence is refused; put ba
   r.run(r.work, "commit", "-q", "-m", "put the toolchain back");
   assert.deepEqual(await box.outside(), []);
   assert.equal(await box.push(), true, box.error);
-  // A later fix pass's plan text does not widen the fence; its red does.
-  await box.fence({ plan: "now owns `.nvmrc`", texts: ["npm error `package-lock.json` is out of sync"] });
+  // A later fix pass's plan does not widen the fence; a review comment's file does.
+  await box.fence({ plan: "Files: .nvmrc", planFiles: [".nvmrc"], files: ["package-lock.json"] });
   r.put(r.work, "package-lock.json", "{\"v\":2}\n");
   r.put(r.work, ".nvmrc", "18\n");
   r.run(r.work, "commit", "-q", "-m", "second fix");
   const before = r.run(r.origin, "rev-parse", "pendulum/1");
   assert.equal(await box.push(), false);
-  assert.match(box.error, /^a fix pass changed \.nvmrc \(toolchain, lockfile or CI configuration\), which neither the plan nor the failing check names/);
+  assert.match(box.error, /^a fix pass changed \.nvmrc \(toolchain, lockfile or CI configuration\), which neither the plan's `Files:` lines nor the review comments it answers list/);
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), before, "nothing of the refused pass reaches GitHub");
   assert.equal(await box.push(), false, "refused for good: the stage Blocks");
 
@@ -130,7 +130,7 @@ test("outbox: a fix pass's toolchain change outside its fence is refused; put ba
   r2.run(r2.other, "commit", "-q", "-m", "lock on main");
   r2.run(r2.other, "push", "-q", "origin", "HEAD:main");
   const box2 = await open(r2);
-  await box2.fence({ texts: ["red in app.txt"] });
+  await box2.fence({});
   r2.run(r2.work, "fetch", "-q", "origin", "main");
   r2.run(r2.work, "rebase", "-q", "origin/main");
   assert.deepEqual(await box2.outside(), []);
@@ -819,7 +819,7 @@ test("outbox: a pnpm-workspace.yaml catalog change is refused when setup runs pn
 test("outbox: with a setup command Pendulum cannot resolve, a fix pass may change no file out of scope (#387)", async () => {
   const r = repos();
   const box = await open(r, { toolchain: setupPaths({ setup: "bash $SETUP" }) });
-  await box.fence({ plan: "1. owns `app.txt`", texts: ["FAIL app.txt:1 expected v3"] });
+  await box.fence({ plan: "1. Files: app.txt", planFiles: ["app.txt"] });
   r.put(r.work, "app.txt", "v3\n");
   r.put(r.work, "lib/util.sh", "echo\n");
   r.run(r.work, "commit", "-q", "-m", "fix, and a file setup may run");
@@ -836,7 +836,7 @@ test("outbox: a fence that cannot be set refuses every later push", async () => 
   assert.equal(await box.push(), true, box.error);
   const mirror = join(r.root, readdirSync(r.root).find((d) => d.startsWith("mirror-")));
   renameSync(join(mirror, "objects"), join(mirror, "objects.away"));
-  await assert.rejects(box.fence({ texts: ["red"] }));
+  await assert.rejects(box.fence({}));
   renameSync(join(mirror, "objects.away"), join(mirror, "objects"));
   assert.equal(box.fenced(), true);
   await assert.rejects(box.outside());

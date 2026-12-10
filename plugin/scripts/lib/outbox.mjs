@@ -1729,26 +1729,27 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * Fence what fix passes change from here on: the agent's head now is where the fence starts, and what the branch had
-   * changed by then is in scope. `plan` (the plan as it stands) counts from the first call only, so a fix pass cannot
-   * widen a later one's scope by editing the plan; `texts` (the issue, the decisions, the red's output, the review
-   * comments) widen it at each call. `toolchain` (what the `setup` and `install` commands refer to, logic.mjs
+   * changed by then is in scope. `plan` (the plan as it stands) and `planFiles` (the files its `Files:` lines list,
+   * overlap.mjs plannedFiles) count from the first call only, so a fix pass cannot widen a later one's scope by editing
+   * the plan; `files` (the files of the review comments the pass answers, GitHub's `path`) widen it at each call. No
+   * prose widens it: not the issue's, a decision's, the red's output or a comment's body. `toolchain` (what the `setup` and `install` commands refer to, logic.mjs
    * setupPaths) counts as toolchain: the files they name, the package.json scripts they run, and, when they may run a
    * file Pendulum cannot name, every file. Every later push is checked against it (box.outside). A fence that could not be set fails closed: every
    * later push is refused, never let through unchecked. `lead` (the failing checks' lead lines) and `comments` (the review
    * comments the pass answers, [{path, line, body}]) are this pass's, for the fence check's question: each call replaces them.
    */
-  box.fence = async ({ plan = "", texts = [], lead = "", comments = [] } = {}) => {
+  box.fence = async ({ plan = "", planFiles = [], files = [], lead = "", comments = [] } = {}) => {
     if (!fence) {
       const since = await take().catch(() => expected || base);
       try {
-        fence = { since, prior: await names([`${base}...${since}`]), texts: [plan], plan, extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths };
+        fence = { since, prior: await names([`${base}...${since}`]), scoped: [...planFiles], plan, extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths };
       } catch (e) {
-        fence = { since, prior: [], texts: [], plan: "", extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths, broken: String(e?.message || e).slice(0, 160) };
+        fence = { since, prior: [], scoped: [], plan: "", extra: toolchain.paths, named: toolchain.named ?? toolchain.paths, unknown: toolchain.unresolved, paths: toolchainPaths, broken: String(e?.message || e).slice(0, 160) };
         throw e;
       }
     }
-    fence.texts.push(...texts);
-    fence.texts = fence.texts.filter((t) => typeof t === "string" && t);
+    fence.scoped.push(...files);
+    fence.scoped = fence.scoped.filter((f) => typeof f === "string" && f);
     fence.lead = typeof lead === "string" ? lead : "";
     fence.comments = Array.isArray(comments) ? comments : [];
   };

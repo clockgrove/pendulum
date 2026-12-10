@@ -413,7 +413,6 @@ function* getPages(budget, read, path, extra = {}) {
  */
 function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
   const byNumber = new Map(open.map((i) => [i.number, i]));
-  const openNumbers = new Set(open.map((i) => i.number));
   const running = objectives.filter((o) => o.state === "Running").length;
   const required = new Map();
   let max;
@@ -467,9 +466,9 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
       const counted = i.issue_dependencies_summary?.blocked_by;
       if (counted === 0) f.blockers = [];
       else {
-        // GitHub's relations; where issue dependencies are off (404), the body's `Blocked by #N` lines, as the dispatcher reads them.
-        const rel = yield* getOne(budget, "blocked-by", `repos/${repo.full}/issues/${n}/dependencies/blocked_by?per_page=100`, { on404: () => null });
-        f.blockers = unread(rel) ? rel : openBlockersOf(rel ? { blockedBy: rel.map((x) => ({ number: x.number, state: x.state })) } : { body: i.body }, openNumbers).numbers;
+        // GitHub's relations only; where issue dependencies are off (404) they are unknown, as the dispatcher reads them.
+        const rel = yield* getOne(budget, "blocked-by", `repos/${repo.full}/issues/${n}/dependencies/blocked_by?per_page=100`, { on404: () => ({ unknown: "blocked-by unavailable (HTTP 404: GitHub's issue dependencies)" }) });
+        f.blockers = unread(rel) ? rel : openBlockersOf({ blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state })) }).numbers;
       }
       if (!f.blockers?.length && !unread(f.blockers)) {
         max ??= yield* maxConcurrentRead(repo, budget);

@@ -497,13 +497,6 @@ export function scriptsChanged(before, after, names) {
 /** The setup files no entry of the protected list covers (protectedTouched): doctor FAILs on any, setup adds them. */
 export const unprotectedFiles = (files, protectedList) => files.filter((f) => !protectedTouched([f], protectedList).length);
 
-/** Whether `text` names `path` as a whole token (a path or file name in a log line, a plan item, a comment). */
-export function namesPath(text, path) {
-  if (!text || !path) return false;
-  const esc = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^\\w.-])${esc}(?![\\w-]|\\.\\w)`).test(text);
-}
-
 // A workspace's lockfile sits at its root, not beside a member's manifest. Each declaration file, the lockfiles at its
 // root it brings and the member manifest name; the members are the ones the declaration itself lists.
 const WORKSPACE_KINDS = [
@@ -672,10 +665,10 @@ export const settingsFile = (path) => fileName(String(path)) === SETTINGS_FILE;
 
 /**
  * The toolchain files (toolchainFile) a fix pass changed that its scope does not reach; outbox.mjs fences the pass with
- * it. In scope: a file the branch had changed before the fix passes began (`prior`), a path one of `texts` names, by
- * its path or its file name (the plan as it stood before the pass, the issue, the maintainers' decisions, the failing
- * checks' output, the review comments the pass answers), and a lockfile beside one of its own manifests (LOCK_PAIRS)
- * that is in scope: changed before, named, or changed by this pass too (a manifest is not toolchain, so a pass adding a
+ * it. In scope: a file the branch had changed before the fix passes began (`prior`), a path in `scoped` (the files the
+ * plan's `Files:` lines list as it stood before the first fix pass, overlap.mjs plannedFiles, and the files of the review
+ * comments the pass answers, GitHub's `path`: never a path someone's or the model's prose names), and a lockfile beside
+ * one of its own manifests (LOCK_PAIRS) that is in scope: changed before, scoped, or changed by this pass too (a manifest is not toolchain, so a pass adding a
  * dependency may change it, and its lockfile follows). A workspace's root lockfile (`workspaces`, from
  * workspaceDeclarations) is in scope when one of its member manifests is changed before or by this pass. A lockfile
  * changed without its manifest or a member manifest in scope is refused. `extra` (the files the repository's `setup`
@@ -684,11 +677,12 @@ export const settingsFile = (path) => fileName(String(path)) === SETTINGS_FILE;
  * `membership` (its change touches only the `packages` list, membershipOnly) is not. `paths`: the repository's
  * `toolchain_paths` setting (toolchainFile). Everything else a fix pass may change as before.
  */
-export function fixScopeRefused(changed, { prior = [], texts = [], extra = [], named: commandNamed = extra, unknown = [], workspaces = [], membership = [], paths = [] } = {}) {
+export function fixScopeRefused(changed, { prior = [], scoped = [], extra = [], named: commandNamed = extra, unknown = [], workspaces = [], membership = [], paths = [] } = {}) {
   const clean = (p) => String(p).replace(/^\.\//, "");
   const before = new Set(prior.map(clean));
   const setupPaths = new Set([...extra].map(clean));
-  const named = (p) => texts.some((t) => namesPath(t, p) || namesPath(t, fileName(p)));
+  const inScope = new Set(scoped.map(clean));
+  const named = (p) => inScope.has(p);
   const now = new Set(changed.map(clean));
   const manifestIn = (p) => (Object.hasOwn(LOCK_PAIRS, fileName(p)) ? LOCK_PAIRS[fileName(p)] : []).some((m) => [before, now].some((s) => s.has(`${dirOf(p)}${m}`)) || named(`${dirOf(p)}${m}`));
   const memberIn = (p) => workspaces.some((w) => w.dir === dirOf(p) && w.locks.includes(fileName(p)) && [before, now].some((s) => [...s].some((m) => workspaceMember(w, m))));
@@ -722,7 +716,7 @@ export function fenceDecidable(entry, { extra = [], unknown = [], protectedList 
  * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict).
  */
 export const fixScopeReason = (files, unknown = [], judged = []) =>
-  `a fix pass changed ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""} (toolchain, lockfile or CI configuration), which neither the plan nor the failing check names${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; to allow it, name the file in the issue or a maintainer comment and resume through Draft${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+  `a fix pass changed ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; to allow it, ask for that change in the issue or a maintainer comment and resume through Draft, so the work stage makes it or its plan lists it${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
 
 /**
  * The Blocked reason for a push GitHub refused because it would create or update a workflow file, which a token
@@ -781,30 +775,16 @@ export function priorityOf(issue) {
 }
 
 /**
- * Issue numbers named by `Blocked by #N` (or `blocked-by: #N, #M`) lines in a body: the fallback where GitHub's issue
- * dependencies are unavailable (github.mjs blockedByRelations answers null). Where they answer, they are the only source.
+ * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its own count of open blockers when
+ * its listing carries one (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by`
+ * counts closed ones too), so a tick reads no relations for it; else its read relations (`blockedBy`). The body's text
+ * never blocks. Relations that could not be read are the caller's `relationsUnread` (selectReady): unknown, never none.
+ * `{count, numbers}`, `numbers` null when only the count is known.
  */
-export function parseBlockedBy(body) {
-  const out = new Set();
-  for (const line of String(body || "").split(/\r?\n/)) {
-    const m = /^\s*(?:[-*]\s*)?blocked[\s-]*by\s*:?\s*(.+)$/i.exec(line);
-    if (!m) continue;
-    for (const ref of m[1].matchAll(/#(\d+)/g)) out.add(Number(ref[1]));
-  }
-  return [...out];
-}
-
-/**
- * The open issues that block `issue` (#895): GitHub's own count of its open blockers when its listing carries one
- * (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by` counts closed ones too),
- * so a tick reads no relations for it; else its read relations (`blockedBy`); else its body lines, where issue
- * dependencies are unavailable. `{count, numbers}`, `numbers` null when only the count is known.
- */
-export function openBlockersOf(issue, openIssues = new Set()) {
+export function openBlockersOf(issue) {
   const counted = issue.issue_dependencies_summary?.blocked_by;
   if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, numbers: null };
-  const relations = issue.blockedBy ?? parseBlockedBy(issue.body).map((n) => ({ number: n, state: openIssues.has(n) ? "open" : "closed" }));
-  const numbers = relations.filter((r) => r.state === "open").map((r) => r.number);
+  const numbers = (issue.blockedBy ?? []).filter((r) => r.state === "open").map((r) => r.number);
   return { count: numbers.length, numbers };
 }
 
@@ -848,10 +828,10 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
 
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
- *  issues:      open issues with the objective label; each {number, labels, body, blockedBy?: [{number, state}], relationsUnread?}
+ *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state}],
+ *               relationsUnread?: why its blocked-by relations could not be read (rate limited, unavailable)}
  *  statuses:    {number: state}, each Objective's state as reconcile decided it (lib/reconcile.mjs); Queued when absent
- *  openIssues:  Set of open issue numbers (to resolve body references)
- *  held:        {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
+ *  held:       {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
  *               today, usage.mjs UNKNOWN_WHY: shown beside the figure, never counted as dollars), billingToday (the
  *               known dollars by billing, usage.mjs BILLING: said beside the figure; daily_usd compares them all)
@@ -860,7 +840,7 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
  *               when absent, the Running ones among `issues`
  * Returns {ready: [numbers], skipped: [{number, reason}], running, reason}
  */
-export function selectReady({ issues, statuses = {}, openIssues = new Set(), held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, statuses = {}, held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const candidates = [];
@@ -871,16 +851,17 @@ export function selectReady({ issues, statuses = {}, openIssues = new Set(), hel
       skipped.push({ number: issue.number, reason: state });
       continue;
     }
-    // Its REST relations were rate limited this tick: unknown, never "none"; the next tick reads them again.
+    // Its REST relations were not read this tick (rate limited, or GitHub's issue dependencies unavailable): unknown,
+    // never "none"; the next tick reads them again.
     if (issue.relationsUnread) {
-      skipped.push({ number: issue.number, reason: "blocked-by relations not read (rate limited); next tick" });
+      skipped.push({ number: issue.number, reason: `blocked-by relations not read (${issue.relationsUnread}); next tick` });
       continue;
     }
     if (deferred[issue.number]) {
       skipped.push({ number: issue.number, reason: deferred[issue.number] });
       continue;
     }
-    const open = openBlockersOf(issue, openIssues);
+    const open = openBlockersOf(issue);
     if (open.count) {
       skipped.push({ number: issue.number, reason: open.numbers ? `blocked by #${open.numbers.join(", #")}` : `blocked by ${open.count} open issue${open.count === 1 ? "" : "s"}` });
       continue;
@@ -4110,12 +4091,6 @@ export function launchDecision({ ev, state, record = null, trusted = false, from
 export function checksResume(record, { headSha, checksDone, now = Date.now(), graceMs }) {
   return record?.waiting === "checks" && !!record.head && record.head === headSha && !!checksDone && now - Date.parse(record.at) > graceMs;
 }
-
-/**
- * Whether a PR body still asks a Question: an item of its Assumptions starting with `QUESTION:` (pendulum-deliver-pr).
- * A Question asked on the issue (the plan-time Question) is not in the body.
- */
-export const asksQuestion = (body) => /(^|\n)\s*(?:[-*]|\d+\.)?\s*(?:\*\*)?QUESTION:/.test(body || "");
 
 /**
  * Where a Question is answered (#344): `issue` when it was asked on the issue (`askOnIssue`: the plan-time Question) or

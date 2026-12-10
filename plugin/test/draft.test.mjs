@@ -48,12 +48,12 @@ const start = (events) => stepsOf(startSteps(7, events, { label: OBJ, issue: iss
 
 test("dispatcher: a draft is never picked or restarted, even beside pendulum:objective, and says why; what it blocks stays blocked", () => {
   // #7 a draft that also carries the Objective label (and a restart); #8 a plain Objective; #9 an Objective blocked by #7.
-  const listed = [issue([OBJ, DRAFT_LABEL, RESTART_LABEL], "open", 7), issue([OBJ], "open", 8), issue([OBJ], "open", 9, { body: "Blocked by #7" })];
+  const listed = [issue([OBJ, DRAFT_LABEL, RESTART_LABEL], "open", 7), issue([OBJ], "open", 8), issue([OBJ], "open", 9, { blockedBy: [{ number: 7, state: "open" }] })];
   const split = draftSplit(listed, OBJ, { routes: () => true });
   assert.deepEqual(split.drafts, [7]);
   assert.deepEqual(split.issues.map((i) => i.number), [8, 9], "no pass sees the draft, its restart included");
   assert.match(split.draftSkips.find((x) => x.number === 7)?.reason ?? "", /draft/);
-  const picked = selectReady({ issues: split.issues, openIssues: new Set(listed.map((i) => i.number)), maxConcurrent: 5, dailyUsd: 100 });
+  const picked = selectReady({ issues: split.issues, maxConcurrent: 5, dailyUsd: 100 });
   assert.deepEqual(picked.ready, [8]);
   assert.match(picked.skipped.find((x) => x.number === 9)?.reason ?? "", /blocked by #7/, "an Objective a draft blocks is not freed by it");
   // Named by hand (workflow_dispatch with the issue): still a draft, said once; another route's draft is not this one's to name.

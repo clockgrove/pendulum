@@ -881,8 +881,8 @@ export async function listIssuesByLabel(repo, label, opts) {
 
 /**
  * The REST "blocked by" relations of an issue, or null when the endpoint is unavailable (the feature is off: 403, 404,
- * 410). A rate-limited read throws (`e.rateLimited`): the relations are unknown, never "none", so the caller does not
- * start the issue on its body lines alone.
+ * 410). A rate-limited read throws (`e.rateLimited`). Either way the relations are unknown, never "none": the caller
+ * does not start the issue (dispatch.mjs `relationsUnread`).
  */
 export async function blockedByRelations(repo, number, opts) {
   try {

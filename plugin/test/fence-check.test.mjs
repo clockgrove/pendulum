@@ -43,7 +43,7 @@ async function fenced(r, extra = {}, fence = {}) {
   const box = await openOutbox({ branch: "pendulum/1", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, protectedList: [".github/"], base: r.root, ...extra });
   r.commit({ "app.txt": "v2\n" }, "work");
   assert.equal(await box.push(), true, box.error);
-  await box.fence({ plan: "1. owns `app.txt`", texts: ["FAIL app.txt:1 expected v3"], lead: "--- test: FAIL app.txt:1 expected v3", ...fence });
+  await box.fence({ plan: "1. Files: app.txt", planFiles: ["app.txt"], lead: "--- test: FAIL app.txt:1 expected v3", ...fence });
   return box;
 }
 
@@ -66,14 +66,14 @@ test("#414: a fenced toolchain change the fence check judges part of the fix goe
   assert.equal(question, FENCE_QUESTION);
   const tag = /<<<BEGIN ([0-9a-f]+)>>>/.exec(input)[1];
   assert.equal(input.split(`<<<BEGIN ${tag}>>>`).length - 1, 5, "path, diff, failure lines, comments and plan, each fenced as data");
-  for (const part of ["package-lock.json", '+{"lockfileVersion":3}', "--- test: FAIL app.txt:1 expected v3", "app.txt:1: the lockfile is stale", "1. owns `app.txt`"]) assert.ok(input.includes(part), part);
+  for (const part of ["package-lock.json", '+{"lockfileVersion":3}', "--- test: FAIL app.txt:1 expected v3", "app.txt:1: the lockfile is stale", "1. Files: app.txt"]) assert.ok(input.includes(part), part);
   assert.equal(await box.push(), true, box.error);
   assert.equal(v.asked.length, 1, "the same change is not asked about again at the push");
   // A lockfile judged to weaken the check: refused, with what the check said; the work's Block.
   r.commit({ "web/yarn.lock": "# pinned below the fix\n" }, "relock");
   const before = execFileSync("git", ["-C", r.origin, "rev-parse", "pendulum/1"], { encoding: "utf8" }).trim();
   assert.equal(await box.push(), false);
-  assert.match(box.error, /^a fix pass changed web\/yarn\.lock \(toolchain, lockfile or CI configuration\), which neither the plan nor the failing check names; the fence check: web\/yarn\.lock: judged to weaken or sidestep the check at 0\.95/);
+  assert.match(box.error, /^a fix pass changed web\/yarn\.lock \(toolchain, lockfile or CI configuration\), which neither the plan.s `Files:` lines nor the review comments it answers list; the fence check: web\/yarn\.lock: judged to weaken or sidestep the check at 0\.95/);
   assert.equal(box.errorCause, null);
   assert.deepEqual(box.fenceVerdict().told, ["web/yarn.lock: judged to weaken or sidestep the check"], "the worker is told the verdict, not the confidence");
   assert.equal(execFileSync("git", ["-C", r.origin, "rev-parse", "pendulum/1"], { encoding: "utf8" }).trim(), before);

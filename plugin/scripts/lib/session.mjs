@@ -75,7 +75,7 @@ import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mj
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
-import { TrialCap, rebaseWaitOf, siblingTrials } from "./overlap.mjs";
+import { TrialCap, plannedFiles, rebaseWaitOf, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { listFollowUps } from "./finding-check.mjs";
@@ -972,12 +972,12 @@ export async function holdScope({ outbox, session, harness, model, effort = null
   log(`${label}: outside the fix pass's scope: ${out.slice(0, 10).join(", ")}`);
   const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd) : 0;
   if (remainingMs(deadlineAt) > 120_000 && !(maxUsd > 0 && left <= 0)) {
-    if (progress) await progress(`${label}: ${out.length} toolchain file(s) outside the plan and the red; one turn to put them back`, { step: "scope", files: out.length });
+    if (progress) await progress(`${label}: ${out.length} toolchain file(s) outside the plan's files; one turn to put them back`, { step: "scope", files: out.length });
     const since = outbox.fenceStart();
     // What the fence check said, without the model's confidence: the worker is told the verdict, never how near it was.
     const told = verdict?.told ?? [];
     const ask = [
-      `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan nor the failing check (or the review comment) names.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
+      `Pendulum will not push this: it changes ${out.join(", ")}, toolchain, lockfile or CI configuration that neither the plan's \`Files:\` lines nor the review comments you answer list.${told.length ? ` Pendulum's fence check: ${told.join("; ")}.` : ""}`,
       `Put each of those files back as it was at ${since} (\`git checkout ${since} -- <file>\`, or \`git rm\` a file that commit lacks) and commit; keep the rest of the fix. If the fix cannot work without that change, put the files back anyway, say so in \`$PENDULUM_OUT/pr.md\`, and your exit record asks that Question, naming each file and why. Change nothing else.`,
     ].join("\n\n");
     const resume = session?.canResume ? session.id : null;
@@ -2065,8 +2065,8 @@ export async function validationLoop({ checkout, commands, harness, model, effor
         if (onPhase) await onPhase(`${label}: ${said}`, { step: "fix", why: denied ? "no-fresh" : "fresh", denied: denied || null, pass: false });
         if (!denied) {
           freshHeads.set(head, { unchanged: v.unchanged, session: session.id });
-          // The scope fence names what this red names, as a fix pass's does.
-          if (red !== lastFix && outbox?.fence) await outbox.fence({ plan: "", texts: red.failures.map((f) => f.output || ""), lead: lastLead }).catch((e) => log(`fresh-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
+          // The fence check's question reads this red's lead lines, as a fix pass's does.
+          if (red !== lastFix && outbox?.fence) await outbox.fence({ lead: lastLead }).catch((e) => log(`fresh-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
           const before = await checkoutHead();
           const ended = await fixPass(red, { fresh: true });
           if (ended?.capped) {
@@ -2164,12 +2164,11 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true } };
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
-    // The fix pass's scope (outbox.mjs fence): the plan and what the branch changed so far, and what this red names.
-    // A red names a file by its failure window (or the command's output), not the whole job log, which prints every setup step.
-    const scope = io?.scope?.() ?? { plan: "", texts: [] };
-    // The failing checks' lead lines go to the fence check's question too (fence-check.mjs); a command's red with no job
+    // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's `Files:` lines list.
+    const scope = io?.scope?.() ?? { plan: "" };
+    // The failing checks' lead lines go to the fence check's question (fence-check.mjs); a command's red with no job
     // lines, its output's end.
-    const fenced = { plan: scope.plan, texts: [...scope.texts, ...failures.map((f) => f.output || "")], lead: lead || failures.map((f) => `--- ${f.command}\n${String(f.output || "").slice(-2000)}`).join("\n") };
+    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), lead: lead || failures.map((f) => `--- ${f.command}\n${String(f.output || "").slice(-2000)}`).join("\n") };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null };
     given.push(tail);

@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { EXIT_PROMPT, acceptanceEntries, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, namesPath, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
-import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
+import { EXIT_PROMPT, acceptanceEntries, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { entryMarker, noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
+import { plannedFiles } from "../scripts/lib/overlap.mjs";
 
 const ok = { ok: true };
 const pr = (body = "## Acceptance\nok", draft = false) => ({ exists: true, draft, body });
@@ -204,8 +205,8 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   const post = reviewPost({ issue: 7, review, diff, entries });
   assert.equal(post.placeholder, false);
   assert.deepEqual(post.comments, [
-    { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance A: refs #12 for @\u200bsomeone &lt;!-- pendulum:1:plan -->" },
-    { path: "src/new.ts", line: 2, side: "RIGHT", body: "acceptance B: not met. the rate limit is removed" },
+    { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance A: refs #12 for @\u200bsomeone &lt;!-- pendulum:1:plan -->\n\n<!-- pendulum:7:entry:A -->" },
+    { path: "src/new.ts", line: 2, side: "RIGHT", body: "acceptance B: not met. the rate limit is removed\n\n<!-- pendulum:7:entry:B -->" },
   ]);
   assert.equal(
     post.body,
@@ -229,9 +230,15 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   assert.equal(unnamed.body, ["<!-- pendulum:7:review -->", "Pendulum reviewer: one comment-only pass, no line findings.", "", "The reviewer judged no acceptance entry.", "", "Pendulum reviewer: the reviewer judged none of the acceptance entries; this is not a clean pass."].join("\n"));
   const namedClean = reviewPost({ issue: 7, review: parseReview('{"acceptance": [{"entry": "W1", "met": true}], "comments": []}'), diff, entries: [] });
   assert.match(namedClean.body, /Acceptance as the reviewer judged it:\n- W1: met\n\nPendulum reviewer: no findings; the pass ran/);
-  // A comment that names its entry only in its body prefix still covers that entry's not-met judgment.
-  const prefixed = reviewPost({ issue: 7, review: { comments: [{ path: "src/a.ts", line: 3, body: "acceptance A: the limit is gone" }], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "gone" }] }, diff, entries: [{ id: "A", text: "a" }] });
-  assert.deepEqual(prefixed.comments.map((c) => c.body), ["acceptance A: the limit is gone"]);
+});
+
+test("#963: which entry a finding covers is its `entry` field and Pendulum's entry marker, never an `acceptance X:` prefix in its text", () => {
+  const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
+  const judged = [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "gone" }];
+  const count = ({ comments = [], open = [] }) => reviewPost({ issue: 7, review: { comments, acceptance: judged }, diff, entries: [{ id: "A", text: "a" }], open }).comments.length;
+  assert.equal(count({ comments: [{ path: "src/a.ts", line: 3, body: "acceptance A: the limit is gone" }] }), 2, "a body prefix covers nothing: Pendulum adds the entry's own");
+  assert.equal(count({ open: [{ body: "acceptance A: not met." }] }), 1, "an open finding's prose names no entry");
+  assert.equal(count({ open: [{ body: `not met.\n\n${entryMarker(7, "A")}` }] }), 0, "Pendulum's entry marker on an open finding does");
 });
 
 test("#634: a not-met entry naming a trusted decision's exact key gets no comment and the body names that decision; any other key is a plain not met", () => {
@@ -242,23 +249,23 @@ test("#634: a not-met entry naming a trusted decision's exact key gets no commen
   // B names a key that is no trusted decision's (a comment by someone without write access is never among them).
   const review = parseReview(JSON.stringify({ acceptance: [judged("A", "comment:6931495149", "src/a.ts", 3), judged("B", "comment:5", "src/new.ts", 2)], comments: [] }));
   const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], decisions });
-  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance B: not met."]);
+  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance B: not met.\n\n<!-- pendulum:7:entry:B -->"]);
   assert.deepEqual(post.body.split("\n").filter((l) => l.includes("kirk") && l.includes(url)).map((l) => l.slice(0, 13)), ["- A: not met;"]);
 });
 
 test("#634: an entry whose finding is already open on the PR gets no second not-met comment", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const review = { comments: [], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "" }, { entry: "B", met: false, path: "src/new.ts", line: 2, evidence: "" }] };
-  const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], open: [{ id: 5, path: "src/a.ts", line: 3, body: "acceptance A: not met. the limit is gone" }] });
-  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance B: not met."]);
+  const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], open: [{ id: 5, path: "src/a.ts", line: 3, body: "acceptance A: not met. the limit is gone\n\n<!-- pendulum:7:entry:A -->" }] });
+  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance B: not met.\n\n<!-- pendulum:7:entry:B -->"]);
 });
 
 test("#638: an open finding about to be judged again holds back no not-met comment", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const review = { comments: [], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "" }] };
-  const open = [{ id: 5, path: "src/a.ts", line: 3, body: "acceptance A: not met. the limit is gone" }];
+  const open = [{ id: 5, path: "src/a.ts", line: 3, body: "acceptance A: not met. the limit is gone\n\n<!-- pendulum:7:entry:A -->" }];
   const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }], open: settledOpen(open, [5]) });
-  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance A: not met."]);
+  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance A: not met.\n\n<!-- pendulum:7:entry:A -->"]);
 });
 
 test("review: a reviewer call always has a wall-clock cap; past the stage's deadline none starts (#2660)", () => {
@@ -304,12 +311,12 @@ test("review: an entry judged deferred gets no comment only when Pendulum deferr
   assert.equal(review.acceptance[0].deferred, true);
   assert.equal("deferred" in review.acceptance[1], false);
   const part = reviewPost({ issue: 7, review, diff, entries, deferred: ["A"] });
-  assert.deepEqual(part.comments.map((c) => c.body), ["acceptance B: not met. claimed, not done"]);
+  assert.deepEqual(part.comments.map((c) => c.body), ["acceptance B: not met. claimed, not done\n\n<!-- pendulum:7:entry:B -->"]);
   assert.match(part.body, /\n- A: deferred to a later part \(Undone: a later part\)\n- B: not met \(claimed, not done\)$/);
   // The last part, a one-PR Objective, or an entry a claimed item serves: a deferred judgment is not honoured.
   assert.equal(reviewPost({ issue: 7, review, diff, entries, deferred: ["B"] }).comments.length, 2);
   const whole = reviewPost({ issue: 7, review, diff, entries });
-  assert.deepEqual(whole.comments.map((c) => c.body), ["acceptance A: not met. Undone: a later part", "acceptance B: not met. claimed, not done"]);
+  assert.deepEqual(whole.comments.map((c) => c.body), ["acceptance A: not met. Undone: a later part\n\n<!-- pendulum:7:entry:A -->", "acceptance B: not met. claimed, not done\n\n<!-- pendulum:7:entry:B -->"]);
   assert.match(whole.body, /\n- A: not met \(Undone: a later part\)\n/);
   // Every entry deferred on a part: nothing to answer, the judgments still on record.
   const allDeferred = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: false, deferred: true, evidence: "later" }] }, diff, entries: [{ id: "A", text: "a" }], deferred: ["A"] });
@@ -603,36 +610,31 @@ test("fix-pass scope: toolchain, lockfile and CI files outside the plan and the 
   // toolchain by the repository's `toolchain_paths` setting, not by its name.
   const paths = ["scripts/fetch-toolchain.sh"];
   const changed = ["src/parse.ts", "scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"];
-  const plan = "1. Parser fix: owns `src/parse.ts`, `test/parse.test.ts` (acceptance 1).";
-  const red = "FAIL test/parse.test.ts\n  expected 3, received 2\n    at src/parse.ts:41:7";
-  assert.deepEqual(fixScopeRefused(changed, { prior: ["src/parse.ts"], texts: [plan, red], paths }), ["scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"]);
-  // In scope: changed before the fix passes; named by the plan, the issue or the red (path or file name); a lockfile beside its own manifest in scope.
-  assert.deepEqual(fixScopeRefused(changed, { prior: ["src/parse.ts", ".nvmrc"], texts: [plan, red], paths }), ["scripts/fetch-toolchain.sh", "package-lock.json"]);
-  assert.deepEqual(fixScopeRefused(changed, { prior: ["package.json"], texts: ["npm ci: `package-lock.json` is not in sync with package.json", "bump `scripts/fetch-toolchain.sh` to zig 0.14"], paths }), [".nvmrc"]);
+  // The plan's `Files:` lines and the answered comments' files (GitHub's `path`): the fence's `scoped`.
+  const scoped = ["src/parse.ts", "test/parse.test.ts"];
+  assert.deepEqual(fixScopeRefused(changed, { prior: ["src/parse.ts"], scoped, paths }), ["scripts/fetch-toolchain.sh", ".nvmrc", "package-lock.json"]);
+  // In scope: changed before the fix passes; scoped; a lockfile beside its own manifest in scope.
+  assert.deepEqual(fixScopeRefused(changed, { prior: ["src/parse.ts", ".nvmrc"], scoped, paths }), ["scripts/fetch-toolchain.sh", "package-lock.json"]);
+  assert.deepEqual(fixScopeRefused(changed, { prior: ["package.json"], scoped: ["scripts/fetch-toolchain.sh"], paths }), [".nvmrc"]);
   assert.deepEqual(fixScopeRefused(["web/package-lock.json"], { prior: ["web/package.json"] }), []);
   assert.deepEqual(fixScopeRefused(["web/package-lock.json"], { prior: ["api/package.json"] }), ["web/package-lock.json"]);
-  assert.deepEqual(fixScopeRefused(["web/package-lock.json"], { texts: ["Item 2 adds zod to web/package.json"] }), []);
+  assert.deepEqual(fixScopeRefused(["web/package-lock.json"], { scoped: ["web/package.json"] }), []);
   // A fix pass that adds a dependency changes the manifest (not toolchain) and its own lockfile beside it: in scope, per ecosystem.
   for (const [manifest, lock] of [["package.json", "package-lock.json"], ["package.json", "pnpm-lock.yaml"], ["package.json", "yarn.lock"], ["pyproject.toml", "uv.lock"], ["pyproject.toml", "poetry.lock"], ["Cargo.toml", "Cargo.lock"]]) {
     for (const dir of ["", "services/api/"]) {
-      assert.deepEqual(fixScopeRefused([`${dir}${manifest}`, `${dir}${lock}`, "src/parse.ts"], { prior: ["src/parse.ts"], texts: [plan, red] }), [], `${dir}${manifest} with ${dir}${lock}`);
+      assert.deepEqual(fixScopeRefused([`${dir}${manifest}`, `${dir}${lock}`, "src/parse.ts"], { prior: ["src/parse.ts"], scoped }), [], `${dir}${manifest} with ${dir}${lock}`);
       // The lockfile alone, its manifest neither changed nor named: refused, as before.
-      assert.deepEqual(fixScopeRefused([`${dir}${lock}`, "src/parse.ts"], { prior: ["src/parse.ts"], texts: [plan, red] }), [`${dir}${lock}`], `${dir}${lock} alone`);
+      assert.deepEqual(fixScopeRefused([`${dir}${lock}`, "src/parse.ts"], { prior: ["src/parse.ts"], scoped }), [`${dir}${lock}`], `${dir}${lock} alone`);
     }
   }
   // Only that pair: another ecosystem's lockfile, or the manifest's lockfile in another directory, stays out.
-  assert.deepEqual(fixScopeRefused(["package.json", "Cargo.lock", "uv.lock"], { texts: [plan, red] }), ["Cargo.lock", "uv.lock"]);
-  assert.deepEqual(fixScopeRefused(["pyproject.toml", "package-lock.json", "Cargo.lock"], { texts: [plan, red] }), ["package-lock.json", "Cargo.lock"]);
-  assert.deepEqual(fixScopeRefused(["Cargo.toml", "poetry.lock", "yarn.lock"], { texts: [plan, red] }), ["poetry.lock", "yarn.lock"]);
-  assert.deepEqual(fixScopeRefused(["web/package.json", "package-lock.json", "api/package-lock.json"], { texts: [plan, red] }), ["package-lock.json", "api/package-lock.json"]);
-  assert.deepEqual(fixScopeRefused(["Cargo.lock"], { prior: ["package.json"], texts: ["Item 2 adds zod to package.json"] }), ["Cargo.lock"]);
+  assert.deepEqual(fixScopeRefused(["package.json", "Cargo.lock", "uv.lock"], { scoped }), ["Cargo.lock", "uv.lock"]);
+  assert.deepEqual(fixScopeRefused(["pyproject.toml", "package-lock.json", "Cargo.lock"], { scoped }), ["package-lock.json", "Cargo.lock"]);
+  assert.deepEqual(fixScopeRefused(["Cargo.toml", "poetry.lock", "yarn.lock"], { scoped }), ["poetry.lock", "yarn.lock"]);
+  assert.deepEqual(fixScopeRefused(["web/package.json", "package-lock.json", "api/package-lock.json"], { scoped }), ["package-lock.json", "api/package-lock.json"]);
+  assert.deepEqual(fixScopeRefused(["Cargo.lock"], { prior: ["package.json"], scoped: ["package.json"] }), ["Cargo.lock"]);
   // The pair brings in the lockfile only, never a pin beside it.
-  assert.deepEqual(fixScopeRefused(["package.json", "package-lock.json", ".nvmrc", ".npmrc"], { texts: [plan, red] }), [".nvmrc", ".npmrc"]);
-  // A name inside a longer one is not that file.
-  assert.equal(namesPath("see Dockerfile.dev and my.nvmrc.bak", "Dockerfile"), false);
-  assert.equal(namesPath("see Dockerfile.dev and my.nvmrc.bak", ".nvmrc"), false);
-  assert.equal(namesPath("node version from .nvmrc.", ".nvmrc"), true);
-  assert.equal(namesPath("(web/yarn.lock)", "yarn.lock"), true);
+  assert.deepEqual(fixScopeRefused(["package.json", "package-lock.json", ".nvmrc", ".npmrc"], { scoped }), [".nvmrc", ".npmrc"]);
   // The repository's own setup and install commands name its setup scripts: toolchain, unless the scope names them.
   // Every argument word is a path to match (one naming no file matches nothing); absolute paths, ~, URLs and .. are none.
   assert.deepEqual(commandPaths(`bash scripts/setup.sh && FOO=1 sh "./tools/install-deps.sh" --dir=vendor/x; curl -fsSL https://x.test/a.sh | sh; source ~/.env; ../up.sh; make setup`), ["scripts/setup.sh", "tools/install-deps.sh", "vendor/x"]);
@@ -645,18 +647,22 @@ test("fix-pass scope: toolchain, lockfile and CI files outside the plan and the 
   assert.deepEqual(setupPaths({ install: "pip install -r requirements.txt" }).paths, []);
   assert.deepEqual(setupPaths({ install: "pip install -r requirements-dev.txt -c constraints.txt && npm ci --prefix web/package.json" }).paths.filter((p) => /requirements|constraints|package\.json$/.test(p)), []);
   assert.deepEqual(setupPaths({ setup: "bash scripts/setup.sh", install: "poetry install -C api/pyproject.toml && bundle install --gemfile=Gemfile && cargo fetch --locked Cargo.lock" }).paths, ["scripts/setup.sh"]);
-  assert.deepEqual(fixScopeRefused(["requirements.txt"], { texts: [plan, red], extra: setupPaths({ install: "pip install -r requirements.txt" }).paths }), []);
+  assert.deepEqual(fixScopeRefused(["requirements.txt"], { scoped, extra: setupPaths({ install: "pip install -r requirements.txt" }).paths }), []);
   // The common layouts too: a requirements/ or constraints/ directory, a prefixed name. Other files there stay named.
   assert.deepEqual(setupPaths({ install: "pip install -r requirements/dev.txt -r dev-requirements.txt -c constraints/base.in -r test_requirements.txt" }).paths, []);
   assert.deepEqual(setupPaths({ install: "pip install -r requirements/build.sh -r tools/requirements-gen.py" }).paths, ["requirements/build.sh", "tools/requirements-gen.py"]);
   const extra = setupPaths({ setup: "bash scripts/setup.sh" }).paths;
-  assert.deepEqual(fixScopeRefused(["src/parse.ts", "scripts/setup.sh", "scripts/other.sh"], { prior: ["src/parse.ts"], texts: [plan, red], extra }), ["scripts/setup.sh"]);
-  assert.deepEqual(fixScopeRefused(["scripts/setup.sh"], { texts: ["setup fails: scripts/setup.sh line 3"], extra }), []);
+  assert.deepEqual(fixScopeRefused(["src/parse.ts", "scripts/setup.sh", "scripts/other.sh"], { prior: ["src/parse.ts"], scoped, extra }), ["scripts/setup.sh"]);
+  assert.deepEqual(fixScopeRefused(["scripts/setup.sh"], { scoped: ["scripts/setup.sh"], extra }), []);
   assert.deepEqual(fixScopeRefused(["scripts/setup.sh"], { prior: ["scripts/setup.sh"], extra }), []);
-  assert.deepEqual(fixScopeRefused(["toolchain/fetch.sh"], { texts: [plan, red], paths: ["toolchain/"] }), ["toolchain/fetch.sh"]);
+  assert.deepEqual(fixScopeRefused(["toolchain/fetch.sh"], { scoped, paths: ["toolchain/"] }), ["toolchain/fetch.sh"]);
   const reason = fixScopeReason(["a/.nvmrc", "b", "c", "d", "e", "f", "g"]);
   assert.match(reason, /^a fix pass changed a\/\.nvmrc, b, c, d, e and 2 more \(toolchain, lockfile or CI configuration\)/);
   assert.deepEqual(decideExit({ harness: { ok: true }, pr: { exists: true, draft: true }, commits: 2, validation: { passes: 1, green: false, scope: reason } }), { exit: "blocked", reason, cause: "work" });
+});
+
+test("#963: prose that names a toolchain file puts it in no fix pass's scope; the plan's Files: lines do", () => {
+  assert.deepEqual(fixScopeRefused(["package.json", ".nvmrc"], { scoped: plannedFiles("Do not touch .nvmrc.\nFiles: package.json") }), [".nvmrc"]);
 });
 
 test("#414: toolchain by exact lists and the toolchain_paths setting, never by a name guess; the fence check is asked only about what it may let go", () => {
@@ -690,7 +696,7 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(scopeRefusal(["a.lock", ".npmrc"], undecided).cause, undefined, "a file never asked about makes it the work's");
   // The Block names what the fence check said; its cause is the work's unless it gave no answer.
   const reason = fixScopeReason(["package-lock.json"], [], ["package-lock.json: judged to weaken or sidestep the check at 0.91"]);
-  assert.match(reason, /\(toolchain, lockfile or CI configuration\), which neither the plan nor the failing check names; the fence check: package-lock\.json: judged to weaken/);
+  assert.match(reason, /\(toolchain, lockfile or CI configuration\), which neither the plan.s `Files:` lines nor the review comments it answers list; the fence check: package-lock\.json: judged to weaken/);
   const exit = (more) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true }, commits: 2, ...more });
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "outage" } }).cause, "outage");
   assert.equal(exit({ validation: { passes: 1, green: false, scope: reason, scopeCause: "nonsense" } }).cause, "work");
@@ -723,7 +729,7 @@ test("workflowScopeRefused: GitHub's own phrase on the ref's own line only", () 
 
 test("a file named like an Object.prototype key is never read as a lockfile pair", () => {
   for (const name of ["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"]) {
-    assert.deepEqual(fixScopeRefused([name], { prior: ["src/parse.ts"], texts: ["fix src/parse.ts"], extra: [name] }), [name]);
+    assert.deepEqual(fixScopeRefused([name], { prior: ["src/parse.ts"], scoped: ["src/parse.ts"], extra: [name] }), [name]);
   }
 });
 
