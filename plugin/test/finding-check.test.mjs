@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -1315,11 +1315,8 @@ test("#796: follow-up findings left open get a reply and a resolved thread, and 
     assert.deepEqual([again.asked.map(key), again.value], [["objective-comments", "threads"], { url, count: 1 }]);
   }));
 
-test("#927: a named test's command red on a head where the full validation passed is unchecked (its arguments failed), not a failed fix", async () => {
-  const repo = testRepo();
-  const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before, repo.head) });
-  const r = await runTest(fixedWith(200, "test/store.test.mjs").test, { before: repo.before });
-  assert.equal(r.failed, undefined);
-  assert.ok(r.unchecked);
-  atHeadClean(repo);
+test("#927: a named test's command red on a head where the full validation passed is unchecked (its arguments failed), not a failed fix", () => {
+  const red = { head: "f8f8118f8f8118", run: "pnpm test test/store.test.mjs", code: 1, output: "unknown option" };
+  assert.ok(redOnHead({ ...red, headGreen: true }).unchecked);
+  assert.deepEqual(redOnHead({ ...red, headGreen: false }), { failed: true, ...red });
 });

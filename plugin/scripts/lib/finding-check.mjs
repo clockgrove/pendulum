@@ -468,6 +468,14 @@ export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env
 }
 
 /**
+ * What a red of a reply's named test on the PR's head means (#927): on a head known green (`headGreen`, the full
+ * validation passed there) its command failed on the arguments the reply gave it, not on the test, so the reply goes to
+ * the re-check (`unchecked`); on a head not known green it is a failed fix.
+ */
+export const redOnHead = ({ head, run, code, output, headGreen }) =>
+  headGreen ? { unchecked: `\`${run}\` failed on ${short(head)}, where the full validation passed, so its arguments failed, not the test` } : { failed: true, head, run, code, output };
+
+/**
  * The runner of the test a reply names (#516) for checkAnswers. The exact check is that the test fails without the fix
  * and passes with it: `runTest(test, {before})` runs the reply's test (handoff.mjs namedTest) by the repository's own
  * validation command, through the stage's validation path (checkout.mjs runValidation: the stage's sandbox and env), in
@@ -548,8 +556,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     if (!after.unchecked && !(await atHead())) {
       if (!after.green) {
         seen.headGreen = false;
-        if (await greenOf(head)) return { unchecked: `\`${line}\` failed on ${short(head)}, where the full validation passed, so its arguments failed, not the test` };
-        return { failed: true, head, run: line, code: after.code, output: after.output };
+        return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
       }
       seen.headGreen = true;
     } else {
