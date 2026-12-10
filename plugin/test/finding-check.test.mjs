@@ -393,7 +393,7 @@ test("#368: findings still open after the answer pass get another answer round w
     let record = null;
     for (let round = 1; round <= ANSWER_ROUNDS; round += 1) {
       const d = await exitOn(record, { open });
-      assert.deepEqual(d.result, { exit: "delivered", rerun: true, reason: `2 reviewer finding(s) still open after the answer pass (src/b.ts:9; src/c.ts:4); the review runs again to answer them (round ${round} of ${ANSWER_ROUNDS})` });
+      assert.deepEqual(d.result, { exit: "delivered", rerun: true, relabelled: true, reason: `2 reviewer finding(s) still open after the answer pass (src/b.ts:9; src/c.ts:4); the review runs again to answer them (round ${round} of ${ANSWER_ROUNDS})` });
       assert.deepEqual(d.names, ["rounds", "record", "label"], "the round recorded, then the review label back on");
       record = d.record;
     }
@@ -446,7 +446,7 @@ test("#368: an answer the re-check held with no verdict costs no answer round: t
   asPendulum(async () => {
     const open = [{ id: 300, path: "src/merge.ts", line: 8 }];
     const d1 = await exitOn(null, { open, unjudged: [{ id: 300, error: "unavailable" }], model: "claude-fable-5-2" });
-    assert.deepEqual(d1.result, { exit: "delivered", rerun: true, reason: `${WHO} gave no verdict (unavailable) on the answers to 1 reviewer finding(s) (src/merge.ts:8); the review runs again to judge them, with no worker pass (1 of ${FINDING_CHECK_TRIES} stages without a verdict)` });
+    assert.deepEqual(d1.result, { exit: "delivered", rerun: true, relabelled: true, reason: `${WHO} gave no verdict (unavailable) on the answers to 1 reviewer finding(s) (src/merge.ts:8); the review runs again to judge them, with no worker pass (1 of ${FINDING_CHECK_TRIES} stages without a verdict)` });
     assert.deepEqual(d1.names, ["rounds", "record", "label"]);
     assert.equal(roundsOf(d1.record).rounds.length, 0, "no answer round taken");
     assert.deepEqual(checkState(roundsOf(d1.record)), { unjudged: [300], failed: 1, error: "unavailable", judgeOnly: true }, "the next stage only judges: no worker pass for them");
@@ -1320,3 +1320,9 @@ test("#927: a named test's command red on a head where the full validation passe
   assert.ok(redOnHead({ ...red, headGreen: true }).unchecked);
   assert.deepEqual(redOnHead({ ...red, headGreen: false }), { failed: true, ...red });
 });
+
+test("#911: in a round the stage takes itself, answers with no verdict still put the review label back, marked, so the stage leaves it on for the stage that judges them", () =>
+  asPendulum(async () => {
+    const d = await exitOn(null, { open: [{ id: 300, path: "src/c.ts", line: 4 }], unjudged: [{ id: 300, error: "unavailable" }], stay: true });
+    assert.deepEqual([d.names.includes("label"), d.result.relabelled, d.result.stay, d.result.rerun], [true, true, undefined, true]);
+  }));

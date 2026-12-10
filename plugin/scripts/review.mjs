@@ -2764,6 +2764,8 @@ async function main() {
       const stay = here && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
       if (!stay) await dropOnce();
       await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
+      // The exit put the label back itself (an answer with no verdict, for the next stage to judge): it stays on.
+      if (decision.relabelled) labelDropped = true;
       if (decision.stay) {
         // The exit this round committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing,
         // so the stage stops on it now, as confirmRunning does; a later one fences the next round as any stop does.

@@ -4808,7 +4808,8 @@ export async function openFindingsExit(decision, { repo, issue, prNumber, object
  * openFindingsExit's reads and writes as steps (steps.mjs), its whole decision: `{write: "follow-ups", findings}` (the
  * follow-up findings to list on the Objective and resolve: finding-check.mjs listFollowUps), `{read: "rounds"}` (the answer rounds record:
  * readAnswerRounds), `{write: "record", body}` (that record, written whole: answerRecordBody) and `{write: "label"}`
- * (the review label back on; with `stay`, a round taken is marked `decision.stay` instead). A step that fails Blocks
+ * (the review label back on, marked `decision.relabelled`; with `stay`, a round taken is marked `decision.stay` instead,
+ * while an answer with no verdict still puts the label back for the next stage to judge it). A step that fails Blocks
  * as exitStep does. Returns `decision`, changed.
  */
 export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjudged = [], found = [], model = null, limit = null, sendBack = false, stay = false, policy = "all", thirdParty = [], now = Date.now, note = log }) {
@@ -4850,7 +4851,13 @@ export function* findingsExitSteps(decision, { issue, prNumber, open = [], unjud
     Object.assign(decision, { exit: "blocked", cause: checkCause(codes[0]), reason: `${who} gave no verdict (${check.error}) on the answers to ${pending.length} reviewer finding(s) on PR #${prNumber} in ${tries} review stages in a row: ${where(pending)}. Check the harness login this stage runs on and its usage, then ${RESUME_OBJECTIVE}` });
     return decision;
   }
-  const relabel = (what) => exitSteps(decision, `${what} and the review label could not be re-applied`, { write: "label" });
+  // The label back on is the exit's: `relabelled` tells a stage that kept it on through its round (review.mjs, #911) not
+  // to take it off again.
+  const relabel = function* (what) {
+    const put = yield* exitSteps(decision, `${what} and the review label could not be re-applied`, { write: "label" });
+    if (put) decision.relabelled = true;
+    return put;
+  };
   if (!judged.length) {
     const ok = yield* exitSteps(decision, `the finding check's record on PR #${prNumber} could not be written`, { write: "record", body: answerRecordBody(issue, prNumber, { rounds: rec.rounds, checks: [...rec.checks, { at: new Date(now()).toISOString(), ...check }] }) });
     if (!ok) return decision;
