@@ -570,7 +570,7 @@ test("report (S3): only a PR from the repository itself counts, and an open issu
   assert.equal(outcomeOf({ ...closed, labels: [{ name: "pendulum:question" }] }, [], { pullsRead: false }), "question");
 });
 
-test("report (S8): a pass's relayed key spend is `api` in its ledger entry and in the pass breakdown", async () => {
+test("report (S8, #887): a pass's relayed key spend is `api` in its ledger entry, and its own worker-key row in the pass breakdown", async () => {
   const [entry] = passLedger([{ harness: "codex", model: "gpt-6.1-sol", label: "work-1", usd: 0.5, workerKeyUsd: 0.2, tokens: { input: 1, output: 1, cached: 0 }, billing: "subscription" }], "subscription");
   assert.deepEqual([entry.usdByBilling, entry.workerKeyUsd], [{ subscription: 0.3, api: 0.2 }, 0.2]);
   const w = world();
@@ -579,7 +579,8 @@ test("report (S8): a pass's relayed key spend is `api` in its ledger entry and i
   // The stage's own figure split the same way, so its passes fit in it.
   rec.usdByBilling = { api: 0.20637, subscription: 0.15 };
   const { json: r } = await report(w, { issue: 3 });
-  assert.deepEqual(usd(r.breakdowns.pass.find((x) => x.key === "work")), { api: 0.05, subscription: 0.15, credits: 0, unknown: 0, sandbox: 0 });
+  assert.deepEqual(usd(r.breakdowns.pass.find((x) => x.key === "work")), { api: 0, subscription: 0.15, credits: 0, unknown: 0, sandbox: 0 });
+  assert.deepEqual(usd(r.breakdowns.pass.find((x) => x.key === "worker-key")), { api: 0.05, subscription: 0, credits: 0, unknown: 0, sandbox: 0 });
   // Cost per model minute: each kind over the same priced minutes, never summed.
   assert.deepEqual(Object.keys(byIssue(r, 3).usdPerModelMinute).sort(), ["api", "subscription"]);
   assert.equal(byIssue(r, 3).usdPerModelMinute.subscription.modelMinutes, byIssue(r, 3).usdPerModelMinute.api.modelMinutes);
