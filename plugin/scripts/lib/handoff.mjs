@@ -1184,7 +1184,7 @@ export async function handoverApplied(repo, issue, opts) {
   const events = await rest(`repos/${repo.full}/issues/${issue}/timeline?per_page=100`, { ...opts, paginate: true }).catch(() => null);
   if (!Array.isArray(events) || !self) return false;
   // The permission, read now, of each person (no bot) other than Pendulum's login who took the label off; null unread.
-  const takers = new Set(events.filter((e) => e.event === "unlabeled" && e.label?.name === HANDOVER_LABEL).map((e) => String(e.actor?.login || "")).filter((l) => l.toLowerCase() !== self && !/\[bot\]$/i.test(l)));
+  const takers = new Set(events.filter((e) => e.event === "unlabeled" && e.label?.name === HANDOVER_LABEL && e.actor?.type !== "Bot").map((e) => String(e.actor?.login || "")).filter((l) => l.toLowerCase() !== self));
   const permissions = new Map();
   for (const login of takers) permissions.set(login, await collaboratorPermission(repo, login, opts).catch(() => null));
   return appliedFrom(events, self, permissions);
@@ -1193,7 +1193,7 @@ export async function handoverApplied(repo, issue, opts) {
 /**
  * handoverApplied's reading of the issue's timeline (`events`): whether, after Pendulum's login (`self`, lower case)
  * last applied the label, it was taken off by that login or by someone whose permission (`permissions`, login to
- * permission, null unread) is a writer's (HANDOVER_WRITERS). A bot's removal never counts.
+ * permission, null unread) is a writer's (HANDOVER_WRITERS). A bot's removal (its actor's `type` Bot) never counts.
  */
 export function appliedFrom(events, self, permissions) {
   let applied = false;
@@ -1202,7 +1202,7 @@ export function appliedFrom(events, self, permissions) {
     const login = String(e.actor?.login || "");
     const mine = login.toLowerCase() === self;
     if (e.event === "labeled" && mine) applied = false;
-    if (e.event === "unlabeled" && (mine || (!/\[bot\]$/i.test(login) && HANDOVER_WRITERS.has(permissions.get(login))))) applied = true;
+    if (e.event === "unlabeled" && (mine || (e.actor?.type !== "Bot" && HANDOVER_WRITERS.has(permissions.get(login))))) applied = true;
   }
   return applied;
 }

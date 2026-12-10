@@ -1130,7 +1130,8 @@ export function* postReviewSteps({ number, body, comments, note = log }) {
 }
 
 /**
- * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, path, line, by, answered}`, and
+ * The PR's review threads as Pendulum sorts them, each `{id, rootId, resolved, author, authorType, path, line, by, answered}`
+ * (`authorType` the root comment author's GraphQL type: Bot for an App), and
  * `writer` and `judged` on an unlisted one's, and `unverified` on one whose opener is a member or collaborator whose push
  * access no read settled (logic.mjs unverifiedMember: the read failed or was past its bound), read with `unlisted`: `rootId` the root comment's REST id, `author` the root comment's, named as REST names it (an App's `<slug>[bot]`; GraphQL
  * names a Bot without the suffix), `line` the current line, else the original one. `by` is "ours" for a thread Pendulum's
@@ -1195,7 +1196,7 @@ export function threadsOf(nodes, { issue, thirdParty = [], unlisted = false }) {
     const unverified = unlisted && !!root && !ours && !theirs && !other && unverifiedMember(opener);
     const replies = comments.slice(1).map((c) => asRest(c.author, c.authorAssociation, c.body));
     const answered = ours ? isPlaceholder(root.body) || replies.some(personAnswer) : theirs || (other && !writer) ? replies.some((r) => answersComment(author, r)) : false;
-    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), answered };
+    return { id: t.id, rootId: root?.databaseId ?? null, resolved: !!t.isResolved, author, authorType: root?.author?.__typename ?? null, path: t.path ?? null, line: t.line ?? t.originalLine ?? null, by: ours ? "ours" : theirs ? "named" : other ? "unlisted" : null, ...(other ? { writer, judged: writer && replies.some(judgedReply) } : {}), ...(unverified ? { unverified } : {}), answered };
   });
 }
 /** The most pages of 100 review threads reviewThreads reads. */
