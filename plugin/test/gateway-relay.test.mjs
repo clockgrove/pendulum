@@ -7,7 +7,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after as afterAll, test } from "node:test";
-import { MAX_WAITING, CALL_LOG, UNIX_SOCKET_PATH_MAX, EDITS_MAX_BYTES, UPSTREAM_KEEPALIVE_MS, upstreamRequest, RELAYED_NAME, RELAY_PING, addKeySpend, costOf, gatewayRefusalOf, keyCutter, modelOf, openRelay, routeOf, stageBlockReason, tokenMatches, withGatewayRefusal } from "../scripts/lib/gateway-relay.mjs";
+import { CALL_LOG, boundOf, priceList, UNIX_SOCKET_PATH_MAX, EDITS_MAX_BYTES, UPSTREAM_KEEPALIVE_MS, upstreamRequest, RELAYED_NAME, RELAY_PING, addKeySpend, costOf, gatewayRefusalOf, keyCutter, modelOf, openRelay, routeOf, stageBlockReason, tokenMatches, withGatewayRefusal } from "../scripts/lib/gateway-relay.mjs";
 import { relayProbeCommand, relayShimScript, writeRelayShim } from "../scripts/lib/relay-shim.mjs";
 import { RELAY_SOCKET_DIR_ENV, RELAY_SOCKET_ROOT, SOCKET_DIR_RECORD, checkSocketRoot, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, makeSocketDir, openWorkerRelay, readSocketDirRecord, relaySocketDir, unrelayedGatewayKeys } from "../scripts/lib/worker-relay.mjs";
 import { STAGE_RECORD, reapSocketDirs, relaysGatewayKey } from "../scripts/local.mjs";
@@ -262,7 +262,7 @@ test("relay pricing: the larger of reported and looked up; a forged echo, an unk
   }
 });
 
-test("relay cap: billable calls one at a time, each checked once the one before is priced; parallel calls pass the cap by one call at most (B2)", async () => {
+test("relay cap: with no price list billable calls run one at a time, each checked once the one before is priced; parallel calls pass the cap by one call at most (B2)", async () => {
   let inflight = 0;
   let most = 0;
   const gw = await fakeGateway({
@@ -282,7 +282,7 @@ test("relay cap: billable calls one at a time, each checked once the one before 
     const statuses = await Promise.all(Array.from({ length: 20 }, () => call(relay.socketPath, { token: relay.token }).then((r) => r.status)));
     const pass = await relay.endPass();
     assert.equal(most, 1, "never two billable calls in flight");
-    assert.deepEqual([statuses.filter((x) => x === 200).length, statuses.filter((x) => x === 402 || x === 429).length], [2, 18], "8 wait their turn and are refused at the cap; the rest are turned away (429)");
+    assert.deepEqual([statuses.filter((x) => x === 200).length, statuses.filter((x) => x === 402).length], [2, 18], "with no price list each waits its turn alone, and is refused at the cap");
     assert.deepEqual([pass.usd, pass.calls, pass.capped], [2, 2, true], "$2 of a $2 budget: at most one call past it");
     relay.beginPass(0);
     assert.equal((await call(relay.socketPath, { token: relay.token })).status, 402, "nothing left: nothing relayed");
@@ -627,14 +627,13 @@ test("with a cap, calls waiting their turn when the pass ends are refused, never
     g.beginPass(100);
     const first = call(g.socketPath, { token: g.token, body: '{"wait":true}' });
     await inFlight;
-    // One more than may wait: the first answer is the 429 of the one that found the queue full, so the others wait.
-    const queued = Array.from({ length: MAX_WAITING + 1 }, () => call(g.socketPath, { token: g.token }));
-    const full = await Promise.race(queued);
-    assert.equal(full.status, 429);
+    // No price list: each waits for the one in flight, with no limit on how many wait.
+    const queued = Array.from({ length: 12 }, () => call(g.socketPath, { token: g.token }));
+    while (g.totals().waiting < 12) await new Promise((r) => setImmediate(r));
     const ended = g.endPass();
     hold();
-    const statuses = (await Promise.all(queued)).map((x) => x.status).sort();
-    assert.deepEqual(statuses, [...Array(MAX_WAITING).fill(403), 429]);
+    const statuses = (await Promise.all(queued)).map((x) => x.status);
+    assert.deepEqual(statuses, Array(12).fill(403));
     assert.equal((await first).status, 200);
     const pass = await ended;
     assert.deepEqual([pass.usd, pass.calls], [1, 1]);
@@ -1702,6 +1701,131 @@ test("video (#843): a start whose body is no JSON object is refused, as one with
   } finally {
     await relay.close();
     await gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #903: reserve before send. A decision model the price list bounds at $0.001 per byte of request, nothing for output.
+const DECIDE = { path: "/v4/ai/decision-model", model: "acme/decide-1", body: '{"stateParts":[{"type":"text","text":"x"}]}' };
+const DECIDE_LIST = { data: [{ id: DECIDE.model, type: "evaluation", max_tokens: 0, pricing: { input: "0.001", output: "0" } }] };
+const DECIDE_BOUND = DECIDE.body.length * 0.001;
+const decide = (relay, model = DECIDE.model) => call(relay.socketPath, { token: relay.token, path: DECIDE.path, body: DECIDE.body, headers: { "ai-model-id": model } });
+const tick = () => new Promise((r) => setImmediate(r));
+/** Every call held at the stand-in gateway (`holds`) let go, one at a time as each arrives, until `calls` have all answered. */
+async function drain(holds, calls) {
+  let done = false;
+  const all = Promise.all(calls).finally(() => (done = true));
+  while (!done) {
+    if (holds.length) holds.shift()();
+    await tick();
+  }
+  return all;
+}
+/** A stand-in gateway whose decision calls each wait for `gate(n)` (n: the calls in flight) and cost `cost()`. */
+async function decisionGateway(gate, cost) {
+  const g = { inflight: 0, most: 0 };
+  g.gw = await fakeGateway({
+    "/v1/models": { body: DECIDE_LIST },
+    [DECIDE.path]: async () => {
+      g.inflight += 1;
+      g.most = Math.max(g.most, g.inflight);
+      await gate(g.inflight);
+      g.inflight -= 1;
+      return { body: { answers: {}, providerMetadata: { gateway: { cost: String(cost()) } } } };
+    },
+  });
+  return g;
+}
+
+test("#903 bound: a call's worst case from its request and the price list; any term the request cannot bound is no bound", () => {
+  const list = priceList({ data: [...DECIDE_LIST.data, { id: "acme/chat", max_tokens: 1000, pricing: { input: "0.000001", output: "0.000004", input_tiers: [{ cost: "0.000002", min: 0 }], regional: { us: { output: "0.000005" } } } }, { id: "acme/search", max_tokens: 1000, pricing: { input: "0.000001", output: "0.000004", web_search: "10" } }, { id: "acme/img", pricing: { image: "0.04", image_dimension_quality_pricing: [{ size: "2048x2048", cost: "0.1" }] } }, { id: "acme/vid", video_capabilities: { supported_durations_seconds: [4, 8] }, pricing: { video_duration_pricing: [{ resolution: "720p", cost_per_second: "0.1" }, { resolution: "1080p", cost_per_second: "0.2" }] } }] });
+  const json = (o) => Buffer.from(JSON.stringify(o));
+  const bound = (path, model, o) => boundOf({ path, model, body: json(o), type: "application/json", prices: list });
+  assert.equal(bound(DECIDE.path, DECIDE.model, { q: "x" }), 9 * 0.001, "input bytes at its rate; no output rate");
+  const chat = { prompt: "hi", maxOutputTokens: 100 };
+  assert.equal(bound("/v4/ai/language-model", "acme/chat", chat), json(chat).length * 0.000002 + 100 * 0.000005, "the highest input and output rates, the request's own output cap");
+  assert.equal(bound("/v4/ai/language-model", "acme/chat", { prompt: "hi" }), json({ prompt: "hi" }).length * 0.000002 + 1000 * 0.000005, "no cap: the model's listed maximum output");
+  assert.equal(bound("/v4/ai/image-model", "acme/img", { prompt: "x", n: 3 }), 3 * 0.1, "n images at the highest per-image price");
+  assert.equal(bound("/v4/ai/video-model/start", "acme/vid", { prompt: "x" }), 8 * 0.2, "the longest duration at the highest per-second price");
+  assert.equal(bound("/v4/ai/language-model", "acme/search", { prompt: "hi" }), null, "a per-search fee: no bound");
+  assert.equal(bound("/v4/ai/language-model", "acme/chat", { prompt: [{ type: "file", data: "https://example.invalid/a.png" }] }), null, "content by address: no bound");
+  assert.equal(bound(DECIDE.path, "acme/unlisted", { q: "x" }), null, "a model the list does not name: no bound");
+  assert.equal(bound("/v1/responses", "acme/chat", { input: "hi", max_tokens: 1 }), json({ input: "hi", max_tokens: 1 }).length * 0.000002 + 1000 * 0.000005, "a cap in a field its route ignores: the listed maximum applies");
+  assert.equal(bound("/v4/ai/language-model", "acme/chat", { prompt: [{ type: "file", mediaType: "application/pdf", data: "JVBERi0=" }], maxOutputTokens: 1 }), null, "a document: its tokens follow its pages, not its bytes");
+  const deep = Buffer.from(`{"x":${"[".repeat(200_000)}${"]".repeat(200_000)}}`);
+  assert.equal(typeof boundOf({ path: DECIDE.path, model: DECIDE.model, body: deep, type: "application/json", prices: list }), "number", "any depth is walked, never thrown on");
+});
+
+test("#903 relay: with room under the cap, concurrent decision calls are all in flight at once and the pass books their sum", { timeout: 20_000 }, async () => {
+  const N = 6;
+  let open;
+  const all = new Promise((r) => (open = r));
+  const g = await decisionGateway((n) => (n === N && open(), all), () => 0.002);
+  const dir = mkdtempSync(join(tmpdir(), "relay-reserve-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1] });
+  try {
+    relay.beginPass(5);
+    const statuses = (await Promise.all(Array.from({ length: N }, () => decide(relay)))).map((r) => r.status);
+    assert.deepEqual([statuses, g.most], [Array(N).fill(200), N]);
+    const pass = await relay.endPass();
+    assert.deepEqual([pass.usd, pass.calls], [0.012, N]);
+  } finally {
+    await relay.close();
+    await g.gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#903 relay: a call whose bound does not fit waits and goes when a settlement frees enough; a model the list cannot bound runs alone", { timeout: 20_000 }, async () => {
+  const holds = [];
+  const g = await decisionGateway(() => new Promise((r) => holds.push(r)), () => DECIDE_BOUND / 10);
+  const dir = mkdtempSync(join(tmpdir(), "relay-reserve-wait-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1] });
+  try {
+    // Room for two bounds, not three.
+    relay.beginPass(DECIDE_BOUND * 2.5);
+    const calls = Array.from({ length: 3 }, () => decide(relay));
+    while (holds.length < 2 || relay.totals().waiting < 1) await tick();
+    assert.deepEqual([g.inflight, relay.totals().waiting], [2, 1], "the third waits");
+    holds.shift()();
+    while (holds.length < 2) await tick();
+    assert.equal(g.inflight, 2, "the first settled: the third is in flight");
+    assert.deepEqual((await drain(holds, calls)).map((r) => r.status), [200, 200, 200]);
+    const pass = await relay.endPass();
+    assert.deepEqual([pass.usd, pass.calls], [Math.round(DECIDE_BOUND * 0.3 * 1e6) / 1e6, 3]);
+    // An unlisted model: no bound, so each runs alone.
+    relay.beginPass(5);
+    g.most = 0;
+    await drain(holds, Array.from({ length: 3 }, () => decide(relay, "acme/unlisted")));
+    assert.equal(g.most, 1);
+    await relay.endPass();
+  } finally {
+    await relay.close();
+    await g.gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#903 relay: a call booked above its bound is marked and its model then runs alone, so the cap is passed by one call at most", { timeout: 20_000 }, async () => {
+  const holds = [];
+  const g = await decisionGateway(() => new Promise((r) => holds.push(r)), () => DECIDE_BOUND * 4);
+  const dir = mkdtempSync(join(tmpdir(), "relay-reserve-over-"));
+  const callLog = join(dir, "usage", CALL_LOG);
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1], callLog });
+  try {
+    const budget = DECIDE_BOUND * 10;
+    relay.beginPass(budget);
+    assert.equal((await drain(holds, [decide(relay)]))[0].status, 200);
+    const statuses = (await drain(holds, Array.from({ length: 4 }, () => decide(relay)))).map((r) => r.status).sort();
+    const pass = await relay.endPass();
+    assert.equal(g.most, 1, "after the over-bound call, its model's calls ran one at a time");
+    assert.deepEqual(statuses, [200, 200, 402, 402], "each checked against what the one before booked");
+    assert.ok(pass.usd <= budget + DECIDE_BOUND * 4 && pass.capped, "past the cap by one call at most");
+    const lines = readFileSync(callLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual([lines[0].overBound, lines[0].bound, lines[1].alone], [true, Math.round(DECIDE_BOUND * 1e6) / 1e6, true]);
+  } finally {
+    await relay.close();
+    await g.gw.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

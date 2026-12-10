@@ -41,13 +41,18 @@
 //   the relay or the stage: the stage goes on, and only the gateway key's own budget bounds what they really cost.
 // - The call log: one line per call in the stage's usage directory (CALL_LOG), no body and no key; a video job's status
 //   polls only on the line of the one that books it.
-// - The cap: calls are relayed only while a harness pass runs, one billable call at a time, each only once the calls
-//   before it are priced (or known to be of unknown cost), and only while the pass's spend through the key is under the
-//   pass's budget (what max_usd left when the pass started). The check counts the dollars the gateway reported, so key
-//   spend can pass what max_usd left by the cost of the call sent last. Spend the gateway did not report is unknown and
-//   never counted against the cap, so the cap can be passed by it; the harness's own spend in a running pass is not read
-//   here either (only its final, reported figure counts, between passes). The gateway key's own budget bounds what is
-//   really spent.
+// - The cap: calls are relayed only while a harness pass runs, and only while the pass's spend through the key is under
+//   the pass's budget (what max_usd left when the pass started). Reserve before send (#903): each billable call is
+//   bounded before it is sent, its worst case from its request and the gateway's own price list (`GET /v1/models`, read
+//   once per pass; boundOf), and is admitted while the pass's booked dollars, the reservations of the calls in flight
+//   and its bound fit in the budget; else it waits, in arrival order, holding no reservation and no body, until
+//   settlements free enough. Its reservation is freed once its cost is booked and any lookup that may add to it has
+//   ended. A call the price list cannot bound runs alone, as every call did before; so does one whose bound does not fit
+//   even with nothing else in flight, so the cap can be passed by that one call's cost. A call booked above its bound
+//   is marked in the call log, and its model runs alone for the rest of the pass. Spend the gateway did not report is
+//   unknown and never counted against the cap, so the cap can be passed by it; the harness's own spend in a running
+//   pass is not read here either (only its final, reported figure counts, between passes). The gateway key's own
+//   budget bounds what is really spent.
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync, rmSync } from "node:fs";
 import http from "node:http";
@@ -85,7 +90,7 @@ export const ENDPASS_LOOKUP_MS = 5 * 60_000;
 /**
  * How long a complete answer's lookup goes on while the lookup itself fails (a 5xx, a 429, a network error: anything but
  * a cost or "no record"), and how far apart its further tries are. The call was billed and only this endpoint prices it,
- * so the relay waits, holding the turn, for the real figure. Ten minutes is half of what one relayed call may itself
+ * so the relay waits, holding the call's place at the cap, for the real figure. Ten minutes is half of what one relayed call may itself
  * take (UPSTREAM_TIMEOUT_MS), so a queued caller waits no longer than it already may; past it the call is of unknown
  * cost, as for a record that never comes.
  */
@@ -93,12 +98,6 @@ export const LOOKUP_OUTAGE_MS = 10 * 60_000;
 export const LOOKUP_RETRY_MS = 15_000;
 /** The most of a lookup's Retry-After the relay waits before its next try. */
 export const LOOKUP_RETRY_AFTER_MAX_MS = 60_000;
-/**
- * The Retry-After, in seconds, on the relay's own refusal a client should simply try again: its queue is full (429). A
- * client that retries on its own backoff alone gives up within seconds, while the queue ahead of it takes that long per
- * call.
- */
-export const RELAY_RETRY_AFTER_S = { waiting: 10 };
 /**
  * How long a call may take upstream, sending to the last byte of its answer (a long image generation, a video's one-call
  * stream): the relay's only time limit on a sent call, with no first-byte or idle limit beside it. A video takes minutes,
@@ -118,7 +117,7 @@ export const BODY_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * An image edit's body cap: its reference images travel in it, base64 in JSON (a real four-photo turnaround came to
- * 38.5 MiB). Only one capped call's body is held at a time (one billable call in flight).
+ * 38.5 MiB). A call waiting at the cap holds no body; the first in line reads its own to bound it.
  */
 export const EDITS_MAX_BYTES = 128 * 1024 * 1024;
 
@@ -182,7 +181,7 @@ export const PRE_MODEL_ERRORS = new Set(["authentication_error", "invalid_reques
  */
 export const UNAVAILABLE_ERRORS = new Set(["service_unavailable_error", "overloaded_error", "rate_limit_exceeded", "rate_limit_error"]);
 /**
- * With a cap, how long a failed call that names its generation holds the turn waiting for another such call's record.
+ * With a cap, how long a failed call that names its generation holds its place at the cap waiting for another such call's record.
  * Past it the call goes on as a failure that names no generation (of unknown cost, never looked up), so a record that
  * never comes holds each later failure for this long at most, not for its lookup's two minutes.
  */
@@ -304,8 +303,180 @@ const GATEWAY_REFUSED_MORE = "Pendulum's gateway relay refuses further calls in 
 export const JOB_ENDS = new Set(["completed", "error", "cancelled"]);
 /** How often the relay polls an unbooked video job's status at a pass's end: the AI SDK's own interval (generateVideo's poll intervalMs default). */
 export const JOB_POLL_MS = 5000;
-/** The most billable calls waiting behind the one in flight while a cap is on; more get 429. */
-export const MAX_WAITING = 8;
+/**
+ * How long the relay waits for the gateway's price list (`GET /v1/models`) at a pass's first billable call. Past it, or
+ * on any failure, the pass has no price list: every billable call is one the relay cannot bound and runs alone, as
+ * before reservations.
+ */
+export const PRICES_TIMEOUT_MS = 60_000;
+
+/** A price list's per-token rates: input-side and output-side keys, and their `<key>_tiers` lists of {cost}. */
+const INPUT_RATES = new Set(["input", "input_cache_read", "input_cache_write", "audio_input_token_cost"]);
+const OUTPUT_RATES = new Set(["output", "audio_output_token_cost"]);
+/** The keys an `image_dimension_quality_pricing` entry or a `video_duration_pricing` entry may carry beside its cost. */
+const IMAGE_PRICE_KEYS = new Set(["cost", "size", "quality", "style", "min_pixels", "max_pixels"]);
+const VIDEO_PRICE_KEYS = new Set(["cost_per_second", "resolution", "mode", "audio", "voice_control", "duration_over_seconds"]);
+
+/**
+ * The highest of each rate a model's `pricing` lists (the gateway's `/v1/models`), over every variant it names (tiers by
+ * length, `regional`, `service_tiers`, `fast`), times its peak multiplier: {input, output, request, image, second, mult},
+ * or null when a term in it cannot be bounded from the request (a per-use fee such as `web_search`, a price that
+ * `varies_by_provider`, a token price per video, an image price per operation, or any key not named here) or it lists no
+ * rate at all.
+ */
+export function ratesOf(pricing) {
+  const r = { input: 0, output: 0, request: 0, image: 0, second: 0, mult: 1, any: false };
+  const take = (k, v) => {
+    const n = num(v);
+    if (n === null) return false;
+    r[k] = Math.max(r[k], n);
+    r.any = true;
+    return true;
+  };
+  const walk = (p) => {
+    if (!p || typeof p !== "object" || Array.isArray(p)) return false;
+    for (const [k, v] of Object.entries(p)) {
+      const tiers = k.endsWith("_tiers") ? k.slice(0, -"_tiers".length) : null;
+      if (INPUT_RATES.has(k) || OUTPUT_RATES.has(k)) {
+        if (!take(INPUT_RATES.has(k) ? "input" : "output", v)) return false;
+      } else if (tiers && (INPUT_RATES.has(tiers) || OUTPUT_RATES.has(tiers))) {
+        if (!Array.isArray(v) || !v.every((t) => take(INPUT_RATES.has(tiers) ? "input" : "output", t?.cost))) return false;
+      } else if (k === "request" || k === "image") {
+        if (!take(k, v)) return false;
+      } else if (k === "image_dimension_quality_pricing") {
+        if (!Array.isArray(v) || !v.every((e) => e && typeof e === "object" && Object.keys(e).every((x) => IMAGE_PRICE_KEYS.has(x)) && take("image", e.cost))) return false;
+      } else if (k === "video_duration_pricing") {
+        if (!Array.isArray(v) || !v.every((e) => e && typeof e === "object" && Object.keys(e).every((x) => VIDEO_PRICE_KEYS.has(x)) && take("second", e.cost_per_second))) return false;
+      } else if (k === "fast") {
+        if (!walk(v)) return false;
+      } else if (k === "regional" || k === "service_tiers") {
+        if (!v || typeof v !== "object" || Array.isArray(v) || !Object.values(v).every(walk)) return false;
+      } else if (k === "peak_pricing") {
+        const m = num(v?.multiplier);
+        if (m === null) return false;
+        r.mult = Math.max(r.mult, m);
+      } else if (k === "varies_by_provider") {
+        if (v !== false && v !== null) return false;
+      } else return false;
+    }
+    return true;
+  };
+  return walk(pricing) && r.any ? r : null;
+}
+
+/** The gateway's price list (`GET /v1/models`'s answer) as a Map of model id to its entry; null when it is no such list. */
+export function priceList(doc) {
+  const data = doc && typeof doc === "object" && Array.isArray(doc.data) ? doc.data : null;
+  if (!data) return null;
+  const out = new Map();
+  for (const m of data) if (m && typeof m === "object" && typeof m.id === "string") out.set(m.id, m);
+  return out;
+}
+
+/** Part types that carry media other than an image, and keys that name a file the body does not hold. */
+const MEDIA_TYPES = new Set(["input_audio", "input_file", "document", "video", "audio"]);
+const FILE_KEYS = new Set(["file_id", "fileId", "file_data", "fileData", "input_audio", "inlineData", "inline_data"]);
+const MEDIA_TYPE_KEYS = ["mediaType", "media_type", "mimeType", "mime_type"];
+
+/**
+ * What a JSON request carries that its own bytes do not bound in tokens: `remote`, content named by address (a URL of any
+ * scheme, but a JSON schema's own `$schema`, `$id` or `$ref`); `media`, media other than an image (an audio, video or
+ * document part, a media type or data URL that is no image, a file by id). An inline image is bounded by its bytes, as
+ * text is: base64 of a compressed image runs to far more bytes than the tokens the providers bill for it. Walked
+ * without recursion, so no depth of nesting throws.
+ */
+export function carriesOf(doc) {
+  const out = { remote: false, media: false };
+  const stack = [["", doc]];
+  while (stack.length) {
+    const [key, v] = stack.pop();
+    if (FILE_KEYS.has(key)) out.media = true;
+    if (typeof v === "string") {
+      if (/^data:/i.test(v)) out.media ||= !/^data:image\//i.test(v);
+      else if (!/^\$(schema|id|ref)$/.test(key) && /^[a-z][a-z0-9+.-]*:\/\//i.test(v)) out.remote = true;
+      if (key === "type" && MEDIA_TYPES.has(v)) out.media = true;
+      if (MEDIA_TYPE_KEYS.includes(key) && !/^image\//i.test(v)) out.media = true;
+    } else if (Array.isArray(v)) for (const x of v) stack.push(["", x]);
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) stack.push([k, x]);
+  }
+  return out;
+}
+
+/** The request field that caps a route's output tokens, by the API each route speaks; none for the others. */
+const OUTPUT_CAPS = [
+  [/\/ai\/language-model$/, ["maxOutputTokens"]],
+  [/^\/v1\/chat\/completions$/, ["max_tokens", "max_completion_tokens"]],
+  [/^\/v1\/responses$/, ["max_output_tokens"]],
+  [/^\/v1\/messages$/, ["max_tokens"]],
+];
+
+/**
+ * A billable call's worst-case cost in dollars before it is sent, from its request and the gateway's price list
+ * (`prices`, priceList): null when the list cannot bound it, and the relay then sends it alone.
+ * - JSON bodies only: a multipart body (an image edit) is not bounded.
+ * - Input tokens are at most the body's bytes (a tokenizer makes at most one token per byte), at the model's highest
+ *   input-side rate. A body that names content by URL, or carries media other than an inline image (a document's or a
+ *   clip's tokens follow its pages or seconds, not its bytes), is not bounded (carriesOf).
+ * - Output tokens are at most the request's own cap in the field its route honours (OUTPUT_CAPS), else the model's
+ *   listed `max_tokens`, at its highest output-side rate; with an output rate and neither, the call is not bounded.
+ *   Times the request's `n`.
+ * - A per-image price: `n` images (1 when unnamed, as the APIs default) at the highest per-image price listed, on an
+ *   image-generation route only. A per-second price: `n` videos of the model's longest supported duration (or the
+ *   request's `duration`, if longer or the model lists none), at the highest per-second price, on a video route only.
+ *   Either with provider options set is not bounded: they may ask for more. A per-request fee once.
+ * - All of it times the model's peak multiplier.
+ */
+export function boundOf({ path, model, body, type = "", prices }) {
+  const entry = model && prices ? prices.get(model) : null;
+  const r = entry ? ratesOf(entry.pricing) : null;
+  if (!r) return null;
+  // JSON only: a multipart body (an image edit) is not read field by field, so it runs alone.
+  if (!/^application\/json/i.test(type)) return null;
+  const bytes = body?.length ?? 0;
+  let doc;
+  try {
+    doc = JSON.parse(body.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
+  const carries = carriesOf(doc);
+  if (carries.remote || carries.media) return null;
+  const count = (v, dflt) => {
+    if (v === undefined || v === null) return dflt;
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 1 ? n : null;
+  };
+  const n = count(doc.n, 1);
+  if (n === null) return null;
+  let usd = r.request + bytes * r.input;
+  if (r.output > 0) {
+    const names = OUTPUT_CAPS.find(([re]) => re.test(path))?.[1] ?? [];
+    const caps = names.map((k) => doc[k]).filter((v) => v !== undefined && v !== null);
+    if (caps.some((v) => count(v, null) === null)) return null;
+    const listed = num(entry.max_tokens);
+    const most = caps.length ? Math.max(...caps.map(Number)) : listed > 0 ? listed : null;
+    if (most === null) return null;
+    usd += n * most * r.output;
+  }
+  // Provider options may ask for more images or seconds than `n` and `duration` say: such a call is not bounded.
+  const options = doc.providerOptions && typeof doc.providerOptions === "object" ? Object.values(doc.providerOptions).some((o) => o && typeof o === "object" && Object.keys(o).length) : doc.providerOptions !== undefined && doc.providerOptions !== null;
+  if (r.image > 0) {
+    if (!/\/ai\/image-model$|^\/v1\/images\/generations$/.test(path) || options) return null;
+    usd += n * r.image;
+  }
+  if (r.second > 0) {
+    if (!/\/video-model(\/start)?$/.test(path) || options) return null;
+    const asked = num(doc.duration);
+    const listed = entry.video_capabilities?.supported_durations_seconds;
+    const longest = Array.isArray(listed) && listed.length && listed.every((d) => num(d) !== null) ? Math.max(...listed.map(Number)) : null;
+    // A model bills at least its shortest supported clip: the longest it supports bounds any request.
+    const seconds = longest !== null ? Math.max(longest, asked ?? 0) : asked;
+    if (seconds === null) return null;
+    usd += n * seconds * r.second;
+  }
+  return usd * r.mult;
+}
 
 /** The route a request takes, or null: refused. */
 export function routeOf(method, target) {
@@ -514,7 +685,7 @@ function eventReader(costEvent = "finish") {
  * cap (EDITS_MAX_BYTES; a test sets it small, as it sets the other limits and delays). Returns the relay: {url, port,
  * tcpPort, socketPath, dir, socketDir, token, probeId, beginPass(budget), endPass(), totals(), close()}.
  */
-export async function openRelay({ key, dir, socketDir = null, group = null, chgrp = null, tcp = false, maxUsd = 0, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, lookupOutageMs = LOOKUP_OUTAGE_MS, lookupRetryMs = LOOKUP_RETRY_MS, endPassLookupMs = ENDPASS_LOOKUP_MS, holdMaxMs = HOLD_MAX_MS, upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS, bodyTimeoutMs = BODY_TIMEOUT_MS, editsMaxBytes = EDITS_MAX_BYTES, jobPollMs = JOB_POLL_MS, maxPricedBytes = MAX_PRICED_BYTES, callLog = null, callLogMaxLines = CALL_LOG_MAX_LINES, log = () => {} }) {
+export async function openRelay({ key, dir, socketDir = null, group = null, chgrp = null, tcp = false, maxUsd = 0, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, lookupDelaysMs = LOOKUP_DELAYS_MS, lookupMaxMs = LOOKUP_MAX_MS, lookupOutageMs = LOOKUP_OUTAGE_MS, lookupRetryMs = LOOKUP_RETRY_MS, endPassLookupMs = ENDPASS_LOOKUP_MS, holdMaxMs = HOLD_MAX_MS, upstreamTimeoutMs = UPSTREAM_TIMEOUT_MS, bodyTimeoutMs = BODY_TIMEOUT_MS, editsMaxBytes = EDITS_MAX_BYTES, jobPollMs = JOB_POLL_MS, maxPricedBytes = MAX_PRICED_BYTES, callLog = null, callLogMaxLines = CALL_LOG_MAX_LINES, pricesTimeoutMs = PRICES_TIMEOUT_MS, log = () => {} }) {
   if (typeof key !== "string" || !key) throw new Error("the relay needs the key");
   const token = `pendulum-relay-${randomBytes(32).toString("base64url")}`;
   const probeId = randomBytes(12).toString("hex");
@@ -523,7 +694,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     const c = keyCutter(key);
     return Buffer.concat([c.push(Buffer.from(String(t), "utf8")), c.end()]).toString("utf8");
   };
-  const s = { pings: 0, spent: 0, late: 0, calls: 0, failed: 0, refused: { cap: 0, token: 0, pass: 0, route: 0, gateway: 0, gone: 0, job: 0 }, jobs: 0, gatewayRefused: null, lookupsEndBy: null, lookupsEnd: new AbortController(), lookupDown: false, unknown: 0, lateUnknown: 0, logged: 0, unlogged: 0, busy: false, waiters: [], capped: false, pass: null, inflight: new Set(), pending: new Set(), checks: new Set(), reconciles: new Set(), said: new Set() };
+  const s = { pings: 0, spent: 0, late: 0, calls: 0, failed: 0, refused: { cap: 0, token: 0, pass: 0, route: 0, gateway: 0, gone: 0, job: 0 }, jobs: 0, gatewayRefused: null, lookupsEndBy: null, lookupsEnd: new AbortController(), lookupDown: false, unknown: 0, lateUnknown: 0, logged: 0, unlogged: 0, queue: [], live: new Set(), capped: false, pass: null, inflight: new Set(), pending: new Set(), checks: new Set(), reconciles: new Set(), said: new Set() };
   const once = (what, line) => {
     if (s.said.has(what)) return;
     s.said.add(what);
@@ -552,18 +723,33 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
   // Dollars the gateway reported, added to the stage's spend: in the pass that runs, else kept for the next endPass (a
   // call that finished after its pass ended).
-  const add = (usd) => {
+  // `slot`: the call's place at the cap (admit, below), whose reservation the dollars fill; a call booked above its
+  // reservation is over its bound (overBound).
+  const add = (usd, slot = null) => {
     s.spent += usd;
     if (s.pass) s.pass.usd += usd;
     else s.late += usd;
+    if (slot) {
+      slot.booked += usd;
+      if (slot.bound !== null && slot.booked > slot.bound) overBound(slot);
+    }
   };
   // One call's reported cost.
-  const book = (usd) => {
-    add(usd);
+  const book = (usd, slot = null) => {
+    add(usd, slot);
     if (s.pass) s.pass.calls += 1;
   };
   // A looked-up cost above what the call was booked at: added to the spend, not counted as a call of its own.
-  const bookExtra = (usd) => add(usd);
+  const bookExtra = (usd, slot = null) => add(usd, slot);
+  // A call booked above its bound: the price list did not bound its model, so that model runs alone for the rest of the
+  // pass, and its line in the call log says so (`overBound`). Its dollars are booked already, so the calls admitted
+  // next count them.
+  const overBound = (slot) => {
+    if (slot.over) return;
+    slot.over = true;
+    if (slot.model && slot.pass) slot.pass.distrust.add(slot.model);
+    log(`gateway relay: a call${slot.model ? ` to ${slot.model}` : ""} cost $${slot.booked.toFixed(6)}, above its bound of $${slot.bound.toFixed(6)} from the gateway's price list; that model's calls run alone for the rest of the pass`);
+  };
   // A call whose cost the gateway did not report: counted as a call, and as one of unknown cost (in the pass that runs,
   // else kept for the next endPass), with nothing added to the dollars. Returns what dropUnknown takes back.
   const bookUnknown = () => {
@@ -602,7 +788,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
   // end stopped it: endPass gives the lookups ENDPASS_LOOKUP_MS, then none is tried again). `wait`: for a complete
   // answer, whose only price this is. When any try failed otherwise than "no record", the tries go on every
   // lookupRetryMs (or the Retry-After) until the lookup answers, a cost or "no record", or lookupOutageMs has passed.
-  // Once one such wait has run out (`s.lookupDown`), later answers get the usual tries only, holding the turn no
+  // Once one such wait has run out (`s.lookupDown`), later answers get the usual tries only, holding their place no
   // longer, until a lookup finds a cost again: an endpoint that stays down never holds every call for the whole bound.
   const lookup = async (id, { wait = false } = {}) => {
     const started = Date.now();
@@ -646,7 +832,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     return { usd: null, failed: !!last?.failed, cut: cut || (s.lookupsEndBy !== null && Date.now() >= s.lookupsEndBy) };
   };
-  // A lookup that runs beside the calls, never holding the turn. What it throws is said, never left unhandled.
+  // A lookup that runs beside the calls, never holding a place at the cap. What it throws is said, never left unhandled.
   const aside = (set, job) => {
     const guarded = job.catch((e) => once("aside", `gateway relay: a cost lookup failed in the relay (${String(e?.code || e?.name || "error").slice(0, 40)})`));
     set.add(guarded);
@@ -655,34 +841,45 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
   };
   // A call booked at `booked` whose generation is known: a record that says more adds the difference, on a line of the
   // call log of its own. For a reported cost, and for a refusal that names a generation (booked at $0).
-  const reconcileUp = (id, booked, call) =>
-    aside(
-      s.checks,
-      lookup(id).then((looked) => {
-        if (looked.usd === null || looked.usd <= booked) return;
-        bookExtra(looked.usd - booked);
-        record({ ...call, id, usd: looked.usd, basis: "lookup", reconciled: round6(looked.usd - booked) });
-      }),
+  const reconcileUp = (id, booked, call, slot = null) =>
+    keepFor(
+      slot,
+      aside(
+        s.checks,
+        lookup(id).then((looked) => {
+          if (looked.usd === null || looked.usd <= booked) return;
+          bookExtra(looked.usd - booked, slot);
+          record({ ...call, id, usd: looked.usd, basis: "lookup", reconciled: round6(looked.usd - booked), ...(slot?.over ? { overBound: true } : {}) });
+        }),
+      ),
     );
+  // A lookup that may still book a call's dollars: its reservation is held until it ends (admit, below).
+  const keepFor = (slot, job) => {
+    slot?.asides.push(job);
+    return job;
+  };
   // A failed call that names its generation: of unknown cost at once, so the next call need not wait for the record,
   // which then books the gateway's cost and makes it known (a priced call, on a line of its own). A record that never
   // comes, or has not come when the pass's end stops the lookups, leaves it of unknown cost.
   // endPass waits for these (ENDPASS_LOOKUP_MS at most), so a pass's totals are final when given. With a cap, only one
   // such call waits for its record at a time (price, below).
-  const unknownThenLookup = (id, why, call) => {
-    const held = bookUnknown();
-    aside(
-      s.reconciles,
-      lookup(id).then((looked) => {
-        if (looked.usd !== null) {
-          add(looked.usd);
-          dropUnknown(held);
-          record({ ...call, id, usd: looked.usd, basis: "lookup", reconciled: round6(looked.usd) });
-          return;
-        }
-        const unpriced = `${why}; generation ${id} ${looked.cut ? "had no record when the pass ended" : "has no record"}`;
-        record({ ...call, id, usd: null, basis: unknownSaid(unpriced), unpriced, reconciled: 0 });
-      }),
+  const unknownThenLookup = (id, why, call, slot = null) => {
+    const counted = bookUnknown();
+    keepFor(
+      slot,
+      aside(
+        s.reconciles,
+        lookup(id).then((looked) => {
+          if (looked.usd !== null) {
+            add(looked.usd, slot);
+            dropUnknown(counted);
+            record({ ...call, id, usd: looked.usd, basis: "lookup", reconciled: round6(looked.usd), ...(slot?.over ? { overBound: true } : {}) });
+            return;
+          }
+          const unpriced = `${why}; generation ${id} ${looked.cut ? "had no record when the pass ended" : "has no record"}`;
+          record({ ...call, id, usd: null, basis: unknownSaid(unpriced), unpriced, reconciled: 0 });
+        }),
+      ),
     );
     return { usd: null, basis: "unknown", id, unpriced: `${why}; generation ${id} is looked up` };
   };
@@ -715,6 +912,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     job.settling = true;
     job.settled = Promise.resolve();
     pass.jobs.delete(job.key);
+    queueMicrotask(pump);
     if (job.usd !== null) book(job.usd);
     record({ ...job.call, status, job: job.n, ...(job.usd !== null ? { usd: job.usd, basis: "reported", why } : unknown(`video job ${job.n} ${why}`)), ...(job.id ? { id: job.id } : {}) });
   };
@@ -794,23 +992,98 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       pass.jobs.delete(job.key);
       record(entry);
       booked();
+      pump();
     }
   };
-  // One billable call at a time while a cap is on: the next starts once the one before it is priced.
-  const acquire = () =>
-    new Promise((resolve) => {
-      if (!s.busy) {
-        s.busy = true;
-        return resolve();
-      }
-      s.waiters.push(resolve);
-    });
-  const release = () => {
-    const next = s.waiters.shift();
-    if (next) next();
-    else s.busy = false;
+  // The cap's gate, reserve before send (#903). With a cap on, each billable call takes a slot: it waits in arrival order
+  // (`s.queue`), unread, holding no reservation and no body. The first in line reads its body and is bounded (boundOf);
+  // it is admitted when the pass's booked dollars, the reservations of the calls admitted and not yet settled
+  // (`s.live`), and its bound fit in the pass's budget. A call with no bound, or one whose bound does not fit with
+  // nothing else in flight, runs alone, as every call did before: the cap can then be passed by that one call's cost, as
+  // the check on booked dollars always allowed. A call whose pass ended, whose budget is spent or whose stage the
+  // gateway refused is admitted at once, to be refused by the checks after it.
+  const reserved = () => {
+    let sum = 0;
+    for (const x of s.live) if (x.bound !== null) sum += Math.max(0, x.bound - x.booked);
+    return sum;
   };
+  const pump = () => {
+    while (s.queue.length) {
+      const head = s.queue[0];
+      if (head.state === "waiting") {
+        head.state = "reading";
+        return head.go();
+      }
+      if (head.state === "reading") return;
+      const p = s.pass;
+      const closed = !p || p.ended || p.budget === null || !!s.gatewayRefused || p.usd >= p.budget;
+      const alone = [...s.live].some((x) => x.alone);
+      // A video job being booked: its dollars are not in the pass's yet, so nothing is admitted against them (settle
+      // looks at the line again once it is booked).
+      const settling = [...p.jobs.values()].some((j) => j.settling);
+      let admitAlone;
+      if (closed) admitAlone = false;
+      else if (alone || settling) return;
+      else if (head.bound !== null && p.usd + reserved() + head.bound <= p.budget) admitAlone = false;
+      else if (!s.live.size) admitAlone = true;
+      else return;
+      s.queue.shift();
+      head.state = "admitted";
+      head.alone = admitAlone;
+      if (closed) head.bound = 0;
+      s.live.add(head);
+      head.go();
+    }
+  };
+  // A billable call takes its place in line; resolves when it is first and may read its body.
+  const enqueue = (slot) =>
+    new Promise((resolve) => {
+      slot.go = resolve;
+      s.queue.push(slot);
+      pump();
+    });
+  // The first in line, bounded (null: no bound): resolves when it is admitted.
+  const offer = (slot, bound) =>
+    new Promise((resolve) => {
+      slot.bound = bound;
+      slot.state = "ready";
+      slot.go = resolve;
+      pump();
+    });
+  // A slot leaves the line or the calls in flight: its reservation is freed and the next in line is looked at.
+  const leave = (slot) => {
+    const i = s.queue.indexOf(slot);
+    if (i !== -1) s.queue.splice(i, 1);
+    s.live.delete(slot);
+    pump();
+  };
+  // An admitted call whose fit a video job's booking changed meanwhile: back to the head of the line, to be admitted again.
+  const refit = (slot) =>
+    new Promise((resolve) => {
+      s.live.delete(slot);
+      slot.state = "ready";
+      slot.go = resolve;
+      s.queue.unshift(slot);
+      pump();
+    });
+  // The gateway's price list, read once per pass at its first billable call: null when it could not be read.
+  const pricesOf = (pass) =>
+    (pass.prices ??= (async () => {
+      try {
+        const r = await fetchImpl(`${origin}/v1/models`, { headers: { authorization: `Bearer ${key}`, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(pricesTimeoutMs) });
+        if (r.ok) return priceList(await r.json());
+        await Promise.resolve(r.body?.cancel?.()).catch(() => {});
+        return null;
+      } catch {
+        return null;
+      }
+    })().then((list) => {
+      if (!list) once("prices", "gateway relay: the gateway's price list (/v1/models) could not be read; with a dollar cap on, billable calls run one at a time this pass");
+      return list;
+    }));
 
+  // Each waiting or admitted call not yet sent, by its request: its place's release.
+  const unsent = new WeakMap();
   const handle = async (req, res) => {
     // The request's body arrives within BODY_TIMEOUT_MS of its being read (a refused one's too), else the connection drops.
     const bodyDeadline = () => setTimeout(() => !req.complete && req.destroy(), bodyTimeoutMs).unref();
@@ -858,23 +1131,23 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       record({ method: req.method, path: req.url, status: 413, refused: "size" });
       return refusal(res, 413, `a request over ${maxBytes} bytes is not relayed`);
     }
-    // With a cap on, a billable call waits its turn before its body is read, and only a few may wait. The body's deadline
-    // stops while it waits (a few image edits queued behind each other take minutes) and starts again once it is read.
-    const serial = billable && capOn;
-    if (serial) {
-      if (s.busy && s.waiters.length >= MAX_WAITING) record({ method: req.method, path: req.url, status: 429, refused: "waiting" });
-      if (s.busy && s.waiters.length >= MAX_WAITING) return refusal(res, 429, `more than ${MAX_WAITING} calls are waiting: with a dollar cap on, calls are relayed one at a time`, { retryAfter: RELAY_RETRY_AFTER_S.waiting });
+    // With a cap on, a billable call takes its place in line before its body is read (the gate above). The body's
+    // deadline stops while it waits and starts again once it is first in line.
+    const slot = billable && capOn ? { state: "waiting", bound: null, booked: 0, alone: false, over: false, model: null, pass: null, asides: [], go: null } : null;
+    if (slot) {
       clearTimeout(bodyTimer);
-      await acquire();
+      await enqueue(slot);
       bodyTimer = bodyDeadline();
     }
-    let held = serial;
+    let holding = !!slot;
     const free = () => {
-      if (held) {
-        held = false;
-        release();
+      if (holding) {
+        holding = false;
+        leave(slot);
       }
     };
+    // A failure in the relay before the call is sent frees its place too (the server's catch, unsent below).
+    if (slot) unsent.set(req, free);
     // The request body, whole and under its cap, before anything is sent.
     const chunks = [];
     let size = 0;
@@ -922,11 +1195,24 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       }
     }
     const model = billable || poll ? modelOf(req.headers, chunks.length ? Buffer.concat(chunks) : null, String(req.headers["content-type"] || "")) : null;
+    if (slot) {
+      // Bounded from the pass's price list (a model that settled above its bound in this pass is not), then admitted
+      // once it fits; the checks below run after the wait.
+      const pass = s.pass && !s.pass.ended ? s.pass : null;
+      const prices = pass ? await pricesOf(pass) : null;
+      Object.assign(slot, { model, pass });
+      await offer(slot, pass && !pass.distrust.has(model) ? boundOf({ path: req.url, model, body: Buffer.concat(chunks), type: String(req.headers["content-type"] || ""), prices }) : null);
+    }
     const started = Date.now();
     if (billable) {
       // A video job a poll just said ended is being booked (its record may be looked up): the call waits for that, then
       // is checked against what it cost, never refused for a job about to be booked.
-      for (let j; capOn && (j = [...(s.pass?.jobs.values() ?? [])].find((x) => x.settling)); ) await j.settled;
+      // An admitted call that waited here is admitted again only if it still fits once the job is booked (refit).
+      for (let j; capOn && (j = [...(s.pass?.jobs.values() ?? [])].find((x) => x.settling)); ) {
+        await j.settled;
+        const q = s.pass;
+        if (slot && !slot.alone && q && !q.ended && q.budget !== null && q.usd + reserved() > q.budget && s.live.size > 1) await refit(slot);
+      }
       const running = s.pass && !s.pass.ended ? s.pass : null;
       // Checked once the calls before it are priced or known to be of unknown cost: the cap counts reported dollars only,
       // so it can be passed by this call's cost and by spend the gateway never reports. And checked after the wait above:
@@ -970,6 +1256,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       record({ method: req.method, path: req.url, model, status: null, refused: "gone" });
       return;
     }
+    unsent.delete(req);
     if (billable) s.calls += 1;
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) if (REQUEST_HEADERS.test(k.toLowerCase()) && (k.toLowerCase() !== "idempotency-key" || route.job === "start")) headers[k] = v;
@@ -1057,8 +1344,12 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         // Pricing itself failed: never $0, and never an unhandled failure that ends the stage's process.
         Object.assign(entry, unknown(`the relay could not price the call (${String(e?.code || e?.name || "error").slice(0, 40)})`));
       } finally {
+        // A call admitted beside others keeps what is left of its reservation while a lookup may still book its dollars;
+        // a call that ran alone frees the line once it is priced, as before.
+        if (slot) Object.assign(entry, { bound: slot.bound === null ? null : round6(slot.bound), ...(slot.alone ? { alone: true } : {}), ...(slot.over ? { overBound: true } : {}) });
         record(entry);
-        free();
+        if (slot && !slot.alone && slot.asides.length) Promise.allSettled(slot.asides).then(free);
+        else free();
       }
     });
     // What one call cost, and how that was found: {usd, basis, id?, unpriced?, why?, type?}.
@@ -1082,7 +1373,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       if (UNBILLED.has(o.status) && !o.broken) {
         s.failed += 1;
         const id = errorGenerationId(o.overflow || o.stream ? null : o.doc, headerId);
-        if (id) reconcileUp(id, 0, call);
+        if (id) reconcileUp(id, 0, call, slot);
         return { usd: 0, basis: "refused", type: errorTypeOf(o.doc), ...(id ? { id } : {}) };
       }
       // The gateway's budget or credits refusal (a 402 with its error type): refused before any model ran, so $0. The
@@ -1108,7 +1399,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       if (complete && o.overflow) {
         const looked = headerId ? await lookup(headerId, { wait: true }) : null;
         if (looked && looked.usd !== null) {
-          book(looked.usd);
+          book(looked.usd, slot);
           return { usd: looked.usd, basis: "lookup", id: headerId };
         }
         if (looked?.cut) return { ...unknown("the answer was too large to read its cost and its generation's record had not come when the pass ended"), id: headerId };
@@ -1124,7 +1415,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         const id = o.sentError ? null : errorGenerationId(o.overflow || o.stream ? null : o.doc, headerId) || streamId;
         if (type && o.status >= 400 && o.status < 500 && PRE_MODEL_ERRORS.has(type)) {
           s.failed += 1;
-          if (id) reconcileUp(id, 0, call);
+          if (id) reconcileUp(id, 0, call, slot);
           return { usd: 0, basis: "refused", type, ...(id ? { id } : {}) };
         }
         // A 5xx saying no generation ran (the gateway or its provider unavailable, overloaded or rate limited; the type at
@@ -1139,7 +1430,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         // with none, a call of unknown cost now.
         const why = o.sentError ? `the call failed after it was sent: ${o.error}` : o.broken ? `the answer broke off: ${o.broken}` : streamFailed ? "the stream carried an error event and no finish" : o.overflow ? "the error answer was too large to read" : `the gateway answered ${o.status}${said ? ` (${said})` : ""}`;
         // With a cap, one such call at a time waits for its record: the cap is checked against reported dollars, and a
-        // record still to come would leave its cost out, so while one waits this call holds the turn until it settles,
+        // record still to come would leave its cost out, so while one waits this call holds its place until it settles,
         // holdMaxMs at most. Past that it goes on as a failure that names no generation (of unknown cost, never looked
         // up). Without a cap nothing is checked against it, and the lookups run side by side.
         if (id && capOn && s.reconciles.size) {
@@ -1147,7 +1438,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
           while (s.reconciles.size && Date.now() < until) await Promise.race([...s.reconciles, sleep(until - Date.now())]);
           if (s.reconciles.size) return { ...unknown(`${why}; generation ${id} not looked up: another failed call's record was still awaited`), id, ...(said ? { type: said } : {}) };
         }
-        return { ...(id ? unknownThenLookup(id, why, call) : unknown(`${why}; no generation id`)), ...(said ? { type: said } : {}) };
+        return { ...(id ? unknownThenLookup(id, why, call, slot) : unknown(`${why}; no generation id`)), ...(said ? { type: said } : {}) };
       }
       const named = costOf(o.doc, route.family, o.first, headerId);
       const id = named.id;
@@ -1157,8 +1448,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         // The gateway's own top-level cost: booked now, so the next call need not wait for the generation's record,
         // which the gateway writes seconds later. The lookup then runs aside, and a larger looked-up cost is booked on
         // top (in the pass still running, else in the next one).
-        book(usd);
-        if (id) reconcileUp(id, usd, call);
+        book(usd, slot);
+        if (id) reconcileUp(id, usd, call, slot);
         return { usd, basis: "reported", ...(id ? { id } : {}), ...(o.broken ? { why: `the answer broke off after its finish event: ${o.broken}` } : {}) };
       }
       // No cost reported: the lookup is the only figure, so the next call waits for it (LOOKUP_OUTAGE_MS while the lookup
@@ -1166,7 +1457,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       const looked = id ? await lookup(id, { wait: true }) : null;
       if (looked?.cut && looked.usd === null) return { ...unknown("the gateway reported no cost and its generation's record had not come when the pass ended"), id };
       if (!looked || looked.usd === null) return { ...unknown(!id ? "the answer named no cost and no generation" : looked.failed ? "the gateway reported no cost and the lookup of its generation's cost kept failing" : "the gateway reported no cost and its generation's record never came"), ...(id ? { id } : {}) };
-      book(looked.usd);
+      book(looked.usd, slot);
       return { usd: looked.usd, basis: "lookup", id };
     };
     s.pending.add(pricing);
@@ -1184,7 +1475,10 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
   };
   const server = listen(
     http.createServer((req, res) => {
-      handle(req, res).catch(() => refusal(res, 500, "the call failed in the relay"));
+      handle(req, res).catch(() => {
+        unsent.get(req)?.();
+        refusal(res, 500, "the call failed in the relay");
+      });
     }),
   );
 
@@ -1208,7 +1502,10 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
   if (tcp) {
     tcpServer = listen(
       http.createServer((req, res) => {
-        handle(req, res).catch(() => refusal(res, 500, "the call failed in the relay"));
+        handle(req, res).catch(() => {
+        unsent.get(req)?.();
+        refusal(res, 500, "the call failed in the relay");
+      });
       }),
     );
     await new Promise((resolve, reject) => {
@@ -1235,7 +1532,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     beginPass(budget) {
       s.lookupsEndBy = null;
       s.lookupsEnd = new AbortController();
-      s.pass = { budget: capOn ? Math.max(0, Number(budget) || 0) : null, usd: 0, calls: 0, unknown: 0, capped: false, pings: 0, jobs: new Map() };
+      s.pass = { budget: capOn ? Math.max(0, Number(budget) || 0) : null, usd: 0, calls: 0, unknown: 0, capped: false, pings: 0, jobs: new Map(), prices: null, distrust: new Set() };
+      pump();
     },
     /**
      * The pass ended: its spend through the key once every call in it is priced (or known to be of unknown cost), with
@@ -1248,6 +1546,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       // still books into it.
       const p = s.pass || { usd: 0, calls: 0, unknown: 0, capped: false, pings: 0 };
       p.ended = true;
+      // The calls in line are admitted, to be refused.
+      pump();
       // Every call in flight, to the end of its answer (UPSTREAM_TIMEOUT_MS at most). Then the lookups: the calls' prices
       // and the records of failed calls get ENDPASS_LOOKUP_MS in all, after which no lookup is tried again and a call
       // still unpriced stays of unknown cost. So the totals given below are final, and no later record changes them.
@@ -1278,8 +1578,11 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       s.lateUnknown = 0;
       return { usd: Math.max(0, Math.round((p.usd + late) * 1e6) / 1e6), calls: p.calls, unknown: p.unknown + lateUnknown, capped: p.capped, pings: p.pings, gatewayRefused: p.gatewayRefused ?? null };
     },
-    /** The stage's totals: `usd` the gateway's reported dollars, `unknown` the calls whose cost it did not report. */
-    totals: () => ({ usd: Math.max(0, Math.round(s.spent * 1e6) / 1e6), pings: s.pings, calls: s.calls, failed: s.failed, unknown: s.unknown, capped: s.capped, gatewayRefused: s.gatewayRefused, callLog: callLog && s.logged ? { file: CALL_LOG, lines: s.logged, ...(s.unlogged ? { unlogged: s.unlogged } : {}) } : null, refused: { ...s.refused } }),
+    /**
+     * The stage's totals: `usd` the gateway's reported dollars, `unknown` the calls whose cost it did not report, `waiting`
+     * the billable calls in line at the cap now.
+     */
+    totals: () => ({ usd: Math.max(0, Math.round(s.spent * 1e6) / 1e6), waiting: s.queue.length, pings: s.pings, calls: s.calls, failed: s.failed, unknown: s.unknown, capped: s.capped, gatewayRefused: s.gatewayRefused, callLog: callLog && s.logged ? { file: CALL_LOG, lines: s.logged, ...(s.unlogged ? { unlogged: s.unlogged } : {}) } : null, refused: { ...s.refused } }),
     async close() {
       while (s.pending.size || s.reconciles.size) await Promise.allSettled([...s.pending, ...s.reconciles]);
       await Promise.allSettled([...s.checks]);
