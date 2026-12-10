@@ -1103,6 +1103,40 @@ export const SCENARIOS = [
       return c.pass(`review job ${job.id} skipped #${n} and wrote no comment on it; ${REVIEW} left on PR #${pr.number}`);
     },
   },
+  {
+    name: "status-no-run",
+    issues: "#925",
+    minutes: 20,
+    proves: "`pendulum status` gives an In-review Objective whose PR head has no run of the required check the now line `check-no-run`: the check, the head commit and when it was pushed, all read from GitHub",
+    cost: "no model run and no Actions run (the PR's one commit says [skip ci])",
+    changes: "none (makes the pendulum:local label when scratch has none; opens a PR of the operator's on pendulum/<issue> whose commit skips CI and labels the issue pendulum:in-review, as a local loop would; no local loop runs, so nothing else happens until the sweep closes both)",
+    covers: ["plugin/scripts/lib/status.mjs"],
+    bases: ["statusNoRunMark"],
+    steps: ["file the Objective labelled pendulum:local", "open a PR of the operator's on pendulum/<issue> whose commit message says [skip ci]; label the issue pendulum:in-review", "assert GitHub lists no workflow run on the PR's head", `read \`pendulum status\` (lib/status.mjs readStatus) and assert the Objective's now line: check-no-run, \`${CHECK}\`, the head, its push time`, "sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the number of decimal digits of an integer", `\`${fn}(0)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      // The label a local loop adds through the API, which makes it on first use; `gh issue create` will not.
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const n = f.number;
+      // `[skip ci]` in the head commit's message: GitHub starts no push or pull_request workflow run for it.
+      const pr = await c.directPr({ branch: `pendulum/${n}`, path: `src/${o.fn}.mjs`, edit: () => `// status-no-run scenario ${c.startedAt}\n`, title: `[skip ci] status-no-run scenario: PR for #${n}`, body: `Refs #${n}. Stands in for a local loop's PR whose CI never started (bench/drill.mjs --scenario status-no-run).` });
+      await c.gh("issue", "edit", String(n), "-R", c.repo, "--add-label", "pendulum:in-review");
+      const sha = pr.head.sha;
+      c.evidence.pr = pr.number;
+      const runs = await ghApi(`repos/${c.repo}/actions/runs?head_sha=${sha}&per_page=100`);
+      if (runs.total_count) return c.notExercised(`GitHub lists ${runs.total_count} workflow run(s) on ${sha.slice(0, 7)} despite [skip ci]`);
+      const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
+      const token = (await run("gh", ["auth", "token"])).stdout.trim();
+      const [owner, name] = c.repo.split("/");
+      const view = await readStatus({ owner, name, full: c.repo }, { token, maxCalls: 300 });
+      const now = view.objectives.find((x) => x.number === n)?.now ?? null;
+      c.evidence.now = now;
+      if (now?.kind !== "check-no-run" || !now.checks.includes(CHECK) || now.sha !== sha || now.pr !== pr.number || !now.pushedAt) return c.fail(`#${n}'s now line is ${JSON.stringify(now)}, not check-no-run for ${CHECK} on ${sha.slice(0, 7)} with its push time`);
+      return c.pass(`#${n}'s now line names ${CHECK} with no run on ${sha.slice(0, 7)} (PR #${pr.number}), pushed at ${now.pushedAt}`);
+    },
+  },
 ];
 
 /**

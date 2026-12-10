@@ -1893,12 +1893,14 @@ export async function checksRunning(repo, sha, opts) {
   return (st?.statuses || []).some((x) => x.state === "pending");
 }
 
+/** A commit's combined status (GitHub's `commits/{sha}/status`) as check runs: each status by its context, pending in progress. */
+export const statusChecks = (st) => (st?.statuses || []).map((x) => ({ name: x.context, id: x.id, started_at: x.updated_at, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "success" ? "success" : x.state === "pending" ? null : "failure" }));
+
 /** The named checks on a commit, from its check-runs and its commit statuses (logic.mjs evaluateChecks). */
 export async function checksOn(repo, sha, names, opts) {
   const runs = await checkRuns(repo, sha, opts);
   const st = await rest(`repos/${repo.full}/commits/${sha}/status`, opts);
-  const statuses = (st?.statuses || []).map((x) => ({ name: x.context, id: x.id, started_at: x.updated_at, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "success" ? "success" : x.state === "pending" ? null : "failure" }));
-  return evaluateChecks(names, [...runs, ...statuses]);
+  return evaluateChecks(names, [...runs, ...statusChecks(st)]);
 }
 
 /** One commit as the REST API shows it (parents, committer, signature verification). */

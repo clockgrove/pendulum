@@ -259,14 +259,17 @@ export async function knownFiles(repo, issue, opts, prOf) {
 /** The overlap comment's marker: its kind (`waits-<sibling>-<since, epoch s>`, `beside`, `cleared`), read by overlapOf. */
 export const overlapMarker = (n, kind) => marker(n, "overlap", kind);
 
-/** Pendulum's own overlap comment on issue `n` among `comments`: {id, body, kind, on, since (ms)}, or null. */
-export function overlapOf(comments, n) {
+/**
+ * Pendulum's own overlap comment on issue `n` among `comments`: {id, body, kind, on, since (ms), url}, or null. `own`:
+ * whose comment counts (anyone can paste the marker): by default Pendulum's login, or before Pendulum knows its login, a
+ * writer's (as upsertComment); `pendulum status` passes its own (finish-card.mjs pendulumOwn, the App's included).
+ */
+export function overlapOf(comments, n, own = (x) => (selfLogin() ? isSelf(x) : trustedAuthor(x))) {
   const prefix = marker(n, "overlap").replace(/ -->$/, ":");
-  // Only Pendulum's own comment (anyone can paste the marker); before Pendulum knows its login, one by a writer (as upsertComment).
-  const c = (comments || []).find((x) => (selfLogin() ? isSelf(x) : trustedAuthor(x)) && (x.body || "").startsWith(prefix));
+  const c = (comments || []).find((x) => own(x) && (x.body || "").startsWith(prefix));
   if (!c) return null;
   const kind = /^([a-z]+)(?:-(\d+))?(?:-(\d+))? -->/.exec(c.body.slice(prefix.length));
-  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null };
+  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, url: c.html_url ?? null };
 }
 
 /** Write issue `n`'s overlap comment as `kind` and `text` over `old` (overlapOf), unless it already says exactly that. */
