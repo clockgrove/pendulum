@@ -521,6 +521,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
+   * Start the rebase of the checkout's branch onto the default branch as fetched in the checkout itself, in Pendulum's
+   * git sandbox (sandbox.git), which can write the paths the agent's sandbox keeps read-only (#928): the default branch's
+   * files there are written, and the rebase stops on its conflicts for the conflict pass to resolve and continue. True
+   * when it stopped so, with paths unmerged; else a rebase it left is aborted (false) and the pass rebases as before.
+   */
+  box.startRebase = async () => {
+    await agentMove(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", "rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
+    if (!(await box.inProgress()).ops.includes("rebase")) return false;
+    const u = await box.agentGit(["diff", "--name-only", "--diff-filter=U", "-z"]);
+    if (u.code === 0 && u.stdout.split("\0").some(Boolean)) return true;
+    await box.agentGit(["rebase", "--abort"]);
+    return false;
+  };
+
+  /**
    * The git operations left in progress in the agent's checkout (a stopped rebase, a merge, a cherry-pick, a revert),
    * read in its sandbox: its HEAD is then part of the work, not the branch. {ops} (empty when none), or {ops: [], code}
    * with the check's exit code when it could not run: what the checkout holds is then unknown.
@@ -1655,6 +1670,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /** How many commits the default branch has that the Objective's branch (as GitHub has it) lacks. */
   box.behind = async () => (expected ? Number(await must(["rev-list", "--count", `${expected}..${base}`])) || 0 : 0);
+
+  /**
+   * The paths the default branch changed since the Objective's branch (as GitHub has it) forked from it (#928): what a
+   * rebase onto it brings. [] for a new branch, or one that already has the default branch.
+   */
+  box.defaultChanged = async () => {
+    if (!expected) return [];
+    const mb = (await git(["merge-base", expected, base])).stdout.trim();
+    if (!SHA.test(mb) || mb === base) return [];
+    return names([mb, base]);
+  };
 
   /** The LFS objects the new commits point to, copied from the agent's store into the mirror's and checked by sha256. */
   const lfsMedia = async (head) => {

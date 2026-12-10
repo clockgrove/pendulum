@@ -1037,6 +1037,63 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "protected-rebase",
+    shared: true,
+    covers: ["plugin/scripts/worker.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
+    issues: "#928",
+    minutes: 100,
+    proves: "a PR sent back for a conflict while main also changed a file under .agents/skills/, which the agent's sandbox cannot write, merges through its conflict pass: Pendulum starts the rebase in the checkout, its conflict left for the pass, and main keeps both changes",
+    cost: "one small Objective, its rebase stage; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing data/<fn>.json, and a direct PR changing that line and adding .agents/skills/<fn>/SKILL.md (taken off main on exit)",
+    bases: ["isPerfectNumber"],
+    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "when its PR opens, merge a direct PR adding an owner to that line and a skill file under .agents/skills/", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
+    objectives: ([fn]) => [{
+      fn,
+      title: `Add ${fn}(n) and mark it built`,
+      body: objectiveBody({
+        goal: `Callers can use \`${fn}(n)\` from \`src/${fn}.mjs\`: whether a positive integer equals the sum of its proper divisors. It is built, so \`data/${fn}.json\` says so.`,
+        acceptance: [`\`src/${fn}.mjs\` exports \`${fn}(n)\`: \`${fn}(6)\` and \`${fn}(28)\` are true, \`${fn}(12)\` and \`${fn}(1)\` are false; \`${fn}(0)\`, \`${fn}(-6)\` and \`${fn}(1.5)\` throw a \`RangeError\`.`, `\`test/${fn}.test.mjs\` proves each of these cases under \`node:test\`.`, `\`data/${fn}.json\`'s \`status\` is \`"built"\`; every other key stays, and the file stays one line of JSON.`, "No other file changes."],
+        sources: [`\`data/${fn}.json\``, "`src/math.mjs` and `test/math.test.mjs` (the patterns)"],
+      }),
+    }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const data = `data/${o.fn}.json`;
+      const skill = `.agents/skills/${o.fn}/SKILL.md`;
+      const setup = await c.directPr({ branch: `scenario/protected-setup-${c.stamp}`, path: data, edit: () => `${JSON.stringify({ status: "planned" })}\n`, title: `${data}: planned (protected-rebase scenario)`, body: "The line the protected-rebase scenario's Objective and its direct PR both change (bench/drill.mjs --scenario protected-rebase)." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const f = await c.file(o);
+      const n = f.number;
+      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 10_000 });
+      // Main moves under the PR: the same line of the data file (a conflict), and a skill file the agent's sandbox cannot write.
+      c.restoreOnMain(skill, null);
+      const d = await c.directPr({
+        branch: `scenario/protected-${c.stamp}`,
+        path: data,
+        edit: () => `${JSON.stringify({ status: "planned", owner: "drill" })}\n`,
+        also: [{ path: skill, text: `---\nname: ${o.fn}-drill\ndescription: A marker the bench's protected-rebase scenario adds to main and takes off again. It does nothing; never use it.\n---\n\nNothing to do.\n` }],
+        title: `${data} owner, and ${skill} (protected-rebase scenario)`,
+        body: "Moves main under a Pendulum Objective's PR: a conflicting line and a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase).",
+      });
+      c.evidence.direct = d.number;
+      await c.mergeQueued(d);
+      const end = await c.ended(n);
+      const p = await c.pull(pr.number);
+      const blocks = await c.blockMarks(n);
+      const sendBacks = (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      c.evidence.sendBacks = sendBacks;
+      if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
+      if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+      const line = JSON.parse(await c.raw(data));
+      c.evidence.data = line;
+      if (line.status !== "built" || line.owner !== "drill") return c.fail(`main's ${data} is ${JSON.stringify(line)}: a change was lost`);
+      if ((await c.raw(skill).catch(() => null)) === null) return c.fail(`${skill} is not on main after PR #${pr.number} merged`);
+      return c.pass(`sent back ${sendBacks} time(s), conflict pass merged PR #${pr.number}, both changes on main`);
+    },
+  },
+  {
     name: "unproven-entry",
     issues: "#792",
     minutes: 50,
@@ -1376,8 +1433,11 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     else await c.api(`repos/${repo}/actions/variables/${key}`, { method: "PATCH", body: { name: key, value } });
     log(`variable ${key}: ${was ?? "(unset)"} -> ${value}`);
   };
-  /** A PR of the operator's own off main: one file set to `edit(current text or "")` (null: deleted), through the contents API. */
-  c.directPr = async ({ branch, path, edit, title, body }) => {
+  /**
+   * A PR of the operator's own off main: one file set to `edit(current text or "")` (null: deleted), and each of `also`
+   * ({path, text}) set to its text, through the contents API.
+   */
+  c.directPr = async ({ branch, path, edit, title, body, also = [] }) => {
     if (c.stopped) throw new Error(c.stopped);
     const base = (await ghApi(`repos/${repo}`)).default_branch;
     const sha = (await ghApi(`repos/${repo}/git/ref/heads/${base}`)).object.sha;
@@ -1389,6 +1449,10 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     // null deletes the file
     if (next === null) await c.api(`repos/${repo}/contents/${path}`, { method: "DELETE", body: { message: title, branch, sha: cur.sha } });
     else await c.api(`repos/${repo}/contents/${path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(next).toString("base64"), ...(cur ? { sha: cur.sha } : {}) } });
+    for (const f of also) {
+      const was = await ghApi(`repos/${repo}/contents/${f.path}?ref=${encodeURIComponent(branch)}`).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+      await c.api(`repos/${repo}/contents/${f.path}`, { method: "PUT", body: { message: title, branch, content: Buffer.from(f.text).toString("base64"), ...(was ? { sha: was.sha } : {}) } });
+    }
     const pr = await c.api(`repos/${repo}/pulls`, { method: "POST", body: { title, head: branch, base, body } });
     c.opened.prs.add(pr.number);
     log(`direct PR #${pr.number} (${branch})`);
