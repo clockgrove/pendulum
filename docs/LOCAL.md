@@ -100,6 +100,7 @@ pendulum token set                                # save the local token
 ### Routing
 
 An Objective labelled `pendulum:local` runs in the local loop, and the Action leaves it alone.
+The Action's review job still starts when the local loop labels the PR `pendulum:review`; it ends at once and writes nothing on the issue.
 Where no Action runs, `serve` and `run` also take unlabelled Objectives and add `pendulum:local` as they start them.
 Pendulum marks each label it adds with a comment, so the scorer counts it as Pendulum's, not yours.
 

@@ -352,6 +352,8 @@ async function main() {
   // The Objective's lease this stage holds once it began (act.mjs beginStage), and its renewals' stop.
   let leased = null;
   let stopLease = async () => {};
+  // A stage on another route than the Objective's (act.mjs startVerdict `quiet`): its end writes nothing on the issue.
+  let quiet = false;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
     watch?.stop();
@@ -403,7 +405,7 @@ async function main() {
     if (limits && (usage.quota || servedSilent(usage))) await limits.reading(usage.quota ?? { harness: inputs.harness, silent: true }, { warmUntil: usage.cacheWarmUntil ?? null }).catch((e) => log(`the account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
     // Every stage, on every route, writes its spend line: what daily_usd, the finish card and max_objective_usd count.
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
-    if (spendInProgress()) {
+    if (spendInProgress() && !quiet) {
       const line = stageSpendLine(usage);
       progress.spend(line.usd, line.parts, line.ledger);
     }
@@ -419,7 +421,7 @@ async function main() {
       rebaseText = `; ${await rebaseExitLine(progress, issue, { cost, conflict: rebaseStage.conflict, passes: passesRan }, read)}`;
     }
     const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null });
-    await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
+    if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
     // A Blocked or Question end's finish card, upserted in place (session.mjs stateCard: bounded, never on an outage).
     if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
@@ -516,7 +518,10 @@ async function main() {
     log(`#${issue}: ${begun.skip}; nothing to do here`);
     // Held by another to this stage's deadline: its wait is recorded, so reconcile starts the stage again.
     if (begun.waiting) await finish("waiting", begun.skip, null, null, begun.waiting);
-    else await finish("skipped", begun.skip);
+    else {
+      quiet = begun.quiet === true;
+      await finish("skipped", begun.skip);
+    }
     return;
   }
   leased = begun.who;
