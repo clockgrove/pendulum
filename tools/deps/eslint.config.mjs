@@ -79,24 +79,32 @@ const noSourceText = {
   },
 };
 
-// A fixed wait of a second or more in a test's own process (`await new Promise((r) => setTimeout(r, 1000))`): the test
-// is slow by design and its outcome rides on the box's speed. Mock the clock (t.mock.timers) or wait on the event.
-const noLongSleep = {
-  meta: { type: "problem", messages: { sleep: "A fixed {{ms}} ms wait in a test; mock the clock or wait on the event." } },
+// A real wait in a test's own process (`await new Promise((r) => setTimeout(r, 20))`): its outcome rides on the box's
+// speed, and it is slow by design. Mock the clock (t.mock.timers) or wait on the event itself. `baseline`: the waits each
+// file held when the rule came in, by path; a file over its count fails, so the count only goes down.
+const noRealWait = {
+  meta: { type: "problem", schema: [{ type: "object", properties: { baseline: { type: "object" } } }], messages: { wait: "A real wait in a test; mock the clock (t.mock.timers) or wait on the event.{{over}}" } },
   create(context) {
+    const baseline = context.options[0]?.baseline ?? {};
+    const file = context.filename.split(/[\\/]/).slice(-3).join("/");
+    const allowed = Object.entries(baseline).find(([k]) => file.endsWith(k))?.[1] ?? 0;
+    const hits = [];
     return {
       CallExpression(node) {
         if (node.callee.type !== "Identifier" || node.callee.name !== "setTimeout") return;
-        const [cb, delay] = node.arguments;
-        const ms = delay?.type === "Literal" && typeof delay.value === "number" ? delay.value : null;
-        if (ms === null || ms < 1000 || cb?.type !== "Identifier") return;
+        const [cb] = node.arguments;
+        if (cb?.type !== "Identifier") return;
         // The callback is the resolve of the Promise this call sits in: a sleep, not a deadline guard.
         for (let p = node.parent; p; p = p.parent) {
           if ((p.type === "ArrowFunctionExpression" || p.type === "FunctionExpression") && p.params[0]?.type === "Identifier" && p.params[0].name === cb.name && p.parent?.type === "NewExpression" && p.parent.callee.name === "Promise") {
-            context.report({ node, messageId: "sleep", data: { ms } });
+            hits.push(node);
             return;
           }
         }
+      },
+      "Program:exit"() {
+        if (hits.length <= allowed) return;
+        for (const node of hits) context.report({ node, messageId: "wait", data: { over: allowed ? ` This file may hold ${allowed} (its baseline), and holds ${hits.length}.` : "" } });
       },
     };
   },
@@ -120,6 +128,22 @@ const childEnvHome = {
       },
     };
   },
+};
+
+// The real waits each test file held when no-real-wait came in: the count only goes down.
+const REAL_WAIT_BASELINE = {
+  "plugin/test/cancel.test.mjs": 1,
+  "plugin/test/claude-sandbox.test.mjs": 1,
+  "plugin/test/draft.test.mjs": 1,
+  "plugin/test/exit.test.mjs": 1,
+  "plugin/test/finding-check.test.mjs": 1,
+  "plugin/test/gateway-relay.test.mjs": 2,
+  "plugin/test/hold-probe.test.mjs": 1,
+  "plugin/test/launch.test.mjs": 1,
+  "plugin/test/lifecycle.test.mjs": 1,
+  "plugin/test/progress-card.test.mjs": 3,
+  "plugin/test/stage-spend.test.mjs": 4,
+  "plugin/test/stop.test.mjs": 1,
 };
 
 // The reads of Pendulum's source as text each test file held when no-source-text came in: the count only goes down.
@@ -247,11 +271,11 @@ export default [
   { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error" } },
   {
     files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
-    plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-long-sleep": noLongSleep, "child-env-home": childEnvHome } } },
+    plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-real-wait": noRealWait, "child-env-home": childEnvHome } } },
     rules: {
       "tests/temp-import-first": "error",
       "tests/no-source-text": ["error", { baseline: SOURCE_TEXT_BASELINE }],
-      "tests/no-long-sleep": "error",
+      "tests/no-real-wait": ["error", { baseline: REAL_WAIT_BASELINE }],
       "tests/child-env-home": "error",
     },
   },
