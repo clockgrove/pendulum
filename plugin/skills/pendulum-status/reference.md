@@ -27,7 +27,7 @@ For an older stopped issue missing the Objective label, use the filing skill's D
 
 ## Block causes
 
-A Blocked notice's last line records its cause as `<!-- pendulum:block {"cause":"<cause>"} -->` (with `"pr":<n>` for a Block about a PR). The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume through Draft. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
+A Blocked notice's last line is its record, `<!-- pendulum:block {"cause":"<cause>","stage":"<stage>","reason":"<reason>"} -->` (with `"pr":<n>` for a Block about a PR); `pendulum status` reads the stage and reason from it, and a notice from before the record held them shows its cause and link. The notice's own last paragraph says the way on; this table is what each cause gives when the notice is older or the user asks why. `resume`: the stop is outside the work, so once its cause is fixed or has passed, resume through Draft. `work`: the work itself stopped, so resume once the cause is fixed, and restart only when the work must be redone from the issue's text. External causes are outside Pendulum and the work: the scorecard does not count them against it.
 
 | Cause | External | Way on | What stopped it |
 | --- | --- | --- | --- |

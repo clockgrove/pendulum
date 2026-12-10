@@ -66,7 +66,7 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -2838,9 +2838,11 @@ export async function noticePost({ notice, token, what, post }) {
 export function questionNotice({ at = "", stage = "work", reason, pr = null, askOnIssue = false }) {
   const why = String(reason || "").replace(/^question:\s*/i, "");
   const how = questionAnswer({ pr, askOnIssue });
-  if (questionForm({ pr, askOnIssue }) === "pr") return `${at}Question (${stage}): ${why} — ${how}`;
-  if (askOnIssue) return `${at}Question (${stage}): ${why.replace(/[.\s]+$/, "")}.${how ? ` ${how}` : ""}`;
-  return `${at}Question (${stage}): ${why} ${how}`;
+  // Its record last: the stage and the question, which `pendulum status` reads (status.mjs questionOf).
+  const record = `\n${recordLine("question", { stage, text: why })}`;
+  if (questionForm({ pr, askOnIssue }) === "pr") return `${at}Question (${stage}): ${why} — ${how}${record}`;
+  if (askOnIssue) return `${at}Question (${stage}): ${why.replace(/[.\s]+$/, "")}.${how ? ` ${how}` : ""}${record}`;
+  return `${at}Question (${stage}): ${why} ${how}${record}`;
 }
 
 /**
@@ -2978,7 +2980,7 @@ export async function applyExit(repo, { issue, pr, exit, reason, detail = "", no
     await record({ cause });
     await draw();
     // `key` names a Block whose repeats are one condition (local mode's git-identity): each repeat updates that comment.
-    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number)}`;
+    const body = `${at}${blockedLine({ issue, pr, stage, reason, fix, delivered, cause, next })}${detail ? `\n\n<details><summary>Last output</summary>\n\n\`\`\`\n${String(detail).slice(-DETAIL_CHARS).replace(/\`\`\`/g, "\`\`'")}\n\`\`\`\n</details>` : ""}\n${blockMarker(cause, pr?.number, { stage, reason })}`;
     await postNotice("Blocked notice", (o) => upsertComment(repo, issue, marker(issue, "blocked", key || `${stage}:${runId}`), body, o));
     if (card) await stateCard(repo, issue, { exit, reason, next: next || nextOf(cause), cause }, { token });
     return { exit, reason };

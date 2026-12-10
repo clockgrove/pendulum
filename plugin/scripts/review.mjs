@@ -143,7 +143,7 @@ export const sinceBrief = (since, { judge = true } = {}) =>
 /**
  * What a reviewer pass is told under the safety-only review policy (inputs.mjs reviewPolicySetting): the class and reason
  * each comment carries, and `asks` on one whose only ask is a test (#776), which Pendulum writes into the comment as its
- * class line (handoff.mjs reviewPost, logic.mjs findingClass and findingAsks).
+ * record and its class line (handoff.mjs reviewPost; logic.mjs findingLine, which findingClass and findingAsks read).
  */
 export const CLASS_BRIEF =
   'This repository\'s review policy is safety-only: give every comment a `class` and a one-sentence `reason`. The class is `"blocking"` when the finding is about security, data safety or state safety: an authorization gap, data loss, a duplicate effect, a broken invariant on stored state. It is `"follow-up"` for everything else (a missing case, a test, docs, wording, structure). Only a blocking finding can hold the merge; a follow-up one still open after the answer pass is left open, listed on the Objective, and does not hold the merge. A comment with no class is taken as blocking. A follow-up comment whose only ask is a test (the code does what it should, and a test that would guard it is missing) also carries `"asks": "test"`; a blocking comment never does, nor one that asks for any change besides a test (to the code, docs or the PR body, alone or beside a test).';

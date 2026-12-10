@@ -48,7 +48,7 @@ The issue gives the activation time, the plan comment, the Blocked comment and a
 
 ## Block causes
 
-Each Blocked notice ends with a cause line, `<!-- pendulum:block {"cause":"<code>"} -->` (plugin `logic.mjs` `BLOCK_CAUSES`, the one list). External codes, outside Pendulum and the work:
+Each Blocked notice ends with its record, `<!-- pendulum:block {"cause":"<code>","stage":"<stage>","reason":"<reason>"} -->`; the scorecard reads its cause (plugin `logic.mjs` `BLOCK_CAUSES`, the one list). External codes, outside Pendulum and the work:
 
 - `max-usd`: Pendulum's own `max_usd` cap reached.
 - `max-objective-usd`: Pendulum's own `max_objective_usd` cap reached, the Objective's known spend across its stages.

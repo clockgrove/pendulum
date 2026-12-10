@@ -846,6 +846,15 @@ export function doneTidies(closed, { cards = {}, project = false, tends = () => 
  */
 export const doneRecord = (labels) => `Pendulum: this Objective is closed, so its state label is cleared and its card moves to Done.\nremoved: ${labels.join(" ")}`;
 
+/** The `code` of a selectReady skip daily_usd made: the queued work it held starts when the UTC day turns. */
+export const DAILY_CAP = "daily-cap";
+/**
+ * When the dispatcher wakes for the queued work daily_usd held back (selectReady's skips of code DAILY_CAP): the next
+ * UTC midnight after `now` (ms). Null when it held none back, or when today's spend could not be read (`usageError`:
+ * that hold is a retry, not the day's cap).
+ */
+export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageError && (skipped || []).some((x) => x?.code === DAILY_CAP) ? nextUtcMidnight(now) : null);
+
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
  *  issues:      open issues with the objective label; each {number, labels, body, blockedBy?: [{number, state}], relationsUnread?}
@@ -858,7 +867,8 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
  *  deferred:   {number: reason} for issues that wait before their next start (a vendor quota's backoff)
  *  running:     the repository's Running Objectives, every route's (max_concurrent caps the repository as a whole);
  *               when absent, the Running ones among `issues`
- * Returns {ready: [numbers], skipped: [{number, reason}], running, reason}
+ * Returns {ready: [numbers], skipped: [{number, reason, code?}], running, reason}: `reason` is for people; `code`
+ * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn.
  */
 export function selectReady({ issues, statuses = {}, openIssues = new Set(), held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
@@ -897,7 +907,7 @@ export function selectReady({ issues, statuses = {}, openIssues = new Set(), hel
   if (dailyUsd !== undefined && dailyUsd !== null && Number(dailyUsd) > 0 && spentToday >= Number(dailyUsd)) {
     // A spend that could not be read is no figure: the gate holds, and says why.
     const said = Number.isFinite(spentToday) ? `${spendText({ usd: spentToday, unknown: unknownToday, byBilling: billingToday })} of $${Number(dailyUsd)}` : "today's spend could not be read";
-    for (const c of candidates) skipped.push({ number: c.number, reason: `daily_usd reached (${said})` });
+    for (const c of candidates) skipped.push({ number: c.number, reason: `daily_usd reached (${said})`, code: DAILY_CAP });
     return { ready: [], skipped, running, reason: "daily_usd reached" };
   }
   const slots = Math.max(0, Number(maxConcurrent) - running);
@@ -978,20 +988,19 @@ export const BLOCK_CAUSES = Object.freeze({
 
 /**
  * The Blocked notice's cause line; a code outside BLOCK_CAUSES is written as `pendulum`. `pr`: the PR the Block is about,
- * when it has one (blockPrOf).
+ * when it has one (blockPrOf). `stage` and `reason`: the stage that Blocked and why, as the notice's text says them
+ * (blockReasonOf).
  */
-export const blockMarker = (cause, pr = null) => `<!-- pendulum:block ${JSON.stringify({ cause: Object.hasOwn(BLOCK_CAUSES, cause) ? cause : "pendulum", ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}) })} -->`;
+export const blockMarker = (cause, pr = null, { stage = null, reason = null } = {}) =>
+  recordLine("block", { cause: Object.hasOwn(BLOCK_CAUSES, cause) ? cause : "pendulum", ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(typeof stage === "string" && stage ? { stage } : {}), ...(typeof reason === "string" && reason ? { reason } : {}) });
 
-const BLOCK_LINE = /^<!-- pendulum:block (\{[^\n]*\}) -->$/gm;
 /** The notice's last cause line's record (Pendulum's: applyExit writes it after the sanitised reason and output), or null. */
-function blockRecordOf(body) {
-  const m = [...String(body || "").matchAll(BLOCK_LINE)].at(-1);
-  if (!m) return null;
-  try {
-    return JSON.parse(m[1]);
-  } catch {
-    return null;
-  }
+const blockRecordOf = (body) => lastRecord(body, "block");
+/** The stage and the reason a Blocked notice records (blockMarker), `{stage, reason}`, or null when it records neither. */
+export function blockReasonOf(body) {
+  const r = blockRecordOf(body);
+  const str = (x) => (typeof x === "string" && x ? x : null);
+  return r && (str(r.stage) || str(r.reason)) ? { stage: str(r.stage), reason: str(r.reason) } : null;
 }
 /** The cause a Blocked notice records (blockMarker), or null: none written (an older notice) or not on the list. */
 export function blockCauseOf(body) {
@@ -1759,23 +1768,39 @@ export function diffLines(diff) {
 const shownPath = (p) => String(p ?? "").replace(/[`\r\n]/g, "'");
 const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInteger(line) ? ` line ${line}` : ""}` : "the PR as a whole (no file named)");
 /**
- * The file a line comment's finding was raised on (`c`, as GitHub lists it): the place fitComments names first in a
- * comment it moved to a line GitHub takes (`**Finding on <place>**`), else the comment's own path; null for a finding on
- * the PR as a whole.
+ * The record line Pendulum's reviewer's finding starts with (`<!-- pendulum:review-finding {...} -->`), what Pendulum
+ * decides on later: `class` and `asks` under the safety-only policy (handoff.mjs reviewPost; findingClass, findingAsks)
+ * and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
+ * the PR as a whole; findingPath). The reviewer's own text is sanitised (`<!--` escaped), so only Pendulum writes it.
+ */
+export const findingLine = (v) => recordLine("review-finding", v);
+/** A finding's body as its record (findingLine, the first line alone) and the text after it: `{mark: null, text}` with none. */
+export function splitFinding(body) {
+  const s = String(body ?? "");
+  const cut = s.indexOf("\n");
+  const mark = markerRecord(cut === -1 ? s : s.slice(0, cut), "review-finding");
+  return mark ? { mark, text: cut === -1 ? "" : s.slice(cut + 1) } : { mark: null, text: s };
+}
+/** The record of finding `c` (its body's first line, findingLine), or null. */
+export const findingMark = (c) => splitFinding(c?.body).mark;
+
+/**
+ * The file a line comment's finding was raised on (`c`, as GitHub lists it): the `path` of its record (findingLine) when
+ * fitComments moved it to a line GitHub takes, else the comment's own path; null for a finding on the PR as a whole.
  */
 export function findingPath(c) {
-  const body = String(c?.body ?? "");
-  if (body.startsWith("**Finding on the PR as a whole")) return null;
-  const moved = /^\*\*Finding on `([^`\n]*)`/.exec(body);
-  return moved ? moved[1] : c?.path || null;
+  const mark = findingMark(c);
+  if (mark && Object.hasOwn(mark, "path")) return typeof mark.path === "string" && mark.path ? mark.path : null;
+  return c?.path || null;
 }
 
 /**
  * Place each comment on a line GitHub takes. `shown` maps each path that takes comments to {lines (Set), first}, in
  * the diff's order. A comment on a line its file shows stays; one on its file elsewhere moves to the file's first line;
  * one on a file that takes none moves to the first file (the same line when that file shows it, else its first). A
- * moved comment starts with a note naming the file and line the finding is about and `why` it moved, and carries them
- * and its own text as `at`, so a second fitting keeps that note and a review body sets the finding out without it.
+ * moved comment starts with its record (findingLine) naming the file and line the finding is about, then a note naming
+ * them and `why` it moved, and carries them and its own text as `at`, so a second fitting keeps that note and a review
+ * body sets the finding out without it.
  * Pendulum's placeholder moves without a note. Returns {inline, aside: those with nowhere to go}.
  */
 function fitComments(comments, shown, why) {
@@ -1797,7 +1822,9 @@ function fitComments(comments, shown, why) {
     const placed = { ...c, path, line: path !== c?.path && to.lines.has(line) ? line : to.first };
     if (!c.at && !isPlaceholder(c.body)) {
       placed.at = { path: c.path, line: Number.isInteger(line) && line > 0 ? line : null, body: c.body };
-      placed.body = `**Finding on ${findingAt(c.path, placed.at.line)}**, ${why}, so it is placed here:\n\n${c.body}`;
+      // Its record (findingLine) first, with where it was raised; the note people read after it.
+      const { mark, text } = splitFinding(c.body);
+      placed.body = `${findingLine({ ...mark, path: c.path || null, line: placed.at.line })}\n**Finding on ${findingAt(c.path, placed.at.line)}**, ${why}, so it is placed here:\n\n${text}`;
     }
     inline.push(placed);
   }
@@ -1858,8 +1885,6 @@ export const reviewComment = (c) => ({ path: c.path, line: c.line, side: c.side 
 /** The most of a review body Pendulum writes in full (GitHub refuses one over 65,536 characters). */
 export const REVIEW_BODY_MAX = 60_000;
 
-/** The marker before each finding Pendulum sets out in a review body: its number, file and line, as JSON. */
-const FINDING = /^<!-- pendulum:finding (\{[^\n]*\}) -->$/;
 const markerJson = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 
 /**
@@ -1878,13 +1903,17 @@ export function reviewBody(body, comments, max = REVIEW_BODY_MAX, hard = max + 5
   for (let i = 0; i < aside.length; i += 1) {
     const c = aside[i];
     const at = c?.at || { path: c?.path, line: Number.isInteger(c?.line) ? c.line : null };
-    const top = `\n\n<!-- pendulum:finding ${markerJson({ n: i + 1, path: String(at.path ?? ""), line: at.line })} -->\n**${findingAt(at.path, at.line)}**\n\n`;
-    const full = `${top}${String(c?.at?.body ?? c?.body ?? "").replace(/<!--/g, "&lt;!--")}`;
+    // The finding's own record (findingLine: its class) stays the first line of its text as bodyFindings reads it,
+    // written again by Pendulum; the marker before it names its file and line.
+    const { mark, text } = splitFinding(c?.at?.body ?? c?.body);
+    const own = mark ? `${findingLine({ ...(mark.class ? { class: mark.class } : {}), ...(mark.asks ? { asks: mark.asks } : {}) })}\n` : "";
+    const top = `\n\n${recordLine("finding", { n: i + 1, path: String(at.path ?? ""), line: at.line })}\n${own}**${findingAt(at.path, at.line)}**\n\n`;
+    const full = `${top}${text.replace(/<!--/g, "&lt;!--")}`;
     const short = `${top}(This finding's text is cut: past GitHub's size limit for a review body.)`;
     if (out.length + full.length <= max) out += full;
     else if (out.length + short.length <= hard) out += short;
     else {
-      out += `\n\n<!-- pendulum:finding ${markerJson({ n: i + 1, cut: aside.length - i })} -->\n(${aside.length - i} more finding(s) are cut: past GitHub's size limit for a review body)`;
+      out += `\n\n${recordLine("finding", { n: i + 1, cut: aside.length - i })}\n(${aside.length - i} more finding(s) are cut: past GitHub's size limit for a review body)`;
       break;
     }
   }
@@ -1903,19 +1932,13 @@ export function bodyFindings(body) {
   const out = [];
   let cur = null;
   for (const raw of String(body ?? "").split("\n")) {
-    const m = FINDING.exec(raw);
-    if (m) {
-      let v = null;
-      try {
-        v = JSON.parse(m[1]);
-      } catch {
-        // not Pendulum's marker shape: read as text of the finding before it
-      }
-      if (v && Number.isInteger(v.n) && v.n > 0) {
-        cur = { n: v.n, path: typeof v.path === "string" ? v.path : null, line: Number.isInteger(v.line) ? v.line : null, ...(Number.isInteger(v.cut) ? { cut: v.cut } : {}), lines: [] };
-        out.push(cur);
-        continue;
-      }
+    // The marker before each finding (reviewBody): its number, file and line. Any other line, a finding's own record
+    // (findingLine) included, is text of the finding before it.
+    const v = markerRecord(raw, "finding");
+    if (v && Number.isInteger(v.n) && v.n > 0) {
+      cur = { n: v.n, path: typeof v.path === "string" ? v.path : null, line: Number.isInteger(v.line) ? v.line : null, ...(Number.isInteger(v.cut) ? { cut: v.cut } : {}), lines: [] };
+      out.push(cur);
+      continue;
     }
     if (cur) cur.lines.push(raw);
   }
@@ -2621,6 +2644,29 @@ export function updateBranchHead(commit, recorded, secondOnDefault) {
 export const marker = (issue, kind, id = "") => `<!-- pendulum:${issue}:${kind}${id ? `:${id}` : ""} -->`;
 
 /**
+ * A record line: `<!-- pendulum:<name> {...} -->`, the value `v` as JSON on one line (no `<` or `>` in it, so no text
+ * in it closes the comment). markerRecord reads one back; it is how Pendulum carries a value it decides on later.
+ */
+export const recordLine = (name, v) => `<!-- pendulum:${name} ${markerJson(v)} -->`;
+const RECORD_LINE = /^<!-- pendulum:([a-z][a-z-]*) (\{[^\n]*\}) -->$/;
+/**
+ * The value of record line `line` (recordLine) when it is one named `name`, an object; else null. A trailing carriage
+ * return is dropped: GitHub's web editor saves a comment edited there with CRLF line ends.
+ */
+export function markerRecord(line, name) {
+  const m = RECORD_LINE.exec(String(line ?? "").replace(/\r$/, ""));
+  if (!m || m[1] !== name) return null;
+  try {
+    const v = JSON.parse(m[2]);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+/** The value of the last record line named `name` among `body`'s lines (markerRecord), or null. */
+export const lastRecord = (body, name) => String(body ?? "").split("\n").map((l) => markerRecord(l, name)).filter(Boolean).at(-1) ?? null;
+
+/**
  * The author associations that say only that a person belongs to the repository's organization or was added to it: an
  * organization member with read-only base permission, and a read- or triage-role collaborator, have one without write
  * access. Such an author counts as someone who can push only once that is verified (verifiedWriter). The repository's
@@ -2825,37 +2871,36 @@ export const FINDING_ASKS = Object.freeze(["test"]);
 /**
  * The class line Pendulum writes into each of its reviewer's findings under SAFETY_ONLY (handoff.mjs reviewPost), before
  * the finding's text: `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`, and for a follow-up finding
- * whose only ask is a test (`asks`, FINDING_ASKS), `**Class: follow-up · asks: test.** <reason>`. findingClass and
- * findingAsks read it only at the very start of the body: a class line quoted further down counts for nothing.
+ * whose only ask is a test (`asks`, FINDING_ASKS), `**Class: follow-up · asks: test.** <reason>`. It is for people:
+ * the class and the ask Pendulum decides on are the finding's record (findingLine), written before it.
  */
 export const classLine = (cls, reason = "", { asks = null } = {}) => `**Class: ${cls}${FINDING_ASKS.includes(asks) ? ` · asks: ${asks}` : ""}.**${reason ? ` ${reason}` : ""}`;
-const CLASS_LINE = /^\*\*Class: (blocking|follow-up)(?: · asks: (test))?\.\*\*/;
 
 /**
  * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
  * Pendulum's reviewer's findings from anyone else's by the marker on Pendulum's own reviews, never by login). Code
  * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` a login that is no
  * App's), are `blocking`. A third-party reviewer's (`from` one of the named reviewers, `thirdParty`, or another App's
- * `[bot]` login) is `follow-up`. Pendulum's own reviewer's is the class its class line names (classLine, at the start
- * of its body), and `blocking` when it has none.
+ * `[bot]` login) is `follow-up`. Pendulum's own reviewer's is the `class` of its record (findingLine, its body's first
+ * line), and `blocking` when it has none.
  */
 export function findingClass(c, { thirdParty = [] } = {}) {
   const from = loginKey(c?.from);
   if (from === CODE_SCANNING || c?.writer) return "blocking";
   if (from) return thirdParty.map(loginKey).includes(from) || from.endsWith("[bot]") ? "follow-up" : "blocking";
-  return CLASS_LINE.exec(String(c?.body ?? ""))?.[1] ?? "blocking";
+  const cls = findingMark(c)?.class;
+  return FINDING_CLASSES.includes(cls) ? cls : "blocking";
 }
 
 /**
- * What a finding asks for alone (#776): `test` when its class line (classLine, at the start of its body) is
- * `follow-up` and says `asks: test`, else null. A `blocking` finding is never test-only, and only Pendulum's own
- * reviewer's finding carries one: code scanning's, a person's and a reviewer's outside Pendulum (`from`, `writer`) never
- * do, whatever their text says.
+ * What a finding asks for alone (#776): `test` when its record (findingLine) is of class `follow-up` and `asks` `test`,
+ * else null. A `blocking` finding is never test-only, and only Pendulum's own reviewer's finding carries one: code
+ * scanning's, a person's and a reviewer's outside Pendulum (`from`, `writer`) never do, whatever their text says.
  */
 export function findingAsks(c) {
   if (c?.from || c?.writer) return null;
-  const m = CLASS_LINE.exec(String(c?.body ?? ""));
-  return m?.[1] === "follow-up" ? (m[2] ?? null) : null;
+  const mark = findingMark(c);
+  return mark?.class === "follow-up" && FINDING_ASKS.includes(mark.asks) ? mark.asks : null;
 }
 
 /**

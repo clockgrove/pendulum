@@ -12,7 +12,7 @@ import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps,
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
-import { classLine, decideExit, findingAsks, findingClass, findingDecision, findingPath, findingsOf, handledReply, maintainerDecisions, marker, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
+import { bodyFindings, classLine, decideExit, findingAsks, findingClass, findingDecision, findingLine, findingMark, findingPath, findingsOf, handledReply, maintainerDecisions, marker, reviewBody, setMaintainers, setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
 import { ANSWER_ROUNDS, FINDING_CHECK_TRIES, answerDiff, answerRoundsOf, bodyChanges, checkCause, checkState, decisionWriter, findingsExitSteps, lastTests, nextRoundAt, progressReporter } from "../scripts/lib/session.mjs";
@@ -1103,7 +1103,7 @@ test("#705: an answer that fixed the finding in the hand-over patch is judged on
   }));
 
 test("#776: a test-only follow-up finding goes to the re-check with the note and Pendulum's own facts on its named test; a blocking one, or a class line quoted further down, is never test-only", () => {
-  const finding = { id: 100, path: "src/guard.ts", line: 9, body: `${classLine("follow-up", "A missing test for a refusal the body claims.", { asks: "test" })}\n\nNo test covers the refusal of two families with one name.` };
+  const finding = { id: 100, path: "src/guard.ts", line: 9, body: `${findingLine({ class: "follow-up", asks: "test" })}\n${classLine("follow-up", "A missing test for a refusal the body claims.", { asks: "test" })}\n\nNo test covers the refusal of two families with one name.` };
   const [reply] = parseReplies(JSON.stringify([{ id: 100, body: "Added the test.", fixed: true, test: { command: "npm test", args: ["test/guard.test.ts"], name: "two families that make one name are refused" } }]), [100]);
   const facts = { test: reply.test, before: "a".repeat(40), head: "b".repeat(40), titleAbsent: true, headGreen: true };
   const ask = (f) => findingInput({ repo: "acme/app", prNumber: 12, finding: { ...f, ...(findingAsks(f) ? { asks: findingAsks(f), testFacts: facts } : {}) }, reply: reply.body, diff: "" }, "tag");
@@ -1115,13 +1115,21 @@ test("#776: a test-only follow-up finding goes to the re-check with the note and
   assert.deepEqual(lines.map((l) => l.startsWith("Pendulum's own check") && /no tracked file on aaaaaaa|passed on the head, bbbbbbb/.test(l)), [true, true]);
   assert.ok(parts[0].startsWith(`\n${JSON.stringify(reply.test)}`));
   // A blocking finding is never test-only, whatever its line says; nor is one whose class line is quoted further down.
-  const blocking = { ...finding, body: `${classLine("blocking", "An authorization gap.", { asks: "test" })}\n\nNo test.` };
+  const blocking = { ...finding, body: `${findingLine({ class: "blocking", asks: "test" })}\n${classLine("blocking", "An authorization gap.", { asks: "test" })}\n\nNo test.` };
   const quoted = { ...finding, body: `Read this.\n${finding.body}` };
   for (const f of [blocking, quoted]) {
     assert.equal(findingAsks(f), null);
     assert.ok(![TEST_ONLY_NOTE, ...lines].some((l) => ask(f).includes(l)));
   }
   assert.equal(findingClass(quoted), "blocking");
+});
+
+test("#962: a finding's class and ask are its record's; the class line people read decides neither", () => {
+  const recorded = { body: `${findingLine({ class: "follow-up", asks: "test" })}\n**Class: reworded.** Anything.\n\nA missing test.` };
+  const lineOnly = { body: `${classLine("follow-up", "A missing test.", { asks: "test" })}\n\nA missing test.` };
+  // Set out in a review body (no line takes it), the finding keeps its record.
+  const [inBody] = bodyFindings(reviewBody("head", [{ path: "a.ts", line: 1, body: recorded.body }]));
+  assert.deepEqual([findingClass(recorded), findingAsks(recorded), findingClass(lineOnly), findingAsks(lineOnly), findingAsks(inBody)], ["follow-up", "test", "blocking", null, "test"]);
 });
 
 test("#780: a writer's line comment taken as a decision gets one handled reply in its own thread, left open: from the reviewer's finding on its file with the link, the commit and the verdict, or from the answer pass with the commit; whichever posts first, the other edits or keeps it", () => {
@@ -1223,7 +1231,7 @@ test("#752 #780: a finding in a thread a writer started gets the verdict there u
 
 test("review_policy safety-only: after the one answer round a PR whose open findings are follow-up goes on, with them listed on the Objective; an open blocking finding Blocks naming it", async () => {
   // Pendulum's reviewer posts as the owner's own login (local mode): its findings are told by its review's marker, and
-  // each one's class by the class line its review put first (reviewPost); one with none is blocking.
+  // each one's class by the record its review put first (reviewPost, logic.mjs findingLine); one with none is blocking.
   const by = (c) => ({ ...c, user: OWNER, author_association: "OWNER" });
   const review = by({ id: 1, body: "<!-- pendulum:7:review -->\nPendulum reviewer: one comment-only pass." });
   const diff = `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,10 @@\n${Array.from({ length: 10 }, (_, i) => `+line ${i}`).join("\n")}\n`;
@@ -1236,7 +1244,7 @@ test("review_policy safety-only: after the one answer round a PR whose open find
   const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [{ entry: "1", met: false, path: "src/b.ts", line: 2, evidence: "" }], comments }, diff, policy: "safety-only" }).comments;
   // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking.
   assert.deepEqual([posted[3].path, findingPath(posted[3])], ["src/b.ts", "src/z.ts"]);
-  assert.ok(posted[4].body.startsWith("**Class: blocking.** An acceptance entry is not met."));
+  assert.deepEqual(findingMark(posted[4]), { class: "blocking" });
   const [follow, blocking] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
   const answer = (id, text) => by({ id: id + 1000, in_reply_to_id: id, body: `${marker(7, "reply", id)}\n${text}` });
   const thirdParty = answeredReviewers([]);
@@ -1276,8 +1284,8 @@ test("#796: follow-up findings left open get a reply and a resolved thread, and 
     const url = "https://github.com/acme/app/issues/7#issuecomment-900";
     const key = (s) => s.read ?? s.write;
     const listOn = (comments, threads, findings) => stepsOf(followUpSteps({ issue: 7, prNumber: 12, repoFull: REPO.full, findings }), inOrder({ "objective-comments": [comments], "objective-comment": { id: 900, html_url: url }, threads: [threads], reply: null, resolve: null, comment: null }, key));
-    const line = { id: 200, path: "src/b.ts", line: 9, body: "**Class: follow-up.** A missing case, no safety risk.\n\nFOLLOW: the empty list is not handled.", earlier: "Left as is: the caller never passes an empty list. It is checked upstream." };
-    const inBody = { id: "r1-2", path: "src/c.ts", line: 4, body: "**Class: follow-up.** Wording.\n\nThe message is unclear.", earlier: "Part 2 rewords it." };
+    const line = { id: 200, path: "src/b.ts", line: 9, body: `${findingLine({ class: "follow-up" })}\n**Class: follow-up.** A missing case, no safety risk.\n\nFOLLOW: the empty list is not handled.`, earlier: "Left as is: the caller never passes an empty list. It is checked upstream." };
+    const inBody = { id: "r1-2", path: "src/c.ts", line: 4, body: `${findingLine({ class: "follow-up" })}\n**Class: follow-up.** Wording.\n\nThe message is unclear.`, earlier: "Part 2 rewords it." };
     const progress = { id: 5, user: app, author_association: "NONE", body: `${marker(7, "progress", "review")}\nPendulum: review stage.` };
     // First pass: no comment yet. One posted on the Objective, then each finding's reply and its thread resolved.
     const first = await listOn([progress], [{ rootId: 200, id: "T200", resolved: false }], [line, inBody]);

@@ -3,6 +3,7 @@
 // lib/collect.mjs returns, so lib/objective.mjs can be scored without a
 // token. Each scenario is one Objective.
 import { handoverLine, handoverMarker, handoverText } from "../../../plugin/scripts/lib/handover.mjs";
+import { blockMarker, harnessMarker } from "../../../plugin/scripts/lib/logic.mjs";
 
 const APP = { login: "acme-pendulum[bot]", type: "Bot" };
 const OWNER = { login: "maintainer", type: "User" };
@@ -99,7 +100,7 @@ export function blocked(number = 44, usage = []) {
     repository: REPO,
     issue: issue(number, { labels: ["pendulum:objective", "pendulum:blocked"] }),
     issueTimeline: [labeled("pendulum:objective", OWNER, label), labeled("pendulum:running", APP, at(2, 1, 5)), { event: "commented", user: APP, created_at: at(2, 1, 12), body: `<!-- pendulum:${number}:plan -->` }, labeled("pendulum:blocked", APP, at(2, 4, 0))],
-    issueComments: [comment(APP, at(2, 1, 12), `<!-- pendulum:${number}:plan -->\n## Plan`), comment(APP, at(2, 4, 0), `<!-- pendulum:${number}:blocked:work -->\n@maintainer Blocked (work): validation red after Pendulum's second pass — PR #102 is a draft with what exists. Fix by pushing to \`pendulum/${number}\` or editing the issue, then re-apply \`pendulum:objective\`.`)],
+    issueComments: [comment(APP, at(2, 1, 12), `<!-- pendulum:${number}:plan -->\n## Plan`), comment(APP, at(2, 4, 0), `<!-- pendulum:${number}:blocked:work -->\n@maintainer Blocked (work): validation red after Pendulum's second pass — PR #102 is a draft with what exists. Fix by pushing to \`pendulum/${number}\` or editing the issue, then re-apply \`pendulum:objective\`.\n${blockMarker("work", 102, { stage: "work", reason: "validation red after Pendulum's second pass" })}`)],
     pulls: [pull(102, number, { created: at(2, 3, 50), draft: true, headSha: "dead0003" })],
     pullDetails: { 102: { commits: [commit("dead0003", APP, at(2, 3, 40))], timeline: [{ event: "convert_to_draft", actor: APP, created_at: at(2, 4, 0) }], comments: [], reviews: [], reviewComments: [] } },
     jobs: [{ id: 3, run: 12, name: `work (${number})`, started_at: at(2, 1, 3), completed_at: at(2, 4, 1), conclusion: "failure" }],
@@ -172,7 +173,7 @@ export const OPERATOR = { login: "dev", type: "User" };
 export function localMerge(number = 60) {
   const t = (h, m, s = 0) => `2031-03-02T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}Z`;
   const progress = (kind, id, created, updated, lines, spend) => ({ id, user: OPERATOR, created_at: created, updated_at: updated, body: `<!-- pendulum:${number}:progress:${kind}:${id} -->\nPendulum ${kind} run ${id}\n${lines.join("\n")}${spend === null ? "" : `\n<!-- pendulum:spend ${JSON.stringify(spend)} -->`}` });
-  const work = progress("work", 1700000001, t(1, 1), t(1, 40), ["- 01:01Z install", "- 01:02Z harness codex (gpt-test) attempt 1", "- 01:40Z exit: delivered; usd 1.25"], { usd: 1.25 });
+  const work = progress("work", 1700000001, t(1, 1), t(1, 40), ["- 01:01Z install", "- 01:02Z harness codex (gpt-test) attempt 1", "- 01:40Z exit: delivered; usd 1.25", harnessMarker("codex", "gpt-test")], { usd: 1.25 });
   const review = progress("review", 1700000002, t(1, 41), t(1, 50), ["- 01:41Z reviewer gpt-test", "- 01:50Z exit: delivered; usd 0.25"], { usd: 0.25 });
   const plan = { id: 9, user: OPERATOR, created_at: t(1, 5), updated_at: t(1, 5), body: `<!-- pendulum:${number}:plan -->\n## Plan` };
   const merged = t(2, 30);

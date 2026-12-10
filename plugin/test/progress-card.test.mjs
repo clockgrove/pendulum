@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
-import { decisionsReadOf, findingsOf, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { decisionsReadOf, findingsOf, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
@@ -156,6 +156,11 @@ test("the Full log is the header and lines every reader read before the card, by
   assert.doesNotMatch(card, /min at the last line/);
 });
 
+test("#962: a stage's harness is its harness record's; the progress line that names one is no record", () => {
+  const line = "- 10:02 AM<!-- 18:02Z --> harness claude (claude-opus-5-5) attempt 1";
+  assert.deepEqual([stageHarnessOf(line), stageHarnessOf(`${line}\n${harnessMarker("codex", "gpt-6.1-sol")}`)], [null, { harness: "codex", model: "gpt-6.1-sol" }]);
+});
+
 test("every reader reads the new comment as the old one: phases, cost-join, spend, ledger, findings, decisions read", async () => {
   const now = (await review435()).at(-1);
   const old = `${KEY}\n${OLD_435}`;
@@ -164,9 +169,6 @@ test("every reader reads the new comment as the old one: phases, cost-join, spen
   assert.equal(phaseMinutes([comment(now)], 433).modelMinutes, 18, "read from the Full log, not the table");
   assert.equal(stageLastWrite(comment(now)), stageLastWrite(comment(old)));
   for (const read of [stageHarnessOf, spendParts, spendOf, ledgerOfComment, findingsOf, rebaseCostOf]) assert.deepEqual(read(now), read(old), read.name);
-  // cost-join's fallback to the harness line when the marker is gone reads the Full log's line.
-  const bare = (b) => b.replace(/^<!-- pendulum:harness [^\n]*\n/m, "");
-  assert.deepEqual(stageHarnessOf(bare(now)), stageHarnessOf(bare(old)));
   assert.deepEqual(decisionsReadOf([comment(now)], { issue: 433, self: "me" }), decisionsReadOf([comment(old)], { issue: 433, self: "me" }));
 });
 
@@ -313,7 +315,7 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const passes = [{ label: "work-1", model: "claude-sonnet-5.5", usd: 0.085139, started: iso(t0 + 5_000), ended: iso(t0 + 21_000) }];
   const ci = (c) => c.card.split("\n").filter((l) => /\bCI\b/.test(l));
   const args = { stage: "work", issue: 38, started: t0, lines, passes, spend: 0.085139, parts: { usdByBilling: { credits: 0.085139 }, running: true } };
-  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM<!-- 2026-11-18T19:32:20Z --> | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ ...args, now: t0 + 104_000 })), ["| 11:32 AM | **Now:** waiting for CI on `21ae7e1` · 1 min | running | — |"]);
   // The wait over (its step's end and outcome set, as the stage sets them), the stage still running: its finished row alone.
   Object.assign(wait, { end: t0 + 106_000, outcome: "passed" });
   assert.deepEqual(ci(render({ ...args, now: t0 + 107_000 })), ["| 11:32 AM | Waited for CI · passed on `21ae7e1` | 1 min 2 s | — |"]);
@@ -325,13 +327,13 @@ test("#617: one CI wait is one row: the Now row while it runs, its finished row 
   const two = [...lines, [t0 + 108_000, "validation pass 1 red: test; fix run", { step: "fix", check: "test" }], [t0 + 200_000, "validation pass 2 (required checks)", { step: "ci", begin: true }], [t0 + 260_000, "waiting for required checks (test) on 0c0ffee", again]];
   const fixed = [...passes, { label: "validation-fix-1", model: "claude-sonnet-5.5", usd: 0.05, started: iso(t0 + 109_000), ended: iso(t0 + 199_000) }];
   const second = render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 });
-  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM<!-- 2026-11-18T19:34:56Z --> | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
+  assert.deepEqual(ci(second), ["| 11:32 AM | Waited for CI · failed: `test` | 1 min 2 s | — |", "| 11:33 AM | Fixed CI · last failure: `test` | 1 min 30 s | $0.05 |", "| 11:34 AM | **Now:** waiting for CI on `0c0ffee` · 2 min | running | — |"]);
   // Both over: the wait after the fix is a row of its own, from its round's first line.
   Object.assign(again, { end: t0 + 290_000, outcome: "passed" });
   assert.match(render({ ...args, lines: two, passes: fixed, now: t0 + 300_000 }).card, /^\| 11:34 AM \| Waited for CI · passed on `0c0ffee` \| 1 min 30 s \| — \|$/m);
   // A cross-OS round's first line is its own wait's too.
   const cross = [[t0, "cross-os-validation pass 1 (cross-OS legs)", { step: "ci", begin: true, crossOs: true }], [t0 + 1_000, "waiting for cross-OS legs", { step: "ci", sha: "21ae7e1", wait: true, crossOs: true }]];
-  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM<!-- 2026-11-18T19:31:36Z --> | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
+  assert.deepEqual(ci(render({ stage: "work", issue: 38, started: t0, now: t0 + 61_000, lines: cross })), ["| 11:31 AM | **Now:** waiting for cross-OS CI on `21ae7e1` · 1 min | running | — |"]);
 });
 
 // assetgrove#432's review stage (PR #455): a wait, the merge queue's fix, a wait again.
