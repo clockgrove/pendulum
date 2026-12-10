@@ -5400,7 +5400,7 @@ export function handoverPrBody({ issue, url = "" }) {
  *    PENDULUM_APP_ID), known by GitHub's own `performed_via_github_app` on the comment (that id, and the author being
  *    that App's `<slug>[bot]`). An App's comment is never trusted without the id, and the comment's own App id is never
  *    offered as the value to pass;
- *  - a person (no `[bot]` login) whose repository permission, read from GitHub now, is write, maintain or admin; local
+ *  - a person (an author whose `type` is not Bot) whose repository permission, read from GitHub now, is write, maintain or admin; local
  *    mode's operator, who posts Pendulum's comments, is one.
  * `github-actions[bot]` (the job token, which any workflow can post as) is refused outright, and so is a permission
  * that cannot be read: there is no fallback. The newest trusted comment wins; with none, the newest one's refusal is
@@ -5453,7 +5453,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
       if (login !== `${app.slug}[bot]`) return { why: `the hand-over comment came through your Pendulum App (id ${id}), but its author ${login} is not that App's bot` };
       return { who: `the Pendulum App ${login} (id ${id})` };
     }
-    if (/\[bot\]$/i.test(login)) return { why: `the hand-over comment is ${login}'s, a bot that is not the Pendulum App you named` };
+    if (c.user?.type === "Bot") return { why: `the hand-over comment is ${login}'s, a bot that is not the Pendulum App you named` };
     if (!permissions.has(login)) return { need: login };
     const permission = permissions.get(login);
     if (permission instanceof Error) throw handoverRefusal(`${login}'s permission on ${repoFull} could not be read (${String(permission.message).slice(0, 120)}), so the hand-over comment is not trusted`);

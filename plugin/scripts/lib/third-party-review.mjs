@@ -63,9 +63,10 @@ export const namedReviewer = (item, logins = []) => (logins.length ? (logins.fin
 
 /**
  * A named reviewer's line comment as the answer pass gets it: its id, place and body, the body sanitised (handoff.mjs
- * sanitize) and cut, and `from`, the reviewer, which marks it as untrusted review input.
+ * sanitize) and cut, and `from`, the reviewer, which marks it as untrusted review input, with `fromType`, its author's
+ * GitHub type (`Bot` for an App: logic.mjs findingClass), when GitHub gave one.
  */
-export const thirdPartyComment = (c, from) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line ?? null, body: sanitize(c.body, { max: THIRD_PARTY_TEXT_MAX }), from });
+export const thirdPartyComment = (c, from) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line ?? null, body: sanitize(c.body, { max: THIRD_PARTY_TEXT_MAX }), from, ...(c.user?.type ? { fromType: c.user.type } : {}) });
 
 /**
  * A writer's own line comment as the answer pass gets it (#595, #885): as

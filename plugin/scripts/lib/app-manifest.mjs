@@ -25,7 +25,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { APP_OPTIONAL_PERMISSIONS, APP_PERMISSIONS, PROJECT_PERMISSION_KEYS, permissionGaps } from "./app-token.mjs";
 import { rest } from "./github.mjs";
@@ -276,14 +276,12 @@ export async function appPreflight(repo, repoData, { org = false, replace = fals
   return preflightProblems({ ...given, inRepo, orgList, orgSecrets });
 }
 
-/** Whether this is WSL, where the browser is Windows' own. */
-const isWsl = (env) => !!env.WSL_DISTRO_NAME || (() => {
-  try {
-    return /microsoft/i.test(readFileSync("/proc/version", "utf8"));
-  } catch {
-    return false;
-  }
-})();
+/**
+ * Whether this is WSL, where the browser is Windows' own: WSL's own environment (WSL_INTEROP, WSL_DISTRO_NAME), else its
+ * Windows interop entry in binfmt_misc (WSLInterop, or WSLInterop-late on a distro that runs systemd), which a shell
+ * with a cleared environment still has.
+ */
+export const isWsl = (env, exists = existsSync) => !!env.WSL_INTEROP || !!env.WSL_DISTRO_NAME || ["WSLInterop", "WSLInterop-late"].some((n) => exists(`/proc/sys/fs/binfmt_misc/${n}`));
 
 /**
  * The commands $BROWSER names for `url`, in order: its `:`-separated entries, each an existing file's path (spaces and

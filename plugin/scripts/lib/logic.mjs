@@ -2905,15 +2905,15 @@ export const classLine = (cls, reason = "", { asks = null } = {}) => `**Class: $
 /**
  * An open finding's class under SAFETY_ONLY (`c`, as session.mjs unaddressedReviewComments lists it, which tells
  * Pendulum's reviewer's findings from anyone else's by the marker on Pendulum's own reviews, never by login). Code
- * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` a login that is no
- * App's), are `blocking`. A third-party reviewer's (`from` one of the named reviewers, `thirdParty`, or another App's
- * `[bot]` login) is `follow-up`. Pendulum's own reviewer's is the `class` of its record (findingLine, its body's first
- * line), and `blocking` when it has none.
+ * scanning's alert, and a person's line comment (a writer's, `writer`; or another person's, `from` an author whose
+ * `fromType`, GitHub's user type, is not Bot), are `blocking`. A third-party reviewer's (`from` one of the named
+ * reviewers, `thirdParty`, or another App's: `fromType` Bot) is `follow-up`. Pendulum's own reviewer's is the `class` of
+ * its record (findingLine, its body's first line), and `blocking` when it has none.
  */
 export function findingClass(c, { thirdParty = [] } = {}) {
   const from = loginKey(c?.from);
   if (from === CODE_SCANNING || c?.writer) return "blocking";
-  if (from) return thirdParty.map(loginKey).includes(from) || from.endsWith("[bot]") ? "follow-up" : "blocking";
+  if (from) return thirdParty.map(loginKey).includes(from) || c?.fromType === "Bot" ? "follow-up" : "blocking";
   const cls = findingMark(c)?.class;
   return FINDING_CLASSES.includes(cls) ? cls : "blocking";
 }

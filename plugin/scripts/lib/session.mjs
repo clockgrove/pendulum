@@ -5029,7 +5029,7 @@ export function* conversationSteps(ctx, report) {
   const scanning = (t) => t.author === CODE_SCANNING;
   if (policy === SAFETY_ONLY) {
     const named = answeredReviewers(thirdParty);
-    const follow = open.filter((t) => (t.by === "named" || t.by === "unlisted") && findingClass({ from: t.author, ...(t.writer ? { writer: t.author } : {}) }, { thirdParty: named }) === "follow-up");
+    const follow = open.filter((t) => (t.by === "named" || t.by === "unlisted") && findingClass({ from: t.author, fromType: t.authorType, ...(t.writer ? { writer: t.author } : {}) }, { thirdParty: named }) === "follow-up");
     if (follow.length) {
       try {
         const byId = new Map((yield { read: "line-comments" }).map((c) => [String(c.id), c]));
@@ -5037,7 +5037,7 @@ export function* conversationSteps(ctx, report) {
         const findings = follow.map((t) => {
           const reply = all.filter((c) => String(c.in_reply_to_id) === String(t.rootId) && pendulumReply(c)).at(-1);
           const root = byId.get(String(t.rootId));
-          return { id: t.rootId, path: t.path, line: t.line, body: root?.body ?? "", from: t.author, ...(root?.html_url ? { html_url: root.html_url } : {}), ...(reply ? { earlier: answerText(reply.body) } : {}) };
+          return { id: t.rootId, path: t.path, line: t.line, body: root?.body ?? "", from: t.author, fromType: t.authorType, ...(root?.html_url ? { html_url: root.html_url } : {}), ...(reply ? { earlier: answerText(reply.body) } : {}) };
         });
         yield { write: "follow-ups", findings, thirdParty: named };
       } catch (e) {
