@@ -15,7 +15,11 @@
  *                            five-Objective set over the notes CLI (a format, a command, a column with
  *                            its migration, a rule, a tagged similarity search), each several files with
  *                            unit and database tests, suffixed so repeated runs never collide; every one changes
- *                            the scratch adopter alone
+ *                            the scratch adopter alone. The notes CLI is bench/medium-base/: before filing, the drill
+ *                            reads the default branch, and when a base file is missing or differs there it lays every
+ *                            such file by one PR (lib/land.mjs, as bench/repin.mjs lands a pin) and files once it merged; when it
+ *                            cannot (or the repository is outside the scratch set), it files nothing and exits 1
+ *                            naming the files
  *   --count N                Objectives to file (default 2 for small, 5 for medium)
  *   --dispatch               dispatch pendulum.yml after activation (when the label tick is not trusted); the run's id
  *                            is recorded on each filed Objective, so the scorer reads it as the drill's, not input
@@ -75,10 +79,11 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { doctorRefusal, EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, selectScenarios } from "./lib/scenarios.mjs";
+import { doctorRefusal, EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
-import { mediumObjectives } from "./lib/medium.mjs";
+import { landFiles } from "./lib/land.mjs";
+import { baseGaps, mediumBase, mediumObjectives } from "./lib/medium.mjs";
 import { drillRecord } from "./lib/objective.mjs";
 
 const run = promisify(execFile);
@@ -348,6 +353,47 @@ async function setType(number) {
   await gh("api", "graphql", "-f", `query=mutation { updateIssue(input: { id: "${d.issue.id}", issueTypeId: "${t.id}" }) { issue { number } } }`);
 }
 
+/**
+ * The medium set's base on the default branch (lib/medium.mjs baseGaps): present, it returns; else one PR lays every
+ * base file missing or different there (lib/land.mjs) and, once merged and read again, it returns. When it cannot, the
+ * drill files nothing and exits 1, naming those files.
+ */
+async function layMediumBase() {
+  const base = mediumBase();
+  const refuse = (why) => {
+    process.stderr.write(`drill: nothing filed: the medium set's base (bench/medium-base/) is not on ${repo}: ${why}\n`);
+    process.exit(1);
+  };
+  let branch = null;
+  const gapsNow = async () => {
+    branch ??= (await ghApi(`repos/${repo}`)).default_branch;
+    const listed = await ghApi(`repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+    if (listed.truncated) throw new Error(`${branch}'s tree is too large to list in one read`);
+    const gaps = baseGaps(base, listed.tree);
+    const named = [gaps.missing.length ? `missing ${gaps.missing.join(", ")}` : "", gaps.differs.length ? `different ${gaps.differs.join(", ")}` : ""].filter(Boolean).join("; ");
+    return { paths: [...gaps.missing, ...gaps.differs], named };
+  };
+  const gaps = await gapsNow().catch((e) => refuse(`its default branch could not be read (${String(e.message).slice(0, 200)})`));
+  if (!gaps.paths.length) {
+    process.stderr.write(`the medium set's base is on ${repo}'s ${branch}\n`);
+    return;
+  }
+  // Its package.json and CI workflow replace the repository's own: laid only on the scratch set.
+  if (!scenarioRepoAllowed(repo)) refuse(`${gaps.named}; the drill lays it only on the scratch set (clockgrove/pendulum-scratch and -2 to -5)`);
+  process.stderr.write(`the medium set's base is not on ${repo}'s ${branch} (${gaps.named}): laying it by PR\n`);
+  try {
+    const files = base.filter((f) => gaps.paths.includes(f.path));
+    const body = "Lays the notes CLI that `bench/drill.mjs --set medium` files its Objectives over: `bench/medium-base/` from clockgrove/pendulum, with its tests and the CI job's Postgres with pgvector.";
+    const landed = await landFiles(repo, { base: branch, branch: `bench/medium-base-${stamp}`, title: "The notes CLI the medium drill set builds on", body, files, say: (l) => process.stderr.write(`${l}\n`) });
+    process.stderr.write(`laid the medium set's base by PR #${landed.number}${landed.branchLeft ? `; its branch ${landed.branchLeft} is left: delete it by hand` : ""}\n`);
+  } catch (e) {
+    refuse(`${gaps.named}, and the PR laying it did not land: ${String(e.message).slice(0, 240)}${e.after ? `; ${e.after}` : ""}`);
+  }
+  const after = await gapsNow().catch((e) => refuse(`its default branch could not be read after the merge (${String(e.message).slice(0, 200)})`));
+  if (after.paths.length) refuse(`still ${after.named} after the PR merged`);
+}
+
+if (set === "medium") await layMediumBase();
 const filed = [];
 for (const o of objectives) filed.push(await fileObjective(o));
 // The drill's own tick: dispatched through the API, which returns the run's id, recorded on each Objective it filed
