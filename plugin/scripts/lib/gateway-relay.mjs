@@ -1016,6 +1016,8 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
       }
       if (head.state === "reading") return;
       const p = s.pass;
+      // A model booked above its bound after this call was bounded: its bound is no longer trusted, so it runs alone.
+      if (head.model && head.pass?.distrust.has(head.model)) head.bound = null;
       const closed = !p || p.ended || p.budget === null || !!s.gatewayRefused || p.usd >= p.budget;
       const alone = [...s.live].some((x) => x.alone);
       // A video job being booked: its dollars are not in the pass's yet, so nothing is admitted against them (settle

@@ -1829,3 +1829,28 @@ test("#903 relay: a call booked above its bound is marked and its model then run
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("#903 relay: a call bounded before its model was booked above its bound runs alone once admitted", { timeout: 20_000 }, async () => {
+  const holds = [];
+  // The first settles above its bound, the rest well under: without the distrust, the fourth would fit beside the third.
+  const costs = [1.5, 0.1, 0.1, 0.1];
+  const g = await decisionGateway(() => new Promise((r) => holds.push(r)), () => DECIDE_BOUND * costs.shift());
+  const dir = mkdtempSync(join(tmpdir(), "relay-reserve-distrust-"));
+  const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1] });
+  try {
+    relay.beginPass(DECIDE_BOUND * 3.8);
+    const calls = Array.from({ length: 4 }, () => decide(relay));
+    while (holds.length < 3 || relay.totals().waiting < 1) await tick();
+    holds.shift()();
+    holds.shift()();
+    while (g.inflight > 1) await tick();
+    for (let i = 0; i < 20; i++) await tick();
+    assert.deepEqual([g.inflight, relay.totals().waiting], [1, 1], "the fourth no longer goes beside the third");
+    assert.deepEqual((await drain(holds, calls)).map((r) => r.status), [200, 200, 200, 200]);
+    await relay.endPass();
+  } finally {
+    await relay.close();
+    await g.gw.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
