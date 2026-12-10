@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
-import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, withoutHandoverLine } from "./handover.mjs";
+import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, rebaseHandoverText, withoutHandoverLine } from "./handover.mjs";
 import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
@@ -1121,6 +1121,16 @@ export async function handoverUpFront(repo, issue, { named, from = "issue" }, op
   const text = upFrontText({ issue, named, from }, await handoverPosted(repo, issue, opts));
   if (!text) return false;
   await upsertComment(repo, issue, handoverMarker(issue), text, opts);
+  return true;
+}
+
+/**
+ * The hand-over notice for a rebase that conflicts in protected paths (#928, handover.mjs rebaseHandoverText), on the
+ * issue: written unless a hand-over patch is posted there, which stands.
+ */
+export async function handoverRebase(repo, issue, { paths, defaultBranch }, opts) {
+  if ((await handoverPosted(repo, issue, opts))?.patch) return false;
+  await upsertComment(repo, issue, handoverMarker(issue), sanitize(rebaseHandoverText({ issue, paths, defaultBranch })), opts);
   return true;
 }
 

@@ -663,6 +663,19 @@ export function readOnlyRules({ srt = false } = {}) {
 }
 
 /**
+ * A worker branch meeting a default branch that changed a path the agent's sandbox keeps read-only (#928): `rebase`, the
+ * paths of `changed` (what the default branch changed since the branch's base) the agent's own git cannot write
+ * (readOnlyRules, `srt` as srtConfined says), so its rebase there fails and Pendulum rebases in its mirror before the
+ * pass; `handover`, the paths of `conflicts` (where that rebase of Pendulum's conflicted) that are a person's to resolve,
+ * never the agent's: a protected path (`protectedList`, the commit guard's) or one it cannot write. A conflict anywhere
+ * else goes to the harness.
+ */
+export function protectedRebase({ changed = [], conflicts = [], protectedList = [], srt = false }) {
+  const readOnly = readOnlyRules({ srt });
+  return { rebase: protectedTouched(changed, readOnly), handover: protectedTouched(conflicts, [...protectedList, ...readOnly]) };
+}
+
+/**
  * Whether srt confines a stage's `harness`, its commands with it, so that srt's own write denies (SRT_PROTECTED) hold
  * for the agent's git: Claude Code's sandbox is srt on every route, and locally serve runs the whole harness process
  * under srt where its outer sandbox is on (backend.mjs sandbox.outer, which serve records for the stage).

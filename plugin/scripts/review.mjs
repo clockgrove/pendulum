@@ -316,8 +316,8 @@ export function answerFed({ fresh, decisions, listed, afterPush }) {
 /**
  * The pre-review pass beside the reviewer and the answer pass (#700): `run(more)` starts validationLoop on the head with
  * `more` (its reading hook, held red, phase lines and stop signal). `beside(who)` waits for the checks' readings and
- * answers whether the stage's next step starts now: yes at the first reading where a check run exists on the head (CI
- * has started) and no required check is red, and `conflicted()` (the PR's mergeable state) is not a conflict; no when a
+ * answers whether the stage's next step starts now: yes at the first reading where no required check is red (whether or
+ * not CI has started, #910), and `conflicted()` (the PR's mergeable state) is not a conflict; no when a
  * reading shows a required check red, the PR conflicts, or the pass ends first (a conflict, checks that never start, a
  * red that stays: that head gets its fix passes, or its end, before any reviewer or answer pass). From then the head is
  * the one read then, and a red that would get a fix pass is held (`held`): for the answer pass while none has started,
@@ -353,8 +353,9 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
     if (who === "reviewer") reviewer.abort();
   };
   const done = run({
-    // A required check red already: no reviewer yet. A check run on the head: CI has started, the reviewer may.
-    onRead: (state, runs = []) => (state.failed.length ? decide(false) : runs.length ? decide(true) : undefined),
+    // A required check red already: no reviewer yet. Otherwise the reviewer starts at the first reading (#910), whether
+    // or not CI has started on the head: the review does not read CI, and a red seen later goes to the answer pass.
+    onRead: (state) => decide(!state.failed.length),
     holdRed: () => reviewing && (who === "answer pass" ? "left to the validation after the answer pass" : reviewed ? "handed to the answer pass with the review" : "handed to the answer pass"),
     onPhase: phase,
     signal: ctl.signal,
@@ -2159,12 +2160,16 @@ async function main() {
   };
   // A reply that says fixed and names a test has it run without the fix and with it by the validation command it names,
   // through the stage's own validation path (runValidation, its sandbox and env), before any answer round is spent (#516).
+  // The head this stage's validation after the answer pass ended green on, once it has.
+  let validatedHead = null;
   const judgeAnswers = async (findings, repliesText) => {
     const head = outbox.expected() || pr.head.sha;
-    // The commit a finding was raised on counts as the code without the fix only when it was green: Pendulum's validated
-    // marker is on it and it is no red the stage held (heldRed), which the answer pass may have fixed beside the finding.
-    const beforeGreen = async (sha) => sha !== heldRed?.sha && (await isValidated(repo, pr.number, issue, sha, token));
-    const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, beforeGreen, timeoutMs: () => remainingMs(deadlineAt) });
+    // A commit is known green when Pendulum's validated marker is on it, or this stage's validation after the answer pass
+    // ended green on it (validatedHead), and it is no red the stage held (heldRed), which the answer pass may have fixed
+    // beside the finding. The finding's commit counts as the code without the fix only then; a red of the named test on a
+    // head known green is its arguments', not a failed fix (#927).
+    const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (await isValidated(repo, pr.number, issue, sha, token)));
+    const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
     const r = await checkAnswers({ repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: await handoverNow(), issueBody: issueData.body || "", rules: await findingRules(head), decisions, thirdParty, opts: token, progress }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
     unjudged.push(...r.unjudged);
     checkFound.push(...(r.found || []));
@@ -2407,6 +2412,7 @@ async function main() {
     if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
     if (!outbox.failed) pr = await publish(pr);
   }
+  if (validating && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
   // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
   if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
   await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
@@ -2590,7 +2596,7 @@ async function main() {
         // again, a Block), so this stage and the dispatcher read one refusal one way. A conflict's send-back is the
         // dispatcher's to order among its siblings.
         ended = await applyExit(repo, { issue, pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review" }, token);
-        const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
+        const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
         log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
         // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
         if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";

@@ -2,9 +2,9 @@
   "version": 2,
   "skills": {
     "pendulum-deliver-pr": {
-      "sha256": "e9bfe14436f3b120643d8902ceb23717bb23d69eddd17ec201757c4646ecbf2b",
+      "sha256": "b82fc71ac9fbf71c6e1c5706873da175cb609616f509fd81b575622dcd666e67",
       "lines": 42,
-      "words": 694,
+      "words": 690,
       "files": {
         "agents/openai.yaml": {
           "sha256": "cbe5d74901f6e33d497b36e6530a4e209f04e0ff41e3fab2b31a4f39310fbbe9",
@@ -12,9 +12,9 @@
           "words": 22
         },
         "reference.md": {
-          "sha256": "f931d4f3fa1fad271b6e5d01b3a498b9cafe1a3bbe6a5058611a934df44c7216",
+          "sha256": "0bc6dcc6994901e4efebc36f5ff3097d34589ebaeccf160c7364e355ad5f824c",
           "lines": 23,
-          "words": 1261
+          "words": 1250
         }
       }
     },
@@ -48,9 +48,9 @@
       "words": 695
     },
     "pendulum-implement-split": {
-      "sha256": "38fb19e17c8b835a35efaf2df7482d0fc90b42eb69fe9ddc6e734f0e2adec84c",
+      "sha256": "be5940a66640241a3e342be0e27f5abdd6a37cda6d7bc50ff2c1efb8581912cd",
       "lines": 40,
-      "words": 695,
+      "words": 700,
       "files": {
         "agents/openai.yaml": {
           "sha256": "c74f2fc74862dce1f78001b7a84f6a40282786637751cff4227eff3f31a81d28",
@@ -84,9 +84,9 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "b184887f2acd1fb9bad8de7944ac9f9877731ea5a93606c4aa65f790c46ccc6d",
+      "sha256": "c73218d9f76a3a8bd535daa5a263dd442364950bbda903455e5fafb33359bdd8",
       "lines": 42,
-      "words": 690,
+      "words": 695,
       "files": {
         "agents/openai.yaml": {
           "sha256": "1547cc657528cab6dd0ccfc3ec669c9bdb22d5ca1e2bd716f9577cd8cf049136",

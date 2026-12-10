@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { jsonLines, parseUsage, providerRefusal } from "../scripts/lib/usage.mjs";
-import { REASON_MAX, decideExit } from "../scripts/lib/logic.mjs";
+import { REASON_MAX, causelessBlock, decideExit, parseExitRecord } from "../scripts/lib/logic.mjs";
 import { crashed } from "../scripts/lib/session.mjs";
 
 const fixtures = join(import.meta.dirname, "fixtures");
@@ -119,4 +119,10 @@ test("providerError and providerOutage: a failed run's provider error is read fr
   // Claude's API error with no status and a type other than server_error (`unknown`): no outage by itself, and no refusal.
   const unknown = failed("claude", fixture("claude-2.1.325-connection-refused.jsonl").replace('"error":"server_error"', '"error":"unknown"').replaceAll('"api_error":"connection_failed"', '"api_error":null'));
   assert.deepEqual([fields(unknown.providerError), unknown.providerOutage, unknown.refusal], [{ status: null, type: "unknown", code: null }, undefined, undefined]);
+});
+
+test("#926 causelessBlock: a work pass that stops blocked with no commit, question, host or note gets a fresh pass", () => {
+  // clockgrove#535's work pass: blocked, no questions, nothing delivered, no commit.
+  const record = parseExitRecord(JSON.stringify({ exit: "blocked", questions: [], reason: "This pass stopped before implementing the remaining proofs.", delivers: [] }));
+  assert.equal(causelessBlock(record, { commits: 0 }), true);
 });

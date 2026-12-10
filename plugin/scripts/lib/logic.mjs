@@ -14,19 +14,22 @@ export { refusalCause };
 
 // ---------------------------------------------------------------- validation commands
 
-/** An adopter marks a validation command `parallel:` when it may run at the same time as the marked ones beside it. */
-const PARALLEL = /^parallel:\s*/;
+/**
+ * Validation commands run at the same time by default (#907). An adopter marks a command `serial:` when it must run
+ * alone: after every command before it, and before every command after it.
+ */
+const SERIAL = /^serial:\s*/;
 
-/** A validation command as it runs, without its `parallel:` mark. */
-export const commandText = (command) => String(command).replace(PARALLEL, "");
+/** A validation command as it runs, without its `serial:` mark. */
+export const commandText = (command) => String(command).replace(SERIAL, "");
 
-/** The commands in run order as groups: each run of consecutive `parallel:` commands is one group, every other command its own. */
+/** The commands in run order as groups: each run of consecutive unmarked commands is one group, each `serial:` command its own. */
 export function validationGroups(commands) {
   const groups = [];
   for (const command of commands || []) {
-    const parallel = PARALLEL.test(command);
-    if (parallel && groups.at(-1)?.parallel) groups.at(-1).commands.push(commandText(command));
-    else groups.push({ parallel, commands: [commandText(command)] });
+    const serial = SERIAL.test(command);
+    if (!serial && groups.at(-1) && !groups.at(-1).serial) groups.at(-1).commands.push(commandText(command));
+    else groups.push({ serial, commands: [commandText(command)] });
   }
   return groups.map((g) => g.commands);
 }
@@ -119,7 +122,7 @@ export function taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budg
     command_completion: commandCompletion[harness] ?? commandCompletion.other,
     validation_note: checks.length
       ? `Pendulum's validation pass is the repository's required check${checks.length > 1 ? "s" : ""} (${checks.join(", ")}) on the head Pendulum pushes, run by CI in parallel; before you stop, run the tests your change touches, not the whole suite.`
-      : `Run the validation commands${budget ? " and the budget command" : ""} before you stop; Pendulum runs them again.`,
+      : `Before you stop, run the tests your change touches, not the whole suite: Pendulum runs every validation command${budget ? " and the budget command" : ""} on the head it pushes and sends each red back to you.`,
     budget_command: budget || "none",
     protected_paths: protectedPaths.join(", "),
     setup_files: setupFilesNote(setupGuard) ? ` ${setupFilesNote(setupGuard)}` : "",
@@ -1051,6 +1054,19 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
  * named them.
  */
 const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
+
+/**
+ * A work pass's own Block that names no cause Pendulum or a person could act on (#926): its exit record is `blocked`
+ * with no questions, no denied host, no missing secret and no unproven entry, the pass committed nothing (`commits`,
+ * the commits since it began) and wrote no note.md, the task card's file for a Block's cause (pendulum-implement-split's
+ * max_parts stop writes one too). Such a pass stopped early; it gets one fresh pass before the stage Blocks. A cap, a
+ * death or a refusal is the harness's, decided before (the attempt loop).
+ */
+export const causelessBlock = (record, { commits, note = "" }) =>
+  record?.exit === "blocked" && commits === 0 && !String(note || "").trim() && !record.questions?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.unproven?.length;
+
+/** The reason a second causeless Block in a row adds (causelessBlock): both passes stopped with nothing to act on. */
+export const CAUSELESS_AGAIN = "a fresh pass after the first also stopped without a cause (no commit, question, host or note)";
 
 /**
  * A host name as DNS spells it, in lower case: two or more labels of letters, digits and inner hyphens, at most 63
@@ -4222,7 +4238,7 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  * - `daily-cap`: the next 00:00 UTC, when daily_usd held Queued work back;
  * - `retry`: a read this run could not make, read again soon; never armed by a run a retry wake started;
  * - `third-party`: a review stage's wait for a third-party reviewer reaching its bound (third-party-review.mjs);
- * - `sibling-wait`: a hand-off to review waiting for a sibling on the same files reaching its bound (overlap.mjs);
+ * - `sibling-wait`: a rebase waiting for a sibling on the same files reaching its bound (overlap.mjs);
  * - `job-grace`: the expiry of a work stint's lease on the runners (reconcile.mjs LEASE_MS) with no work job alive:
  *   a job that never started, or ended with no tick of its own, is judged then.
  * The rest are their owners' (an event's launch, a local loop's serve) and the cron's backstop; the run lists them so
