@@ -25,7 +25,7 @@ import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 import { ghApi } from "./lib/gh.mjs";
 import { landFiles } from "./lib/land.mjs";
-import { pinLabel, pinRefs, repinWorkflow, SCRATCH_SET, unpushed } from "./lib/scenarios.mjs";
+import { openNumbers, pinLabel, pinRefs, repinWorkflow, SCRATCH_SET, unpushed } from "./lib/scenarios.mjs";
 
 const run = promisify(execFile);
 const root = join(resolve(new URL(".", import.meta.url).pathname), "..");
@@ -74,8 +74,8 @@ async function repin(repo) {
   if (!refs?.length) return `FAIL ${repo}: its ${PATH} ${refs === null ? "does not parse" : "has no clockgrove/pendulum pin"}`;
   const resolved = await Promise.all(refs.map(commitOf));
   if (resolved.every((c) => c === sha)) return `OK ${repo}: already pins ${label} (${sha.slice(0, 8)})`;
-  const issues = (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length;
-  const prs = (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length;
+  const open = await openNumbers(repo);
+  const [issues, prs] = [open.issues.length, open.prs.length];
   if (issues || prs) return `FAIL ${repo}: not idle (${issues} open issue(s), ${prs} open PR(s)); a run may be using it, so its pin stays ${refs.join(", ")}`;
   const next = repinWorkflow(text, sha, label);
   if (!pinRefs(next)?.every((r) => r === sha)) return `FAIL ${repo}: its ${PATH} has a Pendulum pin the rewrite does not reach (a multi-line uses:?); pin it by hand`;

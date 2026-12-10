@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -153,4 +153,10 @@ test("a release check refuses a repository doctor finds not ready, naming each F
 test("a run's own issue it just closed is not left open, though the open list still names it", () => {
   const opened = { issues: new Set([455]), prs: new Set([456]) };
   assert.deepEqual(leftOpenCounts({ opened, ownOpen: { issues: [], prs: [] }, listed: { issues: [455, 12], prs: [] } }), { issues: 1, prs: 0 });
+});
+
+test("an item GitHub's open list still returns after it closed is not open: its own state decides", async () => {
+  const listed = { issues: [{ number: 43, state: "closed" }, { number: 44, state: "open" }, { number: 45, state: "open", pull_request: {} }], pulls: [{ number: 45, state: "open" }, { number: 46, state: "closed" }] };
+  const read = async (path) => (path.includes("/pulls?") ? listed.pulls : listed.issues);
+  assert.deepEqual(await openNumbers("clockgrove/pendulum-scratch-2", read), { issues: [44], prs: [45] });
 });
