@@ -1082,7 +1082,9 @@ async function main() {
   let stoppedPlan = null;
   // A send-back's conflict where the default branch also changed a path the agent's sandbox cannot write (#928): its own
   // rebase could not write that, so Pendulum starts the rebase in the checkout, its conflicts left for the pass.
-  const started = rebaseConflict && protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt }).rebase.length > 0 && (await outbox.startRebase());
+  const startedRebase = rebaseConflict && protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt }).rebase.length > 0 ? await outbox.startRebase() : { started: false, warning: "" };
+  const { started } = startedRebase;
+  if (startedRebase.warning) log(`warning: ${startedRebase.warning}`);
   if (started) log(`${defaultBranch} changed paths the agent's sandbox cannot write: Pendulum started the rebase in the checkout, stopped on its conflicts for the pass`);
   const conflictPrompt = conflictPassPrompt({ prompt, branch, defaultBranch, regenerate: rebaseRegenerate, started });
   // A continued pause: its resumed session is told where it stands and the new hand-off folders; a fresh session on the

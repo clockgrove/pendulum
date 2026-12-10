@@ -523,16 +523,17 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   /**
    * Start the rebase of the checkout's branch onto the default branch as fetched in the checkout itself, in Pendulum's
    * git sandbox (sandbox.git), which can write the paths the agent's sandbox keeps read-only (#928): the default branch's
-   * files there are written, and the rebase stops on its conflicts for the conflict pass to resolve and continue. True
-   * when it stopped so, with paths unmerged; else a rebase it left is aborted (false) and the pass rebases as before.
+   * files there are written (Git LFS files as pointers, then the default branch's media handed over: lfsHandOver), and
+   * the rebase stops on its conflicts for the conflict pass to resolve and continue. {started: true, warning} when it
+   * stopped so, with paths unmerged; else a rebase it left is aborted ({started: false}) and the pass rebases as before.
    */
   box.startRebase = async () => {
     await agentMove(["git", "-C", checkout, "-c", "core.hooksPath=/dev/null", "rebase", "-q", "--no-autostash", `refs/remotes/origin/${defaultBranch}`]);
-    if (!(await box.inProgress()).ops.includes("rebase")) return false;
+    if (!(await box.inProgress()).ops.includes("rebase")) return { started: false, warning: "" };
     const u = await box.agentGit(["diff", "--name-only", "--diff-filter=U", "-z"]);
-    if (u.code === 0 && u.stdout.split("\0").some(Boolean)) return true;
+    if (u.code === 0 && u.stdout.split("\0").some(Boolean)) return { started: true, warning: (await box.lfsHandOver(null).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }))).warning };
     await box.agentGit(["rebase", "--abort"]);
-    return false;
+    return { started: false, warning: "" };
   };
 
   /**
