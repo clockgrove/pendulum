@@ -204,6 +204,33 @@ test("outbox: a link along a guarded path is followed, on the default branch and
   assert.match(made.error, /^changed tools/);
 });
 
+test("#991 outbox: the local media cap measures what the branch adds, not a version it replaced", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const r = repos();
+  const put = (bytes) => {
+    const oid = createHash("sha256").update(bytes).digest("hex");
+    const store = join(r.work, ".git", "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4));
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, oid), bytes);
+    return `${POINTER_HEAD}\noid sha256:${oid}\nsize ${bytes.length}\n`;
+  };
+  r.put(r.work, ".gitattributes", "assets/** filter=lfs diff=lfs merge=lfs -text\n");
+  r.put(r.work, "assets/a.png", put(randomBytes(5000)));
+  r.run(r.work, "commit", "-q", "--no-verify", "-m", "media");
+  r.put(r.work, "assets/a.png", put(randomBytes(2000)));
+  r.run(r.work, "commit", "-q", "--no-verify", "-am", "smaller media");
+  // 0.005 MB is 5242 bytes: under it at 2000 bytes added; over it at 7000 for both versions the commits carry.
+  process.env.PENDULUM_LOCAL_MEDIA_MAX_MB = "0.005";
+  try {
+    const box = await open(r, { local: true });
+    assert.equal(await box.push(), false);
+    // Past the cap, it stops at the next check: the path remote has no https LFS endpoint.
+    assert.equal(box.error, "the remote has no https Git LFS endpoint to pin the media upload to");
+  } finally {
+    delete process.env.PENDULUM_LOCAL_MEDIA_MAX_MB;
+  }
+});
+
 test("outbox: Git LFS media is taken from the agent's store only when its bytes match the pointer", async (t) => {
   assert.deepEqual(parsePointer(`${POINTER_HEAD}\noid sha256:${"a".repeat(64)}\nsize 12\n`), { oid: "a".repeat(64), size: 12 });
   assert.deepEqual(parsePointer(`version https://hawser.github.com/spec/v1\noid sha256:${"b".repeat(64)}\nsize 3\n`), { oid: "b".repeat(64), size: 3 });

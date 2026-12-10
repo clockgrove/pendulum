@@ -1697,6 +1697,28 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return { objects: [...objects.values()], bytes: [...objects.values()].reduce((n, o) => n + o.size, 0) };
   };
 
+  /**
+   * The LFS media the branch's tip adds to the default branch (#991): the pointers among the blobs its tree adds or
+   * changes against its merge base with `base`, each object once. What the local cap measures; a version the branch
+   * itself replaced later is not in it, though it is among the objects its commits push (lfsMedia).
+   */
+  const lfsAdded = async (head) => {
+    const mb = await git(["merge-base", base, head]);
+    const from = (mb.code === 0 && mb.stdout.trim()) || base;
+    // `--raw` lines: ":<old mode> <new mode> <old id> <new id> <status>\t<path>", the new blob's id fourth.
+    const raw = await must(["diff-tree", "-r", "--no-renames", "--diff-filter=AMT", from, head]);
+    const ids = [...new Set(raw.split("\n").filter(Boolean).map((l) => l.split("\t")[0].split(" ")[3]).filter(Boolean))];
+    if (!ids.length) return { objects: [], bytes: 0 };
+    const check = await git(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { input: `${ids.join("\n")}\n` });
+    const objects = new Map();
+    for (const [id, t, size] of check.stdout.split("\n").map((l) => l.split(" "))) {
+      if (t !== "blob" || !(Number(size) < 1024)) continue;
+      const p = parsePointer((await git(["cat-file", "blob", id])).stdout);
+      if (p) objects.set(p.oid, p);
+    }
+    return { objects: [...objects.values()], bytes: [...objects.values()].reduce((n, o) => n + o.size, 0) };
+  };
+
   const copyObject = async (o, agentGitDir) => {
     const dir = join(mirror, "lfs", "objects", o.oid.slice(0, 2), o.oid.slice(2, 4));
     const dest = join(dir, o.oid);
@@ -2089,7 +2111,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (plain.length) return refuse(`committed as plain git blobs though .gitattributes routes them to Git LFS: ${plain.slice(0, 5).join(", ")}`, { lfs: true });
     const media = await lfsMedia(head);
     if (media.objects.length) {
-      if (local && media.bytes > localMediaCapMb() * 1024 * 1024) return refuse(`the branch's Git LFS media is ${(media.bytes / 1024 / 1024).toFixed(1)} MB (${media.objects.length} object(s)), over the local limit of ${localMediaCapMb()} MB (PENDULUM_LOCAL_MEDIA_MAX_MB)`, { lfs: true });
+      // The cap is on what the branch adds to the default branch, not every version its commits carry (#991).
+      const added = local ? await lfsAdded(head) : null;
+      if (added && added.bytes > localMediaCapMb() * 1024 * 1024) return refuse(`the branch's Git LFS media is ${(added.bytes / 1024 / 1024).toFixed(1)} MB (${added.objects.length} object(s)), over the local limit of ${localMediaCapMb()} MB (PENDULUM_LOCAL_MEDIA_MAX_MB)`, { lfs: true });
       if (!(await lfsVersion())) return refuse("the branch carries Git LFS media and git-lfs is not installed here", { lfs: true });
       const gd = (await exec(...agent(["rev-parse", "--absolute-git-dir"]), { env: agentGitEnv })).stdout.trim();
       const bad = [];
