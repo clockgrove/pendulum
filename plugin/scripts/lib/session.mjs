@@ -75,7 +75,7 @@ import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mj
 import { closesWith, exitsOf, ledgerOf, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
-import { TrialCap, rebaseWaitOf, reviewWaitOf, siblingTrials } from "./overlap.mjs";
+import { TrialCap, rebaseWaitOf, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { listFollowUps } from "./finding-check.mjs";
@@ -1643,8 +1643,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   // parallel. The commands stay the harness's own tool (the task card names them).
   const byChecks = !!(checks && checks.names?.length && checks.prNumber);
   if (!byChecks && !commands.length && !regeneration) return { green: true, passes: 0, lastOutput: "", usage, skipped: "no validation commands" };
-  // The backend's gate: locally the heavy suites run on the box, not in CI (the commands first, then the checks).
-  const localFirst = byChecks && commands.length && backend().gate.commandsFirst;
+  // The backend's gate: locally the heavy suites run on the box, not in CI, so the commands run as well as the checks:
+  // on the pushed head, at the same time as CI (#907).
+  const localFirst = byChecks && commands.length && backend(env).gate.commandsWithChecks;
   // The pass's first line, once its head is known: a head a fix pass left unchanged is no pass (said where it is caught).
   const begin = async (sha = null) => {
     if (sha && sha === redHead) return;
@@ -1682,13 +1683,15 @@ export async function validationLoop({ checkout, commands, harness, model, effor
       }
     }
     if (!byChecks) return runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
+    // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks. The
+    // push comes before the commands (#907), so CI runs on the head while they do: a pass takes the longer of the two,
+    // not both. A red from the commands goes to the fix pass at once; the checks are read once they are green.
+    if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
+    const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
       const local = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
       if (!local.green) return local;
     }
-    // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks.
-    if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
-    const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     // Handed off: the checks on this head are the review stage's to wait for, beside its reviewer.
     if (handOff) return { handedOff: sha, ranCommands: commandsNow, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}` };
     if (!commandsNow) await begin(sha);
@@ -3446,11 +3449,52 @@ export async function observe(repo, outbox, { branch, prNumber }, { token }) {
 /** The harness's last message, for a PR body when the harness opened none. */
 export const lastMessage = (harness, rec) => rec?.finalText ?? finalText(harness, rec?.stdoutTail || "");
 
+/**
+ * Pendulum's records on a PR (#897): one comment of its own, edited in place, one line per record, each starting with
+ * its marker (`validated`, `handed-off` and `no-progress` per head, `mergeable` once). GitHub limits how many comments an
+ * identity creates an hour (500), and a comment per record made each head cost three; an edit is no new content.
+ * Readers find a record by its marker in a trusted comment (headMarksOf, overlap.mjs, reds.mjs lastGreenHead), never
+ * by the comment's time: `covered` keeps its own comment because coveredHead orders it by `updated_at`.
+ */
+const RECORDS = (issue) => marker(issue, "records");
+
+/**
+ * The records comment's body with `line` added: a record the body already holds is not added again, and with `replace`
+ * (a marker's prefix) the line that starts with it goes first. Past GitHub's size limit the oldest lines go, never the
+ * newest. Returns null when nothing changes.
+ */
+export function recordsBody(body, issue, line, { replace = null } = {}) {
+  const old = String(body || "").split("\n").slice(1).filter(Boolean);
+  if (old.includes(line)) return null;
+  const lines = [...old.filter((l) => !(replace && l.startsWith(replace))), line];
+  while (lines.length > 1 && [RECORDS(issue), ...lines].join("\n").length > GITHUB_COMMENT_MAX) lines.shift();
+  return [RECORDS(issue), ...lines].join("\n");
+}
+
+// One write at a time per PR in this process, so two records written together both land.
+const recordWrites = new Map();
+
+/** Add `line` to the PR's records comment (recordsBody), creating it on the first record. */
+export function recordOnPr(repo, prNumber, issue, line, opts, { replace = null } = {}) {
+  const key = `${repo.full}#${prNumber}`;
+  const next = (recordWrites.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(RECORDS(issue));
+      const mine = ((await listComments(repo, prNumber, opts)) || []).find(ours);
+      const body = recordsBody(mine?.body, issue, line, { replace });
+      if (body === null) return mine;
+      return mine ? rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } }) : prComment(repo, prNumber, body, opts);
+    });
+  recordWrites.set(key, next);
+  return next;
+}
+
 /** The marker that says validation is green on a head (the review job waits for it). */
 export const validatedMarker = (issue, sha) => marker(issue, "validated", sha);
 
 export async function postValidated(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${validatedMarker(issue, sha)}\nPendulum: validation green on ${sha.slice(0, 7)}; ready for the reviewer.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${validatedMarker(issue, sha)} Pendulum: validation green on ${sha.slice(0, 7)}; ready for the reviewer.`, { token });
 }
 
 export async function isValidated(repo, prNumber, issue, sha, { token }) {
@@ -3461,7 +3505,7 @@ export async function isValidated(repo, prNumber, issue, sha, { token }) {
 export const handedOffMarker = (issue, sha) => marker(issue, "handed-off", sha);
 
 export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${handedOffMarker(issue, sha)}\nPendulum: ${sha.slice(0, 7)} goes to the review while its required checks run; the review stage waits for them beside its reviewer.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${handedOffMarker(issue, sha)} Pendulum: ${sha.slice(0, 7)} goes to the review while its required checks run; the review stage waits for them beside its reviewer.`, { token });
 }
 
 /**
@@ -3471,7 +3515,7 @@ export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
 export const noProgressMarker = (issue, sha) => marker(issue, "no-progress", sha);
 
 export async function postNoProgress(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${noProgressMarker(issue, sha)}\nPendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${noProgressMarker(issue, sha)} Pendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
 }
 
 /**
@@ -3496,10 +3540,7 @@ const MERGEABLE = (issue) => `<!-- pendulum:${issue}:mergeable:`;
 
 /** Record on the PR the head Pendulum reviewed and validated: the only head it merges (or GitHub's update of it). */
 export async function recordMergeable(repo, prNumber, issue, sha, opts) {
-  const body = `${MERGEABLE(issue)}${sha} -->\nPendulum: ${sha.slice(0, 7)} is reviewed and validated; it merges once its required checks are green.`;
-  const mine = (await listComments(repo, prNumber, opts)).find((c) => isSelf(c) && (c.body || "").startsWith(MERGEABLE(issue)));
-  if (mine) return rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } });
-  return prComment(repo, prNumber, body, opts);
+  return recordOnPr(repo, prNumber, issue, `${MERGEABLE(issue)}${sha} --> Pendulum: ${sha.slice(0, 7)} is reviewed and validated; it merges once its required checks are green.`, opts, { replace: MERGEABLE(issue) });
 }
 
 const COVERED = (issue) => `<!-- pendulum:${issue}:covered:`;
@@ -3520,8 +3561,13 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
 
 /** The head recorded as mergeable on the PR, from Pendulum's own comment only, or null. */
 export async function recordedMergeable(repo, prNumber, issue, opts) {
-  const mine = (await listComments(repo, prNumber, opts)).find((c) => isSelf(c) && (c.body || "").startsWith(MERGEABLE(issue)));
-  return /^<!-- pendulum:\d+:mergeable:([0-9a-f]{40,64}) -->/.exec(mine?.body || "")?.[1] ?? null;
+  return mergeableOf(await listComments(repo, prNumber, opts), issue);
+}
+
+/** recordedMergeable from the PR's `comments` as read: the mergeable line of Pendulum's own records comment. */
+export function mergeableOf(comments, issue) {
+  const mine = (comments || []).find((c) => isSelf(c) && (c.body || "").startsWith(RECORDS(issue)));
+  return new RegExp(`^${MERGEABLE(issue)}([0-9a-f]{40,64}) -->`, "m").exec(mine?.body || "")?.[1] ?? null;
 }
 
 const errCode = (e) => (Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error");
@@ -4006,10 +4052,9 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
   }
   // The PR's third-party wait record (third-party-review.mjs waitOf), read from the same comments.
   // Its account-wait record (account-wait.mjs): a review waiting on two account labels.
-  // Its review-wait record (overlap.mjs reviewHold): a hand-off to review waiting for a sibling it conflicts with.
   // Its rebase-wait record (overlap.mjs sendBackOrder): a send-back waiting for a sibling ahead of it to merge.
   // Its base-wait record (base-wait.mjs, #727): a stage that ended waiting for the default branch to pass a check again.
-  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), reviewWait: reviewWaitOf(listed, issue), rebaseWait: rebaseWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue) };
+  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), rebaseWait: rebaseWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue) };
 }
 
 /**
@@ -4474,6 +4519,35 @@ export function queueConflictRecord(comments, issue) {
 
 /** The merge queue's state as one string: the default branch's head and each entry's PR and head, in order. */
 export const queueState = ({ base, entries }) => [base ?? "", ...entries.map((e) => `${e.pr}:${e.head}`)].join(" ");
+
+/**
+ * Before a PR first enters the merge queue (mergeSteps, sibling_hold on, #906): `{read: "queue", base}` (mergeQueueEntries),
+ * then for each other entry a trial merge of its head with this `head` (`{read: "trial", head, other}`). The first that
+ * conflicts: "queue-wait", and the PR stays out until that one leaves (a sibling's merge or drop ticks the dispatcher).
+ * A queue or a trial merge that cannot be read holds nothing: null, and the PR is enqueued as before.
+ */
+export function* queueAheadSteps({ issue, prNumber, head, base }) {
+  let queue = null;
+  try {
+    queue = yield { read: "queue", base };
+  } catch (e) {
+    log(`#${issue}: ${base}'s merge queue could not be read (${errCode(e)}); it is enqueued, and the queue answers`);
+    return null;
+  }
+  try {
+    for (const e of queue?.entries ?? []) {
+      if (e.pr === prNumber) continue;
+      const { conflict, files } = yield { read: "trial", head, other: e.head };
+      if (!conflict) continue;
+      log(`#${issue}: PR #${prNumber} conflicts with PR #${e.pr} in the merge queue (${files.slice(0, 5).join(", ") || "no file named"}); it enters the queue once that one leaves`);
+      return "queue-wait";
+    }
+  } catch (e) {
+    if (!(e instanceof TrialUnread || e instanceof TrialCap)) throw e;
+    log(`#${issue}: no trial merge with the queue's PRs could be computed (${String(e.message).slice(0, 160)}); it is enqueued, and the queue answers`);
+  }
+  return null;
+}
 
 /**
  * A PR the merge queue took out for a conflict (logic.mjs queueRetry `conflict`) and that does not conflict with the
@@ -5291,7 +5365,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * "merge" (mergeVerified of `sha`, with `queue`, `title` and `message`), "pr-settled" (getPrSettled) and
  * "requeue-notice" (`tryNo`, `body`). Returns what mergeReadyOne says.
  */
-export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
+export function* mergeSteps({ issue, prNumber, queue, siblingHold = true, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
@@ -5618,6 +5692,12 @@ export function* mergeSteps({ issue, prNumber, queue, checkNames = null, report 
   // No merge queue and the PR fell behind the default branch (a sibling merged a moment ago): strict required checks
   // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
   if (!queue && pr.mergeable_state === "behind") return "behind";
+  // A sibling's PR in the merge queue that this head conflicts with (#906): the entry waits for it to leave, rather than
+  // bounce off it; once it merges, this PR conflicts with the default branch and its send-back rebases it.
+  if (queue && siblingHold) {
+    const ahead = yield* queueAheadSteps({ issue, prNumber, head: sha, base: pr.base?.ref || "main" });
+    if (ahead) return ahead;
+  }
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).
   // Whether the merge closes the Objective is the plan ledger's (reconcile.mjs closesWith): a part that leaves plan
   // items says Refs. A ledger or exit records that cannot be read close nothing: the finish that follows the merge

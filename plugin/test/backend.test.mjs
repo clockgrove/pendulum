@@ -24,7 +24,7 @@ test("sandbox and gate: local wraps Pendulum's commands in srt (and pendulum-db 
   assert.doesNotMatch(BACKENDS.local.sandbox.cardNotes({}), /pendulum-db/);
   assert.match(BACKENDS.local.sandbox.cardNotes({ PENDULUM_LOCAL_DB: "1" }), /pendulum-db npm run test:db/);
   assert.match(BACKENDS.local.sandbox.cardNotes({}), /`deniedHosts`/);
-  assert.deepEqual([BACKENDS.actions.gate.commandsFirst, BACKENDS.local.gate.commandsFirst], [false, true]);
+  assert.deepEqual([BACKENDS.actions.gate.commandsWithChecks, BACKENDS.local.gate.commandsWithChecks], [false, true]);
 });
 
 test("trustedAuthor: Pendulum acts on a marker only from its own login or someone who can push, never another App", () => {
@@ -642,4 +642,16 @@ test("pinModel writes a label's model id into an agent file as one YAML scalar, 
   for (const model of ["a #x", "{a: b}", "claude-sonnet-5-5[1m]", "x\": y"]) {
     for (const harness of ["claude", "copilot"]) assert.equal(agentDefinition(pinModel(text, harness, model), "x").definition.model, model, `${harness}: ${model}`);
   }
+});
+
+test("#928 protectedRebase: Pendulum rebases first when the default branch changed a path the agent's sandbox cannot write, and a conflict in a protected path is a person's", async () => {
+  const { protectedRebase } = await import("../scripts/lib/local.mjs");
+  const protectedList = [".github/", "CODEOWNERS", ".agents/skills/", ".claude/", ".codex/"];
+  const changed = [".agents/skills/review/SKILL.md", "src/app.js", ".github/workflows/ci.yml"];
+  // Only the skill file is read-only to the agent's git: a workflow file it can write, and the commit guard hands over.
+  assert.deepEqual(protectedRebase({ changed, protectedList }).rebase, [".agents/skills/review/SKILL.md"]);
+  assert.deepEqual(protectedRebase({ changed: ["src/app.js"], protectedList }).rebase, []);
+  // Conflicts: those in protected paths are handed over; any other goes to the harness.
+  assert.deepEqual(protectedRebase({ conflicts: ["src/app.js", ".agents/skills/review/SKILL.md", ".github/workflows/ci.yml"], protectedList }).handover, [".agents/skills/review/SKILL.md", ".github/workflows/ci.yml"]);
+  assert.deepEqual(protectedRebase({ conflicts: ["src/app.js"], protectedList }).handover, []);
 });

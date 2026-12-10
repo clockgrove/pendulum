@@ -1473,6 +1473,15 @@ export async function jobLogTail(repo, jobId, opts, chars = 4000) {
 }
 
 /** `ms` of sleep, cut short when `signal` aborts. */
+/**
+ * The checks wait's first pause and its steady one (#910): a check that ends soon after the push is read within 15 s,
+ * then each pause doubles to 60 s, the cadence the wait kept before. Its reads are conditional (rest's ETag cache:
+ * an unchanged page answers 304, outside the rate limit) and its job reads are timed by the stall floor (hangsOn
+ * jobReadDue), so the faster start costs at most one more counted read a wait.
+ */
+export const CHECKS_FIRST_POLL_MS = 15_000;
+export const CHECKS_STEADY_POLL_MS = 60_000;
+
 const pause = (ms, signal = null) =>
   new Promise((r) => {
     if (signal?.aborted) return r();
@@ -1535,10 +1544,10 @@ const runShape = (r) => ({ id: r.id, name: r.name, status: r.status, conclusion:
  * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
  * unfinished, at its next pause.
  */
-export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = 60_000, maxPollMs = pollMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
+export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
   // Conditional reads (rest's ETag cache): a page unchanged since the last poll answers 304, outside the rate limit.
   const etags = new Map();
-  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
+  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, steadyMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
   return drive(steps, (s) =>
     s.read === "checkRuns"
       ? checkRuns(repo, sha, { token, cache: etags }).then((rs) => (select ? select(rs) : rs))
@@ -1568,13 +1577,14 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
  * (progress: as running); `{sleep: ms}`, the pause before the next read; `{read: "logTail", id}`, each failed check
  * run's log tail (none for a commit status) once the wait ends. `now()` is the clock. Returns what awaitChecks says.
  */
-export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = 60_000, maxPollMs = pollMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
+export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
   const started = now();
   // When a required check was last seen running (progress), from the wait's start.
   let ranAt = started;
   // The head's commit statuses as check runs, read while a required name has no check run.
   let statuses = [];
-  // The pause between reads: `pollMs`, doubling after each read up to `maxPollMs` (a backoff), never past the timeout.
+  // The pause between reads: `pollMs`, doubling after each read up to `steadyMs`, and past `backoffAfterMs` up to
+  // `maxPollMs` (a backoff), never past the timeout.
   let pause = pollMs;
   let runs = [];
   let state = null;
@@ -1643,7 +1653,7 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 6
     if (elapsed > timeoutMs) break;
     if (onPoll) yield { await: onPoll(state, Math.round(elapsed / 60000), view(runs).map(runShape)) };
     yield { sleep: Math.max(1, Math.min(pause, timeoutMs - elapsed + 1)) };
-    if (elapsed >= backoffAfterMs) pause = Math.min(pause * 2, Math.max(pollMs, maxPollMs));
+    pause = Math.min(pause * 2, Math.max(pollMs, elapsed >= backoffAfterMs ? maxPollMs : Math.min(steadyMs, maxPollMs)));
   }
   const timedOut = !state.done && !conflict;
   // The latest run of each name only (evaluateChecks): a run a re-run or a newer run on this head superseded is no red.
@@ -2082,12 +2092,8 @@ export async function createProject(repo, opts) {
  */
 export const ownRunArtifact = (a) => Number.isSafeInteger(a?.workflow_run?.repository_id) && a.workflow_run.head_repository_id === a.workflow_run.repository_id;
 
-/** An artifact never changes once uploaded: a long-lived dispatcher (pendulum serve) reads each one once. */
-const usageCache = new Map();
-const USAGE_DOWNLOADS = 8;
-
 /**
- * Today's spend by runs that upload no usage artifact (local mode, any machine, a cloud sandbox): the spend lines in
+ * Today's spend on every route (dispatch.mjs todaysSpend, #909): the spend lines in
  * the progress comments and a sandbox stage's vendor comments updated today, and the decision-spend lines dated today
  * (decision calls made outside any stage, decision-spend.mjs, on every route) in any Pendulum comment, written by
  * Pendulum or someone who can push, as `{usd, unknown, byBilling}` (logic.mjs spendOf and decisionSpendOf: the known
@@ -2128,112 +2134,6 @@ export function localSpendOf(comments, dateIso) {
   // The known dollars by what they are (usage.mjs BILLING), said beside the day's figure.
   return { usd, unknown, byBilling: addBilling(...lines) };
 }
-
-/**
- * One usage artifact's record: its result.json (`rec`) with the artifact's name, or, with none (a stage killed before it
- * wrote one), one run of unknown cost (NO_RESULT), never dropped and never $0.
- */
-export const artifactRecord = (a, rec) => (rec ? { artifact: a.name, ...rec } : { artifact: a.name, ...NO_RESULT });
-
-/**
- * Whether artifact `a` is one of today's (`dateIso`, UTC) usage records of Pendulum's (todaysUsage): a name of its own
- * under `prefix` (names and run ids go to `gh` as arguments) and a numeric run id, from a run of this repository's own
- * code (ownRunArtifact: never a fork's), not expired.
- */
-export const ourUsageArtifact = (a, { prefix = "pendulum-usage-", dateIso }) => /^[A-Za-z0-9._-]+$/.test(a.name || "") && a.name.startsWith(prefix) && Number.isSafeInteger(a.workflow_run?.id) && ownRunArtifact(a) && !a.expired && String(a.created_at || "").startsWith(dateIso);
-
-/**
- * Usage artifacts uploaded today (UTC), as parsed result.json records. An artifact with no result.json (a stage killed
- * before it wrote one; the upload runs whatever happened) is one run of unknown cost (usage.mjs UNKNOWN_WHY), never
- * dropped and never priced from its raw stream.
- */
-export async function todaysUsage(repo, { prefix = "pendulum-usage-", token, dateIso = new Date().toISOString().slice(0, 10), download, cache = null } = {}) {
-  const today = (await todaysArtifacts(repo, { token, dateIso, cache })).filter((a) => ourUsageArtifact(a, { prefix, dateIso }));
-  // One download is about a second and a busy day has a hundred artifacts, so eight at a time. With a cloud sandbox
-  // the dispatcher reads none of them (dispatch.mjs todaysSpend): each stage's dollars are in its spend line.
-  const one = async (a) => {
-    try {
-      const rec = usageCache.has(a.id) ? usageCache.get(a.id) : await (download ?? downloadArtifactResult)(repo, a, token);
-      if (!download) usageCache.set(a.id, rec);
-      return artifactRecord(a, rec);
-    } catch (e) {
-      return { ...artifactRecord(a, null), basis: `unknown: the artifact could not be read (${e.message.slice(0, 120)})` };
-    }
-  };
-  return (await pooled(today, USAGE_DOWNLOADS, one)).filter(Boolean);
-}
-
-/**
- * The repository's Actions artifacts that may be today's (UTC), newest first. A loop that keeps `cache` (rest's ETag
- * cache: serve's dispatcher) reads them incrementally across its ticks (#715): a repository whose CI uploads an
- * artifact every half minute changes its list every tick, so no ETag saves the full read (24 pages a tick on one such
- * repository), while the artifacts new since the last tick are on its first pages. GitHub lists them newest first, by
- * id; each tick reads pages until a whole page is artifacts it keeps or made before today (so at least one page past the
- * first known one: an artifact GitHub lists late, below a newer id read before, is still found there), and adds every
- * one it does not keep. That order is checked on every page read (ids strictly descending, within and across pages, an
- * id a shift between two page reads repeats aside): where it does not hold, on a new UTC day, or with nothing kept, the
- * whole list is read, as without `cache`. An artifact deleted during the day stays counted, as one read before its
- * deletion was.
- */
-const artifactsRead = new WeakMap();
-async function todaysArtifacts(repo, { token, dateIso, cache }) {
-  const url = `repos/${repo.full}/actions/artifacts?per_page=100`;
-  const isToday = (a) => String(a.created_at || "").startsWith(dateIso);
-  const before = (a) => String(a.created_at || "").slice(0, 10) < dateIso;
-  const kept = cache ? artifactsRead.get(cache)?.get(repo.full) : null;
-  // Pages of the list, newest first, read one at a time until `enough(page)` says so; null when the order broke.
-  const pages = async (enough) => {
-    const read = [];
-    const seen = new Set();
-    let last = Infinity;
-    let next = url;
-    while (next) {
-      let link = null;
-      const page = (await rest(next, { token, cache, onLink: (l) => (link = l) })) || {};
-      const list = Array.isArray(page) ? page : page.artifacts || [];
-      for (const a of list) {
-        if (seen.has(a.id)) continue;
-        if (!(a.id < last)) return null;
-        seen.add(a.id);
-        last = a.id;
-        read.push(a);
-      }
-      if (enough(list)) break;
-      next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1] ?? null;
-    }
-    return read;
-  };
-  const keep = (list) => {
-    if (!cache) return;
-    if (!artifactsRead.has(cache)) artifactsRead.set(cache, new Map());
-    artifactsRead.get(cache).set(repo.full, { day: dateIso, today: list.filter(isToday) });
-  };
-  if (kept?.day === dateIso) {
-    const known = new Set(kept.today.map((a) => a.id));
-    const fresh = await pages((list) => list.every((a) => known.has(a.id) || before(a)));
-    if (fresh) {
-      const added = fresh.filter((a) => !known.has(a.id));
-      const all = [...added, ...kept.today].sort((a, b) => b.id - a.id);
-      keep(all);
-      return all;
-    }
-  }
-  // The whole list: with nothing kept for today, or an order that did not hold.
-  const all = (await rest(url, { token, paginate: true, cache })) || [];
-  artifactsRead.get(cache)?.delete(repo.full);
-  const seen = new Set();
-  let last = Infinity;
-  const ordered = all.every((a) => {
-    if (seen.has(a.id)) return true;
-    seen.add(a.id);
-    return a.id < last && ((last = a.id), true);
-  });
-  if (cache && ordered) keep([...new Map(all.map((a) => [a.id, a])).values()]);
-  return all;
-}
-
-/** An artifact with no result.json read from it: one run of unknown cost. */
-const NO_RESULT = Object.freeze({ usd: null, usdUnknown: 1, usdUnknownWhy: ["unreported"], basis: "unknown: the artifact has no result.json (its stage ended before it wrote one)" });
 
 /** One artifact's result.json, or null when it has none; `gh run download` unpacks it, so nothing beyond gh is needed. */
 export async function downloadArtifactResult(repo, artifact, token) {

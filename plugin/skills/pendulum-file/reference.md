@@ -6,6 +6,12 @@ Detail for the pendulum-file skill. SKILL.md says when to load each section; eve
 
 Pendulum never pushes a change on a protected path (`.github/` with its workflows and issue forms, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/`, the repository's `protected_paths`). When the work needs one, tell the user now, before anything is filed: the run hands that change over in Pendulum's comment on the issue, labelled `pendulum:handover`, for a person to read and apply after the pull request merges with `pendulum handover <issue>`, and the rest lands as usual. Or they land that change themselves first, and the Objective builds on it.
 
+## Issue metadata
+
+Every issue filed in a repository Pendulum runs on, an Objective or not, carries its owner's issue type and exactly one priority label: P0 (drop everything), P1 (next) or P2 (in turn). Read the types with `gh api orgs/OWNER/issue-types --jq '.[].name'`; a user account has none (404), and then none is set. Where the owner's types are Task, Bug and Feature: Feature for an Objective or a new capability, Bug for a defect, Task for maintenance, investigation or measurement. Labels never stand in for a type.
+
+`pendulum file-issue` refuses an issue lacking either, writing nothing, and checks that GitHub holds both once filed; `pendulum file-plan` refuses a plan entry lacking either. `pendulum status` lists the open issues missing one (Missing type or priority). To fix an existing issue: `gh api -X PATCH repos/OWNER/NAME/issues/<issue> -f type=<type>` and `gh issue edit <issue> --repo OWNER/NAME --add-label <P>`.
+
 ## Label limits
 
 A label name is at most 50 characters: 35 for the model id of `pendulum:model:<id>`, 26 for that of `pendulum:subagent-model:<id>` and `pendulum:reviewer-model:<id>`. Drop a date suffix to fit.

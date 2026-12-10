@@ -26,8 +26,15 @@ const GB = 2 ** 30;
 export const machineFile = (home = homedir()) => join(home, ".cache", "pendulum", "machine.json");
 export const slotsDir = (home = homedir()) => join(home, ".cache", "pendulum", "slots");
 
-/** The budget a machine gets without a setting: a quarter of its CPU threads, at most one per 8 GB of memory, at least 1. */
-export const defaultStages = ({ cpus = availableParallelism(), memBytes = totalmem() } = {}) => Math.max(1, Math.min(Math.floor(cpus / 4), Math.floor(memBytes / 8 / GB)));
+/**
+ * The budget a machine gets without a setting: one stage per CPU thread, at least 1 (#908). What stops new starts on a
+ * loaded machine is measured, not guessed: saturation reads CPU and memory pressure (PSI, the load, the memory
+ * available) at each tick, and a saturated machine starts nothing new. A stage spends most of its time waiting on its
+ * model or on GitHub, using no CPU, so the earlier quarter of the threads and one stage per 8 GB (no measurement behind
+ * either) held starts on a machine with room: on a 24-thread, 45 GB machine, 5. The budget still bounds a burst, so one
+ * tick's starts cannot outrun the threads before PSI, a minute's average, shows them.
+ */
+export const defaultStages = ({ cpus = availableParallelism() } = {}) => Math.max(1, Math.floor(cpus));
 
 /**
  * The machine's stage budget: `{stages, from: "setting" | "default", file, cpus, memBytes, problem?}`. A setting that

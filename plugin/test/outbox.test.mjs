@@ -696,6 +696,26 @@ test("outbox: rebase mode puts the checkout on Pendulum's rebase with the defaul
   assert.equal(r.run(r.work, "status", "--porcelain", "--untracked-files=no"), "");
 });
 
+test("outbox: the rebase Pendulum starts in the checkout stops on its conflict with the default branch's new media in place (#928)", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const r = repos();
+  const { media } = await lfsCheckout(r);
+  await firstStage(r);
+  const box = await open(r);
+  await box.feed();
+  assert.deepEqual(await box.putOn("refs/remotes/origin/pendulum/1"), { code: 0, error: "" });
+  assert.equal((await box.lfsSetup(box.expected())).warning, "");
+  // The default branch gains media and changes the branch's line: the rebase stops on app.txt.
+  const bytes = media("main", "assets/b.bin");
+  r.put(r.other, "app.txt", "main\n");
+  r.run(r.other, "commit", "-q", "-m", "main's line");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  await box.refresh();
+  await box.feed();
+  assert.deepEqual(await box.startRebase(), { started: true, warning: "" });
+  assert.deepEqual(readFileSync(join(r.work, "assets/b.bin")), bytes);
+});
+
 test("outbox: the hand-over downloads only what the checkout's store lacks by oid and size, and says when time cut git lfs checkout (#79)", async (t) => {
   if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
   const r = repos();
@@ -823,4 +843,26 @@ test("outbox: a fence that cannot be set refuses every later push", async () => 
   r.put(r.work, "app.txt", "v3\n");
   r.run(r.work, "commit", "-q", "-m", "fix");
   assert.equal(await box.push(), false);
+});
+
+test("#907 with required checks on the local route, the head is pushed before the validation commands run, so they run while CI does", async () => {
+  const { validationLoop } = await import("../scripts/lib/session.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "push-first-"));
+  try {
+    execFileSync("git", ["-C", dir, "init", "-q"]);
+    // srt stands where local mode's sandbox would, and runs what it is given.
+    writeFileSync(join(dir, "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
+    const pushed = join(dir, "pushed");
+    const box = { push: async () => (writeFileSync(pushed, ""), true), expected: () => "a".repeat(40) };
+    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
+    const checks = { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t" };
+    const ran = join(dir, "ran");
+    process.env.PENDULUM_LOCAL = "1";
+    const v = await validationLoop({ checkout: dir, commands: [`test -f ${pushed} && touch ${ran}`], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: box, checks, handOff: true });
+    assert.equal(v.handedOff, "a".repeat(40));
+    assert.equal(readdirSync(dir).includes("ran"), true, "the commands ran on the pushed head and passed");
+  } finally {
+    delete process.env.PENDULUM_LOCAL;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

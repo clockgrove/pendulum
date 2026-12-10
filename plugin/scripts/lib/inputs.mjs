@@ -58,7 +58,7 @@ export const DEFAULTS = {
   reviewer_effort: "", // empty: MODEL_DEFAULTS for the harness (the reviewer's effort, on every reviewer call)
   credential: "api", // api | plan (your own repository) | login (a developer's machine only)
   max_concurrent: "3",
-  sibling_hold: "on", // on | off: a hand-off to review waits for a sibling on the same files (lib/overlap.mjs)
+  sibling_hold: "on", // on | off: a reviewed PR waits to enter the merge queue for a sibling it conflicts with (session.mjs queueAheadSteps)
   rebase_limit: "5", // send-backs for a rebase one Objective gets in 24 h before it Blocks (logic.mjs staleDecision)
   guess_hours: "1, 4, 24", // how long automatic account choice passes over an account whose usage limit reported no reset, by how many in a row (holds.mjs spent)
   daily_usd: "100",
@@ -128,7 +128,7 @@ export const DEFAULTS = {
   usage_limit_waits: "2", // waits in place for a usage limit's reset one pass gets (harness.mjs LIMIT.waits)
   usage_limit_move_minutes: "60", // on Actions and the cloud sandbox, a longer wait moves to a free account (LIMIT.movePastMs)
   claim_pause_hours: "24", // a quiet local claim pauses its Objective this long, then the dispatcher Blocks it (dispatch.mjs)
-  sibling_wait_hours: "6", // the longest a hand-off or a rebase waits for a sibling ahead (overlap.mjs)
+  sibling_wait_hours: "6", // the longest a rebase waits for a sibling ahead (overlap.mjs)
   max_parts: "6", // the most sequential PRs one Objective splits into (handoff.mjs nextPart)
   step_stall_factor: "3", // a queue check's step is hung past this many times its normal duration (logic.mjs stepStallMs)
   step_stall_floor_minutes: "15", // ... and never before its normal duration plus this
@@ -674,11 +674,12 @@ export function input(name, { args = {}, env = process.env, defaults = DEFAULTS 
 /**
  * The commands Pendulum's own validation runs: the validation commands, then the budget command when one is set and not
  * already among them (compared with inner whitespace collapsed), as one more command whose red is like any other's (#701).
+ * It is marked `serial:`, so it runs after the validation commands, which run at once (logic.mjs validationGroups).
  */
 export function validationRun(validation = [], budgetCommand = "") {
-  const same = (c) => String(c || "").replace(/^\s*parallel:\s*/, "").replace(/\s+/g, " ").trim();
+  const same = (c) => String(c || "").replace(/^\s*serial:\s*/, "").replace(/\s+/g, " ").trim();
   const budget = String(budgetCommand || "").trim();
-  return budget && !validation.some((c) => same(c) === same(budget)) ? [...validation, budget] : validation;
+  return budget && !validation.some((c) => same(c) === same(budget)) ? [...validation, `serial: ${budget}`] : validation;
 }
 
 /** Every input at once, typed where it matters. */
