@@ -8,7 +8,11 @@
 // - `timelines` (by issue; `timelineStatus`, an issue's refused read), `parents` (by issue, its sub-issues;
 //   `subIssuesStatus`, a refused read), `linked`
 //   (by issue, its linked PRs' nodes) and `appVariable` (PENDULUM_APP_ID's value, {status} a refusal, or a function of
-//   the token reading it).
+//   the token reading it);
+// - the status view's now line: `blockedBy` (by issue, its blocked-by relations {number, state}), `workflow` (the
+//   default branch's pendulum.yml text; none: 404), `maxConcurrent` (the PENDULUM_MAX_CONCURRENT variable; none: 404),
+//   `rules` (by branch, its active rules), `checkRuns`, `statuses`, `workflowRuns` (by head sha) and `activity` (by
+//   branch ref, its pushes).
 import { DEFAULT_MAX_CALLS, buildReport, reportModels, reportReads, reportScope } from "../../scripts/lib/report.mjs";
 import { drive } from "../../scripts/lib/steps.mjs";
 import { setSelf } from "../../scripts/lib/logic.mjs";
@@ -76,6 +80,26 @@ export function answerFrom(w, { login = null } = {}) {
         // An organization's issue types; none given reads as a user account's 404.
         if (!w.issueTypes) throw refusal(404);
         return w.issueTypes;
+      case "blocked-by":
+        return w.blockedBy?.[step.path.match(/issues\/(\d+)\//)[1]] ?? [];
+      case "workflow":
+        if (w.workflow === undefined) throw refusal(404);
+        return { content: Buffer.from(w.workflow).toString("base64") };
+      case "setting":
+        if (w.maxConcurrent === undefined) throw refusal(404);
+        return { name: "PENDULUM_MAX_CONCURRENT", value: String(w.maxConcurrent) };
+      case "rules":
+        return page(step, w.rules?.[decodeURIComponent(step.path.match(/rules\/branches\/([^?]+)/)[1])] ?? []);
+      case "branch":
+        return { protection: { enabled: false, required_status_checks: { checks: [], contexts: [] } } };
+      case "check-runs":
+        return page(step, w.checkRuns?.[step.path.match(/commits\/(\w+)\//)[1]] ?? [], (check_runs, total) => ({ total_count: total, check_runs }));
+      case "status":
+        return { statuses: w.statuses?.[step.path.match(/commits\/(\w+)\//)[1]] ?? [] };
+      case "workflow-runs":
+        return page(step, w.workflowRuns?.[step.path.match(/head_sha=(\w+)/)[1]] ?? [], (workflow_runs, total) => ({ total_count: total, workflow_runs }));
+      case "activity":
+        return w.activity?.[decodeURIComponent(step.path.match(/ref=([^&]+)/)[1])] ?? [];
       case "linked":
         return { repository: Object.fromEntries(step.batch.map((n) => [`i${n}`, { closedByPullRequestsReferences: { nodes: w.linked?.[n] ?? [] } }])) };
       default:

@@ -97,6 +97,7 @@ test("a stage killed after a real pass leaves that pass's reported dollars in it
     delete process.env.PENDULUM_LOCAL;
     const rec = await runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, cwd: process.env.FAKE_STATE, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STATE: process.env.FAKE_STATE }, timeoutMs: 60_000, label: "work-1" });
     await progress("validation");
+    await progress.settled();
     process.stdout.write("written " + rec.usd + "\\n");
     setInterval(() => {}, 1000);
   `;
@@ -174,6 +175,7 @@ async function stages(plan) {
     const resume = (await restoreTranscript({ checkout: "/c", workDir: join(root, "ws"), harness: "codex" })).id;
     delete process.env.PENDULUM_LOCAL;
     await progress("harness");
+    await progress.settled();
     const local = how.startsWith("term") ? { PENDULUM_LOCAL_SANDBOX: JSON.stringify({ addDirs: [], clone: null }) } : {};
     const pass = () => runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, resume, cwd: root, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STATE: root, FAKE_SPLIT: how === "mid" || how.startsWith("term") ? "1" : "0", ...local }, timeoutMs: 60_000, eventsFile: join(usageDir, "events.jsonl"), label: "work-1" });
     const run = pass();
@@ -186,12 +188,14 @@ async function stages(plan) {
         process.exit(1);
       }
       await progress("validation");
+      await progress.settled();
       process.exit(137);
     }
     const rec = await run;
     const line = stageSpendLine(mergeUsage([rec]));
     progress.spend(line.usd, line.parts);
     await progress("exit: delivered");
+    await progress.settled();
     const rel = join("2026", "11", "10", "rollout-2026-11-10T10-30-46-" + rec.sessionId + ".jsonl");
     for (const d of [join(usageDir, "transcript"), join(root, "codex", "sessions")]) {
       mkdirSync(join(d, "2026", "11", "10"), { recursive: true });
@@ -301,6 +305,7 @@ test("a final write waits for a status write in flight, and its spend line repla
   await firstWrite;
   progress.spend(1.25, null);
   await progress("exit: delivered");
+  await progress.settled();
   // #565 W4: the line written while the stage runs says so, and how many of its unknown runs were still open; the final one neither.
   assert.deepEqual(landed.map(lineOf), [{ usd: 0.5, usdUnknown: 2, usdUnknownWhy: ["unreported"], running: true, usdRunning: 1 }, { usd: 1.25 }]);
   assert.match(landed.at(-1), /exit: delivered/);
@@ -317,8 +322,10 @@ test("the progress writer records the stage's route on every line from its start
     const writer = { write: async (body) => (lines.push(body), 1), writeNow: () => ({ ok: true }) };
     const progress = progressReporter({ owner: "owner", name: "repo", full: "owner/repo" }, 7, { token: "t" }, { stage: "work", runId: "1", soFar: async () => ({ usd: 0.5, unknown: 0 }), env, writer });
     await progress("setup");
+    await progress.settled();
     progress.spend(0.5, stageSpendLine(writeUsage(mkdtempSync(join(tmpdir(), "usage-")), { harness: "claude", model: "m", records: [], passes: 0, exit: "delivered", reason: "", credentialBasis: "test", env })).parts);
     await progress("exit: delivered");
+    await progress.settled();
     assert.equal(lines.length, 2, `the ${route} stage's writes`);
     assert.equal(routeOf(lines[0]), route, `its interim line records ${route}`);
     assert.equal(routeOf(lines.at(-1)), route, `its final line records ${route}`);

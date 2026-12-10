@@ -89,6 +89,7 @@ Label an Objective `pendulum:foundation` when later work builds on what it adds:
 
 - **It checks** each shared contract the diff changes against its callers: every value it produces is handled, every caller matches it, and a shared fixture keeps tests off the real home directory.
 - **One review:** its findings join the usual pass's comment-only review, and one answer pass answers them all.
+- **Locally it runs beside the usual pass** (on a runner, after it): the review takes as long as the slower.
 - **It costs one more reviewer call,** within `max_usd`. Without budget or time left, the stage Blocks before it. A failed call is retried once, then Blocks.
 - **It is trusted like the harness labels** and is not an edit. Added after a review, it runs alone at the next review stage (re-apply `pendulum:review` to start one now). A PR already waiting to merge merges on its earlier review.
 
@@ -168,6 +169,7 @@ When Pendulum needs you, it does all the work it can and then hands the Objectiv
 "Why is Pendulum Objective 12 Blocked?" (the pendulum-status skill) reads the notice and offers the next step.
 
 - **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work itself must be redone, because restart discards the PR, its review and the branch's commits. For red CI, the quoted output lists the red required checks first.
+- **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
 - **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means that failed too: fix the cause on the branch, then resume.
 - **Lost to the network:** on Actions and the cloud sandbox, a stage whose runner lost its network or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or the PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.

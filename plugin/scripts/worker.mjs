@@ -23,7 +23,7 @@ import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTi
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt } from "./lib/logic.mjs";
+import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, CAUSELESS_AGAIN } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -366,6 +366,15 @@ async function main() {
   };
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
     keeper.stop();
+    // A stage whose exit is applied already (its exit record written, the next stage's label on: lastApplied) hands off
+    // now (#910): its lease goes first, so the next stage, which waits for it (act.mjs), starts while this one prices its
+    // passes (the relay's endPass lookups, up to ENDPASS_LOOKUP_MS), archives and writes its spend line. Its usage record
+    // still holds the final totals: it is written below as before.
+    const handedOn = !!leased && EXIT_KINDS.includes(exit) && lastApplied?.exit === exit && !outage;
+    if (handedOn) {
+      await stopLease();
+      await endLease(repo, issue, leased, token);
+    }
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
     const workerKey = relay ? relay.totals() : null;
@@ -426,13 +435,15 @@ async function main() {
     }
     const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null, rebase: rebaseText.replace(/^; /, "") || null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}${rebaseText}`, lastStep);
+    // Every progress write asked so far lands before the stage records its end (progress writes do not hold the stage, #911).
+    await progress.settled?.();
     // A Blocked or Question end's finish card, upserted in place (session.mjs stateCard: bounded, never on an outage).
     if ((exit === "blocked" || exit === "question") && lastApplied?.exit === exit && !outage) await stateCard(repo, issue, { exit, reason, form: lastStep.form ?? null, next: lastStep.next ?? null, cause: lastApplied.cause ?? null }, token);
     // The stage's last write is done: a request still waiting for the network (a background one) ends now, not at its limit.
     stopWaiting();
     // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
     // here, the state drawn from it, and the lease released. A stage that never began holds nothing and records nothing.
-    if (leased) {
+    if (leased && !handedOn) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));
@@ -1107,7 +1118,11 @@ async function main() {
   if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
   if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
-  for (let attempt = 1; attempt <= 2 && !(rebaseMode && !rebaseConflict); attempt += 1) {
+  // A pass that stopped blocked with no cause (logic.mjs causelessBlock) gets one fresh pass (#926): one more attempt.
+  let causeless = 0;
+  let causelessAgain = false;
+  for (let attempt = 1; attempt <= 2 + causeless && !(rebaseMode && !rebaseConflict); attempt += 1) {
+    const startHead = (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode });
     await io.render();
@@ -1166,6 +1181,22 @@ async function main() {
     // goes on.
     if (passCap() > 0 && sumSpend(records).usd >= passCap()) rec.budgetExceeded = true;
     if (rec.refusal) log(`harness ${inputs.harness} was refused by the provider (${rec.error}); not retried`);
+    if (!rec.budgetExceeded && !rec.refusal && !rec.timedOut && !crashed(rec) && !rebaseMode) {
+      const out = await io.collect();
+      const count = startHead ? await outbox.agentGit(["rev-list", "--count", `${startHead}..HEAD`]).catch(() => null) : null;
+      const commits = count?.code === 0 ? Number(count.stdout.trim()) : null;
+      const stoppedEarly = causelessBlock(exitFromOut(out), { commits, note: out["note.md"] });
+      if (stoppedEarly && causeless) causelessAgain = true;
+      if (stoppedEarly && !causeless && remainingMs(deadlineAt) > 0) {
+        causeless = 1;
+        log("the work pass stopped blocked with no cause (no commit, question, host or note): one fresh pass");
+        await progress("work pass stopped blocked without a cause; one fresh pass", { step: "work", freshAfterCauseless: true, pass: false });
+        await io.clear(["exit.json"]);
+        session.id = null;
+        if (restored?.id) restored = { ...restored, id: null, reason: "a fresh pass after a causeless Block" };
+        continue;
+      }
+    }
     if (rec.budgetExceeded || !crashed(rec)) break;
     // A resumed session the CLI could not continue falls back to a fresh run with the full prompt.
     if (attempt === 1 && restored?.id) {
@@ -1398,6 +1429,8 @@ async function main() {
     handoverOnly: !pr && !delta.count && !!handoverLeft,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+  // The fresh pass after a causeless Block stopped the same way (#926): the Block says both did.
+  if (causelessAgain && decision.exit === "blocked" && asked.record?.exit === "blocked") decision.reason = `${decision.reason}; ${CAUSELESS_AGAIN}`;
   // The plan ledger (lib/ledger.mjs): the plan this stage leaves (plan.json, checked against the ledger on the plan
   // comment) and what its PR claims (exit.json's `delivers`). A plan or claim that cannot stand Blocks the exit; a
   // Blocked exit keeps its reason and what of them stands. The ledger goes on the plan comment, the claim on the exit's

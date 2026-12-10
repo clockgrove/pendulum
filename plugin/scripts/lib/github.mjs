@@ -1473,6 +1473,15 @@ export async function jobLogTail(repo, jobId, opts, chars = 4000) {
 }
 
 /** `ms` of sleep, cut short when `signal` aborts. */
+/**
+ * The checks wait's first pause and its steady one (#910): a check that ends soon after the push is read within 15 s,
+ * then each pause doubles to 60 s, the cadence the wait kept before. Its reads are conditional (rest's ETag cache:
+ * an unchanged page answers 304, outside the rate limit) and its job reads are timed by the stall floor (hangsOn
+ * jobReadDue), so the faster start costs at most one more counted read a wait.
+ */
+export const CHECKS_FIRST_POLL_MS = 15_000;
+export const CHECKS_STEADY_POLL_MS = 60_000;
+
 const pause = (ms, signal = null) =>
   new Promise((r) => {
     if (signal?.aborted) return r();
@@ -1535,10 +1544,10 @@ const runShape = (r) => ({ id: r.id, name: r.name, status: r.status, conclusion:
  * (optional) the same before each pause, with the minutes waited; `signal` (an AbortSignal, optional) ends the wait,
  * unfinished, at its next pause.
  */
-export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = 60_000, maxPollMs = pollMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
+export async function awaitChecks(repo, sha, names, { token, actionsToken = token, cache = new Map(), timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, onPoll = null, onRead = null, conflicted = null, ended = null, progress = null, idleMs = Infinity, ignoreIds = null, select = null, signal = null, sleep = (ms) => pause(ms, signal) } = {}) {
   // Conditional reads (rest's ETag cache): a page unchanged since the last poll answers 304, outside the rate limit.
   const etags = new Map();
-  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
+  const steps = checkWaitSteps(names, { timeoutMs, appearMs, pollMs, steadyMs, maxPollMs, backoffAfterMs, idleMs, ignoreIds, selected: !!select, conflicted: !!conflicted, ended: !!ended, progress: !!progress, onPoll, onRead, signal });
   return drive(steps, (s) =>
     s.read === "checkRuns"
       ? checkRuns(repo, sha, { token, cache: etags }).then((rs) => (select ? select(rs) : rs))
@@ -1568,13 +1577,14 @@ export async function awaitChecks(repo, sha, names, { token, actionsToken = toke
  * (progress: as running); `{sleep: ms}`, the pause before the next read; `{read: "logTail", id}`, each failed check
  * run's log tail (none for a commit status) once the wait ends. `now()` is the clock. Returns what awaitChecks says.
  */
-export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = 60_000, maxPollMs = pollMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
+export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 60_000, pollMs = CHECKS_FIRST_POLL_MS, steadyMs = CHECKS_STEADY_POLL_MS, maxPollMs = steadyMs, backoffAfterMs = 0, idleMs = Infinity, ignoreIds = null, selected = false, conflicted = false, ended = false, progress = false, onPoll = null, onRead = null, signal = null, now = Date.now } = {}) {
   const started = now();
   // When a required check was last seen running (progress), from the wait's start.
   let ranAt = started;
   // The head's commit statuses as check runs, read while a required name has no check run.
   let statuses = [];
-  // The pause between reads: `pollMs`, doubling after each read up to `maxPollMs` (a backoff), never past the timeout.
+  // The pause between reads: `pollMs`, doubling after each read up to `steadyMs`, and past `backoffAfterMs` up to
+  // `maxPollMs` (a backoff), never past the timeout.
   let pause = pollMs;
   let runs = [];
   let state = null;
@@ -1643,7 +1653,7 @@ export function* checkWaitSteps(names, { timeoutMs = Infinity, appearMs = 15 * 6
     if (elapsed > timeoutMs) break;
     if (onPoll) yield { await: onPoll(state, Math.round(elapsed / 60000), view(runs).map(runShape)) };
     yield { sleep: Math.max(1, Math.min(pause, timeoutMs - elapsed + 1)) };
-    if (elapsed >= backoffAfterMs) pause = Math.min(pause * 2, Math.max(pollMs, maxPollMs));
+    pause = Math.min(pause * 2, Math.max(pollMs, elapsed >= backoffAfterMs ? maxPollMs : Math.min(steadyMs, maxPollMs)));
   }
   const timedOut = !state.done && !conflict;
   // The latest run of each name only (evaluateChecks): a run a re-run or a newer run on this head superseded is no red.
@@ -1893,12 +1903,14 @@ export async function checksRunning(repo, sha, opts) {
   return (st?.statuses || []).some((x) => x.state === "pending");
 }
 
+/** A commit's combined status (GitHub's `commits/{sha}/status`) as check runs: each status by its context, pending in progress. */
+export const statusChecks = (st) => (st?.statuses || []).map((x) => ({ name: x.context, id: x.id, started_at: x.updated_at, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "success" ? "success" : x.state === "pending" ? null : "failure" }));
+
 /** The named checks on a commit, from its check-runs and its commit statuses (logic.mjs evaluateChecks). */
 export async function checksOn(repo, sha, names, opts) {
   const runs = await checkRuns(repo, sha, opts);
   const st = await rest(`repos/${repo.full}/commits/${sha}/status`, opts);
-  const statuses = (st?.statuses || []).map((x) => ({ name: x.context, id: x.id, started_at: x.updated_at, status: x.state === "pending" ? "in_progress" : "completed", conclusion: x.state === "success" ? "success" : x.state === "pending" ? null : "failure" }));
-  return evaluateChecks(names, [...runs, ...statuses]);
+  return evaluateChecks(names, [...runs, ...statusChecks(st)]);
 }
 
 /** One commit as the REST API shows it (parents, committer, signature verification). */

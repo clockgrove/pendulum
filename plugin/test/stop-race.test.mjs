@@ -185,6 +185,7 @@ test("the backstop's spend write: a final figure set but not landed is written a
   const writer = { write: async () => 9, writeNow: (id, body) => (now.push({ id, body }), { ok: true }) };
   const progress = progressReporter({ owner: "acme", name: "app", full: "acme/app" }, 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer });
   await progress("harness");
+  await progress.settled();
   progress.spend(1.5);
   progress.flushNow();
   assert.equal(now.length, 1);

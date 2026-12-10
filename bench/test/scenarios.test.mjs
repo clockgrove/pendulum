@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, jobsSince, leftOpenCounts, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -148,4 +148,9 @@ test("a release check refuses a repository doctor finds not ready, naming each F
   assert.match(await doctorRefusal(repo, report(false, [warn, fail])), /^clockgrove\/pendulum-scratch-4: doctor is not ready \(1 failure\(s\)\): merge commit message: squash merges default to the PR title; /);
   assert.equal(await doctorRefusal(repo, report(true, [warn, { name: "app token", status: "PASS", detail: "" }])), null);
   assert.match(await doctorRefusal(repo, async () => "doctor: usage"), /doctor gave no report/);
+});
+
+test("a run's own issue it just closed is not left open, though the open list still names it", () => {
+  const opened = { issues: new Set([455]), prs: new Set([456]) };
+  assert.deepEqual(leftOpenCounts({ opened, ownOpen: { issues: [], prs: [] }, listed: { issues: [455, 12], prs: [] } }), { issues: 1, prs: 0 });
 });
