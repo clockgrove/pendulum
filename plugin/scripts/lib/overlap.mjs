@@ -214,6 +214,12 @@ async function prFiles(repo, pr, opts) {
  * for none), else from one listing of the repository's open PRs, made at most once per call of this function's
  * result. Only PRs from this repository's own branches count: a fork's branch of the same name is no Pendulum PR.
  */
+/**
+ * The Objective a listed PR is Pendulum's for: the issue number of its `pendulum/<n>` head branch, when that branch is in
+ * the repository itself (`repoFull`), not a fork's; 0 for any other PR.
+ */
+export const objectiveOfPr = (pr, repoFull) => (pr?.head?.repo?.full_name?.toLowerCase() === String(repoFull).toLowerCase() ? Number(/^pendulum\/(\d+)$/.exec(pr?.head?.ref || "")?.[1]) || 0 : 0);
+
 export function prFinder(repo, opts, known = {}) {
   let listed = null;
   return async (n) => {
@@ -221,8 +227,8 @@ export function prFinder(repo, opts, known = {}) {
     listed ??= rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true }).then((all) => {
       const out = new Map();
       for (const pr of all || []) {
-        const m = /^pendulum\/(\d+)$/.exec(pr?.head?.ref || "");
-        if (m && pr.head?.repo?.full_name?.toLowerCase() === repo.full.toLowerCase()) out.set(Number(m[1]), pr);
+        const n = objectiveOfPr(pr, repo.full);
+        if (n) out.set(n, pr);
       }
       return out;
     });
