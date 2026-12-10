@@ -219,6 +219,16 @@ test("activePendulumJobs: a run's jobs not yet completed are live, by Objective;
 
 const HOUR = 3600_000;
 
+test("#896: a process keeps its whole count and the lowest quota left per token, which a later, higher answer does not raise", async () => {
+  const { noteCall } = await import("../scripts/lib/github.mjs");
+  const calls = { by: new Map(), left: new Map(), all: new Map(), low: new Map() };
+  const at = (n) => new Headers({ "x-ratelimit-remaining": String(n), "x-ratelimit-resource": "core" });
+  noteCall(calls, "repo", 200, at(900), "t");
+  calls.by.clear(); // an hourly take
+  noteCall(calls, "repo", 200, at(4800), "t"); // after the quota's reset
+  assert.deepEqual([calls.all.get("repo"), calls.left.get("core@e3b98a"), calls.low.get("core@e3b98a")], [{ n: 2, free: 0 }, 4800, 900]);
+});
+
 test("#715: GitHub's 304 is counted apart from the calls its rate limit counts, with the quota left by a tag of the token; serve keeps its read cache across ticks", async () => {
   const { callPurpose, callsLine, noteCall } = await import("../scripts/lib/github.mjs");
   const calls = { by: new Map(), left: new Map() };

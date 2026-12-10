@@ -58,6 +58,7 @@ import {
   upsertComment,
   transientError,
   RETRY,
+  processCalls,
 } from "./github.mjs";
 import { input, log, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { RESUME_OBJECTIVE } from "./activation.mjs";
@@ -2756,6 +2757,9 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // The known dollars of the stage's AI Gateway decision calls (decider.mjs gatewayDecisionRecord), already in `usd`:
     // broken out, so the bench adds them to a Codex stage's tokens it prices again from its own table.
     ...gatewayDecisionFields(records),
+    // The stage process's GitHub calls up to this record (github.mjs processCalls, #896): by purpose, the 304s apart, and
+    // the lowest quota left per token, so a run at scale is checked against GitHub's limits from counts, not estimates.
+    githubCalls: processCalls(),
   };
   // Stored for 90 days with the artifact: no held secret (a worker secret's value) in its reason or anywhere else.
   const stored = redactSecrets(result);
