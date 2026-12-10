@@ -63,6 +63,7 @@ import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage,
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
+import { keepSeed, seedOf } from "./lib/seed.mjs";
 
 /**
  * The conflict pass: the task card, then the rebase to make. `cause` says why the branch fell behind: a sibling
@@ -986,6 +987,16 @@ async function main() {
       await applyExit(repo, { issue, pr: null, exit: "blocked", reason, cause: "setup", notify: inputs.notify, stage: "install" }, token);
       await finish("blocked", reason);
       return;
+    }
+    // A local Objective's first install on this machine, before any harness ran on its caches: what it fetched joins the
+    // machine's seed store (seed.mjs). A failure to add it costs later Objectives a download, not this stage.
+    const seed = first && i.ok ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
+    if (seed) {
+      try {
+        keepSeed(seed.seed, seed.caches);
+      } catch (e) {
+        log(`seed store: ${String(e?.message || e).slice(0, 160)}`);
+      }
     }
     if (ended.note) {
       log(`${i.reason}; the continued pass finishes its dependency change on the kept checkout`);
