@@ -477,7 +477,7 @@ async function followOf(answers, { pollMs = 60_000, inputs = {} } = {}) {
     const timed = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, k === "merge" ? pass(v) : typeof v === "function" ? (s) => v(s, min()) : v]));
     const r = await stepsOf(
       followSteps({ issue: 2, prNumber: 12, pollMs, inputs: { autoMerge: true, notify: "", maxParts: 5, ...inputs }, now: () => t }),
-      inOrder({ "has-queue": true, "queue-timeout": 60, flush: null, wait: (s) => {
+      inOrder({ "has-queue": true, "queue-timeout": 60, flush: null, "pr-quick": null, wait: (s) => {
         t += s.wait;
         if (min() > 24 * 60) throw new Error("still following after a day");
       }, ...timed }, stepName),
@@ -563,4 +563,18 @@ test("local --wait with auto_merge off reads the PR's queue entry each poll and 
   // The one pass it makes follows the merge a person made: the next part is queued.
   assert.deepEqual([r.value, r.names.filter((n) => n === "merge").length, r.names.at(-1)], ["next", 1, "merge"]);
   assert.match(r.lines, /waiting for a person to merge it or put it in the merge queue \(auto_merge is off\)[^]*in the merge queue \(entry QUEUED, position 1\)/);
+});
+
+test("#910: local --wait runs its next merge pass as soon as the PR changes, not at the end of the poll", async () => {
+  // The PR is read every 15 s between passes; it changes two minutes in (merged), with the poll set to 30 minutes.
+  const r = await followOf({ merge: ["queued", { action: "finish" }], pr: prOf({ updated_at: "2026-11-20T10:00:00Z" }), "pr-quick": (s, min) => (min < 2 ? prOf({ updated_at: "2026-11-20T10:00:00Z" }) : prOf({ updated_at: "2026-11-20T10:02:00Z", state: "closed" })) }, { pollMs: 30 * 60_000 });
+  assert.equal(r.value, true);
+  assert.ok(r.minutes < 3, `followed for ${r.minutes} min`);
+});
+
+test("#910: local --wait wakes on a PR that changed before its first quick read, measured from the PR read after the pass", async () => {
+  // The PR is open when read after the pass and closed by the first quick read 15 s later; the poll is 30 minutes.
+  const r = await followOf({ merge: ["queued", { action: "finish" }], pr: prOf({ updated_at: "2026-11-20T10:00:00Z" }), "pr-quick": prOf({ updated_at: "2026-11-20T10:00:10Z", state: "closed" }) }, { pollMs: 30 * 60_000 });
+  assert.equal(r.value, true);
+  assert.ok(r.minutes < 1, `followed for ${r.minutes} min`);
 });

@@ -316,8 +316,8 @@ export function answerFed({ fresh, decisions, listed, afterPush }) {
 /**
  * The pre-review pass beside the reviewer and the answer pass (#700): `run(more)` starts validationLoop on the head with
  * `more` (its reading hook, held red, phase lines and stop signal). `beside(who)` waits for the checks' readings and
- * answers whether the stage's next step starts now: yes at the first reading where a check run exists on the head (CI
- * has started) and no required check is red, and `conflicted()` (the PR's mergeable state) is not a conflict; no when a
+ * answers whether the stage's next step starts now: yes at the first reading where no required check is red (whether or
+ * not CI has started, #910), and `conflicted()` (the PR's mergeable state) is not a conflict; no when a
  * reading shows a required check red, the PR conflicts, or the pass ends first (a conflict, checks that never start, a
  * red that stays: that head gets its fix passes, or its end, before any reviewer or answer pass). From then the head is
  * the one read then, and a red that would get a fix pass is held (`held`): for the answer pass while none has started,
@@ -353,8 +353,9 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
     if (who === "reviewer") reviewer.abort();
   };
   const done = run({
-    // A required check red already: no reviewer yet. A check run on the head: CI has started, the reviewer may.
-    onRead: (state, runs = []) => (state.failed.length ? decide(false) : runs.length ? decide(true) : undefined),
+    // A required check red already: no reviewer yet. Otherwise the reviewer starts at the first reading (#910), whether
+    // or not CI has started on the head: the review does not read CI, and a red seen later goes to the answer pass.
+    onRead: (state) => decide(!state.failed.length),
     holdRed: () => reviewing && (who === "answer pass" ? "left to the validation after the answer pass" : reviewed ? "handed to the answer pass with the review" : "handed to the answer pass"),
     onPhase: phase,
     signal: ctl.signal,

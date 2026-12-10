@@ -176,6 +176,22 @@ test("validatedOn: the validated marker goes on the head the checks were green o
   assert.deepEqual(stuck.names, ["pr", "unlabel", "label"]);
 });
 
+test("#910 reviewOverlap: the reviewer starts at the first reading even before any check run exists on the head", { timeout: 5_000 }, async () => {
+  const g = gate();
+  const o = reviewOverlap({
+    run: async ({ onRead }) => {
+      onRead({ failed: [] }, []);
+      await g.ended;
+      return { green: true, usage: [] };
+    },
+    progress: async () => {},
+    head: () => SHA,
+  });
+  assert.equal(await o.beside(), true, "no check run yet, none red: the reviewer starts");
+  g.open();
+  await o.done;
+});
+
 test("#897 a PR's records share one comment of Pendulum's: each head's records and the one mergeable head read back from it", async () => {
   const { mergeableOf, recordsBody } = await import("../scripts/lib/session.mjs");
   const { lastGreenHead } = await import("../scripts/lib/reds.mjs");
