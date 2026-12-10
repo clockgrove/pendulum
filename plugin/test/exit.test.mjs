@@ -488,6 +488,16 @@ test("#965: a Git LFS refusal is the quota by the batch API's status and object 
   assert.equal(lfsJudged({ verdict: "quota", confidence: 0.5 }, 0.7), false);
 });
 
+test("#965: a refusal of the Git LFS batch API stays a Git LFS one when the decision model is off, fails or is unsure", async () => {
+  const { lfsRefusal } = await import("../scripts/lib/lfs.mjs");
+  const answer = { status: 403, body: { message: "This repository is over its data quota." }, message: "This repository is over its data quota." };
+  assert.deepEqual(await lfsRefusal(answer, null), { refused: true, quota: false, said: `: ${answer.message}` });
+  assert.equal((await lfsRefusal(answer, async () => Promise.reject(new Error("vendor")))).refused, true);
+  assert.equal((await lfsRefusal(answer, async () => true)).quota, true);
+  // No answer from the API, or a batch it accepted: no Git LFS refusal of its own.
+  assert.equal((await lfsRefusal(null, null)).refused, false);
+});
+
 test("Git LFS: a quota refusal is named and Blocks even with a PR open; the endpoint follows the remote", async () => {
   const { lfsEndpoint } = await import("../scripts/lib/lfs.mjs");
   const reason = "Git LFS refused the upload (quota or storage): This repository is over its data quota.";
@@ -738,14 +748,17 @@ test("pushRefusal: git's status word, git's own reason and the exit code; never 
   assert.equal(decideExit({ harness: { ok: true }, pushRejected: reason }).reason, reason);
 });
 
-test("#965 workflowScopeRefused: GitHub's refusal of the ref, git's diff of the workflow files and the token's permission; never GitHub's reason", () => {
+test("#965 workflowScopeRefused: the ref refused, the branch's own workflow change and the minted token's known permissions; never GitHub's reason", () => {
   const out = ["!\trefs/heads/incoming:refs/heads/pendulum/7\t[remote rejected] (reworded by GitHub)"];
-  const paths = [".github/workflows/ci.yml"];
-  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", paths, workflows: null }), true);
-  // No workflow file differs, the token may write them, or git's own rejection (a stale lease): not the workflow scope.
-  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", paths: [], workflows: null }), false);
-  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", paths, workflows: "write" }), false);
-  assert.equal(workflowScopeRefused({ out: ["!\trefs/heads/incoming:refs/heads/pendulum/7\t[rejected] (stale info)"], branch: "pendulum/7", paths, workflows: null }), false);
+  const own = [".github/workflows/ci.yml"];
+  const minted = { contents: "write", pull_requests: "write" };
+  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own, permissions: minted }), true);
+  // Refused for another reason (push protection, a ruleset) on a branch only behind a default branch that changed a
+  // workflow: no change of its own, so the plain refusal.
+  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own: [], permissions: minted }), false);
+  // A token whose permissions are unknown (a person's, one handed over) or that may write workflows: not claimed.
+  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own, permissions: null }), false);
+  assert.equal(workflowScopeRefused({ out, branch: "pendulum/7", own, permissions: { ...minted, workflows: "write" } }), false);
 });
 
 test("a file named like an Object.prototype key is never read as a lockfile pair", () => {

@@ -281,12 +281,29 @@ export const repeatable = (method, path) => {
 export const notDone = (e) => e?.unsent === true || (e?.rateLimited === true && (e.status === 403 || e.status === 429));
 
 /**
- * Whether an answer is GitHub's rate limit: a 429, or a 403 with its headers' signals (a spent quota,
- * x-ratelimit-remaining 0; a wait asked, Retry-After). The answer's message is never read: a 403 with neither header is
- * a refusal for another reason. Any other status with those headers (a 5xx that asks for a wait, a 422 on the last quota
- * point) is no rate limit: GitHub may have done the request.
+ * The section of GitHub's rate-limit docs its error body's `documentation_url` names for a secondary rate limit (REST
+ * API docs, Rate limits for the REST API): a structured field of the answer, compared as a parsed URL's fragment.
  */
-export const rateLimitOf = (status, headers) => status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after")));
+export const SECONDARY_LIMIT_DOC = "#about-secondary-rate-limits";
+
+/** Whether an error body's `documentation_url` names GitHub's secondary rate limits (SECONDARY_LIMIT_DOC). */
+const secondaryDoc = (docUrl) => {
+  if (typeof docUrl !== "string" || !docUrl) return false;
+  try {
+    return new URL(docUrl).hash === SECONDARY_LIMIT_DOC;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether an answer is GitHub's rate limit: a 429, or a 403 with its signals: a spent quota (x-ratelimit-remaining 0),
+ * a wait asked (Retry-After), or its body's `documentation_url` naming the secondary limits (`docUrl`). GitHub sends a
+ * secondary limit's 403 with neither header at times and then documents a wait of at least a minute, which withRetry
+ * takes for a rate limit that names none. The message is never read. Any other status with those signals (a 5xx that
+ * asks for a wait, a 422 on the last quota point) is no rate limit: GitHub may have done the request.
+ */
+export const rateLimitOf = (status, headers, docUrl = null) => status === 429 || (status === 403 && (headers.get("x-ratelimit-remaining") === "0" || headers.has("retry-after") || secondaryDoc(docUrl)));
 
 /**
  * Mark a rate-limited GitHubError `err`, GitHub's answer to a request to `url` with `token`, as quota `quota`'s primary
@@ -619,12 +636,15 @@ export const goneOnRetry = (method, status, n) => method === "DELETE" && status 
  */
 export function answerError(what, status, headers, text) {
   let msg = text.slice(0, 500);
+  let doc = null;
   try {
-    msg = JSON.parse(text).message || msg;
+    const body = JSON.parse(text);
+    msg = body?.message || msg;
+    doc = body?.documentation_url ?? null;
   } catch {
     // not JSON
   }
-  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers) });
+  const err = new GitHubError(`${what} failed (${status}): ${msg}`, status, text, { rateLimited: rateLimitOf(status, headers, doc) });
   const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
   if (asked !== null) err.waitMs = asked;
   return err;
@@ -807,7 +827,7 @@ export const isMutation = (query) => /^mutation\b/.test(String(query).replace(/#
  */
 export function graphqlError(status, headers, data, text) {
   if (status < 200 || status > 299) {
-    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers) });
+    const err = new GitHubError(`graphql failed (${status}): ${(data?.message || text).slice(0, 300)}`, status, text, { rateLimited: rateLimitOf(status, headers, data?.documentation_url) });
     const asked = transientError(err) ? askedWaitMs(headers, RETRY.now()) : null;
     if (asked !== null) err.waitMs = asked;
     return err;

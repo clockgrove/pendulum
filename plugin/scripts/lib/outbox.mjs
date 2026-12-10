@@ -14,7 +14,7 @@ import { backend } from "./backend.mjs";
 import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
-import { LEGACY_POINTER_HEAD, lfsBatch, lfsEndpoint, lfsPinArgs, lfsQuotaOf, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, lfsBatch, lfsEndpoint, lfsPinArgs, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -1531,10 +1531,10 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const fetched = wants.code === 0 ? await git([...lfsPinArgs(remote), "-c", "lfs.fetchinclude=", "-c", "lfs.fetchexclude=", "lfs", "fetch", "origin", wants.stdout.trim()], { timeoutMs: ms() }) : wants;
       if (fetched.timedOut) warnings.push("the Git LFS fetch ran out of the stage's time");
       else if (fetched.code !== 0) {
-        // Why, from GitHub's Git LFS batch API asked for the same download (lfsQuotaOf), never from git-lfs's words.
-        const answer = wants.code === 0 ? await lfsBatch(lfsEndpoint(remote), token(), absent, { operation: "download" }) : null;
-        const quota = !!answer && lfsQuotaOf(answer.status, answer.body) === true;
-        warnings.push(quota ? `Git LFS refused the download (quota)${answer.message ? `: ${answer.message}` : ` (HTTP ${answer.status})`}` : `Git LFS objects could not be fetched (exit ${fetched.code}${answer && answer.status >= 400 ? `, HTTP ${answer.status}` : ""})`);
+        // Why, from GitHub's Git LFS batch API asked for the same download, as for an upload (lfsRefusal), never from
+        // git-lfs's words.
+        const why = await lfsRefusal(wants.code === 0 ? await lfsBatch(lfsEndpoint(remote), token(), absent, { operation: "download" }) : null, box.lfsCheck?.judge);
+        warnings.push(why.refused ? `Git LFS refused the download${why.quota ? " (quota)" : ""}${why.said}` : `Git LFS objects could not be fetched (exit ${fetched.code})`);
       }
     }
     // Only what the checkout's store lacks crosses over, replacing a file of the wrong size there.
@@ -1649,11 +1649,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.lfsWarning = (await box.lfsHandOver(head).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }))).warning;
   };
 
-  /** The workflow files `head` has unlike the default branch, and whether the branch itself changed any of them. */
-  const workflowDrift = async (head) => {
+  /** The workflow files the branch itself changed since its merge-base with the default branch that still differ from it. */
+  const workflowOwn = async (head) => {
     const differ = (await names([base, head]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
     const own = (await names([`${base}...${head}`]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
-    return { paths: differ, own: own.filter((f) => differ.includes(f)) };
+    return own.filter((f) => differ.includes(f));
   };
 
   /**
@@ -2103,13 +2103,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...batch.map((o) => o.oid)]);
         if (up.code !== 0) {
           // The cause from GitHub's Git LFS batch API, asked for the same upload: its status and object codes
-          // (lfsQuotaOf), else the decision model on its message (lfsCheck). What git-lfs printed (which can name a path
-          // on this machine) is never read, and goes to the log alone.
-          const answer = await lfsBatch(lfsEndpoint(remote), token(), batch);
-          const placed = answer ? lfsQuotaOf(answer.status, answer.body) : false;
-          const quota = placed === null ? !!(await box.lfsCheck?.judge(answer).catch(() => false)) : placed;
-          const said = answer?.message ? `: ${answer.message}` : ` (HTTP ${answer?.status})`;
-          return refuse(quota ? `Git LFS refused the upload (quota or storage)${said}` : commandFailed("Git LFS upload failed", { code: up.code, stderr: `${up.stdout}\n${up.stderr}` }).message, { lfs: quota, kind: quota ? "lfs-quota" : "" });
+          // (lfsQuotaOf), else the decision model on its message (lfsCheck): lfsRefusal. A refusal of the API's own stays a
+          // Git LFS one (`lfs`) whatever the judgement. What git-lfs printed (which can name a path on this machine) is
+          // never read, and goes to the log alone.
+          const why = await lfsRefusal(await lfsBatch(lfsEndpoint(remote), token(), batch), box.lfsCheck?.judge);
+          return refuse(why.refused ? `Git LFS refused the upload${why.quota ? " (quota or storage)" : ""}${why.said}` : commandFailed("Git LFS upload failed", { code: up.code, stderr: `${up.stdout}\n${up.stderr}` }).message, { lfs: why.refused, kind: why.quota ? "lfs-quota" : "" });
         }
       }
     }
@@ -2130,11 +2128,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // outage bounds (network.mjs). An answer means the refusal stands.
       const down = pushOutage(r, `refs/heads/${branch}`, remoteOrigin ? await unreachableNow([remoteOrigin]) : null);
       if (down) throw Object.assign(new Error(`git push of refs/heads/${branch}: this machine could not reach ${new URL(down.origin).host} (${down.code}) after every try`), { offline: true, origin: down.origin, code: down.code, since: r.failingSince ?? OUTAGE.now(), endpoint: "git push" });
-      // GitHub's refusal of a branch whose workflow files differ from the default branch's, by a token without the
-      // workflows permission (workflowScopeRefused: the ref's porcelain status, git's diff, the minted token's
+      // GitHub's refusal of a branch that itself changes workflow files, by a minted token without the workflows
+      // permission (workflowScopeRefused: the ref's porcelain status, git's merge-base diff, the token's known
       // permissions; never GitHub's reason): named with its cause, in Pendulum's own words. Anything else is a plain refusal.
-      const drift = await workflowDrift(head).catch(() => ({ paths: [], own: [] }));
-      if (workflowScopeRefused({ out, branch, paths: drift.paths, workflows: token.permissions?.()?.workflows ?? null })) return refuse(workflowScopeReason({ branch, defaultBranch, ...drift }));
+      const own = await workflowOwn(head).catch(() => []);
+      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }));
     }
     // GitHub's head must now be exactly the commit Pendulum checked. Its reads lag a push at times: five reads over about

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFailureCode, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
 import { outageExit, crashed } from "../scripts/lib/session.mjs";
 import { parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
@@ -424,6 +424,14 @@ test("#965: a proxy's refusal of the tunnel is its status on Node's own CONNECT,
   // Node's ERR_PROXY_TUNNEL to Pendulum's own CONNECT (fetchFailureCode's probe), its statusCode a plain value.
   assert.equal(unreachableCode(tunnelCode(Object.assign(new Error("reworded"), { code: "ERR_PROXY_TUNNEL", statusCode: 503 }))), true);
   assert.equal(unreachableCode(tunnelCode(Object.assign(new Error("reworded"), { code: "ERR_PROXY_TUNNEL", statusCode: 407 }))), false);
+});
+
+test("#965: an abort behind the proxy takes the check's own unreached code, not only a tunnel's status", () => {
+  // The check of an http origin the proxy forwards: its 502 (no tunnel), a plain value; and a connect failure.
+  assert.equal(unreachableCode(proxyFailureCode("UND_ERR_ABORTED", { code: "ERR_PROXY_502", tunnel: null })), true);
+  assert.equal(proxyFailureCode("UND_ERR_ABORTED", { code: "ECONNREFUSED", tunnel: null }), "ECONNREFUSED");
+  // The proxy answers the check: the abort stays as it was.
+  assert.equal(proxyFailureCode("UND_ERR_ABORTED", { code: null, tunnel: null }), "UND_ERR_ABORTED");
 });
 
 test("#594: Node's fetch through a real proxy: its 5xx to CONNECT is the host unreached, its 4xx is not, and a host's own 502 through it is an answer", async () => {

@@ -68,11 +68,13 @@ const CREATE_FALLBACK_MS = 45 * 60_000;
 /**
  * The session a create refused `e` asks for next, or null when it is not asked again: only a refusal of the session's
  * length (`invalid`, HTTP 400), at the plan's cap (`planMs`, the adapter's account().sessionMs, from the plan the vendor
- * names), else CREATE_FALLBACK_MS when the plan is unknown, and only when that is shorter than what was refused
- * (`timeoutMs`). Decided on the error's code and status and the plan; the refusal's words are never read.
+ * names) when that is shorter than what was refused (`timeoutMs`), else CREATE_FALLBACK_MS, and only when that is
+ * shorter than what was refused. Decided on the error's code and status and the plan; the refusal's words are never read.
  */
 export function createRetryMs(e, timeoutMs, planMs = null) {
-  const cap = Number.isInteger(planMs) && planMs >= 60_000 ? planMs : CREATE_FALLBACK_MS;
+  // A plan whose cap is not under what was refused (the team's real cap lower than its plan's: a trial, a custom limit)
+  // still gets the session every plan grants.
+  const cap = Number.isInteger(planMs) && planMs >= 60_000 && planMs < timeoutMs ? planMs : CREATE_FALLBACK_MS;
   return e?.code === "invalid" && e.status === 400 && cap < timeoutMs ? cap : null;
 }
 
@@ -91,7 +93,7 @@ export async function createSession(adapter, spec, vendorAccount = null) {
     const cap = createRetryMs(e, spec.timeoutMs, planMs);
     if (cap === null) throw e;
     const min = (ms) => Math.round(ms / 60_000);
-    log(`the vendor refused a ${min(spec.timeoutMs)}-minute session (HTTP 400${e.vendorCode ? `, ${e.vendorCode}` : ""}); asking for ${min(cap)} minutes, ${planMs ? "the plan's cap" : "the session every plan grants"}, and extending toward the rest`);
+    log(`the vendor refused a ${min(spec.timeoutMs)}-minute session (HTTP 400${e.vendorCode ? `, ${e.vendorCode}` : ""}); asking for ${min(cap)} minutes, ${cap === planMs ? "the plan's cap" : "the session every plan grants"}, and extending toward the rest`);
     return { ...(await adapter.create({ ...spec, timeoutMs: cap })), timeoutMs: cap };
   }
 }

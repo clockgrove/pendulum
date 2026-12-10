@@ -77,6 +77,20 @@ export async function lfsBatch(endpoint, token, objects, { operation = "upload",
   }
 }
 
+/**
+ * What GitHub's Git LFS batch answer (`answer`, lfsBatch's; null when it gave none) says of a failed transfer:
+ * {refused, quota, said}. `refused`: the batch API itself refused it (a refusal lfsQuotaOf reads as the quota or cannot
+ * place), which keeps the failure a Git LFS one whatever the judgement. `quota`: the account's quota, by lfsQuotaOf, else
+ * by `judge` (openLfsCheck's judge, asked only for a refusal lfsQuotaOf cannot place; none, a failed one or an unsure one
+ * is no quota). `said`: the API's message, else its status.
+ */
+export async function lfsRefusal(answer, judge = null) {
+  const placed = answer ? lfsQuotaOf(answer.status, answer.body) : false;
+  if (placed === false) return { refused: false, quota: false, said: "" };
+  const quota = placed === true || (typeof judge === "function" && (await Promise.resolve(judge(answer)).catch(() => false)) === true);
+  return { refused: true, quota, said: answer.message ? `: ${answer.message}` : ` (HTTP ${answer.status})` };
+}
+
 /** The one question asked about a Git LFS refusal whose status names no cause. */
 export const LFS_QUOTA_QUESTION = {
   type: "choice",

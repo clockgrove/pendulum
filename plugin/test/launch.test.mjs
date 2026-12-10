@@ -322,6 +322,10 @@ test("#965: a create refused for its length asks again at the plan's cap, read f
   assert.equal(createRetryMs(refused, hours(30), planSessionMs("pro")), hours(24));
   assert.equal(createRetryMs(refused, hours(2), planSessionMs("hobby")), 45 * 60_000);
   assert.equal(createRetryMs(refused, hours(2), planSessionMs("startup")), 45 * 60_000, "an unknown plan: the session every plan grants");
-  assert.equal(createRetryMs(refused, hours(2), planSessionMs("pro")), null, "the plan grants more than was refused: not asked again");
   assert.equal(createRetryMs({ code: "quota", status: 402 }, hours(30), planSessionMs("pro")), null);
+});
+
+test("#965: a create refused under its plan's cap (a trial, a custom limit) asks again at the session every plan grants", () => {
+  // Pro reads 24 hours, yet a 2-hour session was refused: the team's real cap is lower, so 45 minutes, as before.
+  assert.equal(createRetryMs({ code: "invalid", status: 400 }, 2 * 3_600_000, planSessionMs("pro")), 45 * 60_000);
 });
