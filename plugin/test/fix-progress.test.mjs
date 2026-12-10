@@ -147,6 +147,14 @@ test("validation loop: a fix pass that committed, with the same command failing 
   assert.deepEqual([unjudged.calls, unjudged.result.green], [2, true], "progress unknown: the second pass runs");
 });
 
+test("#964: a time or dollar cap the fix passes reach while their progress is unknown names why, and the red", () => {
+  const progressUnknown = "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on; failing: npm test";
+  const capped = (harness) => decideExit({ harness: { ok: true, ...harness }, pr: { exists: true, draft: true, body: "" }, commits: 1 });
+  assert.deepEqual(capped({ budgetExceeded: true, progressUnknown }), { exit: "blocked", reason: `dollar cap reached; the fix passes went on with their progress unknown: ${progressUnknown}`, cause: "max-usd" });
+  assert.deepEqual(capped({ timedOut: true, progressUnknown }), { exit: "blocked", reason: `time cap reached; the fix passes went on with their progress unknown: ${progressUnknown}`, cause: "work" });
+  assert.equal(capped({ timedOut: true }).reason, "time cap reached");
+});
+
 test("#701 validation loop: the configured budget command runs after the validation commands on the committed head, and its red goes to the fix pass", async () => {
   const budget = 'test -f trimmed || { echo "not ok 1 - 696 net test lines over the budget of 372"; exit 1; }';
   const inputs = resolveInputs({ env: { PENDULUM_VALIDATION: "true", PENDULUM_BUDGET_COMMAND: budget } });

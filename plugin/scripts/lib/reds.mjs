@@ -293,7 +293,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     for (const x of runs) await readSide(x, r.name);
     // A required check that only gathers the others (isAggregate) and printed no failure line of its own: never asked.
     const aggregate = isAggregate(r, failedRuns, required) && !sig.lines.length;
-    const side = { id: r.id, name: r.name, sig, step: () => stepOf(r.id), spots: () => spotsOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` };
+    const side = { id: r.id, name: r.name, head: sha, sig, step: () => stepOf(r.id), spots: () => spotsOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` };
     // Handed back only on a steady match of the same failure (`same`: structure, else the decision model).
     const match = aggregate ? { base: false, said: "", undecided: null } : await baseMatch(side, runs, same ?? sameByStructure);
     const base = match.base ? { sha: runs[0].sha, said: match.said, exact: match.exact } : null;

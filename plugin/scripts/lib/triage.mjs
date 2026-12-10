@@ -1446,7 +1446,7 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * label} (its check run's id, the job's name, its failure signature with its lines, its failed step's name, its failure
  * annotations, failureSpots, and its log's failure window, failureWindow, or the whole log, `text`, to read the window
  * and the lines from; `step`, `spots`, `window` and `text` each a value or a function giving one, read only when needed;
- * `label` names the run for the question). otherFailure first, which says only another failure; what it cannot tell
+ * `label` names the run for the question; `head`, the head the PR's changed files are read once for). otherFailure first, which says only another failure; what it cannot tell
  * goes to the decision model (SAME_QUESTION, sameInput, the annotations with it), answered at the floor. A log that
  * cannot be read, or a question over SAME_INPUT_CAP, is neither the same nor surely another failure, with no call.
  * Resolves {same, different, exact, said}, never throws: `same` true only when answered so at the floor, `different`
@@ -1582,9 +1582,16 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
 
   // This process's triage answers by head (red()), so again() never reruns a red the model read as the change's.
   const asked = new Map();
-  // What the PR changes (changedNames), read once per call.
-  const prNames = function* () {
-    const files = (yield* tried({ read: "files" }, [])) || [];
+  // What the PR changes (changedNames) at its head `sha`, read once per head in the stage (`cache`); a read that failed
+  // is not kept, and one with no head known is read each time.
+  const prNames = function* (sha = "") {
+    const key = sha ? `files:${sha}` : "";
+    let files = key && cache.has(key) ? yield { await: cache.get(key) } : null;
+    if (!Array.isArray(files)) {
+      files = yield* tried({ read: "files" }, null);
+      if (key && Array.isArray(files)) cache.set(key, Promise.resolve(files));
+    }
+    files = Array.isArray(files) ? files : [];
     return { files, names: changedNames(files) };
   };
   // One failing job's log and signature, read when it is needed (job logs are read once per job: github.mjs jobLog).
@@ -1642,7 +1649,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     if (!known) {
       sideA.spots = yield* sideSpots(a);
       sideB.spots = yield* sideSpots(b);
-      known = otherFailure(sideA, sideB, sideA.spots?.length && sideB.spots?.length ? (yield* prNames()).names.paths : null);
+      known = otherFailure(sideA, sideB, sideA.spots?.length && sideB.spots?.length ? (yield* prNames(a.head || b.head || "")).names.paths : null);
     }
     if (known) return another(known);
     // What structure leaves open with no decider is unjudged, never another failure: a base failure is not lost for it.
@@ -1752,7 +1759,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   // has no failure line is left out (jobsToTriage). Returns {jobs, runIds} (the asked jobs' workflow runs), or
   // {notActions}.
   const askJobs = function* ({ sha, failedRuns, required, seen }) {
-    const { files, names } = yield* prNames();
+    const { files, names } = yield* prNames(sha);
     const runs = failedRuns || [];
     const agg = (r) => isAggregate(r, runs, required);
     const order = [...runs.filter((r) => !agg(r) && required.includes(r.name)), ...runs.filter((r) => !agg(r) && !required.includes(r.name)), ...runs.filter(agg)];
@@ -1798,7 +1805,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     const own = changedSpot(spots, names);
     if (own) return { id: r.id, name: r.name, sig, repeat: "", step, verdict: null, confidence: null, error: `GitHub annotates its failure on ${own.path}, which the PR changes` };
     // A failure already rerun once (on any head of this Objective) is not asked again: rerunning it hides a defect.
-    const repeat = yield* rerunBefore({ id: r.id, name: r.name, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${String(sha).slice(0, 7)}` }, seen);
+    const repeat = yield* rerunBefore({ id: r.id, name: r.name, head: sha, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${String(sha).slice(0, 7)}` }, seen);
     if (repeat) return { id: r.id, name: r.name, sig, repeat, step, verdict: null, confidence: null, error: "already rerun once" };
     const verdict = yield { await: Promise.resolve().then(() => ask.decide(triageInput({ repo: repo.full, prNumber, sha, job: r.name, step, excerpt: failureWindow(text, job), files, mentions: changeMentions(sig, names), silent: sig.id ? null : silentStep(text, job) }), TRIAGE_QUESTION)) };
     return { id: r.id, name: r.name, sig, repeat, step, ...verdict };
@@ -1822,8 +1829,8 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     return { flaky, jobs, off: false, ...(unsure ? { unsure } : {}) };
   };
   // Whether GitHub annotates a failing job's failure on a file the PR changes (changedSpot), job by job up to the first.
-  const annotatesChange = function* (failedRuns) {
-    const { names } = yield* prNames();
+  const annotatesChange = function* (sha, failedRuns) {
+    const { names } = yield* prNames(sha);
     for (const r of failedRuns) if (changedSpot(yield* spotsOf(r.id), names)) return true;
     return false;
   };
@@ -1839,7 +1846,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     if (!read.length || read.some((j) => !j.verdict)) return { ok: false, why: `triage gave ${read.length ? "not every failing job" : "no failing job"} on ${String(sha).slice(0, 7)} a verdict` };
     const caused = read.filter((j) => j.verdict === "change_caused" && typeof j.confidence === "number" && j.confidence >= floor.min);
     if (caused.length) return { ok: false, why: `triage read ${caused.map((j) => `${j.name} ${j.confidence.toFixed(2)}`).join(", ")} as caused by the change (${floor.text})` };
-    if (failedRuns.length && (yield* annotatesChange(failedRuns))) return { ok: false, why: "GitHub annotates a failure on a file the PR changes" };
+    if (failedRuns.length && (yield* annotatesChange(sha, failedRuns))) return { ok: false, why: "GitHub annotates a failure on a file the PR changes" };
     return { ok: true, why: "" };
   };
 
@@ -1851,7 +1858,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     const floor = floorNow();
     const caused = (asked.get(sha) || []).find((j) => j.name === run.name && j.verdict === "change_caused" && typeof j.confidence === "number" && j.confidence >= floor.min);
     if (caused) return { ok: false, why: `triage read ${run.name} ${caused.confidence.toFixed(2)} as caused by the change (${floor.text})` };
-    if (yield* annotatesChange([run])) return { ok: false, why: `GitHub annotates the failure of ${run.name} on a file the PR changes` };
+    if (yield* annotatesChange(sha, [run])) return { ok: false, why: `GitHub annotates the failure of ${run.name} on a file the PR changes` };
     return { ok: true, why: "" };
   };
 
@@ -1869,7 +1876,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
     if (seen.reruns.has(sha)) return { rerun: false, already: true };
     const caused = (asked.get(sha) || []).filter((j) => j.verdict === "change_caused");
     if (caused.length) return { rerun: false, skipped: `triage read it as caused by the change: ${caused.map((j) => `${j.name} ${typeof j.confidence === "number" ? j.confidence.toFixed(2) : ""}`.trim()).join(", ")}` };
-    const { names } = yield* prNames();
+    const { names } = yield* prNames(sha);
     // The model's answers on this head, by job: a job it gave no verdict (triage off, an error, a timeout, not asked) is
     // rerun only when it failed on GitHub's side (githubSide).
     const answered = new Set((asked.get(sha) || []).filter((j) => j.verdict).map((j) => j.name));
@@ -1888,7 +1895,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
       const own = changedSpot(spots, names);
       if (own) return { rerun: false, skipped: `GitHub annotates the failure of ${r.name} on ${own.path}, which the PR changes` };
       const step = failedStep(job)?.name || "";
-      const repeat = yield* rerunBefore({ id: r.id, name: r.name, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
+      const repeat = yield* rerunBefore({ id: r.id, name: r.name, head: sha, sig, step, spots, window: () => failureWindow(text, job), label: `job ${r.id}, on the PR's head ${short}` }, seen);
       if (repeat) return { rerun: false, skipped: `the failure of ${r.name} was already rerun once on this Objective (${repeat})` };
       if (!answered.has(r.name) && !(yield* githubSide(sha, r, job, text, names))) return { rerun: false, skipped: `${r.name} has no triage verdict and did not fail on GitHub's side` };
       ran.push({ id: r.id, name: r.name, step });
@@ -1909,7 +1916,7 @@ export function triageSteps({ inputs, env = process.env, home = homedir(), repo,
   // are, and goes with them (as in jobsToTriage).
   const infra = function* ({ sha, failedRuns = [], required = [] }) {
     if (!failedRuns.length) return false;
-    const { names } = yield* prNames();
+    const { names } = yield* prNames(sha);
     let read = 0;
     for (const r of failedRuns) {
       const job = yield* actionsJobOf(r);

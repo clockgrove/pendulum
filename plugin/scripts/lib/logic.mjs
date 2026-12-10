@@ -1176,8 +1176,9 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
 
 /**
  * The worker's exit, from what the run left behind.
- *  harness:    {ok: boolean, error?: string, budgetExceeded?: boolean, timedOut?: boolean, died?: number, refusal?: object}
- *  pr:         {exists, draft, body} | null
+ *  harness:    {ok: boolean, error?: string, budgetExceeded?: boolean, timedOut?: boolean, died?: number, refusal?: object,
+ *              progressUnknown?: string (why the fix passes' progress was unknown, and the red: session.mjs validationLoop)}
+ *  pr:        {exists, draft, body} | null
  *  commits:    number of commits on the branch beyond the base
  *  validation: {passes: number, green: boolean, lastOutput?: string, baseFailure?: string, baseWait?: {branch, sha, jobs} (what
  *              it waits for: reds.mjs baseWaitOf), notStarted?: string, stuck?: string (a wait with
@@ -1228,8 +1229,11 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (harness?.refusal) return { exit: "blocked", reason: refusalReason(harness.refusal), cause: refusalCause(harness.refusal) };
   if (harness?.died >= 2) return { exit: "blocked", reason: "worker process died twice", cause: "pendulum" };
   // In a sandbox whose vendor session cut the stage's wall clock (sessionCapNote), the reason names that cap.
-  if (harness?.timedOut) return { exit: "blocked", reason: sessionCap ? `time cap reached: ${sessionCap}` : "time cap reached", cause: "work" };
-  if (harness?.budgetExceeded) return { exit: "blocked", reason: "dollar cap reached", cause: "max-usd" };
+  // A cap the fix passes reached while their progress was unknown (`progressUnknown`, session.mjs validationLoop: no
+  // decider for a red back by its folded lines) says so, and which red.
+  const unknown = harness?.progressUnknown ? `; the fix passes went on with their progress unknown: ${harness.progressUnknown}` : "";
+  if (harness?.timedOut) return { exit: "blocked", reason: `${sessionCap ? `time cap reached: ${sessionCap}` : "time cap reached"}${unknown}`, cause: "work" };
+  if (harness?.budgetExceeded) return { exit: "blocked", reason: `dollar cap reached${unknown}`, cause: "max-usd" };
   if (unresolved) return { exit: "blocked", reason: unresolved, cause: "work" };
   if (protectedHits.length) return { exit: "blocked", reason: protectedReason(protectedHits), cause: "work" };
   // The worker's hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).

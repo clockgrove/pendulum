@@ -1611,6 +1611,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
+  // Why the last progress verdict was unknown (no decider for a red back by its folded lines, fix-progress.mjs
+  // undecidable) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
+  let progressUnknown = "";
   const judgeProgress = progressCheck?.judge ?? exactJudge;
   // The last red's failing jobs' own failure lines (failureLead), for the Block's quoted output.
   let lastLead = "";
@@ -1988,7 +1991,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // A fresh pass that reached its dollar or time cap: the caller Blocks with the unchanged red, the work's.
     if (fresh && !rec.refusal && (rec.timedOut || rec.budgetExceeded)) return { capped: rec.timedOut ? "time" : "dollar" };
     const end = (more) => ({ green: false, passes, lastOutput: red.tail, command: red.command, usage, ...more });
-    if (rec.timedOut || rec.budgetExceeded || rec.refusal) return end({ harness: rec });
+    if (rec.timedOut || rec.budgetExceeded || rec.refusal) return end({ harness: progressUnknown && !rec.refusal ? { ...rec, progressUnknown } : rec });
     if (crashed(rec)) return end({ harness: { ...rec, died: 1 }, died: true });
     const held = await holdScope({ outbox, session, harness, model, effort, taskCard, cwd: checkout, env, eventsFile, deadlineAt, maxUsd, spentUsd: spentUsd + sumSpend(usage).usd + (passDecisions() - decisionsAtStart), label: `${label}-${fresh ? "fresh-scope" : "scope"}-${red.passes}`, progress, io });
     usage.push(...held.usage);
@@ -2152,6 +2155,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // The stage harness's usage limit stopped the question: the stage ends on it as a pass meeting it does, never as no progress.
     if (judged?.limited) throw new UsageLimitReached(judged.limited, { since: Date.now(), label: "fix-progress check" });
     if (judged) log(`${label} pass ${passes}: the fix pass before it ${judged.unknown ? "may have made progress" : judged.progress ? "made progress" : "made no progress"}: ${judged.why}`);
+    if (judged) progressUnknown = judged.unknown ? `${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}` : "";
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
       stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}`;
@@ -2166,9 +2170,10 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha ?? null, failures, detail, tail, lead, command: failed.command } };
     handed = shape;
     redHead = v.fromChecks ? v.sha : null;
-    if (remainingMs(deadlineAt) < 60_000) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { timedOut: true } };
+    const unknownNote = progressUnknown ? { progressUnknown } : {};
+    if (remainingMs(deadlineAt) < 60_000) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { timedOut: true, ...unknownNote } };
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;
-    if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true } };
+    if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
     // The fix pass's scope (outbox.mjs fence): the plan and what the branch changed so far, and what this red names.
@@ -4412,7 +4417,14 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // A try that ran and committed nothing is no progress; one that ended early is not counted (the stage's own bounds,
   // relaunches, usage holds and max_usd, cover those). A record from before `ends` was kept: two tries.
   const idle = Array.isArray(pending.ends) ? pending.ends.includes("idle") : pending.tries >= 2;
-  const over = p && !p.progress ? `fix pass, which ${p.undecided ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
+  // Progress unknown (no decider for a red back by its folded lines, fix-progress.mjs undecidable) ends the queue's
+  // passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound them.
+  const unknown = !!p?.unknown;
+  const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
+  if (unknown) {
+    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
+    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set ai_gateway_api_key, or decision_route to auto, or fix it on the branch, then resume through Draft` };
+  }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
     // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.

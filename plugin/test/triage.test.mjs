@@ -682,6 +682,8 @@ test("#413: a failure rerun once is not rerun again when the decision model judg
     const same = decider.asked.filter((a) => a.q === "same_failure");
     assert.equal(same.length, 1);
     assert.equal(same[0].input.includes(`Failure annotations:\ntest/policy.test.mjs:4: ${supplyChain}\n`), !!annotations[first]);
+    // The PR's changed files are read once per head: the same-failure judgement on head e reads none of its own.
+    assert.equal(go.asked.filter((s) => s.read === "files").length, 2);
   }
 });
 
