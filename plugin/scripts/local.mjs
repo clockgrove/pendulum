@@ -39,7 +39,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
-import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, probeStopReason, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
@@ -4454,12 +4454,15 @@ export class Local {
     }
     const d = probeHold({ recorded: readProbe(this.dev), current, running: !!this.probeRun });
     if (d.rerun) {
+      // The work stages started while it runs (serve's tick adds each), stopped if it finds a sandbox gap (#908).
+      const window = (this.probeWindow = new Set());
       this.probeRun = Promise.resolve()
         .then(() => this.sandboxProbe())
-        .then((r) => {
+        .then(async (r) => {
           if (r.error) log(`probe: ${r.error}; new starts are not held for it`);
           else if (r.passed) log("probe: passed");
           else log(`probe: ${r.gaps} gap(s)${r.hold ? "" : ", none of them the sandbox's (new starts are not held)"}: ${r.rows.map((g) => `${g.subject.split("\n")[0]}: ${g.fix.split("\n")[0]}`).join("; ")}`);
+          if (r.hold) await this.stopProbeStarts(window, r);
         })
         .catch((e) => {
           // A probe that could not run holds nothing: serve's own checks still guard each start.
@@ -4468,6 +4471,7 @@ export class Local {
         })
         .finally(() => {
           this.probeRun = null;
+          if (this.probeWindow === window) this.probeWindow = null;
         });
     }
     if (d.line !== this.probeSaid) {
@@ -4477,10 +4481,29 @@ export class Local {
     return d.start ? null : d.line;
   }
 
+  /**
+   * The work stages serve started while a probe ran (`window`) that still run here once it found a sandbox gap
+   * (`record`): each is ended (SIGTERM, as a lost lease ends one) and, once it has stopped, Blocked naming the gap
+   * (probeStopReason), since the stage would meet it. A stage that ended already is left as it ended.
+   */
+  async stopProbeStarts(window, record) {
+    const reason = probeStopReason(record);
+    for (const n of window) {
+      const running = this.runningHere?.get(n);
+      if (!running) continue;
+      log(`#${n}: stopping its work stage: ${reason}`);
+      for (const child of this.children || []) if (child.issue === n) child.kill("SIGTERM");
+      await running.catch(() => {});
+      await this.block(n, "work", reason, { cause: "setup" }).catch((e) => log(`#${n}: its Block for the probe's gap could not be written: ${String(e?.message || e).slice(0, 160)}`));
+    }
+  }
+
   async serve({ once = false, intervalMs = RESUME_POLL_MS } = {}) {
     // A review that ends waiting for a third-party reviewer is resumed by this loop's dispatcher ticks, not in its slot.
     this.serving = true;
     const running = new Map();
+    // The stages in flight, for a probe that finds a gap after some started (stopProbeStarts).
+    this.runningHere = running;
     // Objectives whose stage here ended with a Question or a Block: held until a trusted answer re-queues one or a
     // fresh read shows it Queued (dispatch.mjs localStopped), so a read from before the exit landed never re-leases one.
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
@@ -4703,6 +4726,8 @@ export class Local {
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      // A probe running now (probeGate) stops the ones it then finds a sandbox gap for.
+      for (const n of picks) this.probeWindow?.add(n);
       for (const n of picks) slots.start(n, "work", () => track(n, this.runObjective(n)).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
       slots.spare();
       if (once) {

@@ -68,23 +68,18 @@ test("probe: its inputs' key changes with a lockfile, an install or validation s
   assert.notEqual(probeInputs({ ...base, hosts: ["github.com", "cdn.playwright.dev"] }).key, k);
 });
 
-test("serve: new starts go on once a probe of the current inputs found no sandbox gap; changed inputs rerun it and hold", () => {
+test("#908 serve: only a gap a probe of the current inputs found holds new starts; while a probe of changed inputs runs, starts go on", () => {
   // Unchanged, no sandbox gap (passed, or only commands that failed on their own): start.
   assert.deepEqual(probeHold({ recorded: { key: "k1", hold: false }, current: "k1" }), { start: true, rerun: false, line: null });
   // Unchanged with a sandbox gap: hold, no rerun until the inputs change.
   const held = probeHold({ recorded: { key: "k1", hold: true, gaps: 2 }, current: "k1" });
   assert.deepEqual([held.start, held.rerun], [false, false]);
-  assert.match(held.line, /2 sandbox gap\(s\).*no new Objective starts/);
-  // Changed (whatever the last result): rerun and hold; while it runs, hold without a second run.
-  for (const hold of [true, false]) {
-    const changed = probeHold({ recorded: { key: "k1", hold }, current: "k2" });
-    assert.deepEqual([changed.start, changed.rerun], [false, true]);
-    assert.match(changed.line, /changed.*running ones go on/);
+  // Changed (whatever the last result), or none ran yet: rerun, and starts go on meanwhile; no second run while it runs.
+  for (const recorded of [{ key: "k1", hold: true }, { key: "k1", hold: false }, null]) {
+    const changed = probeHold({ recorded, current: "k2" });
+    assert.deepEqual([changed.start, changed.rerun], [true, true]);
   }
-  assert.equal(probeHold({ recorded: { key: "k1", hold: false }, current: "k2", running: true }).rerun, false);
-  const none = probeHold({ recorded: null, current: "k1" });
-  assert.deepEqual([none.start, none.rerun], [false, true]);
-  assert.match(none.line, /none has run/);
+  assert.deepEqual(Object.values(probeHold({ recorded: { key: "k1", hold: true }, current: "k2", running: true })).slice(0, 2), [true, false]);
 });
 
 test("probe: only a refused host or socket or a missing secret holds starts; a command that failed on its own never does", () => {
@@ -115,15 +110,15 @@ test("serve: probeGate holds on a sandbox gap, not on a failed command or a prob
     await loop.probeRun;
     return line;
   };
-  // No record yet: the probe runs and starts are held meanwhile; a refused host then holds.
+  // No record yet: the probe runs and starts go on meanwhile (#908); a refused host then holds.
   next = { passed: false, hold: true, gaps: 1, rows: [{ kind: "host", subject: "cdn.playwright.dev", fix: "add it" }] };
-  assert.match(await settle(), /none has run/);
+  assert.equal(await settle(), null);
   assert.match(loop.probeGate(), /1 sandbox gap/);
   assert.equal(runs, 1, "the same inputs are not probed again");
   // The key changes (a lockfile): rerun; a plain command failure is reported, never held.
   key = "k2";
   next = { passed: false, hold: false, gaps: 1, rows: [{ kind: "command", subject: "validation: pnpm test", fix: "pnpm test exited 1" }] };
-  assert.match(await settle(), /changed/);
+  assert.equal(await settle(), null);
   assert.equal(runs, 2);
   assert.equal(loop.probeGate(), null);
   // The probe itself could not run (its launcher): recorded with its error, nothing held.
@@ -198,4 +193,10 @@ test("probe: a crashed run's folder goes; the current run's and another live run
     mtime: () => now - 100,
   });
   assert.deepEqual(stale, ["probe-bbbbbb", "probe-cccccc"]);
+});
+
+test("#908 a machine with no budget setting runs one stage per CPU thread; its CPU and memory pressure hold starts, not its size", async () => {
+  const { defaultStages } = await import("../scripts/lib/machine.mjs");
+  // This machine when measured: 24 CPU threads and 45 GB; the earlier default gave 5.
+  assert.equal(defaultStages({ cpus: 24, memBytes: 45 * 2 ** 30 }), 24);
 });
