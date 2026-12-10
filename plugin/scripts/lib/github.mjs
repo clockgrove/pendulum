@@ -110,7 +110,7 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
  * and the last x-ratelimit-remaining seen for each quota (core, graphql, ...) of each token, as `core@<tag>` (tokenTag).
  * takeCalls reads them and starts again.
  */
-const CALLS = { by: new Map(), left: new Map(), since: Date.now() };
+const CALLS = { by: new Map(), left: new Map(), all: new Map(), low: new Map(), since: Date.now() };
 /** Path segments a name follows (`*`): one segment (a login, a file), or the rest of the path (a ref or branch, which may hold `/`). Branch names and logins never reach the log. */
 const NAME_NEXT = new Set(["collaborators", "workflows", "variables", "environments", "secrets", "tags", "users", "orgs"]);
 const NAME_REST = new Set(["ref", "refs", "matching-refs", "labels", "contents", "branches", "compare"]);
@@ -151,13 +151,19 @@ const tokenTag = (t) => (t ? createHash("sha256").update(String(t)).digest("hex"
  * One answer added to the counts `{by, left}` (CALLS): under its purpose `key`, a 304 as `free` and any other as `n`;
  * GitHub's x-ratelimit-remaining from its `headers`, when given, as the quota left of its resource for `token` (tokenTag).
  */
-export function noteCall({ by, left }, key, status, headers, token) {
-  const c = by.get(key) ?? { n: 0, free: 0 };
-  countResponse(c, status);
-  by.set(key, c);
+export function noteCall({ by, left, all = null, low = null }, key, status, headers, token) {
+  for (const counts of all ? [by, all] : [by]) {
+    const c = counts.get(key) ?? { n: 0, free: 0 };
+    countResponse(c, status);
+    counts.set(key, c);
+  }
   const remaining = Number.parseInt(headers?.get?.("x-ratelimit-remaining") ?? "", 10);
+  if (!Number.isFinite(remaining)) return;
   // Per token: the App's quota is not the account's.
-  if (Number.isFinite(remaining)) left.set(`${headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`, remaining);
+  const quota = `${headers.get("x-ratelimit-resource") || (key === "graphql" ? "graphql" : "core")}@${tokenTag(token)}`;
+  left.set(quota, remaining);
+  // The process's lowest, which a run at scale is gated on (#896): the last one seen may be just after a reset.
+  if (low) low.set(quota, Math.min(low.get(quota) ?? remaining, remaining));
 }
 
 export function countCall(url, method, r, token) {
@@ -173,6 +179,29 @@ export function takeCalls(now = Date.now()) {
   CALLS.since = now;
   return taken;
 }
+
+/**
+ * This process's GitHub calls since it started (#896), for its record (session.mjs writeResult's `githubCalls`):
+ * `{counted, free, byPurpose: {purpose: counted}, lowestLeft: {"resource@token": n}}`, `free` the 304s GitHub's limit
+ * does not count and `lowestLeft` the lowest x-ratelimit-remaining seen per quota. A stage is its own process on every
+ * route (local mode runs worker.mjs and review.mjs as children), so these are the stage's.
+ */
+export function processCalls() {
+  const all = [...CALLS.all];
+  return {
+    counted: all.reduce((s, [, c]) => s + c.n, 0),
+    free: all.reduce((s, [, c]) => s + c.free, 0),
+    byPurpose: Object.fromEntries(all.sort((a, b) => b[1].n - a[1].n).map(([k, c]) => [k, c.n])),
+    lowestLeft: Object.fromEntries(CALLS.low),
+  };
+}
+
+// Every process logs its GitHub calls once as it ends (#896): the dispatcher's tick, a launch, a stage on any route.
+// A long-running loop logs them each hour too (logCallsHourly); this line is its last hour's. On stderr, so a command
+// that prints JSON on stdout (`pendulum report --json`) stays parseable; the line holds no secret (tokens are tags).
+process.once("exit", () => {
+  if (CALLS.all.size) process.stderr.write(`[pendulum] ${callsLine(takeCalls())}\n`);
+});
 
 /** takeCalls' count as one log line: the counted and free (304) totals, each purpose's, most first, and the quota left. */
 export function callsLine({ by, left, since }, now = Date.now()) {
