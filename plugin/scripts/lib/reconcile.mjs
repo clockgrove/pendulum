@@ -560,7 +560,8 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
     reopened = r.at;
     goUnread ||= r.unread;
   }
-  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue) };
+  // `read`: the comments and timeline this read made, which a later reader of the same tick may take (#911).
+  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
 }
 
 /**

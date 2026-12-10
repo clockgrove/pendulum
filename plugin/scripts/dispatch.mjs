@@ -59,7 +59,7 @@ export async function appToken(inputs) {
 }
 
 /** At most this many blocked-by relation reads at once (GitHub's secondary rate limit counts concurrent requests). */
-const RELATION_READS = 6;
+export const RELATION_READS = 6;
 
 /** What a person does about a pendulum:local Objective no loop came back to for the claim pause (claim_pause_hours). */
 const SERVE_FIX = "start `pendulum serve` on the machine that runs it, then resume through Draft";
@@ -555,7 +555,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -741,7 +741,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // An issue its listing shows with no comments has no record, plan, lease or Pendulum PR yet: its comments are known
   // without a read (#895), as knownFiles (overlap.mjs) already takes them. Later rereads read them, since a pass may
   // have written one since the listing.
-  for (const issue of issues) await reread(issue, issue.comments === 0 ? { comments: [] } : {});
+  // A few at a time (RELATION_READS); `known`: what a local loop read this tick for an Objective none of its stages
+  // has touched since (serve's pendingReviews, #911), taken rather than read again.
+  await pooled(issues, RELATION_READS, (issue) => reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(known?.get(issue.number) ?? {}) }));
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));

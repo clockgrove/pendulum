@@ -341,3 +341,9 @@ test("resume: a failed read of the issue or its PR keeps the lease and runs noth
   assert.match(resume, /try \{\n\s+pr = await findPr\(this\.repo, `pendulum\/\$\{issue\}`, this\.opts\);\n\s+data = await getIssue\(this\.repo, issue, this\.opts\);\n\s+\} catch \(e\) \{\n\s+log\([^\n]*the lease stays and the next tick tries again`\);\n\s+return \{ exit: "skipped" \};/);
   assert.ok(resume.indexOf("data = await getIssue(this.repo, issue, this.opts);") < resume.indexOf("nothing left to run here"));
 });
+
+test("#911 serve: dispatch takes this tick's reads of an Objective no stage of the loop touched while they were read or since", async () => {
+  const { reusableReads } = await import("../scripts/local.mjs");
+  const reads = new Map([[1, { comments: [] }], [2, { comments: [] }], [3, { comments: [] }]]);
+  assert.deepEqual([...reusableReads(reads, [2, 3]).keys()], [1]);
+});
