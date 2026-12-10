@@ -1,13 +1,14 @@
 // What a fix pass gets about a red the required checks found, and whether the red is the change's at all: each failing
 // CI job's whole log (a file, not a tail), the diff since the PR's last green head, and, per job, whether the default
 // branch fails the same job with the same failure, steadily (a base failure, not this change's). "The same failure" is
-// equal failure signatures, else, where the signatures cannot tell, a decision call (triage.mjs openTriage `same`).
+// decided on structure where it can be (triage.mjs sameExact: the failed step, the failure annotations), else a decision
+// call (triage.mjs openTriage `same`).
 // A time-varying check (a vulnerability scan, an outside service) fails the world, not a commit: where the default
 // branch's newest run of a job predates the red, that job is rerun there once and its fresh run read (the probe, #727).
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { MAX_JOBS, cachedJob, checkCancel, failedStep, failureSignature, failureWindow, isAggregate, rerunJob, sameFailure, workflowJobs } from "./triage.mjs";
+import { MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, exactSaid, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, rerunJob, sameExact, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
@@ -88,25 +89,36 @@ export function lastGreenHead(comments, issue) {
   return best?.sha ?? null;
 }
 
-/** "The same failure" by signature alone: what baseMatch decides with no same-failure check (triage.mjs openTriage `same`). */
-export const sameBySignature = async (a, b) => {
-  const yes = sameFailure(a?.sig, b?.sig);
-  return { same: yes, different: !yes, exact: true, said: yes ? `the same signature, ${a.sig.id}` : "not the same signature" };
-};
+/**
+ * "The same failure" by structure alone (triage.mjs sameExact: the job, its failed step, its failure annotations), what
+ * baseMatch decides with no same-failure check (triage.mjs openTriage `same`): what structure leaves open is not the
+ * same. Each side is {name, step, spots}, `step` and `spots` a value or a function giving one; the annotations are read
+ * only when the job and the failed step leave it open.
+ */
+export async function sameByStructure(a, b) {
+  const read = (v) => Promise.resolve().then(() => (typeof v === "function" ? v() : v)).catch(() => null);
+  const [x, y] = [{ name: a?.name, step: await read(a?.step) }, { name: b?.name, step: await read(b?.step) }];
+  let known = sameExact(x, y);
+  if (known === null) {
+    [x.spots, y.spots] = await Promise.all([read(a.spots), read(b.spots)]);
+    known = sameExact(x, y);
+  }
+  return { same: known === "same", different: known !== "same", exact: true, said: known ? exactSaid(known, x, y, x.spots) : "no failure annotation the same" };
+}
 
 /**
  * Whether the default branch fails a job the same way, steadily: its newest completed run of the job (attempts
  * included, newest first) is red with the same failure, and at least BASE_MATCHES of its newest BASE_RUNS are. One red
  * run on the base (a flake, an outage) is not enough. `job` is this failure and `runs` the base's, [{run, side}] newest
- * first, each side as `same` takes it (triage.mjs openTriage `same`: equal signatures, else the decision model where
- * they cannot tell; sameBySignature by default), or [{run, sig}]. A run that passed is not asked about, nor any run
+ * first, each side as `same` takes it (triage.mjs openTriage `same`: structure, else the decision model where it
+ * cannot tell; sameByStructure by default), or [{run, step, spots}]. A run that passed is not asked about, nor any run
  * once the answer is settled. Resolves {base, said, exact, undecided}: `said` how the base's newest run was judged and
  * `exact` whether without the decision model; `undecided` the first judgement with no answer that could have made it a
  * base failure (its `cause`, `said`, `limited`; one the stage harness's usage limit stopped ends the questions and is
  * always returned), else null. `need`: how many must fail the same way (BASE_MATCHES; 1 for a base run newer than the red,
  * which is a second, independent red beside it: #727).
  */
-export async function baseMatch(job, runs, same = sameBySignature, need = BASE_MATCHES) {
+export async function baseMatch(job, runs, same = sameByStructure, need = BASE_MATCHES) {
   const newest = (runs || []).slice(0, BASE_RUNS);
   let matches = 0;
   let open = 0;
@@ -121,7 +133,7 @@ export async function baseMatch(job, runs, same = sameBySignature, need = BASE_M
     }
     // Settled: already steady, or too few runs left to get there.
     if ((newestSame && matches >= need) || matches + open + newest.length - i < need) break;
-    const j = await same(job, x.side ?? { name: job.name, sig: x.sig ?? null });
+    const j = await same(job, x.side ?? { name: job.name, step: x.step ?? "", spots: x.spots ?? null, sig: x.sig ?? null });
     if (i === 0) {
       said = j.said;
       exact = j.exact !== false;
@@ -169,7 +181,7 @@ export function evidenceText({ branch, job, evidence, lines }) {
  * The detail of a checks red on `sha`: {jobs: [{name, id, required, log, window, sig, base, baseUndecided, evidence, cancel}],
  * truncated, branch, green, diff, diffError}. `base` is {sha, said} when the job fails the same way, steadily, on the
  * default branch (baseMatch, with `same`: triage.mjs openTriage `same`, which the caller passes only when nothing on the
- * head points at the change, session.mjs baseJudge; else the signature alone), else null;
+ * head points at the change, session.mjs baseJudge; else structure alone, sameByStructure), else null;
  * `baseUndecided` ({cause, said, limited?}) when a judgement that could have made it so got no answer; `evidence` is
  * what the base's newest runs of it show (baseEvidence), for the prompt; `cancel` (triage.mjs checkCancel) when the job
  * was cancelled (at its time limit, by fail-fast or otherwise), else null, read through `cache` (triage's: openTriage
@@ -209,16 +221,18 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     return out.slice(0, BASE_RUNS);
   };
   // A job's Actions job, read once: its failed step's name, when a same-failure judgement needs it, and the step's times,
-  // which cut the failed job's window (github.mjs logWindow).
+  // which cut the failed job's window (github.mjs logWindow). Its check run's failure annotations, read once, only when a
+  // same-failure judgement needs them.
   const jobOf = (id) => cachedJob(repo, id, { actionsToken, cache });
   const stepOf = (id) => jobOf(id).then((j) => failedStep(j)?.name || "");
+  const spotsOf = (id) => cachedAnnotations(repo, id, { token, cache }).then(failureSpots);
   const short = (s) => String(s).slice(0, 7);
   // A red base run's log, read once, and only its failure window kept.
   const readSide = async (x, name) => {
     if (PASSED.includes(x.run.conclusion) || x.side) return x;
     const text = await jobLog(repo, x.run.id, actions, { cache: false }).catch(() => "");
     x.sig = failureSignature(name, text);
-    x.side = { id: x.run.id, name, sig: x.sig, step: () => stepOf(x.run.id), window: failureWindow(text), label: `job ${x.run.id}, on ${branch}@${short(x.sha)}` };
+    x.side = { id: x.run.id, name, sig: x.sig, step: () => stepOf(x.run.id), spots: () => spotsOf(x.run.id), window: failureWindow(text), label: `job ${x.run.id}, on ${branch}@${short(x.sha)}` };
     return x;
   };
   const no = (r, why) => (logLine(`base probe of ${r.name} on ${branch}: ${why}; the steady rule (${BASE_MATCHES} of ${BASE_RUNS} runs) decides`), null);
@@ -269,9 +283,9 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
     for (const x of runs) await readSide(x, r.name);
     // A required check that only gathers the others (isAggregate) and printed no failure line of its own: never asked.
     const aggregate = isAggregate(r, failedRuns, required) && !sig.lines.length;
-    const side = { id: r.id, name: r.name, sig, step: () => stepOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` };
-    // Handed back only on a steady match of the same failure (`same`: the signature, else the decision model).
-    const match = aggregate ? { base: false, said: "", undecided: null } : await baseMatch(side, runs, same ?? sameBySignature);
+    const side = { id: r.id, name: r.name, sig, step: () => stepOf(r.id), spots: () => spotsOf(r.id), window: failureWindow(log, job), label: `job ${r.id}, on the head ${short(sha)}` };
+    // Handed back only on a steady match of the same failure (`same`: structure, else the decision model).
+    const match = aggregate ? { base: false, said: "", undecided: null } : await baseMatch(side, runs, same ?? sameByStructure);
     const base = match.base ? { sha: runs[0].sha, said: match.said, exact: match.exact } : null;
     // A job that was cancelled (triage.mjs checkCancel): what the fix pass and a Block say of it.
     const cancel = await checkCancel(repo, r, { token, actionsToken, sha, runs: failedRuns, cache }).catch(() => null);
@@ -291,7 +305,7 @@ export async function redDetail({ repo, issue, prNumber, sha, failedRuns, requir
         const fresh = await freshBase(r, runs);
         if (!fresh) return null;
         await readSide(fresh, r.name);
-        return { ...fresh, match: await baseMatch(side, [fresh], same ?? sameBySignature, 1), runs };
+        return { ...fresh, match: await baseMatch(side, [fresh], same ?? sameByStructure, 1), runs };
       },
     });
   }
@@ -471,14 +485,14 @@ async function diffSince({ repo, green, sha, opts, diffOf }) {
 export const allOnBase = (detail) => !!detail?.jobs?.length && !detail.truncated && detail.jobs.every((j) => j.base || j.aggregate) && detail.jobs.some((j) => j.base && !j.aggregate);
 
 /**
- * The one-line reason for a red that is all base failures (the base matches named, each by its signature, or by the
- * same-failure check's verdict, confidence and floor where the decision model judged it; an aggregate beside them).
+ * The one-line reason for a red that is all base failures (the base matches named, each with how the same failure was
+ * decided: structure, or the same-failure check's verdict, confidence and floor; an aggregate beside them).
  */
 export const baseFailureReason = (detail) => {
   const based = detail.jobs.filter((j) => j.base);
   const gathered = detail.jobs.filter((j) => !j.base && j.aggregate);
   const fresh = (j) => (j.base.fresh === "probe" ? ", on its rerun there now" : j.base.fresh === "newer" ? ", on a run there newer than this red" : "");
-  const how = (j) => `${j.base.exact === false ? `${j.name}: ${j.base.said}` : j.sig.id}${fresh(j)}`;
+  const how = (j) => `${j.name}: ${j.base.said}${fresh(j)}`;
   return `base failure: ${based.map((j) => j.name).join(", ")} ${based.length > 1 ? "fail" : "fails"} the same way on ${detail.branch}@${String(based[0].base.sha).slice(0, 7)} (${based.map(how).join(", ")})${gathered.length ? `, and ${gathered.map((j) => j.name).join(", ")} only ${gathered.length > 1 ? "gather" : "gathers"} ${based.length > 1 ? "them" : "it"}` : ""}; not this change`;
 };
 

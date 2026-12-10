@@ -69,7 +69,7 @@
   "plugin/scripts/lib/status.mjs": 12,
   "plugin/scripts/lib/stop.mjs": 1,
   "plugin/scripts/lib/third-party-review.mjs": 3,
-  "plugin/scripts/lib/triage.mjs": 36,
+  "plugin/scripts/lib/triage.mjs": 27,
   "plugin/scripts/lib/usage.mjs": 17,
   "plugin/scripts/lib/wait.mjs": 3,
   "plugin/scripts/lib/worker-relay.mjs": 2,

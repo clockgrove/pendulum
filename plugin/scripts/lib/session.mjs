@@ -4190,23 +4190,22 @@ export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.
 
 /**
  * The same-failure judge redDetail may judge a red on `sha` the default branch's with (triage.mjs openTriage `same`),
- * or null for the failure signature alone: only when triage's `modelBase` says nothing points at the change (triage
- * gave this head's failing jobs verdicts, none the change's at the floor, and no failure names a file or test the PR
- * changes). A
- * triage with no such check, or one that fails, is the signature alone.
+ * or null for structure alone (reds.mjs sameByStructure): only when triage's `modelBase` says nothing points at the
+ * change (triage gave this head's failing jobs verdicts, none the change's at the floor, and GitHub annotates no failure
+ * on a file the PR changes). A triage with no such check, or one that fails, is structure alone.
  */
 export async function baseJudge(triage, { sha, failedRuns }) {
   if (!triage?.same || !triage.modelBase || !failedRuns?.length) return null;
   const m = await Promise.resolve(triage.modelBase({ sha, failedRuns })).catch((e) => ({ ok: false, why: `its check failed (${String(e?.message || e).slice(0, 80)})` }));
   if (m?.ok) return triage.same;
-  log(`base-failure check on ${String(sha).slice(0, 7)}: by failure signature only, as ${m?.why || "nothing was said"}`);
+  log(`base-failure check on ${String(sha).slice(0, 7)}: by failed step and failure annotations only, as ${m?.why || "nothing was said"}`);
   return null;
 }
 
 /**
  * Why the default branch's probe of failing job `run` waits (reds.mjs probeJobs `defer`, #862), else null. The probe is
  * the fact; triage's read only orders it after one fix pass. A job triage reads as the change's at the floor, or whose
- * failure names a file or test the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
+ * failure GitHub annotates on a file the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
  * stage was handed with that job failing, is probed after that pass. A job in any red the stage saw before (`seen`, red
  * shapes: validationLoop redShape, the one the last fix pass was handed among them) is probed now, whatever triage
  * reads. No triage, or a read that fails, defers nothing.
@@ -4230,8 +4229,8 @@ export async function probeDeferral({ run, seen = [], ask = null }) {
  * flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
  * reds.mjs allOnBase), else the PR's own change (`own`; `limit` when a job ran past its time limit, its `reason` that,
  * with or without triage). Not known, so enqueued again as any drop: no failed run or no failed job's log could be read
- * (`none`), triage is off and no failure names a file or test the PR changes (`unclassified`, triage.mjs
- * namesChange), or every failing job fails the same way on the default branch or got no answer on whether it does
+ * (`none`), triage is off and GitHub annotates no failure on a file the PR changes (`unclassified`, triage.mjs
+ * annotatesChange), or every failing job fails the same way on the default branch or got no answer on whether it does
  * (`unjudged`, or `unjudged-outage` when the decider's vendor was out: reds.mjs undecidedOnBase; the stage harness's usage
  * limit that stopped the question throws UsageLimitReached). Triage's verdicts come first: the decision model may judge
  * the red the default branch's only when they and the failures point at nothing the PR changes (baseJudge). Returns `{kind, sha, reason}`; for `own` also `red` (what the answer pass is handed: {sha, failures,
@@ -4301,10 +4300,10 @@ export function queueRedKind({ sha, detail, verdict, past = [], names = [], pass
   const command = `required checks ${names.join(", ")} on the merge queue's commit ${sha.slice(0, 7)}`;
   const { failures, lead, tail } = redOfDetail(detail, { failed: { command, ok: false, code: 1, output: "" } });
   const first = String(lead || "").split("\n")[0].replace(/^--- /, "") || command;
-  // No model to read it (triage off, or no verdict) and no failure naming what the PR changed: not known to be its own.
+  // No model to read it (triage off, or no verdict) and no failure GitHub annotates on a file the PR changed: not known to be its own.
   // A job stopped at its time limit is read exactly, so it gets its fix pass with or without a model.
   if ((!verdict || verdict.off) && !past.length) {
-    if (!verdict?.named) return { kind: "unclassified", sha, reason: `${first}; triage is off and no failure names a file or test the PR changes` };
+    if (!verdict?.named) return { kind: "unclassified", sha, reason: `${first}; triage is off and GitHub annotates no failure on a file the PR changes` };
   }
   // `limit`: the red is a job past its time limit, which the fix pass answers; said as that, never as the PR's own change.
   const reason = past.length ? `${past.map((c) => c.past).join("; ")} on the queue's commit ${sha.slice(0, 7)}` : first;
