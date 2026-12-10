@@ -10,7 +10,7 @@ Every acceptance entry in the issue gets a proof that a reviewer can run. A clai
 
 ## The real path
 
-Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. If the real path cannot run here (a host denied, a browser the sandbox cannot start), never deliver around it: list the entry in exit.json's `unproven` with its command and `why` (`denied-host` with its `hosts`, `sandbox` or `other`), and mark any fake-only test as such in its name or a comment. Pendulum holds the delivery. An entry a required check on the card runs: list it with that check's name as `check`. Delete scaffolding tests the guide calls disposable before handoff.
+Prove each entry through the path the repository's testing guide calls real: the component that owns the behaviour, the real database, the real HTTP or CLI surface, the real browser where the guide places browser tests. One lasting test per claim, asserting exact values, placed where the guide says that kind of test lives. A proof that runs only against a fake, a mock or an in-memory stand-in is not a proof of the entry. If the real path cannot run here (a host denied, a browser the sandbox cannot start), never deliver around it: list the entry in exit.json's `unproven` with its command and `why` (`denied-host` with its `hosts`, `sandbox` or `other`), and mark any fake-only test as such in its name or a comment. Delete scaffolding tests the guide calls disposable before handoff.
 
 ## Never weaken a test
 
@@ -30,7 +30,7 @@ A test that fails identically on the untouched base commit is not yours. Before 
 
 ## Iterate locally
 
-Run what the task card's validation note asks for, using its command-completion instructions for your harness. Read every failure, fix, and rerun until green. Pendulum pushes and runs every validation command and the budget command itself, sending each red back while your fixes progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your iterations are cheap; Pendulum's are not. Run the formatter before the final run.
+Read every failure, fix, and rerun until green. Pendulum pushes and runs every validation command and the budget command itself, sending each red back while your fixes progress; a fix that commits nothing, leaves the same failures or brings back an earlier red Blocks the Objective. Your iterations are cheap; Pendulum's are not. Run the formatter before the final run.
 
 ## Comments
 

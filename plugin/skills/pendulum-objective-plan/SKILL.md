@@ -10,7 +10,7 @@ Read the whole issue (`$PENDULUM_IN/issue.md`), the recorded decisions (`$PENDUL
 
 ## The plan
 
-Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves. Write its checklist to `$PENDULUM_OUT/plan.json` as the task card says, naming acceptance entries only by their `$PENDULUM_IN/acceptance.json` ids, never by their words. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
+Write the plan to `$PENDULUM_OUT/plan.md` before code and edit it as the work moves. On a rerun, start from `$PENDULUM_IN/plan.md` and `plan.json`. plan.md holds, in order:
 
 1. **Goal in your own words.** Two or three sentences; where they disagree, the issue wins.
 2. **Checklist.** Ordered items, each with an id (`i1`), small enough for one implementer sub-agent and naming the files it owns on a line `Files: src/a.ts, test/a.test.ts` (Pendulum orders Objectives sharing files by them); an item that changes no file has none. Items touching the same file are one item or run in sequence. Mark each item done as it lands.
