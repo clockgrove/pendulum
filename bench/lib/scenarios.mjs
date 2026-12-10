@@ -700,13 +700,13 @@ export const SCENARIOS = [
     name: "conflict-pass",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/kept.mjs"],
-    issues: "#740, #763",
+    issues: "#740, #763, #906",
     minutes: 100,
-    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back conflict pass (and the corrective pass when the first drops the removal), with both removals kept on main",
+    proves: "two Objectives that each remove their own entry from one one-line JSON list both merge, the second through a send-back conflict pass (and the corrective pass when the first drops the removal), with both removals kept on main; the second PR, ready before the first merged, gets pendulum:review before that merge (only its merge queue entry waits)",
     cost: "two small Objectives, the second's rebase stage and any corrective pass; the setup PR's CI and queue run",
     changes: `sets the repository variable PENDULUM_MAX_CONCURRENT to 2 so both start from the same main (restored on exit); merges a setup PR that writes ${PENDING}`,
     bases: ["isHarshad", "isArmstrong"],
-    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR, and main's ${PENDING} listing only ${SENTINEL}`, "restore the variable; sweep"],
+    steps: [`set PENDULUM_MAX_CONCURRENT=2`, `merge a setup PR writing ${PENDING} as one line listing both functions and ${SENTINEL}`, "file both Objectives; wait for both to end", `assert both merged, a send-back (rebase marker) on one PR, main's ${PENDING} listing only ${SENTINEL}, and the later-merged PR labelled pendulum:review before the first merged`, "restore the variable; sweep"],
     objectives: ([a, b]) => [
       pendingObjective(a, "whether a positive integer is divisible by the sum of its decimal digits", `\`${a}(18)\` is true, \`${a}(19)\` is false, \`${a}(1)\` is true and \`${a}(1729)\` is true; \`${a}(0)\`, \`${a}(-18)\` and \`${a}(1.5)\` throw a \`RangeError\``),
       pendingObjective(b, "whether a non-negative integer equals the sum of its decimal digits each raised to the number of its digits", `\`${b}(153)\` is true, \`${b}(154)\` is false, \`${b}(0)\` is true and \`${b}(9474)\` is true; \`${b}(-1)\` and \`${b}(1.5)\` throw a \`RangeError\``),
@@ -736,6 +736,14 @@ export const SCENARIOS = [
       if (bad.length) return c.fail(bad.join("; "));
       if (JSON.stringify(main.pending) !== JSON.stringify([SENTINEL])) return c.fail(`main's ${PENDING} lists ${JSON.stringify(main.pending)}, not [${JSON.stringify(SENTINEL)}]: a removal was lost`);
       if (!sendBacks.some((k) => k > 0)) return c.notExercised("both merged with no send-back (the second never conflicted)");
+      // #906: the second to merge is reviewed when it is ready, not once the first merged.
+      const [first, second] = [...pulls].sort((x, y) => Date.parse(x.merged_at) - Date.parse(y.merged_at));
+      const events = await c.prEvents(second.number);
+      const ready = events.find((e) => e.event === "ready_for_review")?.created_at ?? second.created_at;
+      const labelled = events.find((e) => e.event === "labeled" && e.label?.name === "pendulum:review")?.created_at ?? null;
+      c.evidence.secondReview = { pr: second.number, ready, labelled, firstMerged: first.merged_at };
+      if (Date.parse(ready) >= Date.parse(first.merged_at)) return c.notExercised(`PR #${second.number} was ready only after PR #${first.number} merged`);
+      if (!labelled || Date.parse(labelled) >= Date.parse(first.merged_at)) return c.fail(`PR #${second.number} was ready at ${ready} but got pendulum:review ${labelled ? `at ${labelled}, ` : "never, "}after PR #${first.number} merged at ${first.merged_at}: its review waited for the sibling`);
       const usd = await Promise.all(filed.map((f) => c.finishUsd(f.number)));
       c.evidence.usd = usd.every((u) => typeof u === "number") ? Math.round(usd.reduce((sum, u) => sum + u, 0) * 100) / 100 : null;
       return c.pass(`both merged, ${sendBacks.reduce((s, k) => s + k, 0)} send-back(s), both removals kept`);
@@ -1315,6 +1323,8 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     return p;
   };
   c.issueComments = (n) => ghApi(`repos/${repo}/issues/${n}/comments?per_page=100`, { paginate: true });
+  /** A PR's (or issue's) events, oldest first: labeled, ready_for_review and the rest, as GitHub's REST lists them. */
+  c.prEvents = (n) => ghApi(`repos/${repo}/issues/${n}/events?per_page=100`, { paginate: true });
   c.blockMarks = async (n) => (await c.issueComments(n)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:blocked:`)).length;
   c.reviewed = async (pr, n) => (await ghApi(`repos/${repo}/pulls/${pr}/reviews?per_page=100`, { paginate: true })).some((r) => r.user?.type === "Bot" && (r.body || "").includes(marker(n, "review")));
   /** Whether the latest run of the required check on `sha` succeeded. */
