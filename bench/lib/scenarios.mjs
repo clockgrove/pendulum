@@ -1539,18 +1539,30 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
    * release check's --run-selected), only what this run opened, since the others' are theirs to close.
    */
   c.leftOpen = async () => {
-    if (!c.shared) return c.openCounts();
-    let issues = 0;
-    let prs = 0;
-    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") issues++;
-    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") prs++;
-    return { issues, prs };
+    const ownOpen = { issues: [], prs: [] };
+    for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") ownOpen.issues.push(n);
+    for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") ownOpen.prs.push(n);
+    return leftOpenCounts({ opened: c.opened, ownOpen, listed: c.shared ? null : await c.openNumbers() });
   };
-  c.openCounts = async () => ({
-    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).length,
-    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).length,
+  c.openNumbers = async () => ({
+    issues: (await ghApi(`repos/${repo}/issues?state=open&per_page=100`, { paginate: true })).filter((x) => !x.pull_request).map((x) => x.number),
+    prs: (await ghApi(`repos/${repo}/pulls?state=open&per_page=100`, { paginate: true })).map((x) => x.number),
   });
+  c.openCounts = async () => {
+    const o = await c.openNumbers();
+    return { issues: o.issues.length, prs: o.prs.length };
+  };
   return c;
+}
+
+/**
+ * What a run leaves open on scratch: its own issues and PRs (`opened`) by their state read one by one (`ownOpen`), since
+ * the open lists can still name one this run closed a moment ago; with `listed` (the open lists' numbers; null on a shared
+ * run, which counts only its own), every other open one too.
+ */
+export function leftOpenCounts({ opened, ownOpen, listed }) {
+  const others = (kind) => (listed ? listed[kind].filter((n) => !opened[kind].has(n)).length : 0);
+  return { issues: ownOpen.issues.length + others("issues"), prs: ownOpen.prs.length + others("prs") };
 }
 
 /** Read only: what the scenario would start from, and why it cannot start. */
