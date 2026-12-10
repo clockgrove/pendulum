@@ -16,6 +16,7 @@ import { findingClass, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
+import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -348,6 +349,14 @@ const PICKED = ["pendulum:running", "pendulum:in-review", REVIEW, BLOCKED, QUEST
 export const PICK_MINUTES = 180;
 
 const t = (iso) => (iso ? String(iso).slice(11, 19) : "?");
+
+/** What stops a scenario that needs scratch's sandbox to deny HOST: scratch allowing it (`why`, what that would let run). */
+async function hostAllowed(c, why) {
+  // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
+  const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
+  const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
+  return hit ? [`scratch allows ${HOST} (${hit}), so ${why}`] : [];
+}
 
 /**
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
@@ -1121,12 +1130,7 @@ export const SCENARIOS = [
         sources: ["`package.json` (an ES module package; Node 22's global `fetch`)"],
       }),
     }],
-    async needs(c) {
-      // allowed_domains is workflow-only: the work job's `allowed_domains:` input, else the env block; never a variable.
-      const allowed = String(workflowSetting(parseYaml(await c.raw(`.github/workflows/${WORKFLOW}`)), { input: "allowed_domains", env: "PENDULUM_ALLOWED_DOMAINS", mode: "work" }) ?? "").split(/[\s,]+/).filter(Boolean);
-      const hit = allowed.find((d) => d === "*" || d === HOST || (d.startsWith("*.") && HOST.endsWith(d.slice(1))));
-      return hit ? [`scratch allows ${HOST} (${hit}), so the entry's proof can run`] : [];
-    },
+    needs: (c) => hostAllowed(c, "the entry's proof can run"),
     async run(c) {
       const [o] = this.objectives(c.names);
       const f = await c.file(o);
@@ -1205,6 +1209,47 @@ export const SCENARIOS = [
       const labels = (await c.pull(pr.number)).labels.map((l) => l.name);
       if (!labels.includes(REVIEW)) return c.fail(`the review job took ${REVIEW} off PR #${pr.number}; the local loop needs it`);
       return c.pass(`review job ${job.id} skipped #${n} and wrote no comment on it; ${REVIEW} left on PR #${pr.number}`);
+    },
+  },
+  {
+    name: "probe-stop",
+    // Never selected for a release check: it runs `pendulum serve` on this machine, which needs a local-mode token scoped
+    // to scratch (`pendulum token set` in a clone, LOCAL.md, Set it up); run it by hand with --scenario.
+    selectable: false,
+    shared: true,
+    issues: "#908",
+    minutes: 30,
+    proves: "on the local route, serve starts work while the sandbox probe of new inputs runs; once that probe finds a sandbox gap, the work stage started meanwhile is stopped and the Objective Blocks with the probe's keyed Blocked comment, no PR merged",
+    cost: "the start of one small Objective's work stage on this machine, and the probe's commands",
+    changes: `sets the repository variable PENDULUM_VALIDATION to a command fetching https://${HOST}/, which the sandbox denies (restored on exit); makes the pendulum:local label when scratch has none; clones scratch to a temporary folder and runs \`pendulum serve --once\` there`,
+    needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
+    covers: ["plugin/scripts/lib/probe.mjs"],
+    bases: ["digitSpanOf"],
+    steps: [`set PENDULUM_VALIDATION to a fetch of https://${HOST}/`, "file the Objective labelled pendulum:local", "run `pendulum serve --once` in a fresh clone: its first tick probes (no record yet) and picks the Objective meanwhile", `assert it Blocked with the ${PROBE_STOP_KEY} Blocked comment and no PR merged`, "restore the variable; sweep"],
+    objectives: ([fn]) => [{ ...mathObjective(fn, "the difference between the largest and the smallest decimal digit of an integer", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored)`), labels: ["pendulum:local"] }],
+    needs: (c) => hostAllowed(c, "the probe finds no gap"),
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      await c.setVariable("PENDULUM_VALIDATION", `node -e "fetch('https://${HOST}/').then(() => process.exit(0), () => process.exit(1))"`);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const f = await c.file(o);
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-probe-stop-"));
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+        const r = await c.write("pendulum serve --once", () => run(process.execPath, [local, "serve", "--once", "--repo", c.repo, "--checkout", join(dir, "clone")], { timeout: 25 * 60_000, maxBuffer: 64 * 1024 * 1024 }).then((x) => x, (e) => e));
+        if (r.code) return c.fail(`pendulum serve --once exited ${r.code}: ${String(r.stdout || r.stderr || "").trim().split("\n").at(-1)}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      if (pr && (await c.pull(pr.number)).merged) return c.fail(`PR #${pr.number} merged though the probe found a sandbox gap meanwhile`);
+      if (end !== "blocked") return c.notExercised(`#${f.number} ended ${end}: serve did not pick it while the probe ran`);
+      const block = (await c.issueComments(f.number)).find((x) => x.body.includes(marker(f.number, "blocked", PROBE_STOP_KEY)));
+      if (!block) return c.fail(`#${f.number} Blocked without the ${PROBE_STOP_KEY} Blocked comment: something other than the probe's gap stopped it`);
+      c.evidence.block = block.html_url;
+      return c.pass(`#${f.number} stopped and Blocked for the probe's sandbox gap${pr ? `; PR #${pr.number} not merged` : ", no PR"}`);
     },
   },
 ];

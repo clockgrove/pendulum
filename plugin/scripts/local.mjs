@@ -39,7 +39,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
-import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
@@ -2066,6 +2066,8 @@ export class Local {
     } finally {
       setUp();
       slot?.release();
+      // A probe's window holds a serve start until its first work stage ends (probeStart).
+      if (name === "work") this.probeStarts?.delete(issue);
     }
   }
 
@@ -2167,9 +2169,14 @@ export class Local {
       dropStage();
       return { code: null, exit: null, usd: null, usageDir };
     }
+    // A sandbox gap the probe found that this work stage would meet (stopProbeStart): no process starts, and it Blocks.
+    if (this.probeStopOf(issue, name)) {
+      dropStage();
+      return this.probeStopped(issue, name, { code: null, exit: null, usd: null, usageDir });
+    }
     // With automatic account choice on, the round-robin counts this start (a pinned one too): its process runs now.
     if (this.auto && runs.account) this.startedOn(runs.account);
-    return new Promise((done) => {
+    const ended = await new Promise((done) => {
       if (this.firstSetup.has(issue)) {
         env.PENDULUM_LOCAL_FIRST_SETUP_MS = String(this.firstSetup.get(issue));
         this.firstSetup.delete(issue);
@@ -2197,6 +2204,7 @@ export class Local {
         if (this.notice) serveNotices(child, this.notice);
         // By its Objective, for withLease's heartbeat to end it when another loop holds the lease.
         child.issue = issue;
+        child.stage = name;
         this.children.add(child);
         // One relay per stream, whole lines only, so no value split across two chunks escapes the redaction.
         const relays = [child.stdout, child.stderr].map((stream) => {
@@ -2242,6 +2250,21 @@ export class Local {
         throw Object.assign(e instanceof Error ? e : new Error(String(e)), { stageStarted: true });
       }
     });
+    // Ended for a sandbox gap the probe found meanwhile (stopProbeStart): Blocked naming it, whatever its exit was.
+    return this.probeStopOf(issue, name) ? this.probeStopped(issue, name, ended) : ended;
+  }
+
+  /**
+   * The work stage `ended` that a probe's sandbox gap stopped (stopProbeStart): the Objective Blocked naming the gap. A
+   * Block that could not be written leaves the stage's end as it was.
+   */
+  async probeStopped(issue, name, ended) {
+    const reason = this.probeStopOf(issue, name);
+    this.probeStarts.delete(issue);
+    return this.block(issue, name, reason, { key: PROBE_STOP_KEY }).then(
+      () => ({ ...ended, exit: "blocked" }),
+      (e) => (log(`#${issue}: its Block for the probe's sandbox gap could not be written: ${String(e?.message || e).slice(0, 160)}`), ended),
+    );
   }
 
   /**
@@ -4450,10 +4473,11 @@ export class Local {
   }
 
   /**
-   * Serve's hold on NEW starts (#805, lib/probe.mjs probeHold): the probe runs again, in the background, when its inputs
-   * changed since the last one (or none ran for this clone), and no new Objective starts until a probe of these inputs
-   * found no sandbox gap. A failed command alone, or a probe that could not run, holds nothing (said in the log). The
-   * hold's line, said when it changes; null when starts go on. Resumes, reviews and running stages are never held by it.
+   * Serve's hold on NEW starts (#805, #908, lib/probe.mjs probeHold): the probe runs again, in the background, when its
+   * inputs changed since the last one (or none ran for this clone); new work starts go on meanwhile (probeStart), and a
+   * sandbox gap a probe of these inputs found holds them. A failed command alone, or a probe that could not run, holds
+   * nothing (said in the log). The hold's line, said when it changes; null when starts go on. Resumes and reviews are
+   * never held by it.
    */
   probeGate() {
     let current;
@@ -4465,12 +4489,18 @@ export class Local {
     }
     const d = probeHold({ recorded: readProbe(this.dev), current, running: !!this.probeRun });
     if (d.rerun) {
+      // The probe's window (#908): serve's tick puts each work start it makes while the probe runs in it (probeStart),
+      // and `reason` is set once the probe finds a sandbox gap.
+      const window = (this.probeWindow = { reason: null });
       this.probeRun = Promise.resolve()
         .then(() => this.sandboxProbe())
-        .then((r) => {
+        .then(async (r) => {
           if (r.error) log(`probe: ${r.error}; new starts are not held for it`);
           else if (r.passed) log("probe: passed");
           else log(`probe: ${r.gaps} gap(s)${r.hold ? "" : ", none of them the sandbox's (new starts are not held)"}: ${r.rows.map((g) => `${g.subject.split("\n")[0]}: ${g.fix.split("\n")[0]}`).join("; ")}`);
+          if (!r.hold) return;
+          window.reason = probeStopReason(r);
+          for (const [n, w] of this.probeStarts || []) if (w === window) this.stopProbeStart(n);
         })
         .catch((e) => {
           // A probe that could not run holds nothing: serve's own checks still guard each start.
@@ -4479,6 +4509,7 @@ export class Local {
         })
         .finally(() => {
           this.probeRun = null;
+          if (this.probeWindow === window) this.probeWindow = null;
         });
     }
     if (d.line !== this.probeSaid) {
@@ -4486,6 +4517,33 @@ export class Local {
       if (d.line) log(d.line);
     }
     return d.start ? null : d.line;
+  }
+
+  /**
+   * Serve's work start of `n` made while a probe ran (`window`, the tick's probeGate's): held in `probeStarts` until its
+   * first work stage ends, or its run does without one (a run that goes straight to review). Once the probe finds a
+   * sandbox gap, that stage is stopped (stopProbeStart), a start made after the gap was found included.
+   */
+  probeStart(window, n) {
+    const starts = (this.probeStarts ??= new Map());
+    starts.set(n, window);
+    if (window.reason) this.stopProbeStart(n);
+  }
+
+  /**
+   * The probe found a sandbox gap the work stage of `n` would meet: its process, when one runs, is ended (SIGTERM, as a
+   * lost lease ends one), and startStage Blocks the Objective naming the gap (probeStopOf), at the stage's end or before
+   * its process starts. Only the work stage: a review of its delivered PR runs on (its window entry is gone by then).
+   */
+  stopProbeStart(n) {
+    if (!this.probeStarts?.get(n)?.reason) return;
+    log(`#${n}: stopping its work stage: ${this.probeStarts.get(n).reason}`);
+    for (const child of this.children || []) if (child.issue === n && child.stage === "work") child.kill("SIGTERM");
+  }
+
+  /** The Blocked reason of `issue`'s stage `name` when a probe's sandbox gap stops it (stopProbeStart), else null. */
+  probeStopOf(issue, name) {
+    return name === "work" ? (this.probeStarts?.get(issue)?.reason ?? null) : null;
   }
 
   async serve({ once = false, intervalMs = RESUME_POLL_MS } = {}) {
@@ -4595,8 +4653,10 @@ export class Local {
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
       const machine = switching ? {} : await this.machineWait().catch((e) => (log(`machine probe: ${String(e?.message || e).slice(0, 160)}`), {}));
-      // The sandbox probe's hold (#805): no NEW Objective until a probe of the current lockfile and settings passed.
+      // The sandbox probe's hold (#805): no NEW Objective while a probe of the current lockfile and settings found a gap.
       const probeLine = switching || machine.work ? null : this.probeGate();
+      // The probe running now, if any: this tick's work starts are its, even when it ends before they launch (#908).
+      const probeWindow = probeLine === null ? this.probeWindow : null;
       const waitLine = switching ? this.pinWait || `no new stage until serve runs on clockgrove/pendulum@${this.repin?.ref}` : machine.work || probeLine;
       // A switch the stages in flight hold while new ones still start: each tick's line names them (#739).
       const pinLine = !switching && this.pinWait ? `; ${this.pinWait}` : "";
@@ -4717,7 +4777,11 @@ export class Local {
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
       log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
-      for (const n of picks) slots.start(n, "work", () => track(n, this.runObjective(n)).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
+      for (const n of picks) {
+        if (probeWindow) this.probeStart(probeWindow, n);
+        const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
+        slots.start(n, "work", () => track(n, run()).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
+      }
       slots.spare();
       if (once) {
         await Promise.all(running.values());

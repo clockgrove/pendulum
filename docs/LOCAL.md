@@ -340,7 +340,7 @@ When the start time is unreadable, it refuses too and names the record file; del
 
 Every Pendulum loop on a machine shares one stage budget; each running stage holds one slot.
 - **The budget:** `{"stages": N}` in `~/.cache/pendulum/machine.json`.
-  The default is a quarter of the CPU threads, at most one per 8 GB of memory, at least 1.
+  Default: one per CPU thread; pressure (below) holds starts on a loaded machine.
   `PENDULUM_LOCAL_MAX_CONCURRENT` caps one loop below it.
 - **The machine's limits,** optional in machine.json:
   - `"pressure": {"cpu_psi": 15, "load": 0.9, "memory_psi": 10, "available_gb": 4}` (the defaults);
@@ -594,8 +594,9 @@ Each gap is a FAIL row with its fix, and doctor exits 1:
 
 On Linux srt refuses a Unix socket silently, so that shows only as a failed command.
 A first setup runs the probe once at its end.
-`serve` reruns it in the background whenever its inputs (lockfiles, commands, hosts, secrets) change, and starts no new Objective until it ends.
-A sandbox gap then holds new starts until the inputs change.
+`serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
+Work starts meanwhile; on a sandbox gap, that work is stopped and Blocked naming it, and new work waits until the inputs change.
+Reviews and resumes never wait.
 
 ### Git LFS media is uploaded by Pendulum, not the sandbox
 
