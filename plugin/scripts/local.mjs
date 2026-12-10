@@ -31,6 +31,7 @@ import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
 import { objectiveOfPr } from "./lib/overlap.mjs";
+import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
@@ -1750,6 +1751,11 @@ export class Local {
     return problems;
   }
 
+  /** This machine's seed store for the repository (seed.mjs), in Pendulum's own directory of the clone. */
+  seedDir() {
+    return join(pendulumDir(this.dev), "seed");
+  }
+
   ws(issue) {
     return join(this.dev, ".pendulum", String(issue));
   }
@@ -1793,6 +1799,9 @@ export class Local {
     });
     if (code !== 0) throw Object.assign(new Error(`git clone of ${this.repoFull} failed (exit ${code})`), { startStep: "clone", exitCode: code });
     pinGitDir(dir, pin);
+    // Its package caches start as its own copy of this machine's seed store (seed.mjs), which its first install adds to.
+    // One that fails (a full disk) leaves that cache empty, a cold start; the stage goes on.
+    for (const f of laySeed(this.seedDir(), seedCaches(this.ws(issue), dir))) log(`seed store: ${f.name}'s cache starts empty: ${String(f.error?.message || f.error).slice(0, 160)}`);
     // The Objective's first stage on this machine pays for this clone and a cold install: reported apart (worker.mjs).
     this.firstSetup.set(issue, Date.now() - started);
     return dir;
@@ -2196,6 +2205,8 @@ export class Local {
     const ended = await new Promise((done) => {
       if (this.firstSetup.has(issue)) {
         env.PENDULUM_LOCAL_FIRST_SETUP_MS = String(this.firstSetup.get(issue));
+        // Its first install adds to the seed (worker.mjs), before any harness runs on its caches.
+        env.PENDULUM_LOCAL_SEED = JSON.stringify({ seed: this.seedDir(), caches: seedCaches(this.ws(issue), join(this.ws(issue), "repo")) });
         this.firstSetup.delete(issue);
       }
       // The token goes to the stage on a pipe (fd 3) that it reads once and closes: never in its env, where every process

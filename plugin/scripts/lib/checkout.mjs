@@ -609,16 +609,17 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
  * install scripts (--ignore-scripts); poetry and uv run a source package's build. `tool`: the program each runs, which
  * must be on PATH where the install runs (setup installs it otherwise). Lockfiles of one ecosystem are
  * alternatives for the same manifest, so one install per ecosystem: for Node.js the one package.json's
- * `packageManager` names when its lockfile is there, else the first present in this order.
+ * `packageManager` names when its lockfile is there, else the first present in this order. `fetchOnly`: it runs no
+ * code of the repository's or its packages', so local mode's seed store may take what it fetched (seed.mjs seedable).
  */
 export const INSTALLS = Object.freeze([
-  { ecosystem: "node", manager: "pnpm", tool: "pnpm", lockfile: "pnpm-lock.yaml", command: "pnpm install --frozen-lockfile --offline --ignore-scripts || pnpm install --frozen-lockfile --ignore-scripts" },
-  { ecosystem: "node", manager: "npm", tool: "npm", lockfile: "package-lock.json", command: "npm ci --ignore-scripts" },
-  { ecosystem: "node", manager: "yarn", tool: "yarn", lockfile: "yarn.lock", command: "yarn install --frozen-lockfile --ignore-scripts" },
-  { ecosystem: "rust", tool: "cargo", lockfile: "Cargo.lock", command: "cargo fetch --locked" },
+  { ecosystem: "node", manager: "pnpm", tool: "pnpm", lockfile: "pnpm-lock.yaml", command: "pnpm install --frozen-lockfile --offline --ignore-scripts || pnpm install --frozen-lockfile --ignore-scripts", fetchOnly: true },
+  { ecosystem: "node", manager: "npm", tool: "npm", lockfile: "package-lock.json", command: "npm ci --ignore-scripts", fetchOnly: true },
+  { ecosystem: "node", manager: "yarn", tool: "yarn", lockfile: "yarn.lock", command: "yarn install --frozen-lockfile --ignore-scripts", fetchOnly: true },
+  { ecosystem: "rust", tool: "cargo", lockfile: "Cargo.lock", command: "cargo fetch --locked", fetchOnly: true },
   { ecosystem: "python", tool: "poetry", lockfile: "poetry.lock", command: "poetry install --no-root" },
   { ecosystem: "python", tool: "uv", lockfile: "uv.lock", command: "uv sync --frozen" },
-  { ecosystem: "go", tool: "go", lockfile: "go.sum", command: "go mod download" },
+  { ecosystem: "go", tool: "go", lockfile: "go.sum", command: "go mod download", fetchOnly: true },
 ]);
 
 /** The manager package.json's `packageManager` names (`pnpm@9.1.0` gives pnpm), or "". */
