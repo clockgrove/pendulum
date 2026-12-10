@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { GITHUB_COMMENT_MAX, endStep, progressReporter } from "../scripts/lib/session.mjs";
+import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
 import { decisionsReadOf, findingsOf, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
@@ -501,4 +501,30 @@ test("near GitHub's limit: a log of 80 lines of 2,000 characters stays under the
   assert.match(huge, /y+ 0\n/, "the first lines kept");
   assert.match(huge, /exit: delivered\n\n<\/details>/, "the last lines kept");
   assert.deepEqual(spendOf(huge), { usd: 1, unknown: 0, byBilling: { api: 1 } });
+});
+
+test("#891: a pass that streams nothing (waiting on a background command) has its progress comment written again each lease renewal, with the relay's spend so far", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-09T20:00:00Z") });
+  const bodies = [];
+  let keyUsd = 0.01;
+  const soFar = async () => ({ usd: keyUsd, keyUsd, byBilling: { api: keyUsd }, unknown: 1, running: 1, commit: () => {} });
+  const p = progressReporter(repoOf("acme/app"), 867, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  };
+  const live = liveActivity(p, { harness: "claude", model: "claude-opus-5-5" });
+  await settle();
+  assert.equal(bodies.length, 1, "the pass's first line");
+  // No line from the harness: the relay spends meanwhile, and the lease renews.
+  keyUsd = 9.05;
+  t.mock.timers.tick(LIVE_EVERY_MS);
+  await settle();
+  assert.deepEqual([bodies.length, spendOf(bodies.at(-1))?.usd], [2, 9.05]);
+  // The pass's end: the heartbeat stops.
+  await live.finish();
+  await settle();
+  const after = bodies.length;
+  t.mock.timers.tick(3 * LIVE_EVERY_MS);
+  await settle();
+  assert.equal(bodies.length, after);
 });
