@@ -1747,13 +1747,48 @@ test("#903 bound: a call's worst case from its request and the price list; any t
   assert.equal(bound("/v4/ai/language-model", "acme/chat", { prompt: "hi" }), json({ prompt: "hi" }).length * 0.000002 + 1000 * 0.000005, "no cap: the model's listed maximum output");
   assert.equal(bound("/v4/ai/image-model", "acme/img", { prompt: "x", n: 3 }), 3 * 0.1, "n images at the highest per-image price");
   assert.equal(bound("/v4/ai/video-model/start", "acme/vid", { prompt: "x" }), 8 * 0.2, "the longest duration at the highest per-second price");
-  assert.equal(bound("/v4/ai/language-model", "acme/search", { prompt: "hi" }), null, "a per-search fee: no bound");
+  assert.equal(bound("/v4/ai/language-model", "acme/search", { prompt: "hi", tools: [{ type: "provider", id: "acme.search" }] }), null, "a per-search fee with a tool enabled: no bound");
   assert.equal(bound("/v4/ai/language-model", "acme/chat", { prompt: [{ type: "file", data: "https://example.invalid/a.png" }] }), null, "content by address: no bound");
   assert.equal(bound(DECIDE.path, "acme/unlisted", { q: "x" }), null, "a model the list does not name: no bound");
   assert.equal(bound("/v1/responses", "acme/chat", { input: "hi", max_tokens: 1 }), json({ input: "hi", max_tokens: 1 }).length * 0.000002 + 1000 * 0.000005, "a cap in a field its route ignores: the listed maximum applies");
   assert.equal(bound("/v4/ai/language-model", "acme/chat", { prompt: [{ type: "file", mediaType: "application/pdf", data: "JVBERi0=" }], maxOutputTokens: 1 }), null, "a document: its tokens follow its pages, not its bytes");
   const deep = Buffer.from(`{"x":${"[".repeat(200_000)}${"]".repeat(200_000)}}`);
   assert.equal(typeof boundOf({ path: DECIDE.path, model: DECIDE.model, body: deep, type: "application/json", prices: list }), "number", "any depth is walked, never thrown on");
+});
+
+test("#919 bound: an AI SDK v4 gateway call with inline images and provider options is bounded where the price list covers it; a search the model may run is not", () => {
+  // The gateway's own entries (GET /v1/models, 2026-12-10) for the models Assetgrove calls, as it lists them.
+  const tiers = (c) => [{ cost: c, min: 0, max: 200001 }, { cost: c, min: 200001 }];
+  const list = priceList({
+    data: [
+      { id: "google/gemini-3-flash", max_tokens: 65000, tags: ["vision", "tool-use", "web-search"], supported_parameters: ["max_tokens", "tools"], pricing: { input: "0.0000005", input_tiers: tiers("0.0000005"), output: "0.000003", output_tiers: tiers("0.000003"), input_cache_read: "0.00000005", web_search: "14", maps_search: "14", audio_input_token_cost: "0.000001", service_tiers: { priority: { input: "0.0000009", output: "0.0000054", input_cache_read: "0.00000009" }, flex: { input: "0.00000025", output: "0.0000015" } } } },
+      { id: "perplexity/pplx-decider-v1.2", max_tokens: 0, tags: ["vision"], pricing: { input: "0.00000002", output: "0", web_search: "1" } },
+      { id: "openai/gpt-image-2", max_tokens: 0, pricing: { input: "0.000005", output: "0.00003", input_cache_read: "0.00000125" } },
+      { id: "perplexity/sonar", max_tokens: 8000, tags: ["vision", "web-search"], supported_parameters: ["max_tokens", "response_format"], pricing: { input: "0.00000025", output: "0.0000025", web_search: "2.5" } },
+      { id: "google/gemini-2.5-pro", max_tokens: 65536, pricing: { input: "0.00000125", output: "0.00001", service_tiers: { priority: { input: "0.00000225", output: "0.000018", long_context: { threshold: 200001, input: "0.0000045", output: "0.000027" } } } } },
+    ],
+  });
+  const png = Buffer.alloc(30_000, 7).toString("base64");
+  const at = (path, model, o) => {
+    const body = Buffer.from(JSON.stringify(o));
+    return { usd: boundOf({ path, model, body, type: "application/json", prices: list }), bytes: body.length };
+  };
+  // The AI SDK's LanguageModelV4 call options, file parts base64 in place (GatewayLanguageModel.maybeEncodeFileParts).
+  const vision = { prompt: [{ role: "user", content: [{ type: "text", text: "Rate the sprite." }, { type: "file", mediaType: "image/png", data: png }] }], maxOutputTokens: 2000, responseFormat: { type: "json", schema: { $schema: "http://json-schema.org/draft-07/schema#", type: "object" } }, providerOptions: { google: { thinkingConfig: { thinkingLevel: "low" } } } };
+  const v = at("/v4/ai/language-model", "google/gemini-3-flash", vision);
+  assert.equal(v.usd, v.bytes * 0.000001 + 2000 * 0.0000054, "bytes at the highest input-side rate, the request's cap at the highest output rate; no search asked");
+  // GatewayDecisionModel.doDecide's body: state parts with inline file data, questions, the output cap, provider options.
+  const decide = { stateParts: [{ type: "file", mediaType: "image/png", data: { type: "data", data: png } }], questions: [{ type: "boolean", id: "ok", question: "Is it on-model?" }], maxOutputTokens: 16, providerOptions: { gateway: { order: ["perplexity"] } } };
+  const d = at("/v4/ai/decision-model", "perplexity/pplx-decider-v1.2", decide);
+  assert.equal(d.usd, d.bytes * 0.00000002, "a decision call: its bytes at the input rate");
+  // gpt-image-2 lists output tokens and no output cap: an image call's tokens are not bounded by the list.
+  assert.equal(at("/v4/ai/image-model", "openai/gpt-image-2", { prompt: "x", n: 1, size: "1024x1024", providerOptions: { openai: { quality: "high" } } }).usd, null);
+  // A search the request enables, or one the model runs unasked, is a fee the request does not bound.
+  assert.equal(at("/v4/ai/language-model", "google/gemini-3-flash", { ...vision, tools: [{ type: "provider", id: "google.google_search", name: "google_search", args: {} }] }).usd, null);
+  assert.equal(at("/v4/ai/language-model", "perplexity/sonar", { prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }], maxOutputTokens: 10 }).usd, null);
+  // A service tier's long-context rates are the highest it lists.
+  const long = at("/v4/ai/language-model", "google/gemini-2.5-pro", { prompt: "hi", maxOutputTokens: 10 });
+  assert.equal(long.usd, long.bytes * 0.0000045 + 10 * 0.000027);
 });
 
 test("#903 relay: with room under the cap, concurrent decision calls are all in flight at once and the pass books their sum", { timeout: 20_000 }, async () => {
