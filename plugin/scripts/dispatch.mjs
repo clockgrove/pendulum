@@ -15,12 +15,12 @@
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { activePendulumJobs, addLabels, blockedByRelations, checksOn, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, todaysUsage, upsertComment } from "./lib/github.mjs";
+import { activePendulumJobs, addLabels, blockedByRelations, checksOn, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, spendText, stopwatch, sumSpend, timingLine } from "./lib/logic.mjs";
+import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
@@ -219,46 +219,33 @@ export function* answerSteps({ issue, state, held = false, sandbox = false, now 
 }
 
 /**
- * Today's spend (UTC day) against daily_usd: the spend lines every stage writes in its progress comment (backend.mjs
- * spendInProgress), plus the usage artifacts of Actions runs whose record is not marked as counted there. `spentToday` is the known dollars, which daily_usd compares;
- * `unknownToday` the runs of unknown cost among them (usage.mjs UNKNOWN_WHY), shown beside it and never counted as
- * dollars, so the day can pass daily_usd by spend that was never reported. Reading artifacts needs `actions: read`, which the job token
- * has (workflow-template.yml) and the App does not; the App stays at its four permissions. A failed read counts as the
- * cap reached (Infinity), so nothing starts on a sum Pendulum could not make.
- * With a cloud sandbox (PENDULUM_SANDBOX) no artifact is downloaded: every stage's artifact is marked `spendInProgress`
- * and its dollars are its spend line, so the sum is one paged comment read whatever the day's artifact count. Runner
- * jobs' artifacts from earlier on the day a repository switched to the sandbox are not counted.
+ * Today's spend (UTC day) against daily_usd: the spend lines every stage, on every route, writes in its progress
+ * comment from its start (backend.mjs spendInProgress), its dollars so far and its runs not yet reported, read in one
+ * paged comment read (#909: no usage artifact is downloaded; each one's record is marked as counted there, and a stage
+ * killed before its result.json still has its last line, its open runs unknown). `spentToday` is the known dollars,
+ * which daily_usd compares; `unknownToday` the runs of unknown cost among them (usage.mjs UNKNOWN_WHY), shown beside it
+ * and never counted as dollars, so the day can pass daily_usd by spend that was never reported. A failed read counts as
+ * the cap reached (Infinity), so nothing starts on a sum Pendulum could not make.
  */
 export async function todaysSpend(repo, inputs, { token, now = new Date(), cache = null }) {
-  let records = [];
   let usageError = null;
-  try {
-    if (!inputs.sandbox) records = await todaysUsage(repo, { token: inputs.githubToken || token, dateIso: now.toISOString().slice(0, 10), cache });
-  } catch (e) {
-    usageError = e.message.slice(0, 200);
-    log(`today's usage could not be read (${usageError}); treating daily_usd as reached`);
-  }
-  // Local runs (any machine) upload no artifacts; each records its dollars in its progress comment instead.
   let local = { usd: 0, unknown: 0 };
   try {
     local = await localSpendToday(repo, { dateIso: now.toISOString().slice(0, 10), token, cache });
   } catch (e) {
-    usageError = usageError || e.message.slice(0, 200);
-    log(`today's local spend could not be read (${e.message.slice(0, 120)}); treating daily_usd as reached`);
+    usageError = e.message.slice(0, 200);
+    log(`today's spend could not be read (${e.message.slice(0, 120)}); treating daily_usd as reached`);
   }
-  return { ...daySpend(records, local, usageError), records, usageError };
+  return { ...daySpend(local, usageError), usageError };
 }
 
 /**
- * The day's total as daily_usd compares it (todaysSpend), from the usage artifacts' `records` and the spend lines' sum
- * (`local`, github.mjs localSpendOf): a failed read (`usageError`) is the cap reached.
+ * The day's total as daily_usd compares it (todaysSpend), from the spend lines' sum (`local`, github.mjs localSpendOf):
+ * a failed read (`usageError`) is the cap reached.
  */
-export function daySpend(records, local, usageError = null) {
-  // A record whose stage also wrote a spend line (a cloud sandbox stage) is counted there, once.
-  const artifacts = sumSpend(records.filter((r) => !r?.spendInProgress));
+export function daySpend(local, usageError = null) {
   // The known dollars by what they are (usage.mjs BILLING): said beside the day's figure, which daily_usd compares whole.
-  const billingToday = usageError ? {} : addBilling(artifacts.byBilling, local.byBilling);
-  return { spentToday: usageError ? Number.POSITIVE_INFINITY : artifacts.usd + local.usd, unknownToday: usageError ? 0 : artifacts.unknown + local.unknown, billingToday };
+  return { spentToday: usageError ? Number.POSITIVE_INFINITY : local.usd, unknownToday: usageError ? 0 : local.unknown, billingToday: usageError ? {} : addBilling(local.byBilling) };
 }
 
 /** Why a tick starts nothing while GitHub's primary rate limit is spent (reset at `resetAt`, ms). */
