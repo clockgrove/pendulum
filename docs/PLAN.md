@@ -405,9 +405,9 @@ The harness pushes nothing.
 
 - Pendulum takes the branch as a git bundle the agent writes to a pipe, indexes it into a mirror only Pendulum can write with `git index-pack --strict`, and checks it there: paths changed since the stage started, Git LFS pointers, the local media cap and each LFS object's bytes. It pushes with an explicit lease to `refs/heads/pendulum/<issue>` only and reads GitHub's head back.
 - When the default branch changed a file under `.github/workflows/` since the branch's base, Pendulum merges it into the branch first, because GitHub refuses a token without the Workflows permission a branch whose workflow file differs from every branch. A branch that conflicts with that merge gets one conflict pass from the harness.
-- A refused push Blocks, in Pendulum's words for a workflow file, else with git's status word and exit code; GitHub's text stays in the log.
+- A refused push Blocks, in Pendulum's words for a workflow file, else with git's status and exit code; GitHub's text stays in the log.
 - **Transport retries** (`lib/outbox.mjs` `gitTransport`): a fetch, LFS upload or push with no answer from the remote, or `[remote rejected]`/`[remote failure]`, is tried up to four times within a minute. A push whose head GitHub now has counts as pushed. Still failing, a reachability probe decides between an outage (`pushOutage`) and a refusal. `[rejected]`, a stale lease and HTTP 4xx are never retried.
-- Pendulum's git runs only in its mirror, with hooks off and no global or system config. On Actions it borrows the workflow checkout's objects. The agent's checkout gets the default branch, the branch and Pendulum's rebase as bundles, and every git command there runs in the agent's sandbox.
+- Pendulum's git runs only in its mirror, with hooks off and no global or system config. On Actions it borrows the job checkout's objects. The agent's checkout gets the default branch, the branch and Pendulum's rebase as bundles, and every git command there runs in the agent's sandbox.
 - Only Pendulum's own clean rebase of the covered head keeps the review and merges from the work stage. Any other head goes back to review.
 
 ### The merge
