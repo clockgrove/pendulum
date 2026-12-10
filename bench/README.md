@@ -168,6 +168,7 @@ Each scenario lists the source paths it covers (`covers` in `bench/lib/scenarios
 - One `PASS` or `FAIL` line per scenario and repository; anything but a pass fails.
 - **`node bench/repin.mjs REF`** pins the scratch set to REF (pushed), all at once; it skips a pinned repository and refuses a busy one. Otherwise its PR sets every `clockgrove/pendulum@` pin to REF's SHA, commented with its tag or short SHA, waits for the required checks, enqueues (auto-merge is off; squash-merges without a queue) and waits for the merge. `--repo`, repeatable, limits it to those.
 - **`safety-only` is never selected;** run it with `--scenario`. No Objective can force a reviewer finding, so a run may not exercise it, and it changes settings and main, so run it alone on a spare, without `--shared`. Its decision is unit-tested in `plugin/test/finding-check.test.mjs` and `merge-conflict.test.mjs`.
+- **`answer-rounds` is never selected either,** for the same reason; its decision is unit-tested in `plugin/test/review-new-commits.test.mjs`. It changes nothing on scratch.
 - **`cross-os-sandbox` is never selected;** run it with `--scenario`. It needs the workflow rendered with `--sandbox vercel`, `PENDULUM_CROSS_OS_WORKFLOW` and `PENDULUM_CROSS_OS_CHECKS` set, that workflow on main and the `VERCEL_*` secrets; it fails naming what is missing.
 
 ## Sandbox check

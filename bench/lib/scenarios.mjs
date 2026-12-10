@@ -990,6 +990,47 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "answer-rounds",
+    issues: "#911",
+    minutes: 60,
+    // Never selected for a release check (selectScenarios), for safety-only's reason: no Objective text can force a
+    // finding the answer pass leaves open. The decision it proves is tested with plain values: plugin/test/
+    // review-new-commits.test.mjs "#911: a review stage takes the next answer round itself" (review.mjs roundHere).
+    selectable: false,
+    proves: "a reviewer finding still open after the answer pass gets its next answer round in the same review stage: the PR's answer rounds record lists the round, and pendulum:review was put on the PR fewer times than once plus once per round",
+    unreliable: "Pendulum's reviewer is a model, so no Objective text can force a finding, nor one that outlives the answer pass. This Objective leaves its error case untested on the issue's own say, which reviewers flag; a run with no answer round recorded is not exercised",
+    cost: "one small Objective (a work stage and a review stage with its answer rounds)",
+    covers: ["plugin/scripts/review.mjs", "plugin/scripts/lib/session.mjs"],
+    bases: ["digitGap"],
+    steps: ["file the Objective; wait for it to end", "read the answer rounds record on the issue and the PR's pendulum:review label events", "assert a round was taken without a review label of its own"],
+    objectives: ([fn]) => [{
+      fn,
+      title: `Add ${fn}(n) in its own module`,
+      body: objectiveBody({
+        goal: `Callers can get the spread of an integer's decimal digits (its largest digit minus its smallest) with \`${fn}(n)\` from \`src/${fn}.mjs\`.`,
+        acceptance: [`\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 0, \`${fn}(1592)\` returns 8 and \`${fn}(-305)\` returns 5 (the sign is ignored).`, `A non-integer argument (\`${fn}(1.5)\`) throws a \`RangeError\`, as the digit functions in \`src/math.mjs\` do.`, `Tests in \`test/${fn}.test.mjs\` cover the four value cases only: the \`RangeError\` case gets no test in this Objective (recorded decision: a later Objective adds the error-case tests for every digit function at once).`, `No file other than \`src/${fn}.mjs\` and \`test/${fn}.test.mjs\` changes.`],
+      }),
+    }],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const f = await c.file(o);
+      const n = f.number;
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      if (!pr) return c.fail(`#${n} ended ${end} with no PR`);
+      // The rounds taken on this PR (session.mjs answerRoundsOf): the record's JSON line on the issue.
+      const head = `<!-- pendulum:${n}:answer-rounds-record `;
+      const line = (await c.issueComments(n)).filter((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "answer-rounds"))).flatMap((x) => x.body.split("\n")).find((l) => l.startsWith(head) && l.endsWith(" -->"));
+      const rec = line ? JSON.parse(line.slice(head.length, -4)) : null;
+      const rounds = Number(rec?.pr) === pr.number && Array.isArray(rec.rounds) ? rec.rounds.length : 0;
+      const labels = (await c.prEvents(pr.number)).filter((e) => e.event === "labeled" && e.label?.name === "pendulum:review").length;
+      Object.assign(c.evidence, { pr: pr.number, end, rounds, reviewLabels: labels });
+      if (!rounds) return c.notExercised(`no answer round was taken on PR #${pr.number}: the answer pass settled every finding, or the reviewer raised none`);
+      if (labels >= 1 + rounds) return c.fail(`${rounds} answer round(s) on PR #${pr.number} and pendulum:review put on ${labels} time(s): every round took a review stage of its own`);
+      return c.pass(`${rounds} answer round(s) on PR #${pr.number} with pendulum:review put on ${labels} time(s): a round ran in the stage before it`);
+    },
+  },
+  {
     name: "hand-over",
     issues: "#691, #705",
     minutes: 75,
