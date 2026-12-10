@@ -89,6 +89,19 @@ test("agent uid: its commands run in a confined systemd unit with an allowlisted
 });
 
 
+test("#909: every agent process names the package managers' stores in the agent's home, unless its env names its own", async () => {
+  const { asAgent, setAgent } = await import("../scripts/lib/proc.mjs");
+  const { storeEnv } = await import("../scripts/lib/agent.mjs");
+  setAgent({ user: "pendulum-agent", home: "/a", tmp: "/a/tmp", allow: new Set(), store: storeEnv("/a") });
+  try {
+    const [, , out] = asAgent("npm", ["ci"], { PATH: "/usr/bin", YARN_CACHE_FOLDER: "/a/own" });
+    assert.equal(out.npm_config_cache, "/a/.store/npm");
+    assert.equal(out.YARN_CACHE_FOLDER, "/a/own");
+  } finally {
+    setAgent(null);
+  }
+});
+
 test("Copilot always runs with its built-in GitHub MCP server off; the local sandboxes deny /proc", async () => {
   const { harnessCommand } = await import("../scripts/lib/harness.mjs");
   const { claudeLocalSettings, codexLocalConfig, srtSettings } = await import("../scripts/lib/local.mjs");

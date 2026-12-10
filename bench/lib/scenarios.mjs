@@ -353,6 +353,9 @@ const t = (iso) => (iso ? String(iso).slice(11, 19) : "?");
  * The scenarios, one entry each: `bases` are the function names its Objectives add (freeName makes them unique on
  * scratch's main), `objectives(names)` its Objective texts, `steps` what it does, `run(c)` the run itself.
  */
+/** The store-cache scenario's lockfile: one dev dependency with no dependencies of its own, pinned by its integrity hash. */
+const STORE_LOCK = `${JSON.stringify({ name: "pendulum-scratch", lockfileVersion: 3, requires: true, packages: { "": { name: "pendulum-scratch", devDependencies: { "is-number": "7.0.0" } }, "node_modules/is-number": { version: "7.0.0", resolved: "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz", integrity: "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==", dev: true, license: "MIT", engines: { node: ">=0.12.0" } } } }, null, 2)}\n`;
+
 export const SCENARIOS = [
   {
     name: "happy-path",
@@ -376,6 +379,46 @@ export const SCENARIOS = [
       const blocks = await c.blockMarks(f.number);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       return c.pass("merged with no Block");
+    },
+  },
+  {
+    name: "store-cache",
+    issues: "#909",
+    minutes: 50,
+    proves: "the work job saves the package managers' download store to an Actions cache after Pendulum's own install, and the Objective's review job restores it",
+    cost: "one small Objective (a work and a review stage)",
+    changes: "adds a pinned dev dependency (package.json) and its package-lock.json on scratch's main through a PR of the operator's and the queue, unless main has that lockfile; both restored on exit",
+    covers: ["plugin/workflow-template.yml", "plugin/scripts/lib/agent.mjs"],
+    bases: ["digitCubeSum"],
+    steps: ["unless main's package-lock.json is the scenario's: commit it with package.json's dev dependency (restores registered first)", "file the Objective; wait for it to end", "assert a pendulum-store- cache on main created after the Objective was filed", "assert it was read again after it was saved (the review job's restore)"],
+    objectives: ([fn]) => [mathObjective(fn, "the sum of the cubes of the decimal digits of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 343, \`${fn}(123)\` returns 36 and \`${fn}(-305)\` returns 152 (the sign is ignored).`)],
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const [pkgBefore, lockBefore] = [await c.exact("package.json"), await c.exact("package-lock.json")];
+      if (pkgBefore === null) return c.fail("cannot run: no package.json on main");
+      if (lockBefore !== STORE_LOCK) {
+        try {
+          c.restoreOnMain("package-lock.json", lockBefore);
+          c.restoreOnMain("package.json", pkgBefore);
+          const pr = await c.directPr({ branch: `scenario/store-cache-${c.stamp}`, path: "package.json", edit: (t) => `${JSON.stringify({ ...JSON.parse(t), devDependencies: { "is-number": "7.0.0" } }, null, 2)}\n`, also: [{ path: "package-lock.json", text: STORE_LOCK }], title: "A pinned dev dependency and its lockfile (store-cache scenario)", body: "Gives the store-cache scenario an install that fetches a package; restored when the scenario ends (bench/drill.mjs)." });
+          c.evidence.lockPr = pr.number;
+          await c.mergeQueued(pr);
+        } catch (e) {
+          return c.fail(`cannot run: the lockfile could not be committed on main (${String(e.message).slice(0, 200)})`);
+        }
+      }
+      const since = Date.now();
+      const f = await c.file(o);
+      const end = await c.ended(f.number);
+      const pr = await c.prOf(f.number);
+      if (end !== "closed" || !(pr && (await c.pull(pr.number))?.merged)) return c.fail(`#${f.number} ended ${end}${pr ? "" : " with no PR"}`);
+      const caches = (await ghApi(`repos/${c.repo}/actions/caches?key=pendulum-store-&ref=refs/heads/main&per_page=100`)).actions_caches || [];
+      const saved = caches.filter((x) => Date.parse(x.created_at) >= since);
+      Object.assign(c.evidence, { caches: caches.length, saved: saved.map((x) => x.key) });
+      if (!saved.length) return c.fail(`no pendulum-store- cache on main was saved after #${f.number} was filed (${caches.length} older)`);
+      const read = saved.filter((x) => Date.parse(x.last_accessed_at) > Date.parse(x.created_at));
+      if (!read.length) return c.fail(`${saved[0].key} was saved but never restored after (the review job's restore)`);
+      return c.pass(`${read[0].key} (${Math.round(read[0].size_in_bytes / 1024)} KiB) saved by the work job and restored after`);
     },
   },
   {
