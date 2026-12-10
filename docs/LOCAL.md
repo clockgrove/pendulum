@@ -214,12 +214,12 @@ The wait lives on the PR, so a restarted `serve` takes it up; `run` and `review`
 
 Each Objective gets its own clone in `<your clone>/.pendulum/<issue>/`, which git excludes.
 `serve` removes it once the issue is closed.
-Its package caches start as a copy of `.pendulum/seed/`, which each Objective's first install adds to.
+Package caches start as a copy of `.pendulum/seed/`, which fetch-only first installs extend.
 
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
-- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. Before resetting the clone, the next local Codex work stage keeps the commit in a private Git bundle. It restores the clean source only on the same Objective branch with the same remote head, default-branch head, restart, run and issue text. A source checkpoint containing committed generated changes, uncommitted source, a switch of branch, a Git operation in progress, or a protected or setup-file change prevents automatic recovery. Uncommitted generated output is discarded. A second interrupted setup retains the same private checkpoint. A dispatcher send-back rebases the published branch while the source stays in its bundle. Recovery supplies no validation result and the normal push checks still run;
+- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. The next local Codex work stage keeps the commit in a private Git bundle and restores it only on the same Objective branch, remote head, default-branch head, restart, run and issue text. A source checkpoint containing committed generated changes, uncommitted source, a switch of branch, a Git operation in progress, or a protected or setup-file change prevents automatic recovery. Uncommitted generated output is discarded. A second interrupted setup retains the same private checkpoint. A dispatcher send-back rebases the published branch while the source stays in its bundle. Recovery supplies no validation result and the normal push checks still run;
 - a conflict pass the rebase check stopped, kept on branch `pendulum/<issue>-conflict-pass`; its Block gives the sha and the push that delivers it.
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.

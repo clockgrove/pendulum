@@ -13,6 +13,14 @@ export const seedCaches = (ws, clone) => ({ npm: join(ws, "npm-cache"), yarn: jo
 // A clone of each file where the filesystem can (reflink), else a copy: an Objective writing its layer never writes the seed.
 const COPY = { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true };
 
+/**
+ * Whether a first stage's install may add to the seed: the Objective's first stage on this machine (`first`), on a
+ * branch made from the default branch rather than an existing one (`resumed`) an agent may have written, whose
+ * install succeeded (`ok`) and was Pendulum's own choice (checkout.mjs installChoice `auto`) of installs that only fetch
+ * (INSTALLS `fetchOnly`). A command the repository gives, or a build of a source package, could write the caches.
+ */
+export const seedable = ({ first, resumed, ok, choice }) => !!first && !resumed && !!ok && choice?.source === "auto" && choice.installs.length > 0 && choice.installs.every((i) => i.fetchOnly);
+
 /** The seed serve hands an Objective's first stage (PENDULUM_LOCAL_SEED: `{seed, caches}`), or null. */
 export const seedOf = (text) => {
   try {

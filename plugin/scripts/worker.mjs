@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, regenerationPaths, runSetup } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, regenerationPaths, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -63,7 +63,7 @@ import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage,
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
-import { keepSeed, seedOf } from "./lib/seed.mjs";
+import { keepSeed, seedOf, seedable } from "./lib/seed.mjs";
 
 /**
  * The conflict pass: the task card, then the rebase to make. `cause` says why the branch fell behind: a sibling
@@ -990,9 +990,10 @@ async function main() {
       await finish("blocked", reason);
       return;
     }
-    // A local Objective's first install on this machine, before any harness ran on its caches: what it fetched joins the
-    // machine's seed store (seed.mjs). A failure to add it costs later Objectives a download, not this stage.
-    const seed = first && i.ok ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
+    // A local Objective's first install on this machine, before any harness ran on its caches, when it only fetched on a
+    // branch made from the default branch: what it fetched joins the machine's seed store (seed.mjs seedable). A failure
+    // to add it costs later Objectives a download, not this stage.
+    const seed = seedable({ first, resumed, ok: i.ok, choice: installChoice(installTree, inputs.install) }) ? seedOf(process.env.PENDULUM_LOCAL_SEED) : null;
     if (seed) {
       try {
         keepSeed(seed.seed, seed.caches);
