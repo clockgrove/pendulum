@@ -229,11 +229,12 @@ When two running Objectives edit the same lines, the second to merge goes back t
 An Objective's known files are its open PR's changed files and the `Files:` lines of its plan comment; prose is never read for paths. Before its plan, an Objective overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads against the default branch clashes. PRs that change different lines of the same files do not conflict.
 
 - **Starting:** every Queued Objective starts as slots allow, whatever files it shares. A comment on its issue names any Running or In-review sibling it shares files with.
-- **Handing off to review** (with `auto_merge`): a new head that conflicts with a sibling ahead of it gets a ready PR without `pendulum:review`. A comment names the sibling and the files. The Objective is In review with its slot free, and nothing runs on it. A sibling is ahead when it is In review and not waiting itself, or began waiting earlier. When no sibling is ahead, the dispatcher adds the label, after a rebase if the PR now conflicts. So waiting PRs go one at a time, each rebasing once.
+- **Review:** every PR is reviewed when it is ready, whatever siblings it conflicts with.
+- **Entering the merge queue:** a reviewed PR whose head conflicts with a sibling's PR in the queue waits out of the queue until that one leaves. Once it merges, the PR goes back for its one rebase, and its review covers only that rebase's change.
 - **Sending back** (with `auto_merge`): after a merge, conflicting In-review PRs go back for rebase in priority order, then by number. One waits while an earlier sibling it conflicts with will merge first, because that merge would undo its rebase. Without `auto_merge`, each conflicting PR goes back at once.
-- **A wait lasts at most `sibling_wait_hours`** (6 by default); then the PR goes on beside the sibling.
+- **A rebase waits at most `sibling_wait_hours`** (6 by default); then the PR rebases beside the sibling.
 
-Put `pendulum:review` on a waiting PR, or run `pendulum run <issue>`, to start its review now. Set `sibling_hold: off` to turn hand-off waits off. Each rebase stage's progress comment gives its cost and the Objective's rebase total. When two fresh Objectives share an area, add a GitHub issue dependency between them, or set `max_concurrent: 1`.
+Set `sibling_hold: off` to enqueue such a PR anyway; the queue then takes it out on conflict. Each rebase stage's progress comment gives its cost and the Objective's rebase total. When two fresh Objectives share an area, add a GitHub issue dependency between them, or set `max_concurrent: 1`.
 
 ## One repository per Objective
 
