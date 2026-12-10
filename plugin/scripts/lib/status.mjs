@@ -14,7 +14,7 @@ import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { overlapOf } from "./overlap.mjs";
-import { statusChecks } from "./github.mjs";
+import { labeledAtIn, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 
 /** The view's JSON schema: its name and major version. */
@@ -153,16 +153,26 @@ export function progressNowOf(comments, number, own) {
   return { stage: marker.exec(c.body)[1], ended: parts && !parts.running ? (parts.exit ?? null) : null, step: row ? plain(row[2], 300) : null, since: row?.[1] ?? null, asOf: c.updated_at ?? c.created_at ?? null, url: c.html_url ?? null };
 }
 
+/** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */
+const QUESTION_LABEL = Object.keys(STATE_LABELS).find((l) => STATE_LABELS[l] === "Question");
+/** A Question notice's line (session.mjs questionNotice), after the `@<notify> ` mention it carries when one is set. */
+const QUESTION_LINE = /^(?:@\S+ )?Question \(([^)\n]*)\): ([^\n]*)/m;
+
 /**
- * Objective `number`'s Question from Pendulum's own notices (`own`): {stage, text, form (where it is answered: `issue`
- * or `pr`, the newest notice's marker), url}; null when there is none (a Question its PR asks often has none).
+ * Objective `number`'s current Question from Pendulum's own notices (`own`) posted or edited since `since` (the issue's
+ * last pendulum:question label, as answer-check.mjs questionAsked reads it), so an earlier Question's notice never
+ * stands in: {stage, text, form (where it is answered: `issue` or `pr`, the newest notice's marker), url}; null when
+ * there is none (a Question its PR asks often has none).
  */
-export function questionOf(comments, number, own) {
+export function questionOf(comments, number, own, since) {
+  const at = Date.parse(since);
+  if (!Number.isFinite(at)) return null;
   const marker = new RegExp(`^<!-- pendulum:${number}:question:[^\\n]*:(issue|pr) -->`);
-  const latest = newestOwn(comments, own, (b) => marker.test(b));
+  const current = (comments || []).filter((c) => Math.max(Date.parse(c.created_at) || 0, Date.parse(c.updated_at) || 0) >= at);
+  const latest = newestOwn(current, own, (b) => marker.test(b));
   if (!latest) return null;
-  const asked = newestOwn(comments, own, (b) => marker.test(b) && /^Question \([^)\n]*\): /m.test(b));
-  const line = asked && /^Question \(([^)\n]*)\): ([^\n]*)/m.exec(asked.body);
+  const asked = newestOwn(current, own, (b) => marker.test(b) && QUESTION_LINE.test(b));
+  const line = asked && QUESTION_LINE.exec(asked.body);
   return { stage: line ? plain(line[1], 40) : null, text: line ? plain(line[2], 300) : null, form: marker.exec(latest.body)[1], url: (asked ?? latest).html_url ?? null };
 }
 
@@ -204,7 +214,7 @@ export function nowOf(f) {
   if (f.state === "Blocked") return { kind: "blocked" };
   if (f.state === "Question") {
     if (unread(f.question)) return unknownNow(`the Question notice: ${unread(f.question)}`);
-    return f.question ? { kind: "question", ...f.question } : unknownNow("no Question notice of Pendulum's own on the issue (a Question its PR asks is in the PR's body)");
+    return f.question ? { kind: "question", ...f.question } : unknownNow("no Question notice of Pendulum's own on the issue since its label (a Question its PR asks is in the PR's body)");
   }
   if (f.state === "Running") {
     const p = f.progress;
@@ -414,7 +424,9 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
       const cs = yield* commentsOf(repo.full, n);
       const ok = Array.isArray(cs);
       if (o.state === "Running") f.progress = ok ? progressNowOf(cs, n, own) : cs;
-      if (o.state === "Question") f.question = ok ? questionOf(cs, n, own) : cs;
+      // The current Question's notices only: those since its label (the timeline), as the answer check reads them.
+      const events = ok && o.state === "Question" ? yield* getPages(budget, "timeline", `repos/${repo.full}/issues/${n}/timeline`, { issue: n }) : null;
+      if (o.state === "Question") f.question = !ok ? cs : unread(events) ? events : questionOf(cs, n, own, labeledAtIn(events, QUESTION_LABEL));
       if (o.state === "In review") f.wait = ok ? overlapOf(cs, n, own) : cs;
     }
     // In review, no sibling wait recorded: its PR and the required checks on its head.

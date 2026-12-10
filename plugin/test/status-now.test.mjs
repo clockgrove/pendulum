@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { nowOf, progressNowOf, questionOf } from "../scripts/lib/status.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
 import { overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
+import { questionMarker } from "../scripts/lib/logic.mjs";
+import { questionNotice } from "../scripts/lib/session.mjs";
 
 const ME = { login: "pendulum-dev", type: "User" };
 const own = (c) => c.user === ME;
@@ -45,9 +47,16 @@ test("queued: an open dependency holds it, else max_concurrent when the reposito
   assert.deepEqual(nowOf({ state: "Queued", blockers: [], running: 3, max: 3 }), { kind: "queued", holds: "max_concurrent", running: 3, max: 3 });
 });
 
-test("question: the newest notice of Pendulum's own, its words and where it is answered", () => {
-  const comments = [{ user: ME, html_url: "q1", body: "<!-- pendulum:7:question:work:r9:pr -->\nQuestion (work): which locale is the default? — answer here, then mark PR #8 ready." }];
-  assert.deepEqual(nowOf({ state: "Question", question: questionOf(comments, 7, own) }), { kind: "question", stage: "work", text: "which locale is the default? — answer here, then mark PR #8 ready.", form: "pr", url: "q1" });
+test("question: the newest notice of Pendulum's own, its words after the operator's mention, and where it is answered", () => {
+  const body = `${questionMarker(7, { stage: "work", runId: "r9", form: "pr" })}\n${questionNotice({ at: "@operator ", stage: "work", reason: "which locale is the default?", pr: { number: 8 } })}`;
+  const comments = [{ user: ME, html_url: "q1", created_at: "2026-12-10T07:00:00Z", body }];
+  const q = nowOf({ state: "Question", question: questionOf(comments, 7, own, "2026-12-10T06:59:00Z") });
+  assert.deepEqual([q.kind, q.stage, q.text.startsWith("which locale is the default?"), q.form, q.url], ["question", "work", true, "pr", "q1"]);
+});
+
+test("question: an earlier Question's notice, from before the label went on again, never stands in for the current one", () => {
+  const body = `${questionMarker(7, { stage: "work", runId: "r1", form: "issue" })}\n${questionNotice({ stage: "work", reason: "which port?" })}`;
+  assert.equal(questionOf([{ user: ME, html_url: "q0", created_at: "2026-12-10T05:00:00Z", body }], 7, own, "2026-12-10T06:00:00Z"), null);
 });
 
 test("a fact GitHub refused is unknown, with why, never a guess", () => {
