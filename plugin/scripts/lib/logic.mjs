@@ -1053,6 +1053,18 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
 const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
 
 /**
+ * A work pass's own Block that names no cause Pendulum or a person could act on (#926): its exit record is `blocked`
+ * with no questions, no denied host, no missing secret and no unproven entry, the pass committed nothing (`commits`,
+ * the commits since it began) and wrote no note.md. Such a pass stopped early; it gets one fresh pass before the stage
+ * Blocks. A cap, a death or a refusal is the harness's, decided before (the attempt loop).
+ */
+export const causelessBlock = (record, { commits, note = "" }) =>
+  record?.exit === "blocked" && commits === 0 && !String(note || "").trim() && !record.questions?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.unproven?.length;
+
+/** The reason a second causeless Block in a row adds (causelessBlock): both passes stopped with nothing to act on. */
+export const CAUSELESS_AGAIN = "a fresh pass after the first also stopped without a cause (no commit, question, host or note)";
+
+/**
  * A host name as DNS spells it, in lower case: two or more labels of letters, digits and inner hyphens, at most 63
  * characters each and 253 in all, the last starting with a letter. No IP address, port, path, wildcard or space, so a
  * value that passes is safe to quote in a GitHub comment.
