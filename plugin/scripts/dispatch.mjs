@@ -1956,6 +1956,92 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
       picked.reason = picked.reason || "this machine's budget is full: another loop here took its last slots";
     }
   }
+  // The launch locks (lib/lock.mjs) a launcher left behind (a job cut off mid-call) or someone else made: released here,
+  // compare-and-swap on what was read, so a live holder's lock is never dropped.
+  if (sandbox && !dryRun) {
+    const found = await listLocks(repo, opts).catch(() => []);
+    if (found.length) {
+      const base = await lockBase(repo, opts).catch(() => null);
+      for (const r of base ? await sweepLocks(repo, { ...opts, base, locks: found }).catch(() => []) : []) if (r.action !== "kept") log(`  lock ${r.ref.replace(/^refs\//, "")}: ${r.action} (${r.reason})`);
+    }
+  }
+
+  watch.mark("locks");
+  // The notes of the Objectives that start (overlap.mjs): only the final picks, once every later hold has had its say.
+  if (!dryRun && !inputs.issue) await announceStarts(repo, { started: picked.ready.filter((n) => !sentBack.includes(n)), issues, order }, opts, { log });
+  // Mark the picked issues Running now, so the next cron tick does not pick them again
+  // before their matrix jobs start; the worker's doctor step re-marks on failure.
+  // A local loop told to stop (localStopping) marks no more: its picks from there on stay Queued, and it returns only
+  // the ones it marked. It is told each one before its write (localMarked), so a dispatch that throws midway still
+  // leaves it the list to put back to Queued (local.mjs serve).
+  // Picks labelled pendulum:local here (adopt) whose mark of that label could not be written yet (lib/local.mjs adoptLocal).
+  const unmarked = [];
+  if (!dryRun) {
+    const unlabelled = new Set();
+    // The picks start a few at a time (#911), each its own reads and writes; as many as the relation reads, for the same
+    // cause (GitHub's secondary rate limit on concurrent requests). A loop told to stop starts no more.
+    await pooled(picked.ready, RELATION_READS, async (n) => {
+      if (localStopping?.()) {
+        unlabelled.add(n);
+        return;
+      }
+      // A pick without pendulum:local where no Action runs gets the label first: one that cannot be labelled is not started.
+      const issue = issues.find((x) => x.number === n);
+      if (issue && adoptable(issue)) {
+        // Read again just before: one that left Queued or the Objectives meanwhile (the Action, turned on mid-tick, took
+        // it) is not started; one a person labelled pendulum:local meanwhile is this loop's without a label of its own.
+        const fresh = await getIssue(repo, n, opts).catch(() => null);
+        const still = fresh && !stopCause(fresh, inputs.objectiveLabel) ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder }).then((f) => reconcile(f).state === "Queued", () => false) : false;
+        if (!still) {
+          log(`#${n}: ${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}; not started this tick`);
+          unlabelled.add(n);
+          return;
+        }
+        if (!hasLocalLabel(fresh)) {
+          // Pendulum's mark names the exact label event, so the scorer counts it as Pendulum's (adoptLocal).
+          const adopted = await adoptLocal(repo, n, opts).catch((e) => log(`#${n}: ${LOCAL_LABEL} could not be added (${String(e?.message || e).slice(0, 120)}); not started, next tick`));
+          if (!adopted) {
+            unlabelled.add(n);
+            return;
+          }
+          if (!adopted.marked) unmarked.push(n);
+          log(`#${n}: no Action runs Objectives here, so this loop takes it and labels it ${LOCAL_LABEL}${adopted.marked ? "" : `; Pendulum's mark of that label is not written yet (${adopted.why}), so a later tick of the loop that holds it writes it`}`);
+        }
+      }
+      // Named before the write: a write whose answer is lost may still have landed.
+      localMarked?.(n);
+      // The pick takes the Objective's lease for its start (reconcile.mjs takeLease): the stage this run starts (its
+      // work job, this loop's stage) begins under it, and a pass that reads it meanwhile waits. On the sandbox route
+      // the launch job and its stage are this run's too (reconcile.mjs holderOf). One another pass holds is not started.
+      const took = await takeLease(repo, n, { ...me, action: "start work" }, opts).catch((e) => ({ ok: false, error: e }));
+      if (!took.ok) {
+        log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
+        unlabelled.add(n);
+        return;
+      }
+      await draw(n, "Running");
+    });
+    if (unlabelled.size) picked.ready = picked.ready.filter((n) => !unlabelled.has(n));
+  }
+  // A starting marker for each stage this run names on the sandbox route, written under the record lock: a launch that
+  // never runs its course (its job never starts, fails before it writes, or is cut off) leaves it with no outcome, and
+  // once GitHub lists its launch job as ended it is stored as a failed start (settleMarkers), so the next try waits its
+  // pause and three Block, whatever happened to the job.
+  const named = [...picked.ready.map((n) => [n, "work"]), ...relaunch.filter((n) => !picked.ready.includes(n)).map((n) => [n, relaunchStage[n] || "work"])];
+  if (sandbox && !dryRun && named.length) {
+    // The lock's base, read once.
+    const base = await lockBase(repo, opts).catch(() => null);
+    for (const [n, stage] of named) {
+      const markedAt = new Date().toISOString();
+      const w = base ? await writeSandboxRecord(repo, n, opts, (cur) => startingRecord(cur, { vendor: inputs.sandbox, stage, at: markedAt, run: process.env.GITHUB_RUN_ID || "" }), { base }).catch(() => null) : null;
+      if (!w?.ok) log(`  #${n}: no starting marker (${w?.refused ? "a launcher's live claim holds the record" : "not written"}); the wake below and the launch grace catch a lost launch`);
+      // This run owns the launch it named: a launcher that exits without a tick is looked at again, by a wake of this
+      // run's, not the cron, at the earliest its job could have ended (its own limit from now); then its job's state says.
+      due(n, "start-retry", Date.parse(markedAt) + LAUNCH_JOB_MS + 1000);
+    }
+  }
+  watch.mark("mark");
+  // The Done and stopped tidies come after the picks are marked Running (#911): a finish card waits for no start.
   // Done: an issue closed by any route (the merged PR's "Closes #N", or a human) loses its
   // state label and its card moves to Done. No job runs on merge, so the cron does it. A local loop does it only for
   // the Objectives it routes, and records its removals as Pendulum's first (#2668).
@@ -2052,89 +2138,6 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   }
 
   watch.mark("stopped");
-  // The launch locks (lib/lock.mjs) a launcher left behind (a job cut off mid-call) or someone else made: released here,
-  // compare-and-swap on what was read, so a live holder's lock is never dropped.
-  if (sandbox && !dryRun) {
-    const found = await listLocks(repo, opts).catch(() => []);
-    if (found.length) {
-      const base = await lockBase(repo, opts).catch(() => null);
-      for (const r of base ? await sweepLocks(repo, { ...opts, base, locks: found }).catch(() => []) : []) if (r.action !== "kept") log(`  lock ${r.ref.replace(/^refs\//, "")}: ${r.action} (${r.reason})`);
-    }
-  }
-
-  watch.mark("locks");
-  // The notes of the Objectives that start (overlap.mjs): only the final picks, once every later hold has had its say.
-  if (!dryRun && !inputs.issue) await announceStarts(repo, { started: picked.ready.filter((n) => !sentBack.includes(n)), issues, order }, opts, { log });
-  // Mark the picked issues Running now, so the next cron tick does not pick them again
-  // before their matrix jobs start; the worker's doctor step re-marks on failure.
-  // A local loop told to stop (localStopping) marks no more: its picks from there on stay Queued, and it returns only
-  // the ones it marked. It is told each one before its write (localMarked), so a dispatch that throws midway still
-  // leaves it the list to put back to Queued (local.mjs serve).
-  // Picks labelled pendulum:local here (adopt) whose mark of that label could not be written yet (lib/local.mjs adoptLocal).
-  const unmarked = [];
-  if (!dryRun) {
-    const unlabelled = new Set();
-    for (const [i, n] of picked.ready.entries()) {
-      if (localStopping?.()) {
-        picked.ready = picked.ready.slice(0, i);
-        break;
-      }
-      // A pick without pendulum:local where no Action runs gets the label first: one that cannot be labelled is not started.
-      const issue = issues.find((x) => x.number === n);
-      if (issue && adoptable(issue)) {
-        // Read again just before: one that left Queued or the Objectives meanwhile (the Action, turned on mid-tick, took
-        // it) is not started; one a person labelled pendulum:local meanwhile is this loop's without a label of its own.
-        const fresh = await getIssue(repo, n, opts).catch(() => null);
-        const still = fresh && !stopCause(fresh, inputs.objectiveLabel) ? await readFacts(repo, n, opts, { issue: fresh, label: inputs.objectiveLabel, holder: me.holder }).then((f) => reconcile(f).state === "Queued", () => false) : false;
-        if (!still) {
-          log(`#${n}: ${fresh ? "no longer a Queued Objective" : "could not be read again"} just before it was labelled ${LOCAL_LABEL}; not started this tick`);
-          unlabelled.add(n);
-          continue;
-        }
-        if (!hasLocalLabel(fresh)) {
-          // Pendulum's mark names the exact label event, so the scorer counts it as Pendulum's (adoptLocal).
-          const adopted = await adoptLocal(repo, n, opts).catch((e) => log(`#${n}: ${LOCAL_LABEL} could not be added (${String(e?.message || e).slice(0, 120)}); not started, next tick`));
-          if (!adopted) {
-            unlabelled.add(n);
-            continue;
-          }
-          if (!adopted.marked) unmarked.push(n);
-          log(`#${n}: no Action runs Objectives here, so this loop takes it and labels it ${LOCAL_LABEL}${adopted.marked ? "" : `; Pendulum's mark of that label is not written yet (${adopted.why}), so a later tick of the loop that holds it writes it`}`);
-        }
-      }
-      // Named before the write: a write whose answer is lost may still have landed.
-      localMarked?.(n);
-      // The pick takes the Objective's lease for its start (reconcile.mjs takeLease): the stage this run starts (its
-      // work job, this loop's stage) begins under it, and a pass that reads it meanwhile waits. On the sandbox route
-      // the launch job and its stage are this run's too (reconcile.mjs holderOf). One another pass holds is not started.
-      const took = await takeLease(repo, n, { ...me, action: "start work" }, opts).catch((e) => ({ ok: false, error: e }));
-      if (!took.ok) {
-        log(`#${n}: ${took.other ? `${took.other.holder} holds it for ${took.other.action}` : `its lease could not be taken (${String(took.error?.message || "unread").slice(0, 120)})`}; not started this tick`);
-        unlabelled.add(n);
-        continue;
-      }
-      await draw(n, "Running");
-    }
-    if (unlabelled.size) picked.ready = picked.ready.filter((n) => !unlabelled.has(n));
-  }
-  // A starting marker for each stage this run names on the sandbox route, written under the record lock: a launch that
-  // never runs its course (its job never starts, fails before it writes, or is cut off) leaves it with no outcome, and
-  // once GitHub lists its launch job as ended it is stored as a failed start (settleMarkers), so the next try waits its
-  // pause and three Block, whatever happened to the job.
-  const named = [...picked.ready.map((n) => [n, "work"]), ...relaunch.filter((n) => !picked.ready.includes(n)).map((n) => [n, relaunchStage[n] || "work"])];
-  if (sandbox && !dryRun && named.length) {
-    // The lock's base, read once.
-    const base = await lockBase(repo, opts).catch(() => null);
-    for (const [n, stage] of named) {
-      const markedAt = new Date().toISOString();
-      const w = base ? await writeSandboxRecord(repo, n, opts, (cur) => startingRecord(cur, { vendor: inputs.sandbox, stage, at: markedAt, run: process.env.GITHUB_RUN_ID || "" }), { base }).catch(() => null) : null;
-      if (!w?.ok) log(`  #${n}: no starting marker (${w?.refused ? "a launcher's live claim holds the record" : "not written"}); the wake below and the launch grace catch a lost launch`);
-      // This run owns the launch it named: a launcher that exits without a tick is looked at again, by a wake of this
-      // run's, not the cron, at the earliest its job could have ended (its own limit from now); then its job's state says.
-      due(n, "start-retry", Date.parse(markedAt) + LAUNCH_JOB_MS + 1000);
-    }
-  }
-  watch.mark("mark");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
   return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, spentToday: usageError ? null : spentToday, unknownToday: usageError ? 0 : unknownToday, billingToday: usageError ? {} : billingToday, usageError, usageRecords: records.length, relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, rebaseHeld, thirdPartyResumed, accountResumed, reviewHeld: reviewHeld.map((h) => h.issue.number), reviewResumed, queue, queueWatch, ms: watch.ms };
