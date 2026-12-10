@@ -404,6 +404,7 @@ test("the running spend line carries each pass's dollars under the billing it bo
     await runHarness({ harness: "claude", model: "m", prompt: "p", maxUsd: 0, cwd: process.env.HOME, env: { ...env, FAKE_USD: "0.5", FAKE_KEY_SOURCE: "/login managed key" }, timeoutMs: 60_000, label: "work-1" });
     await runHarness({ harness: "claude", model: "m", prompt: "p", maxUsd: 0, cwd: process.env.HOME, env: { ...env, FAKE_USD: "0.25", FAKE_STORED: "claudeai" }, timeoutMs: 60_000, label: "work-2" });
     await progress("work-2 ended");
+    await progress.settled();
     process.exit(0);
   `;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { HOME: process.env.HOME, PATH: BASE.PATH, TMPDIR: process.env.TMPDIR }, stdio: ["ignore", "pipe", "pipe"] });

@@ -572,3 +572,21 @@ test("#899 a progress write whose rendered comment equals the last one that land
   await progress.live("reading the issue", { force: true });
   assert.equal(bodies.length, 1);
 });
+
+test("#911 progress lines do not wait for their write; lines asked while one waits go in it, and later writes PATCH the comment by its id", { timeout: 5_000 }, async () => {
+  const calls = [];
+  let release;
+  const held = new Promise((r) => (release = r));
+  const writer = { write: async (b) => (calls.push(["write", b]), await held, 7), patch: async (id, b) => (calls.push(["patch", id, b]), id), writeNow: () => ({ ok: true }) };
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer });
+  await progress("planning");
+  // The first write is still in flight: the stage goes on, and these three wait their turn as one write.
+  await progress("implementing");
+  await progress("validating");
+  await progress("pushing");
+  release();
+  await progress.settled();
+  assert.deepEqual(calls.map((c) => c[0]), ["write", "patch"]);
+  assert.equal(calls[1][1], 7);
+  assert.match(calls[1][2], /implementing[\s\S]*validating[\s\S]*pushing/);
+});
