@@ -247,6 +247,14 @@ export function daySpend(local, usageError = null) {
   return { spentToday: usageError ? Number.POSITIVE_INFINITY : local.usd, unknownToday: usageError ? 0 : local.unknown, billingToday: usageError ? {} : addBilling(local.byBilling) };
 }
 
+/**
+ * A tick's spend as its result reports it, from the spend read (todaysSpend: daySpend's fields and `usageError`) and
+ * nothing else: an unread day reports no figure.
+ */
+export function spendFields({ spentToday, unknownToday, billingToday, usageError = null }) {
+  return { spentToday: usageError ? null : spentToday, unknownToday: usageError ? 0 : unknownToday, billingToday: usageError ? {} : billingToday, usageError };
+}
+
 /** Why a tick starts nothing while GitHub's primary rate limit is spent (reset at `resetAt`, ms). */
 const rateLimitLine = (resetAt) => `GitHub's API rate limit is spent until ${whenText(resetAt)}; no new stage starts until then`;
 
@@ -1771,7 +1779,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // loop's paused ones too, which stay Running), never only the ones this route picks from. Drafts are not in `issues`.
   const running = issues.filter((i) => statuses[i.number] === "Running").length;
 
-  const { spentToday, unknownToday, billingToday, records, usageError } = await spend;
+  const spendRead = await spend;
+  const { spentToday, unknownToday, billingToday, usageError } = spendRead;
   if (usageError) retry("today's spend");
   watch.mark("spend");
 
@@ -2103,7 +2112,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, spentToday: usageError ? null : spentToday, unknownToday: usageError ? 0 : unknownToday, billingToday: usageError ? {} : billingToday, usageError, usageRecords: records.length, relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, rebaseHeld, thirdPartyResumed, accountResumed, queue, queueWatch, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, rebaseHeld, thirdPartyResumed, accountResumed, queue, queueWatch, ms: watch.ms };
 }
 
 /**
