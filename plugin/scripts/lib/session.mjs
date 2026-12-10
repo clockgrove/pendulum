@@ -100,7 +100,7 @@ import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, fa
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitRecord } from "./base-wait.mjs";
-import { allOnBase, baseFailureReason, baseWaitOf, evidenceText, lastGreenHead, leadJobs, redDetail, undecidedOnBase } from "./reds.mjs";
+import { allOnBase, baseFailureReason, baseWaitOf, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -1597,11 +1597,13 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   // The red the last fix pass was handed, as the progress check reads it (redShape), and why the loop stopped without
   // progress (`stalled`, with its Block's cause). `seen`: every red the stage has seen, the progress check's one list
   // for all the stage's loops, this loop's added as it goes (one seen again after a committed pass is no progress). No
-  // progressCheck (no decider wired): only the exact checks decide, and what they cannot is no progress.
+  // progressCheck (no decider wired): the exact checks, then fix-progress.mjs exactJudge (progress unknown on a
+  // folded-lines match, else none).
   // `handedIn`: the red an earlier loop of the stage last handed a fix pass (workValidation), so this loop's first red is
   // judged against it. With none, and `recurOnFirst` (workValidation), a red with no fix pass of this loop before it gets
-  // the exact recurrence check alone: one the stage saw before, failing the same way (sameRed against `seen`), came back
-  // after the passes that committed since, which is no progress; any other goes to its fix pass, no decision model asked.
+  // the recurrence check alone: one the stage saw before, by its folded failure lines (sameRed against `seen`), came
+  // back after the passes that committed since, which the progress judge weighs (no decider: progress unknown, so the
+  // fix pass goes on); any other goes to its fix pass, no decision model asked.
   let handed = handedIn;
   const seen = progressCheck?.seen ?? [];
   // The default branch's probes this stage made, by job and base head (reds.mjs keepProbe), kept beside `seen` for all
@@ -1609,6 +1611,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   const probes = progressCheck?.probes ?? new Map();
   let stalled = "";
   let stalledCause = "work";
+  // Why the last progress verdict was unknown (no decider for a red back by its folded lines, fix-progress.mjs
+  // undecidable) and which red: a time or dollar cap the passes reach after it names it (logic.mjs decideExit).
+  let progressUnknown = "";
   const judgeProgress = progressCheck?.judge ?? exactJudge;
   // The last red's failing jobs' own failure lines (failureLead), for the Block's quoted output.
   let lastLead = "";
@@ -1898,8 +1903,10 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   const redOf = async (v) => {
     const failed = v.failed;
     const read = v.fromChecks && v.failedRuns?.length && !failed.timedOut;
-    const same = read ? await baseJudge(triage, { sha: v.sha, failedRuns: v.failedRuns }) : null;
-    const detail = read ? await redDetail({ repo: checks.repo, issue: checks.issue, prNumber: checks.prNumber, sha: v.sha, failedRuns: v.failedRuns, required: checks.names, token: checks.token, actionsToken: checks.actionsToken || checks.token, diffOf: outbox?.git ? (from, to) => mirrorDiff(outbox.git, from, to) : null, same, cache: cancelReads, probe: probeOf(v) }).catch((e) => {
+    // The steady rule's judge (baseJudge); the probe's asks the decision model whatever triage read (#862).
+    const same = read ? await baseJudge(triage, { sha: v.sha, failedRuns: v.failedRuns, handed: !!handed }) : null;
+    const probeSame = triage?.off ? null : (triage?.same ?? null);
+    const detail = read ? await redDetail({ repo: checks.repo, issue: checks.issue, prNumber: checks.prNumber, sha: v.sha, failedRuns: v.failedRuns, required: checks.names, token: checks.token, actionsToken: checks.actionsToken || checks.token, diffOf: outbox?.git ? (from, to) => mirrorDiff(outbox.git, from, to) : null, same, probeSame, cache: cancelReads, probe: probeOf(v) }).catch((e) => {
       log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
       return null;
     }) : null;
@@ -1984,7 +1991,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // A fresh pass that reached its dollar or time cap: the caller Blocks with the unchanged red, the work's.
     if (fresh && !rec.refusal && (rec.timedOut || rec.budgetExceeded)) return { capped: rec.timedOut ? "time" : "dollar" };
     const end = (more) => ({ green: false, passes, lastOutput: red.tail, command: red.command, usage, ...more });
-    if (rec.timedOut || rec.budgetExceeded || rec.refusal) return end({ harness: rec });
+    if (rec.timedOut || rec.budgetExceeded || rec.refusal) return end({ harness: progressUnknown && !rec.refusal ? { ...rec, progressUnknown } : rec });
     if (crashed(rec)) return end({ harness: { ...rec, died: 1 }, died: true });
     const held = await holdScope({ outbox, session, harness, model, effort, taskCard, cwd: checkout, env, eventsFile, deadlineAt, maxUsd, spentUsd: spentUsd + sumSpend(usage).usd + (passDecisions() - decisionsAtStart), label: `${label}-${fresh ? "fresh-scope" : "scope"}-${red.passes}`, progress, io });
     usage.push(...held.usage);
@@ -2139,12 +2146,16 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // red on a merge Pendulum made itself is not the change's, so it gets its fix pass unjudged.
     const caught = !!validated && !!outbox?.caughtUp?.(validated);
     const how = redJudged({ handed: !!handed, caught, recurOnFirst });
+    // A red the stage saw before, back by its folded failure lines: no exact answer (fix-progress.mjs linesMatch), so
+    // the progress judge weighs it against that red, over the passes' commits since.
     const back = how === "recur" ? seen.find((r) => sameRed(r, shape, { seen: true })) : null;
-    const judged = how === "progress" ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head) }) : back ? { progress: false, why: `it brought back the red of ${back.at ? `${back.at}: ` : ""}${redNames(back).join(", ")}, failing the same way, after the passes that committed since` } : null;
+    const lines = back ? `it brought back the folded failure lines of ${back.at ? `${back.at}: ` : ""}${redNames(back).join(", ")} after the passes that committed since` : null;
+    const judged = how === "progress" ? await judgeProgress({ before: handed, after: shape, seen, diff: await diffStat(handed.head, shape.head) }) : back ? await judgeProgress({ before: back, after: shape, seen: [], diff: await diffStat(back.head, shape.head), lines }) : null;
     seen.push(shape);
     // The stage harness's usage limit stopped the question: the stage ends on it as a pass meeting it does, never as no progress.
     if (judged?.limited) throw new UsageLimitReached(judged.limited, { since: Date.now(), label: "fix-progress check" });
-    if (judged) log(`${label} pass ${passes}: the fix pass before it ${judged.progress ? "made progress" : "made no progress"}: ${judged.why}`);
+    if (judged) log(`${label} pass ${passes}: the fix pass before it ${judged.unknown ? "may have made progress" : judged.progress ? "made progress" : "made no progress"}: ${judged.why}`);
+    if (judged) progressUnknown = judged.unknown ? `${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}` : "";
     if (judged && !judged.progress) {
       const first = String(shape.lead).split("\n")[0].replace(/^--- /, "");
       stalled = `the fix pass before it ${judged.undecided ? "could not be judged for progress" : "made no progress"}: ${judged.why}; failing: ${redNames(shape).join(", ") || failed.command}${first ? ` (${first})` : ""}`;
@@ -2159,9 +2170,10 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha ?? null, failures, detail, tail, lead, command: failed.command } };
     handed = shape;
     redHead = v.fromChecks ? v.sha : null;
-    if (remainingMs(deadlineAt) < 60_000) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { timedOut: true } };
+    const unknownNote = progressUnknown ? { progressUnknown } : {};
+    if (remainingMs(deadlineAt) < 60_000) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { timedOut: true, ...unknownNote } };
     const left = maxUsd > 0 ? Math.max(0, maxUsd - spentUsd - sumSpend(usage).usd - (passDecisions() - decisionsAtStart)) : 0;
-    if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true } };
+    if (maxUsd > 0 && left <= 0) return { green: false, passes, lastOutput: tail, command: failed.command, usage, harness: { budgetExceeded: true, ...unknownNote } };
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
     // The fix pass's scope (outbox.mjs fence): the plan and what the branch changed so far, and what this red names.
@@ -4191,24 +4203,27 @@ export const baseWaitText = (wait) => (wait ? `the stage waits, holding no slot,
 export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.branch, baseSha: wait.sha } : {});
 
 /**
- * The same-failure judge redDetail may judge a red on `sha` the default branch's with (triage.mjs openTriage `same`),
- * or null for the failure signature alone: only when triage's `modelBase` says nothing points at the change (triage
- * gave this head's failing jobs verdicts, none the change's at the floor, and no failure names a file or test the PR
- * changes). A
- * triage with no such check, or one that fails, is the signature alone.
+ * The same-failure judge of redDetail's steady rule on a red on `sha` (reds.mjs baseMatch): triage.mjs openTriage
+ * `same` when triage's `modelBase` says nothing points at the change (triage gave this head's failing jobs verdicts,
+ * none the change's at the floor, and GitHub annotates no failure on a file the PR changes) or a fix pass was already
+ * handed a red (`handed`, #862: the red as it stands after it is judged whatever triage read); else, with a decider,
+ * reds.mjs sameKeptOut (structure alone, what it leaves open not the same: the fix pass goes first). Null with no triage
+ * or no decider (reds.mjs sameByStructure: what structure leaves open is unjudged). A `modelBase` that fails keeps the
+ * model out.
  */
-export async function baseJudge(triage, { sha, failedRuns }) {
-  if (!triage?.same || !triage.modelBase || !failedRuns?.length) return null;
-  const m = await Promise.resolve(triage.modelBase({ sha, failedRuns })).catch((e) => ({ ok: false, why: `its check failed (${String(e?.message || e).slice(0, 80)})` }));
+export async function baseJudge(triage, { sha, failedRuns, handed = false }) {
+  if (!triage?.same || triage.off || !failedRuns?.length) return null;
+  if (handed) return triage.same;
+  const m = triage.modelBase ? await Promise.resolve(triage.modelBase({ sha, failedRuns })).catch((e) => ({ ok: false, why: `its check failed (${String(e?.message || e).slice(0, 80)})` })) : { ok: false, why: "triage has no such check" };
   if (m?.ok) return triage.same;
-  log(`base-failure check on ${String(sha).slice(0, 7)}: by failure signature only, as ${m?.why || "nothing was said"}`);
-  return null;
+  log(`base-failure check on ${String(sha).slice(0, 7)}: the steady rule by failed step only, as ${m?.why || "nothing was said"}; the probe and any red after a fix pass are judged in full`);
+  return sameKeptOut;
 }
 
 /**
  * Why the default branch's probe of failing job `run` waits (reds.mjs probeJobs `defer`, #862), else null. The probe is
  * the fact; triage's read only orders it after one fix pass. A job triage reads as the change's at the floor, or whose
- * failure names a file or test the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
+ * failure GitHub annotates on a file the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
  * stage was handed with that job failing, is probed after that pass. A job in any red the stage saw before (`seen`, red
  * shapes: validationLoop redShape, the one the last fix pass was handed among them) is probed now, whatever triage
  * reads. No triage, or a read that fails, defers nothing.
@@ -4230,17 +4245,17 @@ export async function probeDeferral({ run, seen = [], ask = null }) {
  * (`not-started`), every failed job on GitHub's side (`infra`, triage.mjs infra), a job cancelled neither at its time
  * limit nor by fail-fast (`cancelled`: no flake and not known to be the PR's change, triage.mjs redCancels), triage's
  * flaky verdict (`flaky`, triage.mjs classify), every failing job failing the same way on the default branch (`base`,
- * reds.mjs allOnBase), else the PR's own change (`own`; `limit` when a job ran past its time limit, its `reason` that,
- * with or without triage). Not known, so enqueued again as any drop: no failed run or no failed job's log could be read
- * (`none`), triage is off and no failure names a file or test the PR changes (`unclassified`, triage.mjs
- * namesChange), or every failing job fails the same way on the default branch or got no answer on whether it does
+ * reds.mjs allOnBase), else the PR's own change (`own`, with or without triage; `limit` when a job ran past its time
+ * limit, its `reason` that). Not known, so enqueued again as any drop: no failed run or no failed job's log could be read
+ * (`none`), or every failing job fails the same way on the default branch or got no answer on whether it does
  * (`unjudged`, or `unjudged-outage` when the decider's vendor was out: reds.mjs undecidedOnBase; the stage harness's usage
  * limit that stopped the question throws UsageLimitReached). Triage's verdicts come first: the decision model may judge
- * the red the default branch's only when they and the failures point at nothing the PR changes (baseJudge). Returns `{kind, sha, reason}`; for `own` also `red` (what the answer pass is handed: {sha, failures,
+ * the red the default branch's only when they and the failures point at nothing the PR changes, or `handed` (a queue fix
+ * pass was handed one of the PR's reds before: baseJudge). Returns `{kind, sha, reason}`; for `own` also `red` (what the answer pass is handed: {sha, failures,
  * detail, tail, lead, command, queue: true}), `sigs` (its classes, queueRedClass), `unsure` (the sentence saying it is the change's only because no triage verdict cleared the floor, triage.mjs unsureRed: what the lines and the Block say instead of "the PR's own change"), `jobs` (queueJobs: what the
  * progress check compares) and `passed` (the check runs that concluded success on the queue's commit).
  */
-export async function queueRedOf({ repo, issue, prNumber, base, at, after = null, names = [], triage = null, token, actionsToken = token }) {
+export async function queueRedOf({ repo, issue, prNumber, base, at, after = null, names = [], handed = false, triage = null, token, actionsToken = token }) {
   const opts = { token };
   const floor = queueSince([after, new Date(Date.parse(at) - QUEUE_RED_LOOKBACK_MS).toISOString()]);
   let unreadable = null;
@@ -4276,9 +4291,9 @@ export async function queueRedOf({ repo, issue, prNumber, base, at, after = null
   // Triage first: its verdicts on this commit say whether the decision model may judge the red the default branch's.
   const verdict = await triage?.classify?.({ sha, failedRuns, required: names }).catch((e) => {
     log(`triage failed: ${String(e?.message || e).slice(0, 160)}`);
-    return { flaky: false, off: true, named: false };
+    return { flaky: false, off: true };
   });
-  const detail = await redDetail({ repo, issue, prNumber, sha, failedRuns, required: names, token, actionsToken, sinceGreen: false, same: await baseJudge(triage, { sha, failedRuns }), cache: cancelReads }).catch((e) => {
+  const detail = await redDetail({ repo, issue, prNumber, sha, failedRuns, required: names, token, actionsToken, sinceGreen: false, same: await baseJudge(triage, { sha, failedRuns, handed }), cache: cancelReads }).catch((e) => {
     log(`red detail unavailable: ${String(e?.message || e).slice(0, 160)}`);
     return null;
   });
@@ -4303,11 +4318,8 @@ export function queueRedKind({ sha, detail, verdict, past = [], names = [], pass
   const command = `required checks ${names.join(", ")} on the merge queue's commit ${sha.slice(0, 7)}`;
   const { failures, lead, tail } = redOfDetail(detail, { failed: { command, ok: false, code: 1, output: "" } });
   const first = String(lead || "").split("\n")[0].replace(/^--- /, "") || command;
-  // No model to read it (triage off, or no verdict) and no failure naming what the PR changed: not known to be its own.
-  // A job stopped at its time limit is read exactly, so it gets its fix pass with or without a model.
-  if ((!verdict || verdict.off) && !past.length) {
-    if (!verdict?.named) return { kind: "unclassified", sha, reason: `${first}; triage is off and no failure names a file or test the PR changes` };
-  }
+  // Not a flake and not the default branch's: the fix pass, with or without a model (triage off reads no red a flake), as
+  // a red PR check gets; the progress check bounds it (queueRedSteps).
   // `limit`: the red is a job past its time limit, which the fix pass answers; said as that, never as the PR's own change.
   const reason = past.length ? `${past.map((c) => c.past).join("; ")} on the queue's commit ${sha.slice(0, 7)}` : first;
   // `unsure`: the change's only because no triage verdict cleared the floor (triage.mjs unsureRed), said as that.
@@ -4338,7 +4350,7 @@ export async function readQueueRed({ repo, issue, prNumber, base, head, names = 
       case "names":
         return names();
       case "red":
-        return queueRedOf({ repo, issue, prNumber, base, at: s.at, after: s.after, names: s.names, triage, token, actionsToken });
+        return queueRedOf({ repo, issue, prNumber, base, at: s.at, after: s.after, names: s.names, handed: !!s.handed, triage, token, actionsToken });
       case "epoch":
         return readRecoveryEpoch(repo, issue, objectiveLabel, { token }, { states: ["pendulum:restart"], blocked: true });
       default:
@@ -4362,7 +4374,8 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
     yield { write: "queue-red", rec: { ...pending, state: "superseded" } };
     return { state: "superseded", line: `merge queue run red at ${logTime(pending.at)}: the PR's head moved on since (${pending.head.slice(0, 7)} → ${head.slice(0, 7)}); not read` };
   }
-  const q = yield { read: "red", at: pending.at, after: pending.after, names: yield { read: "names" } };
+  // `handed`: a queue fix pass was handed one of its reds before, so this one is judged whatever triage reads (baseJudge).
+  const q = yield { read: "red", at: pending.at, after: pending.after, names: yield { read: "names" }, handed: records.some((r) => r.state === "fixed") };
   const where = q.sha ? ` on ${q.sha.slice(0, 7)}` : "";
   // The drop's run is not there to read yet: left handed for the next stage, which the merge pass hands it to; past
   // QUEUE_RED_READS such stages (a failing check no Actions run carries) it is not known to be the PR's, as any drop.
@@ -4406,7 +4419,14 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   // A try that ran and committed nothing is no progress; one that ended early is not counted (the stage's own bounds,
   // relaunches, usage holds and max_usd, cover those). A record from before `ends` was kept: two tries.
   const idle = Array.isArray(pending.ends) ? pending.ends.includes("idle") : pending.tries >= 2;
-  const over = p && !p.progress ? `fix pass, which ${p.undecided ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
+  // Progress unknown (no decider for a red back by its folded lines, fix-progress.mjs undecidable) ends the queue's
+  // passes: each pass is a new review stage, whose max_usd and wall clock start over, so nothing else would bound them.
+  const unknown = !!p?.unknown;
+  const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
+  if (unknown) {
+    yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
+    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set ai_gateway_api_key, or decision_route to auto, or fix it on the branch, then resume through Draft` };
+  }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
     // An unmade judgement (the decider gave no answer) is Pendulum's, or its vendor's outage, never the work's.

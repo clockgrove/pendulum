@@ -250,7 +250,7 @@ const closer = (verdict = { verdict: "closer", confidence: 0.9 }) => {
 /** The record a fix pass that committed leaves (recordQueueFix). */
 const fixedOf = (rec) => redComment({ ...rec, state: "fixed", ends: [...(rec.ends ?? []), "committed"] });
 
-test("queue red: the PR's own change gets one fix pass; red again the same way after it, it Blocks; a new failure judged closer gets its fix pass (#312)", async () => {
+test("queue red: the PR's own change gets one fix pass; red again the same way after it, judged no closer, it Blocks; a new failure judged closer gets its fix pass (#312)", async () => {
   const at = ago(18 * MIN);
   const step = await reviewReads([handedAt(at)], ownRed(1));
   assert.equal(step.value.state, "fixing");
@@ -259,12 +259,18 @@ test("queue red: the PR's own change gets one fix pass; red again the same way a
   // Read once: nothing is pending now.
   const fixed = fixedOf(step.value.record);
   assert.equal((await reviewReads([fixed], ownRed(1))).value, null);
-  // Back in, red again the same way: no second fix pass, Blocked.
+  // Back in, red again the same way, judged no closer: no second fix pass, Blocked.
   const at2 = ago(10 * MIN);
-  const blocked = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }));
+  const blocked = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }), { progressCheck: closer({ verdict: "not_closer", confidence: 0.9 }) });
   assert.equal(blocked.value.state, "blocked");
   assert.match(blocked.value.reason, /^the merge queue's run on its commit ddddddd failed in this PR's own change \(Quality \(required check\): .+\) after Pendulum's fix pass, which made no progress/);
   assert.deepEqual(blocked.records.map((r) => r.state), ["blocked"]);
+  // #964: no decider, red the same way: progress unknown ends the queue's passes as Pendulum's, never another pass
+  // (each is a new review stage, whose max_usd and wall clock start over).
+  const unjudged = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }));
+  assert.deepEqual([unjudged.value.state, unjudged.value.cause, unjudged.records.map((r) => r.state)], ["blocked", "pendulum", ["blocked"]]);
+  const why = "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on";
+  assert.equal(unjudged.value.reason, `the merge queue's run on its commit ddddddd failed (Quality (required check): failure 1) again after Pendulum's fix pass, which could not be judged for progress: ${why}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set ai_gateway_api_key, or decision_route to auto, or fix it on the branch, then resume through Draft`);
   // Another failure on a later drop, judged closer: its fix pass.
   assert.equal((await reviewReads([fixed, handedAt(at2)], ownRed(2), { progressCheck: closer() })).value.state, "fixing");
   // Not the PR's own change: enqueued again as any drop, recorded with its kind; a head moved on is not read.
@@ -282,13 +288,13 @@ test("queue red: a job cancelled at its time limit gets one fix pass, said as th
   const step = await reviewReads([handedAt(ago(38 * MIN))], limit("8".repeat(40), 1));
   assert.equal(step.value.state, "fixing");
   assert.equal(step.value.line, `merge queue run red on 8888888: the ${leg} job ran past its 20-minute limit on the queue's commit 8888888; one fix pass (the answer pass)`);
-  const blocked = await reviewReads([fixedOf(step.value.record), handedAt(ago(14 * MIN))], limit("9".repeat(40), 1));
+  const blocked = await reviewReads([fixedOf(step.value.record), handedAt(ago(14 * MIN))], limit("9".repeat(40), 1), { progressCheck: closer({ verdict: "not_closer", confidence: 0.9 }) });
   assert.equal(blocked.value.state, "blocked");
   assert.match(blocked.value.reason, /^the merge queue's run on its commit 9999999 failed: the test \(windows-2025, 1\/1\) job ran past its 20-minute limit on the queue's commit 9999999, after Pendulum's fix pass, which made no progress/);
   for (const said of [step.value.line, blocked.value.line, blocked.value.reason]) assert.doesNotMatch(said, /own change/);
 });
 
-test("queue red: the queue's fix passes go on while each makes progress; a failure seen before Blocks naming both; a re-entry starts over (#399)", async () => {
+test("queue red: the queue's fix passes go on while each makes progress; a failure back by its folded lines is the model's to judge, and Blocks naming both when judged no closer; a re-entry starts over (#399, #964)", async () => {
   const check = closer();
   const comments = [];
   const states = [];
@@ -300,11 +306,16 @@ test("queue red: the queue's fix passes go on while each makes progress; a failu
   }
   assert.deepEqual(states, ["fixing", "fixing", "fixing"], "each a new failure the decision model reads as closer");
   assert.equal(check.asked.length, 2, "the first red is not judged");
-  // The first failure comes back: no progress, whatever the model would say.
-  const back = await reviewReads([...comments, handedAt(ago(8 * MIN))], ownRed(1), { progressCheck: check });
+  // The first failure comes back by its folded lines: no exact answer (two failures can fold alike), so the model is
+  // asked; judged closer, the pass goes on, judged no closer, it Blocks.
+  const backAt = handedAt(ago(8 * MIN));
+  assert.equal((await reviewReads([...comments, backAt], ownRed(1), { progressCheck: check })).value.state, "fixing");
+  assert.equal(check.asked.length, 3);
+  const no = closer({ verdict: "not_closer", confidence: 0.9 });
+  const back = await reviewReads([...comments, backAt], ownRed(1), { progressCheck: no });
   assert.equal(back.value.state, "blocked");
-  assert.equal(check.asked.length, 2);
-  assert.match(back.value.reason, /after Pendulum's fix pass, which made no progress: it brought back the red of the merge queue's run red at \S+: Quality, failing the same way, after the red it was handed \(the merge queue's run red at \S+: Quality\)/);
+  assert.equal(no.asked.length, 1);
+  assert.match(back.value.reason, /after Pendulum's fix pass, which made no progress: the decision model \(\S+\) judged it no closer to green at 0\.90/);
   // A person re-applies the Objective label: the fixes before it are not this re-entry's.
   assert.equal((await reviewReads([...comments, handedAt(ago(3 * MIN))], ownRed(1), { epoch: ago(5 * MIN) })).value.state, "fixing");
 });
@@ -339,18 +350,18 @@ test("queue red: a record another trusted writer wrote is read (the merge pass a
   assert.equal(queueRedRecords([{ ...redComment(rec, "stranger"), author_association: "NONE" }], ISSUE).length, 0, "a stranger's pasted record does not");
 });
 
-test("queue red: what a red drop is, from its reads: a flake, the base's, unjudged (its outage), unclassified with triage off, the PR's own, and a job past its time limit, own with or without triage but said as the limit (#312, #413, #519)", () => {
+test("queue red: what a red drop is, from its reads: a flake, the base's, unjudged (its outage), the PR's own with or without triage, and a job past its time limit, own with or without triage but said as the limit (#312, #413, #519, #964)", () => {
   const sha = "8".repeat(40);
   const job = (more = {}) => ({ name: "Quality", log: "not ok 1 - adds\n  AssertionError [ERR_ASSERTION]: 2 == 3", sig: { id: "1".repeat(12), folds: "f1" }, ...more });
   const kind = (jobs, verdict, past = []) => queueRedKind({ sha, detail: { branch: "main", jobs }, verdict, past, names: ["Quality"], passed: ["lint"] });
-  const caused = { flaky: false, off: false, named: false };
+  const caused = { flaky: false, off: false };
   assert.equal(kind([job({ log: "" })], caused).kind, "none", "no log read: no fix pass spent");
   assert.equal(kind([job()], { flaky: true }).kind, "flaky");
   assert.equal(kind([job({ base: { exact: true } })], caused).kind, "base");
   assert.equal(kind([job({ baseUndecided: { cause: "outage", said: "no answer" } })], caused).kind, "unjudged-outage");
   assert.equal(kind([job({ baseUndecided: { cause: "pendulum", said: "a timeout" } })], caused).kind, "unjudged");
-  assert.equal(kind([job()], null).kind, "unclassified", "triage off, no failure naming the change");
-  assert.equal(kind([job()], { ...caused, off: true, named: true }).kind, "own", "a failure naming a file the PR changes");
+  // #964: triage off, with no annotation on a file the PR changes: the fix pass, never enqueued again as any drop.
+  for (const off of [null, { flaky: false, off: true }]) assert.equal(kind([job()], off).kind, "own", "triage off");
   const own = kind([job()], caused);
   assert.deepEqual([own.kind, own.limit, own.sigs, own.jobs, own.passed, own.red.queue], ["own", undefined, [`sig:${"1".repeat(12)}`], [["Quality", "1".repeat(12), "f1"]], ["lint"], true]);
   const past = [{ atLimit: true, past: "the test (windows-2025, 1/1) job ran past its 20-minute limit" }];
@@ -380,7 +391,7 @@ test("queue red: a red that is the change's only because no verdict reached the 
   const red = (sha) => ownRed(1, { sha, unsure, red: { sha, lead: "", queue: true, unsure } });
   const step = await reviewReads([handedAt(ago(18 * MIN))], red("c".repeat(40)));
   assert.equal(step.value.state, "fixing");
-  const blocked = await reviewReads([fixedOf(step.value.record), handedAt(ago(10 * MIN))], red("d".repeat(40)));
+  const blocked = await reviewReads([fixedOf(step.value.record), handedAt(ago(10 * MIN))], red("d".repeat(40)), { progressCheck: closer({ verdict: "not_closer", confidence: 0.9 }) });
   assert.equal(blocked.value.state, "blocked");
   for (const said of [step.value.line, blocked.value.line, blocked.value.reason]) {
     assert.doesNotMatch(said, /own change/);

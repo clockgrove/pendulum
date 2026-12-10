@@ -2,13 +2,15 @@
 // fix pass only when that pass made progress on the red it was handed. There is no count of passes: what bounds the loop
 // is the owner's max_usd and the stage's wall clock (the queue's, its Objective's re-entries), and within them a pass
 // judged to make no progress ends it. Exact checks first (redProgress): a pass that committed nothing is no progress;
-// the same jobs failing with the same failure lines (folded, each as many times), or a red the stage has seen before
-// (by signature), is none; the jobs that failed now passing, with a different set or fewer failing, is progress. Anything else asks the decision model,
-// through the one decision interface (decider.mjs, docs/ADAPTERS.md), on red-check triage's key, model setting and
-// confidence floor: only `closer` at the floor (confidenceFloor) or more is progress, so a model that keeps answering `closer` is
-// bounded by max_usd and the wall clock alone. No decider is no progress; a decider that gives no answer leaves the
-// judgement unmade, which ends the loop as Pendulum's (or the outage's), never as the work's. This runs in Pendulum's own
-// process, never in a harness. The failure lines and the diff go in delimited, as data.
+// the jobs that failed now passing, with a different set or fewer failing, is progress. The same jobs failing with the
+// same folded failure lines, or a red the stage has seen before by them (linesMatch), is no exact answer: folding drops
+// the paths and numbers that tell two failures apart (two crashes with one message in two files). That, and anything
+// else, asks the decision model, through the one decision interface (decider.mjs, docs/ADAPTERS.md), on red-check
+// triage's key, model setting and confidence floor: only `closer` at the floor (confidenceFloor) or more is progress, so
+// a model that keeps answering `closer` is bounded by max_usd and the wall clock alone. No decider: a folded-lines match
+// is progress unknown, and the next pass goes on within those bounds; anything else is no progress. A decider that
+// gives no answer leaves the judgement unmade, which ends the loop as Pendulum's (or the outage's), never as the work's.
+// This runs in Pendulum's own process, never in a harness. The failure lines and the diff go in delimited, as data.
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
@@ -93,17 +95,14 @@ const named = (r) => `${r.at ? `${r.at}: ` : ""}${redNames(r).join(", ") || "non
  * checks with no failure line of their own left out (the caller's); `sig` triage.mjs failureSignature (null when
  * unread); `passed` the jobs or commands that passed on it; `at` where it was seen, for the reason. `seen`: every earlier
  * red of the stage (or of the Objective's re-entry). Returns {progress, why}, or null when only the decision model can
- * tell. Fewer or other jobs failing is progress only when every job that failed before passed now: a job skipped, not
- * run or missing (a build break that hides the tests) is no pass.
+ * tell, a folded-lines match (linesMatch) among them. Fewer or other jobs failing is progress only when every job that
+ * failed before passed now: a job skipped, not run or missing (a build break that hides the tests) is no pass.
  */
 export function redProgress(before, after, seen = []) {
   if (before?.head && after?.head && before.head === after.head) return { progress: false, why: "it committed nothing" };
   const was = redNames(before);
   const now = redNames(after);
-  if (!was.length || !now.length) return null;
-  if (sameRed(before, after)) return { progress: false, why: "the same jobs fail with the same failure lines" };
-  const back = seen.find((r) => r !== before && sameRed(r, after, { seen: true }));
-  if (back) return { progress: false, why: `it brought back the red of ${named(back)}, failing the same way, after the red it was handed (${named(before)})` };
+  if (!was.length || !now.length || linesMatch(before, after, seen)) return null;
   const passed = new Set(after.passed || []);
   const gone = was.filter((n) => !now.includes(n));
   if (!gone.length || !gone.every((n) => passed.has(n))) return null;
@@ -112,11 +111,31 @@ export function redProgress(before, after, seen = []) {
   return null;
 }
 
+/**
+ * Whether the red after a pass (`after`) matches the red it was handed (`before`) only by its folded failure lines
+ * (sameRed), or one the stage saw before (`seen`) by signature (sameRed `seen`): why, else null. Never an exact
+ * answer: folding drops the paths and numbers that tell two failures apart.
+ */
+export function linesMatch(before, after, seen = []) {
+  if (sameRed(before, after)) return "the same jobs fail with the same folded failure lines";
+  const back = seen.find((r) => r !== before && sameRed(r, after, { seen: true }));
+  return back ? `it brought back the folded failure lines of ${named(back)} after the red it was handed (${named(before)})` : null;
+}
+
 /** Why the exact checks' undecided case is no progress without a decider (`off`: its code, when known). */
 export const NO_DECIDER = (off = "") => `the failing jobs changed without fewer of them failing and the rest passing, and no decision model can judge it${off ? ` (${off})` : ""}`;
 
-/** The judge with no decider wired: the exact checks, and what they cannot tell is no progress. */
-export const exactJudge = async ({ before, after, seen = [] }) => redProgress(before, after, seen) ?? { progress: false, why: NO_DECIDER() };
+/**
+ * What a judge with no decider says once the exact checks leave it open: a folded-lines match (`lines`, linesMatch) is
+ * progress unknown, so the next pass goes on (max_usd and the wall clock bound it); anything else is no progress.
+ */
+const undecidable = (lines, off = "") => (lines ? { progress: true, unknown: true, why: `${lines}, which folded lines cannot tell from another failure, and no decision model can judge it${off ? ` (${off})` : ""}: progress unknown, so the next pass goes on` } : { progress: false, why: NO_DECIDER(off) });
+
+/**
+ * The judge with no decider wired: the exact checks, then undecidable. `lines`: a folded-lines match the caller found
+ * itself (validationLoop's recurrence check), else linesMatch's.
+ */
+export const exactJudge = async ({ before, after, seen = [], lines = null }) => redProgress(before, after, seen) ?? undecidable(lines ?? linesMatch(before, after, seen));
 
 /** The decider's codes that are its vendor's outage (adapters/decider.mjs DECIDER_ERRORS): the judgement's Block is `outage`, any other `pendulum`. */
 const OUTAGE_ERRORS = new Set(["unavailable", "rate_limited"]);
@@ -139,19 +158,20 @@ export function progressInput({ before, after, diff }, tag = randomBytes(8).toSt
  * The progress check: `{model, off, judge, seen}`, through the one decision interface (decider.mjs openDecider): the AI
  * Gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off` is why (the key's code
  * or `route-off`). `seen`: the stage's reds, one list for every validation loop the check is passed to (validationLoop
- * adds each red it reads); `probes`: the stage's default-branch probes, kept beside it (reds.mjs keepProbe). judge({before, after, seen, diff}) resolves {progress, why} and never throws: the exact
- * checks (redProgress) first, then the question; with the check off, `not_closer`, or `closer` under the floor (`min`), no
- * progress. No answer is `undecided`, with the Block's `cause` (`outage` for the vendor's outage, else `pendulum`); the
+ * adds each red it reads); `probes`: the stage's default-branch probes, kept beside it (reds.mjs keepProbe). judge({before, after, seen, diff, lines}) resolves {progress, why} and never throws: the exact
+ * checks (redProgress) first, then the question (`lines`: a folded-lines match the caller found, else linesMatch's);
+ * with the check off, undecidable (progress unknown on a folded-lines match, else none); `not_closer`, or `closer` under
+ * the floor (`min`), no progress. No answer is `undecided`, with the Block's `cause` (`outage` for the vendor's outage, else `pendulum`); the
  * stage harness's usage limit that stopped the question is `limited` too: the caller ends the stage on it
  * (harness.mjs UsageLimitReached).
  */
 export function openProgressCheck({ inputs = {}, env = process.env, home = homedir(), stage = null, decider = null, min = null } = {}) {
   const ask = openDecider({ inputs, env, home, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
   const { model } = ask;
-  const judge = async ({ before, after, seen = [], diff = null }) => {
+  const judge = async ({ before, after, seen = [], diff = null, lines = null }) => {
     const exact = redProgress(before, after, seen);
     if (exact) return exact;
-    if (ask.off) return { progress: false, why: NO_DECIDER(ask.off) };
+    if (ask.off) return undecidable(lines ?? linesMatch(before, after, seen), ask.off);
     const a = await Promise.resolve(ask.decide(progressInput({ before, after, diff }), PROGRESS_QUESTION)).catch(() => ({ verdict: null, confidence: null, error: "vendor" }));
     const sure = typeof a?.confidence === "number";
     const conf = sure ? a.confidence.toFixed(2) : "";

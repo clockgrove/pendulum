@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { decideExit, setSelf } from "../scripts/lib/logic.mjs";
-import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch, placeJobs, rollupSuites } from "../scripts/lib/reds.mjs";
+import { allOnBase, baseEvidence, baseFailureReason, evidenceText, lastGreenHead, leadJobs, baseMatch, placeJobs, rollupSuites, sameKeptOut } from "../scripts/lib/reds.mjs";
 import { failureLead } from "../scripts/lib/session.mjs";
 import { failureSignature } from "../scripts/lib/triage.mjs";
 
@@ -21,46 +21,51 @@ test("lastGreenHead: the newest validated marker Pendulum itself wrote on the PR
   setSelf(null);
 });
 
-// The base-failure rule by signature alone (baseMatch with no same-failure check).
-const steadyOnBase = async (sig, runs) => (await baseMatch({ name: "test", sig }, runs)).base;
+// The base-failure rule (baseMatch) on a same-failure check's answers, each base run's given as a plain value.
+const STEP = "Run npm test";
+const answered = (answer) => ({ run: { conclusion: "failure" }, side: { answer } });
+const byAnswer = async (_job, side) => side.answer;
+const steadyOnBase = async (runs) => (await baseMatch({ name: "test", step: STEP }, runs, byAnswer)).base;
 
 test("baseMatch: the base's newest run of the job and at least one more fail the same way; one red run is not enough", async () => {
-  const pr = failureSignature("test", fixture("node-test-assert.txt"));
-  const same = { run: { conclusion: "failure" }, sig: failureSignature("test", fixture("node-test-assert.txt").replace(/0\.847209ms/g, "2.5ms")) };
-  const other = { run: { conclusion: "failure" }, sig: failureSignature("test", fixture("node-test-typeerror.txt")) };
+  const same = answered({ same: true, different: false, exact: false, said: "same_failure 0.90" });
+  const other = answered({ same: false, different: true, exact: false, said: "different_failure 0.90" });
   const green = { run: { conclusion: "success" } };
-  assert.equal(await steadyOnBase(pr, [same, same]), true);
-  assert.equal(await steadyOnBase(pr, [same, green, same]), true);
-  assert.equal(await steadyOnBase(pr, [same]), false, "one red run on the base (a flake, an outage) hands nothing back");
-  assert.equal(await steadyOnBase(pr, [same, green, green]), false);
-  assert.equal(await steadyOnBase(pr, [green, same, same]), false, "the base's newest run is green: fixed there");
-  assert.equal(await steadyOnBase(pr, [other, other]), false, "red on the base for another reason");
-  assert.equal(await steadyOnBase(pr, []), false);
-  // Different failures behind the same npm and exit-code wrappers are not the same failure.
-  const jest = failureSignature("test", fixture("jest-npm-math.txt"));
-  const jestOther = { run: { conclusion: "failure" }, sig: failureSignature("test", fixture("jest-npm-users.txt")) };
-  assert.equal(await steadyOnBase(jest, [jestOther, jestOther]), false);
-  const bare = failureSignature("test", "npm error code 1\n##[error]Process completed with exit code 1.");
-  assert.equal(await steadyOnBase(bare, [{ run: { conclusion: "failure" }, sig: bare }, { run: { conclusion: "failure" }, sig: bare }]), false, "no signature never matches");
+  assert.equal(await steadyOnBase([same, same]), true);
+  assert.equal(await steadyOnBase([same, green, same]), true);
+  assert.equal(await steadyOnBase([same]), false, "one red run on the base (a flake, an outage) hands nothing back");
+  assert.equal(await steadyOnBase([same, green, green]), false);
+  assert.equal(await steadyOnBase([green, same, same]), false, "the base's newest run is green: fixed there");
+  assert.equal(await steadyOnBase([other, other]), false, "red on the base for another reason");
+  assert.equal(await steadyOnBase([]), false);
 });
 
-test("base evidence is information for the fix pass, never an instruction", async () => {
+test("#964 baseMatch by structure alone (no decider): another failed step is another failure; the same one, equal signatures and all, is unjudged, never another failure; kept out by triage, the fix pass goes first", async () => {
+  const sig = failureSignature("test", fixture("node-test-assert.txt"));
+  const red = (step) => ({ run: { conclusion: "failure" }, step, sig });
+  const open = await baseMatch({ name: "test", step: STEP, sig }, [red(STEP), red(STEP)]);
+  assert.deepEqual([open.base, open.undecided?.undecided, open.undecided?.cause], [false, true, "pendulum"]);
+  const other = await baseMatch({ name: "test", step: STEP, sig }, [red("Run lint"), red("Run lint")]);
+  assert.deepEqual([other.base, other.undecided, other.said], [false, null, "another failed step (Run npm test, Run lint)"]);
+  const kept = await baseMatch({ name: "test", step: STEP, sig }, [red(STEP), red(STEP)], sameKeptOut);
+  assert.deepEqual([kept.base, kept.undecided], [false, null]);
+});
+
+test("base evidence is information for the fix pass, never an instruction", () => {
   const sig = failureSignature("test", fixture("mocha-math.txt"));
-  const red = (sha, f) => ({ sha, run: { conclusion: "failure" }, sig: failureSignature("test", fixture(f)) });
+  const ran = (sha, f) => ({ sha, run: { conclusion: "failure" }, sig: failureSignature("test", fixture(f)) });
   const green = { sha: A, run: { conclusion: "success" } };
   assert.equal(baseEvidence([green, green]), null);
-  const ev = baseEvidence([green, red(B, "mocha-invoice.txt"), red(A, "mocha-invoice.txt")]);
+  const ev = baseEvidence([green, ran(B, "mocha-invoice.txt"), ran(A, "mocha-invoice.txt")]);
   assert.deepEqual({ sha: ev.sha, red: ev.red, of: ev.of }, { sha: B, red: 2, of: 3 });
   const text = evidenceText({ branch: "main", job: "test", evidence: ev, lines: sig.lines });
   assert.match(text, /^main@bbbbbbb's latest runs of test are also red \(2 of 3\) with these failure lines:\n {4}1\) totals the invoice with tax/);
   assert.match(text, /Compare with this run's failure lines:\n {4}1\) adds/);
   assert.doesNotMatch(text, /not yours|leave it|do not fix|ignore/i);
-  assert.equal(await steadyOnBase(sig, [red(B, "mocha-invoice.txt"), red(A, "mocha-invoice.txt")]), false, "red on the base for another test: a fix pass, with the evidence");
-  assert.equal(await steadyOnBase(sig, [red(B, "mocha-math.txt"), red(A, "mocha-math.txt")]), true, "the exact failure, steadily: handed back");
 });
 
 test("a red is handed back only when every failing job is a steady base failure", () => {
-  const job = (name, base) => ({ name, sig: { id: `${name}-sig`.padEnd(12, "0").slice(0, 12) }, base: base ? { sha: B } : null });
+  const job = (name, base) => ({ name, sig: { id: `${name}-sig`.padEnd(12, "0").slice(0, 12) }, base: base ? { sha: B, said: "same_failure 0.90" } : null });
   const both = { branch: "main", jobs: [job("unit", true), job("lint", true)] };
   assert.equal(allOnBase(both), true);
   assert.equal(allOnBase({ branch: "main", jobs: [job("unit", true), job("lint", false)] }), false, "one job is the change's: the fix pass runs");
