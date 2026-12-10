@@ -468,6 +468,14 @@ export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env
 }
 
 /**
+ * What a red of a reply's named test on the PR's head means (#927): on a head known green (`headGreen`, the full
+ * validation passed there) its command failed on the arguments the reply gave it, not on the test, so the reply goes to
+ * the re-check (`unchecked`); on a head not known green it is a failed fix.
+ */
+export const redOnHead = ({ head, run, code, output, headGreen }) =>
+  headGreen ? { unchecked: `\`${run}\` failed on ${short(head)}, where the full validation passed, so its arguments failed, not the test` } : { failed: true, head, run, code, output };
+
+/**
  * The runner of the test a reply names (#516) for checkAnswers. The exact check is that the test fails without the fix
  * and passes with it: `runTest(test, {before})` runs the reply's test (handoff.mjs namedTest) by the repository's own
  * validation command, through the stage's validation path (checkout.mjs runValidation: the stage's sandbox and env), in
@@ -478,25 +486,31 @@ export function checkoutGuard(cwd, env = process.env, git = checkoutGit(cwd, env
  *   command (shell.mjs simpleCommand); `args`, each shell-quoted, follow it, and at least one is no option (a test, not
  *   a flag).
  * - Each run gets the stage's time left (`timeoutMs()`) less `reserveMs`, and none starts with under `minMs` of it.
- * - The run without the fix counts only on a `before` known green (`beforeGreen(sha)`, the caller's: Pendulum's validated
+ * - The run without the fix counts only on a `before` known green (`knownGreen(sha)`, the caller's: Pendulum's validated
  *   marker on it and no held red there), since a command that runs more than the test fails on a red `before` anyway.
+ * - A red on the head counts as a failed fix only on a head not known green (#927): where the full validation passed, the
+ *   command failed on the arguments the reply gave it (one that takes none, or not these), not on the test.
  * Returns `{fixed: true, head, before, run}` (fails without the fix, passes with it), `{failed: true, head, run, code,
  * output}` (fails on the head; `output`, runValidation's), `{passes: true, before, run}` (passes without the fix too: no evidence), or `{unchecked: why}`
  * (the reply then goes to the reviewer's re-check, checkAnswers). With `asks` "test" (a test-only finding, logic.mjs findingAsks,
  * #776), a result that goes to the re-check also carries `facts` ({test, before, head, titleAbsent, headGreen}:
  * testFactLines), Pendulum's own: whether the test's `name` is in no tracked file on `before` (`git grep -F` over the whole
  * tree) and whether the command passed on the head. The reasons for `unchecked`:
- * not a validation command, no test argument, a `before` not known green, a dependency manifest or lockfile changed
+ * not a validation command, no test argument, a red on a head known green, a `before` not known green, a dependency manifest or lockfile changed
  * since `before` (dependencyFile),
  * a checkout not at the head or not clean, a run that timed out or changed tracked files, a `before` the checkout lacks,
  * too little time. Once the checkout cannot be put back on the head, no further test runs.
  */
-export function namedTestRunner({ checkout, commands = [], env = process.env, head = null, beforeGreen = async () => false, timeoutMs = () => 10 * 60_000, reserveMs = TEST_RESERVE_MS, minMs = TEST_MIN_MS }) {
+export function namedTestRunner({ checkout, commands = [], env = process.env, head = null, knownGreen = async () => false, timeoutMs = () => 10 * 60_000, reserveMs = TEST_RESERVE_MS, minMs = TEST_MIN_MS }) {
   const known = new Set(commands.map((c) => commandText(c).trim()).filter(Boolean));
   const git = checkoutGit(checkout, env);
   let broken = null;
-  // Whether each `before` is known green, asked once per commit.
+  // Whether each commit is known green, asked once per commit.
   const green = new Map();
+  const greenOf = (sha) => {
+    if (!green.has(sha)) green.set(sha, Promise.resolve(knownGreen(sha)).catch(() => false));
+    return green.get(sha);
+  };
   // The checkout as the stage left it: HEAD at the head, and no tracked file changed.
   const atHead = async () => {
     const h = await git(["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -540,7 +554,10 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     // With the fix: the head as the stage pushed it.
     const after = await run(line);
     if (!after.unchecked && !(await atHead())) {
-      if (!after.green) return { failed: true, head, run: line, code: after.code, output: after.output };
+      if (!after.green) {
+        seen.headGreen = false;
+        return redOnHead({ head, run: line, code: after.code, output: after.output, headGreen: await greenOf(head) });
+      }
       seen.headGreen = true;
     } else {
       const left = await back();
@@ -548,8 +565,7 @@ export function namedTestRunner({ checkout, commands = [], env = process.env, he
     }
     // A red without the fix counts only where `before` was known green: a command that runs more than the named test (one
     // that ignores its arguments) fails on a red `before` for any red it had, a flake or the red the answer pass fixed too.
-    if (!green.has(before)) green.set(before, Promise.resolve(beforeGreen(before)).catch(() => false));
-    if (!(await green.get(before))) return { unchecked: `${short(before)}, where the finding was raised, is not known green, so a failure there would not be the finding's` };
+    if (!(await greenOf(before))) return { unchecked: `${short(before)}, where the finding was raised, is not known green, so a failure there would not be the finding's` };
     // Without the fix: the tree of `before`, but the test's own files as the head has them.
     const changed = await git(["diff", "--name-only", "-z", before, head, "--"]);
     if (changed.code !== 0) return { unchecked: `the commit the finding was raised on, ${short(before)}, is not in the checkout` };
