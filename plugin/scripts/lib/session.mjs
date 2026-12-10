@@ -3417,11 +3417,52 @@ export async function observe(repo, outbox, { branch, prNumber }, { token }) {
 /** The harness's last message, for a PR body when the harness opened none. */
 export const lastMessage = (harness, rec) => rec?.finalText ?? finalText(harness, rec?.stdoutTail || "");
 
+/**
+ * Pendulum's records on a PR (#897): one comment of its own, edited in place, one line per record, each starting with
+ * its marker (`validated`, `handed-off` and `no-progress` per head, `mergeable` once). GitHub limits how many comments an
+ * identity creates an hour (500), and a comment per record made each head cost three; an edit is no new content.
+ * Readers find a record by its marker in a trusted comment (headMarksOf, overlap.mjs, reds.mjs lastGreenHead), never
+ * by the comment's time: `covered` keeps its own comment because coveredHead orders it by `updated_at`.
+ */
+const RECORDS = (issue) => marker(issue, "records");
+
+/**
+ * The records comment's body with `line` added: a record the body already holds is not added again, and with `replace`
+ * (a marker's prefix) the line that starts with it goes first. Past GitHub's size limit the oldest lines go, never the
+ * newest. Returns null when nothing changes.
+ */
+export function recordsBody(body, issue, line, { replace = null } = {}) {
+  const old = String(body || "").split("\n").slice(1).filter(Boolean);
+  if (old.includes(line)) return null;
+  const lines = [...old.filter((l) => !(replace && l.startsWith(replace))), line];
+  while (lines.length > 1 && [RECORDS(issue), ...lines].join("\n").length > GITHUB_COMMENT_MAX) lines.shift();
+  return [RECORDS(issue), ...lines].join("\n");
+}
+
+// One write at a time per PR in this process, so two records written together both land.
+const recordWrites = new Map();
+
+/** Add `line` to the PR's records comment (recordsBody), creating it on the first record. */
+export function recordOnPr(repo, prNumber, issue, line, opts, { replace = null } = {}) {
+  const key = `${repo.full}#${prNumber}`;
+  const next = (recordWrites.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      const ours = (c) => (selfLogin() ? isSelf(c) : trustedAuthor(c)) && (c.body || "").startsWith(RECORDS(issue));
+      const mine = ((await listComments(repo, prNumber, opts)) || []).find(ours);
+      const body = recordsBody(mine?.body, issue, line, { replace });
+      if (body === null) return mine;
+      return mine ? rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } }) : prComment(repo, prNumber, body, opts);
+    });
+  recordWrites.set(key, next);
+  return next;
+}
+
 /** The marker that says validation is green on a head (the review job waits for it). */
 export const validatedMarker = (issue, sha) => marker(issue, "validated", sha);
 
 export async function postValidated(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${validatedMarker(issue, sha)}\nPendulum: validation green on ${sha.slice(0, 7)}; ready for the reviewer.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${validatedMarker(issue, sha)} Pendulum: validation green on ${sha.slice(0, 7)}; ready for the reviewer.`, { token });
 }
 
 export async function isValidated(repo, prNumber, issue, sha, { token }) {
@@ -3432,7 +3473,7 @@ export async function isValidated(repo, prNumber, issue, sha, { token }) {
 export const handedOffMarker = (issue, sha) => marker(issue, "handed-off", sha);
 
 export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${handedOffMarker(issue, sha)}\nPendulum: ${sha.slice(0, 7)} goes to the review while its required checks run; the review stage waits for them beside its reviewer.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${handedOffMarker(issue, sha)} Pendulum: ${sha.slice(0, 7)} goes to the review while its required checks run; the review stage waits for them beside its reviewer.`, { token });
 }
 
 /**
@@ -3442,7 +3483,7 @@ export async function postHandedOff(repo, prNumber, issue, sha, { token }) {
 export const noProgressMarker = (issue, sha) => marker(issue, "no-progress", sha);
 
 export async function postNoProgress(repo, prNumber, issue, sha, { token }) {
-  await prComment(repo, prNumber, `${noProgressMarker(issue, sha)}\nPendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
+  await recordOnPr(repo, prNumber, issue, `${noProgressMarker(issue, sha)} Pendulum: a required check on ${sha.slice(0, 7)} made no progress; resuming through Draft waits for it up to the stage's wall clock.`, { token });
 }
 
 /**
@@ -3467,10 +3508,7 @@ const MERGEABLE = (issue) => `<!-- pendulum:${issue}:mergeable:`;
 
 /** Record on the PR the head Pendulum reviewed and validated: the only head it merges (or GitHub's update of it). */
 export async function recordMergeable(repo, prNumber, issue, sha, opts) {
-  const body = `${MERGEABLE(issue)}${sha} -->\nPendulum: ${sha.slice(0, 7)} is reviewed and validated; it merges once its required checks are green.`;
-  const mine = (await listComments(repo, prNumber, opts)).find((c) => isSelf(c) && (c.body || "").startsWith(MERGEABLE(issue)));
-  if (mine) return rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } });
-  return prComment(repo, prNumber, body, opts);
+  return recordOnPr(repo, prNumber, issue, `${MERGEABLE(issue)}${sha} --> Pendulum: ${sha.slice(0, 7)} is reviewed and validated; it merges once its required checks are green.`, opts, { replace: MERGEABLE(issue) });
 }
 
 const COVERED = (issue) => `<!-- pendulum:${issue}:covered:`;
@@ -3491,8 +3529,13 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
 
 /** The head recorded as mergeable on the PR, from Pendulum's own comment only, or null. */
 export async function recordedMergeable(repo, prNumber, issue, opts) {
-  const mine = (await listComments(repo, prNumber, opts)).find((c) => isSelf(c) && (c.body || "").startsWith(MERGEABLE(issue)));
-  return /^<!-- pendulum:\d+:mergeable:([0-9a-f]{40,64}) -->/.exec(mine?.body || "")?.[1] ?? null;
+  return mergeableOf(await listComments(repo, prNumber, opts), issue);
+}
+
+/** recordedMergeable from the PR's `comments` as read: the mergeable line of Pendulum's own records comment. */
+export function mergeableOf(comments, issue) {
+  const mine = (comments || []).find((c) => isSelf(c) && (c.body || "").startsWith(RECORDS(issue)));
+  return new RegExp(`^${MERGEABLE(issue)}([0-9a-f]{40,64}) -->`, "m").exec(mine?.body || "")?.[1] ?? null;
 }
 
 const errCode = (e) => (Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error");
