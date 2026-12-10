@@ -528,3 +528,13 @@ test("#891: a pass that streams nothing (waiting on a background command) has it
   await settle();
   assert.equal(bodies.length, after);
 });
+
+test("#899 a progress write whose rendered comment equals the last one that landed sends nothing", async () => {
+  const bodies = [];
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer: { write: async (b) => (bodies.push(b), 1), writeNow: (id, b) => (bodies.push(b), { ok: true }) } });
+  await progress("planning");
+  // A status with no run snapshot is not on the card: the comment these writes render is the one already written.
+  await progress.live("reading the issue", { force: true });
+  await progress.live("reading the issue", { force: true });
+  assert.equal(bodies.length, 1);
+});
