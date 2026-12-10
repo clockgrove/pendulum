@@ -4,7 +4,7 @@
 // Only setup's app step creates an App (lib/app-manifest.mjs); everything here verifies and uses the one it is given.
 import { hosted } from "./hosted-calls.mjs";
 import { createSign } from "node:crypto";
-import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, downFor, networkBack, quotaNow, spentCandidate, spentResetOf, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
+import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, downFor, fetchFailureCode, networkBack, quotaNow, spentCandidate, spentResetOf, stoppedWaiting, unreachableCode, waitingOutages } from "./network.mjs";
 
 const b64url = (buf) => Buffer.from(buf).toString("base64").replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
 
@@ -90,7 +90,7 @@ async function fetchOrNoAnswer(url, init) {
     try {
       return await fetch(url, init);
     } catch (e) {
-      const code = causeCode(e);
+      const code = await fetchFailureCode(e, url);
       const origin = new URL(url).origin;
       if (unreachableCode(code) && waitingOutages()) {
         await networkBack(origin, code);

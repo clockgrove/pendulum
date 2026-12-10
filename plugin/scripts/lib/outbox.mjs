@@ -14,7 +14,7 @@ import { backend } from "./backend.mjs";
 import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
-import { LEGACY_POINTER_HEAD, lfsEndpoint, lfsPinArgs, lfsQuotaLine, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, lfsBatch, lfsEndpoint, lfsPinArgs, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -100,28 +100,19 @@ export const gitAtLeast = (v, min) => {
 };
 
 /**
- * The HTTP status a remote refused a git or Git LFS request with, as git, curl and git-lfs print it (`The requested URL
- * returned error: 403`, `RPC failed; HTTP 413`, LFS's `HTTP 404` / `Client error: … 403`): a 4xx is the remote's answer.
- * 408 and 429 (a timeout, a rate limit) are no refusal of the request, and a 5xx is the remote failing, not answering.
- */
-const GIT_REFUSED = /(returned error:|RPC failed; HTTP|HTTP|Client error:?.*?) 4(?!29|08)\d\d\b/i;
-
-/**
  * Whether a failed git network command (fetch, ls-remote, push, lfs push) may go again within GIT_RETRY's bound: it
- * ended with an exit code (not timed out or killed) and nothing in its output is a final answer from the remote. For a
- * push, git's porcelain line for `ref` decides by its status alone, never by the reason's words: GitHub's
- * `[remote rejected]` and `[remote failure]` go again whatever the reason (GitHub fails on its side with reasons of
- * any wording), and once the tries are spent a reachability probe decides between an outage and a refusal that
- * stands (the push's refusal path); git's own `[rejected]` (a stale lease) and a done line are answers. For any
- * command, an HTTP 4xx refusal (GIT_REFUSED) is an answer. Anything else (a dropped connection, DNS, TLS, a 5xx, a
- * timeout of the remote) never completed. A refusal git reports without a status (a missing ref, a 401's
- * `Authentication failed`) is tried again within GIT_RETRY's bound before it stands.
+ * ended with an exit code (not timed out or killed), and, for a push, git's porcelain line for `ref` does not answer it.
+ * That line decides by its status alone, never by the reason's words: GitHub's `[remote rejected]` and
+ * `[remote failure]` go again whatever the reason (GitHub fails on its side with reasons of any wording); git's own
+ * `[rejected]` (a stale lease) and a done line are answers. Any other failure goes again: what git, curl or git-lfs
+ * printed is never read. The bound ends the retries, and then GitHub's API reachability probe (unreachableNow) decides
+ * between this machine's network (an outage) and a refusal that stands: in the retries of a stage that waits outages
+ * out, and on the push's refusal path (pushOutage).
  */
 export function gitTransport(r, ref = null) {
   if (!r || r.code === 0 || r.timedOut || r.code == null) return false;
   const line = ref ? refLine(r, ref) : null;
-  if (line) return /^\[remote (rejected|failure)\]/.test(String(line[2] || "").trim());
-  return !GIT_REFUSED.test(`${r.stdout}\n${r.stderr}`);
+  return line ? /^\[remote (rejected|failure)\]/.test(String(line[2] || "").trim()) : true;
 }
 
 /** git's porcelain line for `ref` in a push's output, split at its tabs, or undefined. */
@@ -409,6 +400,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     errorCause: null,
     // The fence check (fence-check.mjs openFenceCheck), set by the stage once its decider exists; null: none asked.
     fenceCheck: null,
+    // The Git LFS refusal check (lfs.mjs openLfsCheck), set by the stage beside the fence check; null: none asked.
+    lfsCheck: null,
     lfsRefused: false,
     head: null,
     conflicts: [],
@@ -1536,10 +1529,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // The tree's paths are oids: no path filter of the repository's (lfs.fetchinclude and lfs.fetchexclude, which a
       // branch's .lfsconfig may set) may drop them. Command-line config outranks .lfsconfig.
       const fetched = wants.code === 0 ? await git([...lfsPinArgs(remote), "-c", "lfs.fetchinclude=", "-c", "lfs.fetchexclude=", "lfs", "fetch", "origin", wants.stdout.trim()], { timeoutMs: ms() }) : wants;
-      if (fetched.code !== 0 || fetched.timedOut) {
-        const out = `${fetched.stdout}\n${fetched.stderr}`;
-        const quota = lfsQuotaLine(out);
-        warnings.push(fetched.timedOut ? "the Git LFS fetch ran out of the stage's time" : quota ? `Git LFS refused the download (quota): ${quota}` : `Git LFS objects could not be fetched: ${out.split("\n").map((l) => l.trim()).find((l) => /error|fatal|failed|denied|not found/i.test(l))?.slice(0, 200) || `exit ${fetched.code}`}`);
+      if (fetched.timedOut) warnings.push("the Git LFS fetch ran out of the stage's time");
+      else if (fetched.code !== 0) {
+        // Why, from GitHub's Git LFS batch API asked for the same download, as for an upload (lfsRefusal), never from
+        // git-lfs's words.
+        const why = await lfsRefusal(wants.code === 0 ? await lfsBatch(lfsEndpoint(remote), token(), absent, { operation: "download" }) : null, box.lfsCheck?.judge);
+        warnings.push(why.refused ? `Git LFS refused the download${why.quota ? " (quota)" : ""}${why.said}` : `Git LFS objects could not be fetched (exit ${fetched.code})`);
       }
     }
     // Only what the checkout's store lacks crosses over, replacing a file of the wrong size there.
@@ -1654,11 +1649,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.lfsWarning = (await box.lfsHandOver(head).catch(() => ({ warning: "Git LFS objects could not be handed to the checkout" }))).warning;
   };
 
-  /** The workflow files `head` has unlike the default branch, and whether the branch itself changed any of them. */
-  const workflowDrift = async (head) => {
+  /** The workflow files the branch itself changed since its merge-base with the default branch that still differ from it. */
+  const workflowOwn = async (head) => {
     const differ = (await names([base, head]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
     const own = (await names([`${base}...${head}`]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
-    return { paths: differ, own: own.filter((f) => differ.includes(f)) };
+    return own.filter((f) => differ.includes(f));
   };
 
   /**
@@ -2104,12 +2099,15 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (!pin.length) return refuse("the remote has no https Git LFS endpoint to pin the media upload to", { lfs: true });
       for (let k = 0; k < media.objects.length; k += 100) {
         // An upload of objects GitHub already holds sends nothing, so a batch goes again whole.
-        const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...media.objects.slice(k, k + 100).map((o) => o.oid)]);
+        const batch = media.objects.slice(k, k + 100);
+        const up = await net("lfs push", [...pin, "lfs", "push", "--object-id", "origin", ...batch.map((o) => o.oid)]);
         if (up.code !== 0) {
-          const out = `${up.stdout}\n${up.stderr}`;
-          const quota = lfsQuotaLine(out);
-          // GitHub's quota line as it is; any other output (which can name a path on this machine) to the log alone.
-          return refuse(quota ? `Git LFS refused the upload (quota or storage): ${quota}` : commandFailed("Git LFS upload failed", { code: up.code, stderr: out }).message, { lfs: !!quota, kind: quota ? "lfs-quota" : "" });
+          // The cause from GitHub's Git LFS batch API, asked for the same upload: its status and object codes
+          // (lfsQuotaOf), else the decision model on its message (lfsCheck): lfsRefusal. A refusal of the API's own stays a
+          // Git LFS one (`lfs`) whatever the judgement. What git-lfs printed (which can name a path on this machine) is
+          // never read, and goes to the log alone.
+          const why = await lfsRefusal(await lfsBatch(lfsEndpoint(remote), token(), batch), box.lfsCheck?.judge);
+          return refuse(why.refused ? `Git LFS refused the upload${why.quota ? " (quota or storage)" : ""}${why.said}` : commandFailed("Git LFS upload failed", { code: up.code, stderr: `${up.stdout}\n${up.stderr}` }).message, { lfs: why.refused, kind: why.quota ? "lfs-quota" : "" });
         }
       }
     }
@@ -2130,9 +2128,11 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       // outage bounds (network.mjs). An answer means the refusal stands.
       const down = pushOutage(r, `refs/heads/${branch}`, remoteOrigin ? await unreachableNow([remoteOrigin]) : null);
       if (down) throw Object.assign(new Error(`git push of refs/heads/${branch}: this machine could not reach ${new URL(down.origin).host} (${down.code}) after every try`), { offline: true, origin: down.origin, code: down.code, since: r.failingSince ?? OUTAGE.now(), endpoint: "git push" });
-      // GitHub's refusal of a workflow file the token may not write, read only from its own reason on this ref's
-      // porcelain line: named with its cause, in Pendulum's own words. Anything else is a plain refusal.
-      if (out.some((l) => workflowScopeRefused(l, branch))) return refuse(workflowScopeReason({ branch, defaultBranch, ...(await workflowDrift(head).catch(() => ({}))) }));
+      // GitHub's refusal of a branch that itself changes workflow files, by a minted token without the workflows
+      // permission (workflowScopeRefused: the ref's porcelain status, git's merge-base diff, the token's known
+      // permissions; never GitHub's reason): named with its cause, in Pendulum's own words. Anything else is a plain refusal.
+      const own = await workflowOwn(head).catch(() => []);
+      if (workflowScopeRefused({ out, branch, own, permissions: token.permissions?.() ?? null })) return refuse(workflowScopeReason({ branch, own }));
       return refuse(pushRefusal({ branch, out, code: r.code, where: logName() }));
     }
     // GitHub's head must now be exactly the commit Pendulum checked. Its reads lag a push at times: five reads over about

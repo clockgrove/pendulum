@@ -181,13 +181,23 @@ test("#534: a count read that crosses a second puts the reset no earlier than Gi
   assert.ok(spentResetOf(headers, count, START) < reset * 1000, "read against the refusal's time it would be early");
 });
 
+test("#965: a 403 is the rate limit by its headers or its documentation_url, never its message", () => {
+  // A secondary limit's 403 with neither header: its body's documentation_url, a plain value, names the section.
+  const headers = new Headers({ "x-ratelimit-remaining": "4999" });
+  const secondary = JSON.stringify({ message: "reworded", documentation_url: "https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits" });
+  assert.equal(answerError("POST /x", 403, headers, secondary).rateLimited, true);
+  // The same words with another section (no access): a refusal for another reason.
+  const denied = JSON.stringify({ message: "You have exceeded a secondary rate limit.", documentation_url: "https://docs.github.com/rest/issues/comments#create-an-issue-comment" });
+  assert.equal(answerError("POST /x", 403, headers, denied).rateLimited, false);
+});
+
 test("#420: GitHub's count of the quota (GET /rate_limit), not the answer's words, says a refusal is the primary limit spent", () => {
   const reset = Math.ceil((START + 20 * 60_000) / 1000);
   const headers = new Headers(spentHeaders(START + 20 * 60_000));
   const left = (remaining) => quotaNow({ resources: { core: { limit: 5000, remaining, reset } } }, "core");
   // A 403 on the last quota point for another reason (no access, abuse detection), and a 429 with no Retry-After whose
   // quota still has points (a secondary limit): rate limited, a candidate, but the count has some left: not spent.
-  for (const [status, message] of [[403, "Resource not accessible by integration"], [403, "You have triggered an abuse detection mechanism."], [429, "Too many requests."]]) assert.equal(rateLimitOf(status, headers, message), true, message);
+  for (const status of [403, 429]) assert.equal(rateLimitOf(status, headers), true, String(status));
   assert.equal(spentCandidate(headers), true);
   assert.equal(spentResetOf(headers, left(4999), START), null);
   // GitHub's primary limit in words the client has never seen: the count has none left, so it is spent until its reset.

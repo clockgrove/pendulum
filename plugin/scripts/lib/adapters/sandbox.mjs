@@ -21,7 +21,7 @@
  * @property {(node: string) => string} baseImage  The vendor's image an image build starts from, for a Node.js version.
  * @property {{ networkAllowList: boolean, users: boolean, stopKeepsFiles: boolean, autoResume: boolean }} capabilities
  * @property {(spec: CreateSpec) => Promise<{ id: string, expiresAt: string | null }>} create  A running sandbox; `id` is what Pendulum records, `expiresAt` when the vendor ends its session.
- *   A `timeoutMs` past the plan's session cap is refused `invalid` (HTTP 400), with `limitMs` the cap when the vendor's answer states it.
+ *   A `timeoutMs` past the plan's session cap is refused `invalid` (HTTP 400).
  * @property {(id: string, spec: RunSpec) => Promise<RunResult>} run  Output streams to the callbacks as it arrives.
  * @property {(id: string, name: string) => Promise<{ name: string, home: string }>} addUser  An unprivileged user: no sudo, its own home.
  * @property {(id: string, files: { path: string, content: string | Uint8Array, mode?: number }[]) => Promise<void>} writeFiles  As the default user; absolute paths.
@@ -29,8 +29,9 @@
  * @property {(id: string) => Promise<void>} stop  Ends the VM, keeps the files (and the users) for resume.
  * @property {(id: string) => Promise<{ expiresAt: string | null }>} resume  A stopped sandbox running again with its files, and when that session ends.
  * @property {(id: string, ms: number) => Promise<{ expiresAt: string | null }>} extend  The running session ends `ms` later than it would have; the vendor's plan caps the total.
- * @property {() => Promise<{ account: string | null, plan: string | null, status: string | null }>} account  Which account the
- *   credentials act for (a name, never an id) and its plan, as the vendor reports them: the plan sets the session's ceiling.
+ * @property {() => Promise<{ account: string | null, plan: string | null, status: string | null, sessionMs: number | null }>} account  Which account the
+ *   credentials act for (a name, never an id) and its plan, as the vendor reports them, and `sessionMs` the longest session
+ *   that plan grants (null for a plan the adapter does not know): the plan sets the session's ceiling.
  * @property {(id: string) => Promise<void>} destroy  The sandbox and everything it saved, gone; a missing one is not an error.
  * @property {(filter: { tag: [string, string] }) => Promise<Listed[]>} list  By one tag, for the sweep.
  * @property {(id: string) => Promise<Usage>} usage  Totals across every session so far, priced at list rates.
@@ -51,8 +52,7 @@ export const ERROR_CODES = Object.freeze(["invalid", "auth", "not_found", "confl
 export class SandboxError extends Error {
   /**
    * @param {string} code one of ERROR_CODES @param {string} message
-   * @param {{ vendor?: string, status?: number, vendorCode?: string, limitMs?: number, cause?: unknown }} [info]  `limitMs`: the
-   *   most the vendor accepts for the value it refused (a create's session), when its answer states it.
+   * @param {{ vendor?: string, status?: number, vendorCode?: string, cause?: unknown }} [info]
    */
   constructor(code, message, info = {}) {
     super(message, info.cause === undefined ? undefined : { cause: info.cause });
@@ -62,7 +62,6 @@ export class SandboxError extends Error {
     this.vendor = info.vendor ?? null;
     this.status = info.status ?? null;
     this.vendorCode = info.vendorCode ?? null;
-    this.limitMs = Number.isFinite(info.limitMs) && info.limitMs > 0 ? info.limitMs : null;
   }
 }
 

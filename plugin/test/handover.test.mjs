@@ -711,11 +711,12 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   assert.match((await apply(true)).why, /^pendulum-handover\/7 is already on origin with another change; delete it, .*; nothing was pushed$/);
   assert.equal(gitFailure("To github.com:acme/app.git\n ! [rejected]        abc -> pendulum-handover/7 (non-fast-forward)\nerror: failed to push some refs\nhint: Updates were rejected\n"), "! [rejected]        abc -> pendulum-handover/7 (non-fast-forward)");
   assert.equal(gitFailure("fatal: could not read from remote repository\n"), "fatal: could not read from remote repository");
-  // A rerun after a --push that opened the PR: gh says it exists, and that is the PR, not a failure to retry.
+  // #965: a rerun after a --push that opened the PR: GitHub lists it open for the branch (GET pulls?head=, a plain value
+  // here), and that is the PR, not a failure to retry; gh's words never decide.
   const url = "https://github.test/acme/app/pull/12";
   assert.deepEqual(prCreated({ code: 0, stdout: `${url}\n`, stderr: "" }), { url });
-  assert.deepEqual(prCreated({ code: 1, stdout: "", stderr: `a pull request for branch "pendulum-handover/7" into branch "main" already exists:\n${url}\n` }), { url, already: true });
-  assert.deepEqual(prCreated({ code: 1, stdout: "", stderr: "GraphQL: Resource not accessible by integration\n" }), { why: "GraphQL: Resource not accessible by integration" });
+  assert.deepEqual(prCreated({ code: 1, stdout: "", stderr: "reworded by gh\n" }, [{ number: 12, html_url: url }]), { url, already: true });
+  assert.deepEqual(prCreated({ code: 1, stdout: "", stderr: `a pull request for branch "pendulum-handover/7" into branch "main" already exists:\n${url}\n` }, []), { why: url });
   const body = handoverPrBody({ issue: 7, url: trusted.url });
   assert.match(body, /^Refs #7\n/);
   assert.doesNotMatch(body, /\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #7/i, "the Objective's own PR closes it");

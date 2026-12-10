@@ -5666,7 +5666,9 @@ async function handoverForPerson(issue, flags) {
       if (done.code !== 0) return fail(`git push failed: ${gitFailure(done.stderr)}`);
       continue;
     }
-    const opened = prCreated(done);
+    // A failed create: GitHub's list of the branch's open pull requests says whether one is already there.
+    const open = done.code === 0 ? [] : await rest(`repos/${repo.full}/pulls?head=${encodeURIComponent(`${repo.owner}:${branch}`)}&state=open`, opts).catch(() => []);
+    const opened = prCreated(done, open);
     if (opened.why) return fail(`gh pr create failed: ${opened.why}; run \`pendulum handover ${issue} --push\` again to open it`);
     process.stdout.write(`${opened.url}\n`);
     if (opened.already) log(`#${issue}: the pull request for ${branch} was already open`);
@@ -5682,14 +5684,15 @@ export const gitFailure = (stderr) => {
 };
 
 /**
- * What `gh pr create` (`done`: {code, stdout, stderr}) came to: {url} for a pull request it opened, {url, already} for
- * one that was already open for the branch (a rerun of a --push that opened it), else {why}, gh's last line.
+ * What `gh pr create` (`done`: {code, stdout, stderr}) came to: {url} for a pull request it opened (the URL gh prints
+ * on stdout); after a failure, {url, already} for one GitHub lists open for the branch (`open`, its answer to
+ * GET pulls?head=<owner>:<branch>&state=open, read after the failure: a rerun of a --push that opened it), else {why},
+ * gh's last line. gh's words never decide.
  */
-export function prCreated(done) {
-  const out = `${done.stdout ?? ""}\n${done.stderr ?? ""}`;
-  const url = /https:\/\/\S+\/pull\/\d+/.exec(out)?.[0] ?? "";
-  if (done.code === 0) return { url: url || String(done.stdout ?? "").trim() };
-  if (/already exists/.test(out) && url) return { url, already: true };
+export function prCreated(done, open = []) {
+  if (done.code === 0) return { url: String(done.stdout ?? "").trim().split("\n").at(-1) ?? "" };
+  const listed = (open || []).find((p) => typeof p?.html_url === "string");
+  if (listed) return { url: listed.html_url, already: true };
   return { why: String(done.stderr || done.stdout || "").trim().split("\n").at(-1)?.slice(0, 200) ?? "" };
 }
 

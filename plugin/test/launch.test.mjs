@@ -9,7 +9,8 @@ import { test } from "node:test";
 import { renderWorkflow } from "../scripts/setup.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { dispatchLatency, launchDecision, launchEvent, launchedSince, marker, pickSandbox, reviewRequestOf, sandboxMarkerLine, sandboxRecord, sandboxTags, setSelf, stageHolds } from "../scripts/lib/logic.mjs";
-import { START, launchCue } from "../scripts/launch.mjs";
+import { START, createRetryMs, launchCue } from "../scripts/launch.mjs";
+import { planSessionMs } from "../scripts/lib/adapters/sandbox-vercel.mjs";
 
 const REPO = "o/r";
 const human = { type: "User", login: "kirk" };
@@ -312,4 +313,19 @@ test("workflow template: only a person's ready_for_review is a cue (#47), every 
   const outputs = Object.keys(parseYaml(readFileSync(join(import.meta.dirname, "..", "..", "action.yml"), "utf8")).outputs);
   for (const [, name] of rendered.matchAll(/steps\.[fw]\.outputs\.([a-z_0-9]+)/g)) assert.ok(outputs.includes(name), `the Action has an output ${name}`);
   assert.deepEqual(doc.jobs.launch.permissions, { contents: "read", actions: "write" });
+});
+
+test("#965: a create refused for its length asks again at the plan's cap, read from the plan Vercel names, not the refusal's words", () => {
+  const refused = { code: "invalid", status: 400, vendorCode: "bad_request" };
+  const hours = (h) => h * 3_600_000;
+  // GET /v2/teams' billing.plan, a plain value: Pro's cap is 24 hours, Hobby's 45 minutes; an unknown plan has none.
+  assert.equal(createRetryMs(refused, hours(30), planSessionMs("pro")), hours(24));
+  assert.equal(createRetryMs(refused, hours(2), planSessionMs("hobby")), 45 * 60_000);
+  assert.equal(createRetryMs(refused, hours(2), planSessionMs("startup")), 45 * 60_000, "an unknown plan: the session every plan grants");
+  assert.equal(createRetryMs({ code: "quota", status: 402 }, hours(30), planSessionMs("pro")), null);
+});
+
+test("#965: a create refused under its plan's cap (a trial, a custom limit) asks again at the session every plan grants", () => {
+  // Pro reads 24 hours, yet a 2-hour session was refused: the team's real cap is lower, so 45 minutes, as before.
+  assert.equal(createRetryMs({ code: "invalid", status: 400 }, 2 * 3_600_000, planSessionMs("pro")), 45 * 60_000);
 });

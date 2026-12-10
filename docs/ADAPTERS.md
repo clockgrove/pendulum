@@ -16,7 +16,7 @@ A stage runs in one sandbox session of `timeout_minutes` plus about 16 minutes, 
 | `writeFiles(id, [{path, content, mode}])`, `readFile(id, path)` → `Buffer \| null` | As the default user, absolute paths. |
 | `stop(id)`, `resume(id)` → `{expiresAt}` | Stop ends the VM and keeps files and users; resume starts a new session. |
 | `extend(id, ms)` → `{expiresAt}` | The session ends `ms` later, up to the plan's cap. |
-| `account()` → `{account, plan, status}` | The credentials' account (a name, never an id) and plan, logged once per start. |
+| `account()` → `{account, plan, status, sessionMs}` | The credentials' account (a name, never an id) and plan, logged once per start; `sessionMs`: the longest session that plan grants, or null. |
 | `destroy(id)` | Sandbox and saved state gone; a missing one is no error. |
 | `list({tag: [key, value]})` → `[{id, state, tags, createdAt}]` | By one tag. |
 | `usage(id)` → `{wallMs, activeCpuMs, vcpus, memoryMb, egressBytes, ingressBytes, storedBytes, usd, basis, rates}` | Totals across sessions at list rates. `storedBytes`: the stop snapshot, or null. |
@@ -55,6 +55,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | no progress, which Blocks; a red matched only by its folded failure lines gets the next fix pass |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
 | Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change that setup, install, the setup guard and protected paths leave out, with the maintainers' decisions and the red's lead lines as data | refused; the refusal says only the plan's `Files:` lines let it in |
+| Git LFS refusal check | `lib/lfs.mjs` `openLfsCheck` | per Git LFS refusal whose batch API status and object codes name no cause | no quota: the refusal Blocks as setup, still named as Git LFS's |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |
 | Plan-answer check | `lib/plan-answer.mjs` | per repository a plan-time Question named | no comment answers it: the Question says so and names both ways out (a decision model, or a split), and a rerun on a reply stops at its plan |
 | Lapse check | `lib/lapse-check.mjs` | `serve`, on a stage that ended with no exit record | the lapse is resumed once |
@@ -190,7 +191,7 @@ The launcher starts the stage detached as the sandbox's default user, and exits.
 - **The harness's own sandbox.** Each harness runs its commands in bubblewrap inside the agent's confinement, with local mode's lists and `allowed_domains` as the network allow list. The start command installs bubblewrap and socat for every harness, ripgrep for Claude Code, and slirp4netns, iptables and iproute2 for Copilot. Package steps run with only `HOME` and `PATH`.
 - **Confinement without systemd** (`proc.mjs` `NAMESPACE_WRAP`): `unshare`, `setpriv` and a cgroup v2 group. Every mount is read-only, nosuid and nodev (`/dev`: read-only and nosuid) except `/proc`, `/dev/pts`, the agent's home and its private temp and lock directories. The agent has its own PID namespace, no capabilities and umask 077. Proof: `PENDULUM_CHECK_AGENT=1 node bench/sandbox-check.mjs --agent` in a throwaway VM.
 - **Open to every uid:** user namespaces, and no netfilter, so no per-uid network rule. Something outside the guest answers HTTP on TCP port 23456; Pendulum does not block it.
-- **Fresh session per stage, fitted to what the vendor grants.** A create asks for `timeout_minutes` plus 16 minutes. A plan with a lower cap refuses with HTTP 400 `bad_request`. The launcher then asks at the stated cap (45 minutes if none) and extends toward the rest. The stage's wall clock ends six minutes before the session. A stage the session cut Blocks naming the vendor's cap. Vercel Pro's documented maximum session is 24 hours.
+- **Fresh session per stage, fitted to what the vendor grants.** A create asks for `timeout_minutes` plus 16 minutes. A plan with a lower cap refuses with HTTP 400 `bad_request`. The launcher then asks at the plan's cap (`account()`'s `sessionMs`; 45 minutes when the plan is unknown or its cap is not under the refused session) and extends toward the rest. The stage's wall clock ends six minutes before the session. A stage the session cut Blocks naming the vendor's cap. Vercel Pro's documented maximum session is 24 hours.
 - **From the image.** A new sandbox starts from the adopter's image, else the base image with a cold setup. Setup re-runs either way, because a snapshot keeps files, not processes.
 - **Waits.** Between stages the sandbox is stopped. Inside a stage (its required checks) it keeps running, because a resume would wipe the agent's checkout.
 - **Spend.** The stage's progress comment carries its model dollars; its artifact is marked `spendInProgress`, so `daily_usd` counts them once.

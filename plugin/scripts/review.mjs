@@ -45,6 +45,7 @@ import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
 import { GOALS, openDrift } from "./lib/drift.mjs";
 import { openFenceCheck } from "./lib/fence-check.mjs";
+import { openLfsCheck } from "./lib/lfs.mjs";
 import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
@@ -1758,6 +1759,8 @@ async function main() {
   const drift = openDrift({ inputs, progress, stage: decisionStage });
   // The fence check (lib/fence-check.mjs): an answer or fix pass's toolchain change outside its scope goes only on its yes.
   outbox.fenceCheck = openFenceCheck({ inputs, stage: decisionStage });
+  // The Git LFS refusal check (lib/lfs.mjs): a refused upload whose status names no cause.
+  outbox.lfsCheck = openLfsCheck({ inputs, stage: decisionStage });
   // The answer gate's decision model (answerDecider): triage's model, through the stage's decider; with none, every
   // answer that committed gets a review pass.
   const answerAsk = answerDecider({ inputs, stage: decisionStage });

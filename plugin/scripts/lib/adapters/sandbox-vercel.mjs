@@ -33,26 +33,22 @@ export const VERCEL_RATES = Object.freeze({
 /** Node.js majors Vercel has a managed image for; any other version starts from the universal image (Node.js 24). */
 const NODE_IMAGES = new Set(["22", "24", "26"]);
 
-const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 /**
- * The session cap a refused create states, in milliseconds: Vercel answers a `timeout` past the plan's with HTTP 400,
- * `bad_request` and "`timeout` should be <= 45m" (or "<= 1d"), and says it nowhere else. Only the retry's size is read
- * from the message; whether to retry is decided on the status and the code. Null when the answer names no cap.
+ * The longest session each Vercel plan grants (the plan's `billing.plan` from GET /v2/teams/{id}), as the SDK's README
+ * states it for the pinned @vercel/sandbox: 45 minutes on Hobby, 24 hours on Pro and Enterprise. A create asking for
+ * more is refused (HTTP 400); the launcher asks again at the plan's cap (launch.mjs createSession).
  */
-export function statedLimitMs(status, vendorCode, message) {
-  if (status !== 400 || vendorCode !== "bad_request" || typeof message !== "string") return null;
-  const m = /`?timeout`?\s+should be\s*<=\s*(\d+(?:\.\d+)?)\s*([smhd])\b/.exec(message);
-  const ms = m ? Math.round(Number(m[1]) * UNIT_MS[m[2]]) : NaN;
-  return Number.isFinite(ms) && ms > 0 ? ms : null;
-}
+export const PLAN_SESSION_MS = Object.freeze({ hobby: 45 * 60_000, pro: 24 * 3_600_000, enterprise: 24 * 3_600_000 });
+
+/** The session cap of the plan Vercel names (`billing.plan`), or null for a plan not in PLAN_SESSION_MS. */
+export const planSessionMs = (plan) => (typeof plan === "string" && Object.hasOwn(PLAN_SESSION_MS, plan.toLowerCase()) ? PLAN_SESSION_MS[plan.toLowerCase()] : null);
 
 /** A vendor failure as a SandboxError, decided on the HTTP status and Vercel's `error.code`, never the message. */
 export function vendorError(err) {
   if (err instanceof SandboxError) return err;
   const status = err?.response?.status ?? null;
   const vendorCode = err?.json?.error?.code ?? (err?.name === "StreamError" ? err.code : null) ?? null;
-  const limitMs = statedLimitMs(status, vendorCode, err?.json?.error?.message ?? err?.message);
-  const info = { vendor: VENDOR, status, vendorCode, ...(limitMs ? { limitMs } : {}), cause: err };
+  const info = { vendor: VENDOR, status, vendorCode, cause: err };
   const msg = `vercel: ${err?.message || err?.name || String(err)}`;
   if (err?.name === "SandboxUserAlreadyExistsError") return new SandboxError("conflict", msg, info);
   if (status === null) {
@@ -241,7 +237,8 @@ export async function open(env = process.env) {
         return res.json();
       });
       const word = (v) => (typeof v === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(v) ? v : null);
-      return { account: word(r?.slug), plan: word(r?.billing?.plan), status: word(r?.billing?.status) };
+      const plan = word(r?.billing?.plan);
+      return { account: word(r?.slug), plan, status: word(r?.billing?.status), sessionMs: planSessionMs(plan) };
     },
 
     async destroy(id) {
