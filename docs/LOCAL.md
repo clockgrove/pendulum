@@ -60,10 +60,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
    - Only Pendulum's own process reads the file, never through an environment variable.
      It must be a regular file with one link and no group or world bits.
    - Its `~/.config/pendulum` must be no symlink and inside no harness home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or another login folder); otherwise `serve` refuses to start.
-   - A key that cannot be used makes the stage log a code once: `no-key`, `key-dir-exposed`, `key-dir-symlink`, `key-file-not-regular`, `key-file-links`, `key-file-mode`, `key-file-empty` or `key-file-<errno>`.
-     `pendulum doctor` warns on every code but `no-key`.
    - Triage's rerun needs the token's Actions write; with read only, every red goes to the fix pass.
-     Doctor checks the permission by asking GitHub to rerun workflow run 0: 403 warns, 404 passes.
    - `PENDULUM_TRIAGE_MODEL`, `PENDULUM_DRIFT_MODEL` and `PENDULUM_DECISION_ROUTE` work as on the Action (INSTALL.md).
      The rebase check's content judgement needs git 2.40 or later.
 5. Run `pendulum serve` from a clone of the repository, or `/pendulum:pendulum-serve` in a session.
@@ -176,7 +173,7 @@ An Objective that ends with a Question or a Block waits for a trusted answer, as
 - **A comment answering a Question on the issue** from someone who can push; the worker reruns once the answer check reads it as a decision.
 - **Marking the PR ready,** for a Question its draft PR asks; the next tick reviews it.
 
-A trusted Draft removal wins over marking the PR ready ([Choose the harness and models](USAGE.md#choose-the-harness-and-models)).
+A trusted Draft removal wins over marking the PR ready ([Blocked and Question](USAGE.md#blocked-and-question)).
 Marking a plan-time Question's PR ready starts a review that can merge the partial work, so answer that one on the issue.
 
 ### Waiting on the queue
@@ -271,7 +268,8 @@ A stage that resumes a killed stage's session counts only what the session added
 ### This machine's network
 
 A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage rather than crashing it.
-A GitHub 5xx or a busy provider, past the client's own retries, ends the stage `paused` at once.
+A GitHub 5xx, past the client's own retries, ends the stage `paused` at once.
+A busy provider is waited out in place on the same doubling, and the pass reruns from its session.
 A lost network is waited out in place, and a cut-off harness pass reruns from its session, at most twice.
 After `PENDULUM_LOCAL_WAIT_MINUTES` (15), or the stage's wall clock if less, the stage ends `paused`, keeping its lease.
 
@@ -653,8 +651,9 @@ Pendulum makes visible only what the repository's commands need, read-only:
 - **The package manager:** the pnpm or yarn `packageManager` (else the lockfile) names, as your PATH resolves it (corepack, a standalone install, or mise, asdf or Volta).
 - **Other tools:** each command word in the validation, setup and install commands and the `package.json` scripts they run, resolved through mise, asdf, Volta, pyenv or rbenv pins.
 
-A word from a `package.json` script, which the agent can edit, gets its executable alone.
-Nothing in your home root, near a credential store, or sandbox-writable is ever exposed, nor `pendulum`, `claude`, `codex`, `copilot`, `srt` or `bwrap`.
+A tool whose install is all its own (a pyenv or rbenv version, a Homebrew Cellar keg, `/nix/store`, `/opt/<name>`, `/usr/local`) gets that install, whichever command names it.
+Otherwise a word from a `package.json` script, which the agent can edit, gets its executable alone.
+Nothing in your home root, near a credential store, or sandbox-writable is ever exposed, and a `package.json` script never exposes `pendulum`, `claude`, `codex`, `copilot`, `srt` or `bwrap`.
 rustup's proxies are not supported.
 `serve` names any word it cannot resolve.
 
