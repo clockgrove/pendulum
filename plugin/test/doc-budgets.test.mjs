@@ -14,7 +14,6 @@ const BUDGETS = {
   "docs/USAGE.md": 5500,
   "docs/REPORT.md": 4500,
   "docs/LOCAL.md": 8000,
-  "docs/PLAN.md": 19000,
   "docs/ADAPTERS.md": 6000,
   "bench/README.md": 3500,
 };

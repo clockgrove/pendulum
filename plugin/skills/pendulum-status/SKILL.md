@@ -22,12 +22,7 @@ For the other open issues, run `pendulum status` ([reference.md](reference.md), 
 
 ## Blocked
 
-Read the issue's comments (`gh issue view <issue> --repo OWNER/NAME --comments`) and take Pendulum's latest Blocked notice: its first line is the marker `<!-- pendulum:<issue>:blocked:` and its text says `Blocked (<stage>):`. Relay its reason, its fix and its last paragraph, and offer only the way on that paragraph names; an older notice without one, its cause's ([reference.md](reference.md), Block causes; no cause line: `work`):
-
-- **"Resume, don't restart"** (`resume`): apply the notice's fix, then [resume through Draft](reference.md#resume-through-draft). It goes on from its branch and PR.
-- **"Resume once the cause is fixed"** (`work`): resume through Draft. Restart only when the user wants to redo the work.
-- **"To keep the work instead of restarting"**: apply the fix, then retry the requested restart with pendulum-restart or resume through Draft to keep the work.
-- **"Neither a resume nor a restart gets past this"**: its author cannot push. Offer that someone who can push files it again (the pendulum-file skill).
+Read the issue's comments (`gh issue view <issue> --repo OWNER/NAME --comments`) and take Pendulum's latest Blocked notice: its first line is the marker `<!-- pendulum:<issue>:blocked:` and its text says `Blocked (<stage>):`. Relay its reason, its fix and its last paragraph, and offer only the way on that paragraph names: the notice's fix, then [resume through Draft](reference.md#resume-through-draft) or a restart (pendulum-restart); when its author cannot push, someone who can files it again (pendulum-file). An older notice without that paragraph: its cause's way on ([reference.md](reference.md), Block causes; no cause line: `work`).
 
 ## Question
 

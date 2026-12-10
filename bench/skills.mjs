@@ -6,9 +6,8 @@
  * loaded on demand). The file holds only those per-skill entries, each on lines of its own, so two
  * changes to different skills merge without a conflict; the one digest over all of them is
  * computed from the entries wherever it is read (skillsDigest), and the scorecard carries it so
- * every row names the skills it ran on (PLAN.md: skills are versioned in the bench, one page
- * each, and no line is added without a scored Objective). The one-page cap applies to SKILL.md
- * only. `--check` exits 3 when the recorded entries differ from the tree (a skill or one of its
+ * every row names the skills it ran on. The one-page cap (doctor.mjs SKILL_PAGE) applies to
+ * SKILL.md only. `--check` exits 3 when the recorded entries differ from the tree (a skill or one of its
  * files changed without a new record). Both forms exit 4 when a skill or agent definition names something an installed
  * plugin does not hold (unshippedRefs), 5 when a skill breaks a rule of how it is shown and loaded (skillRules), and 6 when
  * this checkout's plugin holds other skills than the pinned set (skillSet).

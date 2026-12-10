@@ -98,7 +98,7 @@ To remove one, use `--remove-account <name>`; its note names the secrets the job
 - A Codex ChatGPT login is refused on these routes (OpenAI advises an API key for CI): run that account in local mode.
 - With automatic choice on, holds live as comments on Pendulum's own closed, locked holds issue, which Pendulum makes at the first usage limit; no other App permission is needed.
 
-**Local mode** ([local.md](local.md), Several accounts):
+**Local mode** ([local.md](local.md), step 5):
 
 - The user declares each account in `~/.config/pendulum/accounts.json`, on this machine only: a name and a Claude Code config folder or Codex home (`home`), or a Copilot `token_file` inside `~/.config/pendulum`. Show the example from [local.md](local.md); never open the file or a login in it.
 - For automatic choice, the user starts `pendulum serve` with `PENDULUM_LOCAL_AUTO_ACCOUNT=1` in its shell. Only that shell sets it.

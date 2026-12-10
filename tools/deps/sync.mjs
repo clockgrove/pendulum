@@ -4,7 +4,7 @@
 // `--check` changes nothing and exits 1 when plugin/vendor differs from what the lockfile installs (CI runs it).
 //
 // Why vendored: the plugin runs with nothing installed, from a Claude Code plugin install and from the Action's
-// checkout, so a runtime library has to ship inside it (docs/PLAN.md, "Dependencies"). Only files the library
+// checkout, so a runtime library has to ship inside it. Only files the library
 // itself published are copied, never rebuilt, so each copy can be compared with the registry's tarball.
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, relative } from "node:path";

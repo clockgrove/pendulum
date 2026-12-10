@@ -3984,7 +3984,7 @@ export function rebaseBlock({ issue, pr, why, record = null, since = null, notif
 }
 
 /**
- * The rebase send-backs on the Objective's PR (PLAN.md "Merge") since the last activation (a human
+ * The rebase send-backs on the Objective's PR since the last activation (a human
  * recovery starts the count over): the marker comments Pendulum left and the worker's records of the rebases that
  * conflicted (logic.mjs ontoRecord). `effective` counts the markers whose send-back pushed (one that names the PR's
  * head now produced no push: its worker never ran or died, so it is sent again), `recent` those of the last

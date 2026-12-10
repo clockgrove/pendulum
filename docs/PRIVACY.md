@@ -21,7 +21,7 @@ Nothing goes to the AI Gateway without a key. Each use has its own:
 - **Codex's provider:** `codex_gateway_key`; Codex's whole conversation goes through the gateway.
 - **Your code's calls:** an `AI_GATEWAY_API_KEY` opted in through `worker_secrets`, which Pendulum relays to the gateway alone.
 
-See [ADAPTERS.md](ADAPTERS.md) and [PLAN.md](PLAN.md), The gateway relay.
+See [ADAPTERS.md](ADAPTERS.md) and [LOCAL.md](LOCAL.md#worker-secrets).
 
 ## The cloud sandbox (optional)
 
@@ -42,7 +42,7 @@ Job logs hold Pendulum's lines and command output, secrets masked.
 ## What stays local
 
 - **Local mode:** clones and usage files stay in `.pendulum/<issue>/`, which git ignores; no artifact is uploaded. Tokens and keys stay in `~/.config/pendulum/`, machine state in `~/.cache/pendulum/`.
-- **Actions:** runners are discarded after each job.
+- **Actions:** a GitHub-hosted runner is discarded after each job. Your own runner keeps what the job left: the checkout, the harness CLI and the `pendulum-agent` home, which the next Pendulum job empties.
 
 ## No telemetry
 

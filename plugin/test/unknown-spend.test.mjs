@@ -13,7 +13,7 @@ import { writeUsage } from "../scripts/lib/session.mjs";
 import { capReached, harnessActivity, harnessMarker, selectReady, spendMarker, stageSpendLine, sumSpend, usdText } from "../scripts/lib/logic.mjs";
 import { CODEX_PRICES, UNKNOWN_WHY, claudeRunningTotals } from "../scripts/lib/usage.mjs";
 import { localSpendOf } from "../scripts/lib/github.mjs";
-import { daySpend } from "../scripts/dispatch.mjs";
+import { daySpend, spendFields } from "../scripts/dispatch.mjs";
 import { costOf } from "../../bench/lib/cost.mjs";
 import { spendRecords, withLines } from "../../bench/lib/objective.mjs";
 
@@ -351,4 +351,12 @@ test("no estimate, bound or fallback price is read or described anywhere in the 
   for (const id of Object.keys(CODEX_PRICES.perMillion)) assert.doesNotMatch(id, /upper|bound|dearest|fallback|default|unknown/i, id);
   assert.deepEqual(Object.keys(CODEX_PRICES).filter((k) => /upper|bound|fallback|dearest/i.test(k)), []);
   assert.deepEqual(readdirSync(join(ROOT, "plugin", "scripts", "lib")).filter((f) => /prices\.json$/.test(f)), ["codex-prices.json"], "no other price table");
+});
+
+test("#947 a tick's result reports its spend from the spend read's own fields: daySpend's output, read or unread", () => {
+  const today = new Date().toISOString();
+  const line = { id: 7, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body: `<!-- pendulum:7:progress:work:1 -->\nPendulum work.\n${spendMarker(2, null)}` };
+  const local = localSpendOf([line], today.slice(0, 10));
+  assert.deepEqual(spendFields(daySpend(local)), { spentToday: 2, unknownToday: 0, billingToday: {}, usageError: null });
+  assert.deepEqual(spendFields({ ...daySpend(local, "HTTP 502"), usageError: "HTTP 502" }), { spentToday: null, unknownToday: 0, billingToday: {}, usageError: "HTTP 502" });
 });

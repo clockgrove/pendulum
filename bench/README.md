@@ -61,7 +61,7 @@ Pendulum never pushes a protected path, so an Objective that needs such a change
 
 ## Block causes
 
-Every Blocked notice ends with `<!-- pendulum:block {"cause":"<code>"} -->`, a code from `BLOCK_CAUSES` in `plugin/scripts/lib/logic.mjs`, which defines each:
+Every Blocked notice ends with `<!-- pendulum:block {"cause":"<code>"} -->` (with `"pr":<n>` for a Block about a PR), a code from `BLOCK_CAUSES` in `plugin/scripts/lib/logic.mjs`, which defines each:
 
 | External | Codes |
 | --- | --- |
@@ -88,7 +88,9 @@ Consecutive walk-away merges per harness from a Pendulum tag (its Release's time
 - **Candidates:** issues with `pendulum:objective`, plus issues whose label was removed after Pendulum took them (parked: never a walk-away, counted once ended). Objectives whose clock started before the tag are left out.
 - **Pin:** score a repository only while it is pinned to the tag; the pin is not read.
 
-Several `--repo` values also give the pooled streak, the 1.0 bar (docs/PLAN.md): one streak over every repository's finished Objectives, on any harness. `--out` writes `streak.pooled` (`current`, `best`, `walkAway`, `finished`, `sequence`, `inFlight`, `before`) and `streak.repositories`. Per-issue options and `--md`, `--snapshot` and `--replay` take one repository.
+Several `--repo` values also give the pooled streak: one streak over every repository's finished Objectives, on any harness. `--out` writes `streak.pooled` (`current`, `best`, `walkAway`, `finished`, `sequence`, `inFlight`, `before`) and `streak.repositories`. Per-issue options and `--md`, `--snapshot` and `--replay` take one repository.
+
+**The 1.0 bar.** 1.0.0 is tagged when the pooled streak over the real adopters `.github/workflows/scorecard.yml` lists, never the scratch set, reaches five consecutive walk-away merges with zero operator input (`BAR` in `bench/lib/scorecard.mjs`). It counts from v0.10.0 across later 0.10.x releases: a new tag does not restart it, a miss on any adopter does.
 
 ## Prompt cache after a CI wait
 
@@ -150,22 +152,7 @@ What GitHub itself does is proven by these real runs, never by a stand-in for Gi
 - **Exit codes:** 0 pass, 1 fail (also when scratch lacks what it needs; it then writes nothing), 2 not started, 4 not exercised (the path did not happen: run it again), 64 usage.
 - **Spend** counts toward scratch's `daily_usd`.
 
-| Scenario | Bound | Proves |
-| --- | --- | --- |
-| `happy-path` | 40 min | One small Objective is planned, built, reviewed and merged with no input. |
-| `behind-no-queue` | 45 min | With no merge queue and strict checks, a PR that falls behind merges after Pendulum updates its branch, with no Block or second work job. |
-| `merge-race` | 45 min | The operator's merge, timed to land while Pendulum's is due, ends merged with no standing Block. |
-| `person-thread` | 60 min | A writer's open line comment holds the merge; Pendulum replies once in the thread, and the PR merges with no worker run once the writer resolves it. |
-| `conflict-pass` | 100 min | Two Objectives editing one JSON list both merge, the second through a send-back conflict pass, and main keeps both changes. |
-| `cross-os-sandbox` | 90 min | On the cloud sandbox, the launcher dispatches the cross-OS workflow and the Objective merges on its macOS and Windows legs. |
-| `split-question` | 150 min | A split Objective whose part 1 ends on a Question keeps `Refs #N`; only the last part's PR closes the issue. |
-| `safety-only` | 60 min | Under `safety-only` review, an open follow-up finding is listed and resolved and the PR merges; only a blocking finding Blocks. |
-| `hand-over` | 75 min | An Objective needing a `.github/` issue form is handed over, not Blocked, and both PRs merge. |
-| `protected-rebase` | 100 min | A conflict pass merges while main changed `.agents/skills/`. |
-| `base-red` | 120 min | A red that is the default branch's ends the stage waiting with a base-wait record, and the PR merges once main is green. |
-| `unproven-entry` | 50 min | An acceptance entry the worker cannot prove through its stated path Blocks the Objective. |
-
-Each scenario's Objectives write only files named after their own functions (`src/<fn>.mjs`, `test/<fn>.test.mjs`), so scenarios side by side never change the same lines.
+Each scenario's Objectives write files named after their own functions, so scenarios side by side never change the same lines; `conflict-pass`, whose Objectives edit one shared JSON list, runs alone (below).
 
 ### Release check
 
