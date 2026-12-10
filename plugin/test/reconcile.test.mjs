@@ -12,7 +12,7 @@ import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
 import { mergeStepWrites } from "../scripts/lib/session.mjs";
-import { readyMark } from "../scripts/review.mjs";
+import { questionStands, readyMark } from "../scripts/review.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { jobEndedInStint, outageSince, stintKey } from "../scripts/lib/relaunch.mjs";
 import { marker, setSelf } from "../scripts/lib/logic.mjs";
@@ -198,6 +198,14 @@ test("H2: a reviewed PR that waits is read under no lease: the merge call asks f
   assert.ok(firstWrite > 0 && merging.slice(0, firstWrite).every((s) => "read" in s), "reads come first, the lease with the first write");
   for (const s of [{ write: "merge" }, { write: "dequeue" }, { write: "label" }, { wait: 5000 }, { read: "cleared" }]) assert.equal(mergeStepWrites(s), true);
   for (const s of [{ read: "pr" }, { read: "checks" }, { read: "entry" }]) assert.equal(mergeStepWrites(s), false);
+});
+
+test("#963: a ready mark sends a PR back to its Question by Pendulum's Question record, never by the PR body's wording", () => {
+  const delivered = exit("delivered", -30, { pr: 40 });
+  const asked = exit("question", -10, { pr: 40, stage: "review", form: "pr" });
+  // No Question on record (whatever the body still says): the ready PR goes on. One on record, nothing said since: back.
+  assert.equal(questionStands({ decision: decided({ exits: [delivered], pr: open() }), answers: [] }), false);
+  assert.equal(questionStands({ decision: decided({ exits: [delivered, asked], pr: open() }), answers: [] }), true);
 });
 
 test("H5: a ready mark on a Question's PR is the answer on every route and under any lease; an unanswered Question never merges, on the local route either", () => {

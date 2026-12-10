@@ -1242,9 +1242,9 @@ test("review_policy safety-only: after the one answer round a PR whose open find
     { path: "src/z.ts", line: 3, class: "blocking", reason: "Data loss.", body: "the write drops rows." },
   ];
   const posted = reviewPost({ issue: 7, review: { parsed: true, acceptance: [{ entry: "1", met: false, path: "src/b.ts", line: 2, evidence: "" }], comments }, diff, policy: "safety-only" }).comments;
-  // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking.
+  // A blocking finding moved to a line GitHub takes still names the file it was raised on; an unmet entry's is blocking and records its entry.
   assert.deepEqual([posted[3].path, findingPath(posted[3])], ["src/b.ts", "src/z.ts"]);
-  assert.deepEqual(findingMark(posted[4]), { class: "blocking" });
+  assert.deepEqual(findingMark(posted[4]), { class: "blocking", entry: "1" });
   const [follow, blocking] = posted.map((c, i) => by({ ...root(200 + i, c.path, c.line, c.body) }));
   const answer = (id, text) => by({ id: id + 1000, in_reply_to_id: id, body: `${marker(7, "reply", id)}\n${text}` });
   const thirdParty = answeredReviewers([]);

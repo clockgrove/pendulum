@@ -661,7 +661,7 @@ export function handledDue({ issue, repoFull, prNumber, findings = [], answered 
   const own = new Set(answered.map((f) => String(f.id)));
   const due = new Map();
   for (const f of findings) {
-    const writerId = findingDecision(f, issue);
+    const writerId = findingDecision(f);
     const t = writerId ? threads.get(writerId) : null;
     if (handledOpen(t) && t.path && t.path === f.path && byKey.has(`line:${writerId}`) && !own.has(writerId) && !due.has(writerId)) {
       due.set(writerId, { decision: byKey.get(`line:${writerId}`), answerUrl: f.html_url || `https://github.com/${repoFull}/pull/${prNumber}#discussion_r${f.id}`, commit: head, verdict: yes.get(String(f.id)) ?? null });

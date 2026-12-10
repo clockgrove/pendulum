@@ -54,9 +54,9 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | no progress, which Blocks; a red matched only by its folded failure lines gets the next fix pass |
 | Edit check | `lib/edit-check.mjs` | per distinct title and body edited after the plan | any edit makes the plan stale |
-| Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope lockfile change | refused |
+| Fence check | `lib/fence-check.mjs` | a fix pass's out-of-scope toolchain change that setup, install, the setup guard and protected paths leave out, with the maintainers' decisions and the red's lead lines as data | refused; the refusal says only the plan's `Files:` lines let it in |
 | Comment check | `lib/comment-check.mjs` | per set of unread writer comments before a merge | the merge holds until the review stage applies them |
-| Plan-answer check | `lib/plan-answer.mjs` | per repository a plan-time Question named | only a comment naming the repository answers |
+| Plan-answer check | `lib/plan-answer.mjs` | per repository a plan-time Question named | no comment answers it: the Question says so and names both ways out (a decision model, or a split), and a rerun on a reply stops at its plan |
 | Lapse check | `lib/lapse-check.mjs` | `serve`, on a stage that ended with no exit record | the lapse is resumed once |
 
 Triage and drift have their own gateway model settings; every other call uses triage's. The finding check is no decision call: the reviewer re-checks in its own session.

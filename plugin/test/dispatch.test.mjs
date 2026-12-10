@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { dailyCapWake, parseBlockedBy, priorityOf, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
+import { dailyCapWake, dependenciesRefused, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -22,18 +22,16 @@ test("priority: P0 before P1 before P2 before unlabelled, then by number", () =>
 test("#895: GitHub's open blocker count in the listing decides blocking, with no relations read", () => {
   const counted = (n, open, total = open) => issue(n, [], "Blocked by #99", { issue_dependencies_summary: { blocked_by: open, total_blocked_by: total, blocking: 0, total_blocking: 0 } });
   // #1: two open blockers; #2: its one blocker closed (counted in the total only), so its body line no longer decides.
-  const { ready, skipped } = selectReady({ issues: [counted(1, 2), counted(2, 0, 1)], openIssues: new Set([99]), maxConcurrent: 5, dailyUsd: 100 });
+  const { ready, skipped } = selectReady({ issues: [counted(1, 2), counted(2, 0, 1)], maxConcurrent: 5, dailyUsd: 100 });
   assert.deepEqual(ready, [2]);
   assert.deepEqual(skipped.map((s) => s.number), [1]);
 });
 
-test("blocked by an open issue (body lines) is skipped; closed blockers do not block", () => {
-  const issues = [issue(1, [], "Blocked by #5"), issue(2, [], "- blocked-by: #6, #7"), issue(3, [], "Blocked by: #9")];
-  const { ready, skipped } = selectReady({ issues, openIssues: new Set([5, 7]), maxConcurrent: 5, dailyUsd: 100 });
-  assert.deepEqual(ready, [3]);
-  assert.deepEqual(skipped.map((s) => [s.number, s.reason]), [[1, "blocked by #5"], [2, "blocked by #7"]]);
-  assert.deepEqual(parseBlockedBy("intro\nBlocked by #12 and #13\nnot a blocker #99"), [12, 13]);
-  assert.deepEqual(parseBlockedBy("Depends on #4"), []);
+test("#963: only GitHub's blocked-by relations block; a `Blocked by #N` body line does not", () => {
+  const issues = [issue(1, [], "Blocked by #5", { blockedBy: [] }), issue(2, [], "", { blockedBy: [{ number: 5, state: "open" }] })];
+  const { ready, skipped } = selectReady({ issues, maxConcurrent: 5, dailyUsd: 100 });
+  assert.deepEqual(ready, [1]);
+  assert.deepEqual(skipped.map((s) => s.number), [2]);
 });
 
 test("max_concurrent minus running caps the start list", () => {
@@ -93,10 +91,26 @@ test("integration failure: a behind (no queue) or conflicting (any) In-review PR
 });
 
 test("blocking: an issue whose REST relations were rate limited is not picked this tick, even with no body lines", () => {
-  const issues = [issue(4, [], "", { relationsUnread: true }), issue(6)];
+  const issues = [issue(4, [], "", relationFacts({ error: { status: 403, rateLimited: true } })), issue(6)];
   const { ready, skipped } = selectReady({ issues, maxConcurrent: 5, dailyUsd: 100 });
   assert.deepEqual(ready, [6]);
-  assert.match(skipped.find((s) => s.number === 4).reason, /rate limited/);
+  assert.match(skipped.find((s) => s.number === 4).reason, /rate limited\); next tick$/);
+});
+
+test("#970: a refused blocked_by read keeps the issue unpicked with its cause and fix: 404/410 unavailable, 403 a permission, never a next tick", () => {
+  assert.deepEqual(relationFacts({ relations: [{ number: 3, state: "closed" }] }), { blockedBy: [{ number: 3, state: "closed" }] });
+  assert.equal(relationFacts({ error: { status: 500 } }), null, "any other error is the caller's to throw");
+  const unavailable = relationFacts({ error: { status: 404 } }).relationsUnread;
+  const forbidden = relationFacts({ error: { status: 403 } }).relationsUnread;
+  assert.deepEqual([unavailable.next, forbidden.next], [false, false]);
+  assert.equal(relationFacts({ error: { status: 410 } }).relationsUnread.why, unavailable.why.replace("404", "410"));
+  assert.notEqual(dependenciesRefused({ status: 404 }).fix, dependenciesRefused({ status: 403 }).fix, "unavailable and forbidden have different fixes");
+  const { ready, skipped } = selectReady({ issues: [issue(4, [], "", relationFacts({ error: { status: 404 } })), issue(5, [], "", relationFacts({ error: { status: 403 } })), issue(6)], maxConcurrent: 5, dailyUsd: 100 });
+  assert.deepEqual(ready, [6]);
+  assert.deepEqual(
+    skipped.map((s) => s.reason),
+    [`blocked-by relations not read: ${unavailable.why}`, `blocked-by relations not read: ${forbidden.why}`],
+  );
 });
 
 test("queueRetry: a PR the merge queue dropped goes back in once; dropped again since its review, it Blocks with the queue's codes", async () => {

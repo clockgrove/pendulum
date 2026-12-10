@@ -25,7 +25,7 @@ An Objective is a feature or an epic, delivered as one or more PRs. A quick fix 
 
 - **State the goal and the acceptance entries.** List entries under a heading that is exactly `Acceptance`, at any level. Lists under its sub-headings count too, so put out-of-scope notes elsewhere. The reviewer judges each entry, citing the line that shows it. Without the heading, it derives entries from the text.
 - **File it with both `pendulum:objective` and `pendulum:draft`.** Remove Draft when it is ready to queue.
-- **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. A `Blocked by #N` body line is read only where issue dependencies are unavailable.
+- **Order it after another Objective** with a GitHub issue dependency (blocked by), added before you remove Draft. Only that dependency orders it, never a `Blocked by #N` body line. Where Pendulum cannot read GitHub's issue dependencies, nothing starts; doctor's `issue dependencies` row names the fix.
 - **Say what you have decided.** Otherwise the worker takes the simplest reading that meets every entry and records it as an assumption.
 - **File it as someone who can push.** Its author, last editor and latest title renamer must each be able to push, or be maintainers the workflow names. Otherwise the run Blocks before any model reads the text. The author is checked on every run, so another person's issue needs refiling.
 - **Keep it to one repository** ([One repository per Objective](#one-repository-per-objective)).
@@ -215,7 +215,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline.
 **Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown". Anyone else's comments count for nothing.
 
 - **Clock:** from the first activation (usually the removal of `pendulum:draft`) to the merge, Block, Question or close.
-- **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. A `Blocked by #N` body line has no recorded time, so it shows no wait. No time counts in two waits; a gap with no record is never a wait.
+- **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
 - **Stage time:** Run details splits each work stage's harness time into model, tool, sub-agent wait, idle and other time, with the three slowest commands ([REPORT.md](REPORT.md#where-a-stages-time-went)).
 - **Stage names:** "Plan + build" ("Build" with no plan), "Part 2", "Rebase", "Work" or "Review", numbered when repeated. Past 20 rows, like stages in a row fold into one ("Review ×3").
 - **Dollars:** each stage's spend line, else its own run's usage artifact (`pendulum-usage-<issue>`, `-review`), never a fork's. A stage with neither is unknown. Rows round to cents that add up to the total. CI minutes are not included.
@@ -246,7 +246,7 @@ An Objective that needs a change in another repository stops with a Question on 
 
 Pendulum never pushes a change on a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there, and under `.github/workflows/` its token has no Workflows permission either. When an Objective needs such a change (a workflow, an issue form, `dependabot.yml`, a skill, harness configuration), that part is handed over and the rest lands as usual.
 
-- **Before any model spend,** an issue that names a protected path gets a comment saying so. A need the issue does not name shows up in the plan (a `Needs-Handover:` line) or the PR.
+- **Before any code,** a plan that needs a protected path (a `Needs-Handover:` line) gets a comment on the issue saying so. A need found later shows up in the PR.
 - **The hand-over** is Pendulum's issue comment holding the exact change, with the `pendulum:handover` label. The PR's first line points to it. It holds only text a person can read: a binary file, a symlink or a patch over 30,000 characters Blocks the stage, so add such a file yourself.
 - **Apply it** after the PR merges: `pendulum handover <issue>` in a clone. It accepts the comment only from the App you name with `--app <id>` (`PENDULUM_APP_ID` or `PENDULUM_LOCAL_APP_ID`) or from someone who can write. It shows the diff and stops; nothing in your clone changes.
 - **Read the diff before you push.** Workflows run with the repository's secrets, and an `on: push` workflow runs as soon as its branch is pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on the machine of anyone whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.

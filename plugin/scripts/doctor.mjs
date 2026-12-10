@@ -20,10 +20,10 @@ import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
 import { CODEX_RUNNER_HOME, CONFINEMENT_PROBE, DECOY_LAUNCH, PROBE_MARKER, offListHost, resetCodexState } from "./lib/codex-runner.mjs";
 import { randomBytes } from "node:crypto";
-import { COLUMNS, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { COLUMNS, blockedByRelations, collaboratorPermission, findProject, getRepo, ghLoginToken, listRulesets, repoOf, rest, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
 import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, unionList, valueProblem, appIdVariable, PENDULUM_VERSION, validationRun, GUESS_MAX_HOURS, guessHoursMs, timeZoneName, localLimits, machineSettings, input, mask, logTo, readFlags, resolveInputs, workflowDriftLines, workflowSettings, appliedLayers, ignoredLines, layerLines, organizationVariablesLine, settingLayers, workflowHarness } from "./lib/inputs.mjs";
 import { machineZone } from "./lib/clock.mjs";
-import { REVIEW_LABEL, commandRefs, commandText, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
+import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
 import { RELAYED_NAME } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
@@ -651,7 +651,7 @@ export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
  */
 export function deciderCheck({ inputs, env = process.env, home = homedir() }) {
   const kind = deciderKind({ inputs, env, home });
-  const offText = "every red goes to the fix pass, no drift check runs, every answer commit after the review gets a review pass, a send-back's conflict pass is checked by matching commits, a writer's comment resumes a Question unjudged, a red after a fix pass the exact checks cannot judge Blocks, any edit to an Objective's text after its plan makes it stale, a fix pass's lockfile change outside its scope is refused unjudged, and a writer's comment no pass has read holds a reviewed PR's merge until the review stage applies it";
+  const offText = "every red goes to the fix pass, no drift check runs, every answer commit after the review gets a review pass, a send-back's conflict pass is checked by matching commits, a writer's comment resumes a Question unjudged, a red after a fix pass the exact checks cannot judge Blocks, any edit to an Objective's text after its plan makes it stale, a fix pass's toolchain change outside its scope is refused unjudged, a plan-time Question about another repository is answered by no comment, and a writer's comment no pass has read holds a reviewed PR's merge until the review stage applies it";
   if (kind.name === "off") return PASS("decision calls", kind.route === "off" ? `off (decision_route off): ${offText}` : `off: decision_route gateway and no AI Gateway key (${kind.code}), so ${offText}`);
   if (kind.name === "ai-gateway") return PASS("decision calls", `the AI Gateway's decision models (triage ${inputs.triageModel || TRIAGE_MODEL}, drift ${inputs.driftModel || DRIFT_MODEL})`);
   const harness = inputs.harness ? `the stage's own harness (${inputs.harness})` : "the stage's own harness";
@@ -761,6 +761,30 @@ export async function localAppIdCheck({ repo, listed, token = null, fallback = g
   return PASS(name, `${APP_ID_VARIABLE} is ${r.id}${r.from === "variable-gh" ? " (read with the gh login: the local token may not read it)" : ""}; its local copy for \`pendulum report\` is ${r.file}${r.saved ? " (saved now)" : ""}`);
 }
 
+/**
+ * The `issue dependencies` row from one `dependencies/blocked_by` read (`read`: `{}` answered, `{error}` refused or
+ * failed, `{none: true}` no issue to read it on). Only GitHub's issue dependencies order Objectives, so a refusal
+ * (logic.mjs dependenciesRefused: 404 or 410 unavailable, a 403 that is no rate limit a permission) FAILs with its fix:
+ * otherwise every Queued Objective waits unpicked. Any other failure WARNs.
+ */
+export function dependenciesVerdict(read) {
+  const name = "issue dependencies";
+  if (read.none) return WARN(name, "the repository has no issue to read them on", "run doctor again once it has one");
+  if (!read.error) return PASS(name, "GitHub's blocked_by relations can be read");
+  const d = dependenciesRefused(read.error);
+  if (d) return FAIL(name, d.cause, d.fix);
+  return WARN(name, `could not read them (${read.error.rateLimited ? "rate limited" : `HTTP ${read.error.status || "no answer"}`})`, "run doctor again");
+}
+
+/** dependenciesVerdict's read: the blocked_by relations of the repository's newest issue, once. */
+export async function dependenciesCheck({ repo, token }) {
+  const newest = await rest(`repos/${repo.full}/issues?state=all&per_page=1`, { token }).catch((error) => ({ error }));
+  if (newest?.error) return dependenciesVerdict({ error: newest.error });
+  const n = Array.isArray(newest) ? newest[0]?.number : null;
+  if (!n) return dependenciesVerdict({ none: true });
+  return dependenciesVerdict(await blockedByRelations(repo, n, { token }).then(() => ({}), (error) => ({ error })));
+}
+
 export async function githubChecks({ inputs, repo, token, app, notice = false, env = process.env, job = !!env.GITHUB_ACTIONS, local = backend(env).name === "local", probeRerun = rerunProbeCheck, accounts = env.PENDULUM_ACCOUNTS }) {
   const out = [];
   if (!token && env.GITHUB_ACTIONS) {
@@ -864,6 +888,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
 
   const label = await rest(`repos/${repo.full}/labels/${encodeURIComponent(inputs.objectiveLabel)}`, { token }).catch(() => null);
   out.push(label ? PASS("label", inputs.objectiveLabel) : FAIL("label", `${inputs.objectiveLabel} missing`, "setup --apply labels"));
+  out.push(await dependenciesCheck({ repo, token }));
   const project = await findProject(repo, { token, project: inputs.project }).catch(() => null);
   // A local loop's token is scoped to the one repository and usually cannot see an organisation's projects: the
   // board is then out of view, card moves are skipped, and the labels carry the state, as the dispatcher already does.

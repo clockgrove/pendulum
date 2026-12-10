@@ -2,7 +2,8 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideExit, planAskedMarker, planAskedOf, setSelf } from "../scripts/lib/logic.mjs";
-import { answeredRepos, declaredQuestion, declaredRepos, planNeeds, plannedRepos } from "../scripts/lib/one-repo.mjs";
+import { declaredQuestion, declaredRepos, planNeeds, plannedRepos, repliedRepos } from "../scripts/lib/one-repo.mjs";
+import { judgedAnswers } from "../scripts/lib/plan-answer.mjs";
 
 const source = { owner: "acme", name: "platform", full: "acme/platform" };
 const BOT = "pendulum-app[bot]";
@@ -57,21 +58,30 @@ test("plan-time Question: only a Needs-Repository line outside code fences names
   assert.deepEqual(plannedRepos("Needs-Repository: x/deploy").repos, ["x/deploy"], "control: a one-character owner with a longer name is a repository");
 });
 
-test("plan-time Question: one a maintainer answered since Pendulum asked is not asked again, whatever the plan line still says", () => {
+test("#963: a comment naming the repository answers no plan-time Question by itself; only the plan-answer check's yes does", async () => {
   const asked = { "acme/deploy": "2026-11-09T10:00:00Z" };
-  const d = (body, at, seen = at) => ({ author: "owner", at, seen, body, key: `comment:${at}` });
-  const after = "2026-11-09T10:05:00Z";
-  assert.deepEqual([...answeredRepos(asked, [d("Do without acme/deploy: ops changes the manifest by hand.", after)])], ["acme/deploy"]);
-  assert.deepEqual([...answeredRepos(asked, [d("Skip `Acme/Deploy`.", after)])], ["acme/deploy"], "any case, in backticks");
-  assert.deepEqual([...answeredRepos(asked, [d("see https://github.com/acme/deploy/pull/3", after)])], ["acme/deploy"], "in a URL");
-  assert.deepEqual([...answeredRepos(asked, [d("Do without acme/deploy", "2026-11-09T09:00:00Z")])], [], "a decision before the ask answers nothing");
-  assert.deepEqual([...answeredRepos(asked, [d("Do without acme/deploy", "2026-11-09T09:00:00Z", after)])], ["acme/deploy"], "edited after it, it does");
-  assert.deepEqual([...answeredRepos(asked, [d("Do without it", after)])], [], "an answer that names no repository is the harness's to apply");
-  for (const other of ["acme/deploy-tools", "acme/deployment", "xacme/deploy", "acme/deploy.js"]) assert.deepEqual([...answeredRepos(asked, [d(`about ${other}`, after)])], [], other);
-  assert.deepEqual([...answeredRepos(asked, [d("acme/deploy.", after)])], ["acme/deploy"], "a sentence's full stop");
-  assert.deepEqual([...answeredRepos({}, [d("acme/deploy", after)])], [], "nothing asked, nothing answered");
+  const comment = { author: "owner", at: "2026-11-09T10:05:00Z", body: "What about acme/deploy?", key: "comment:1" };
+  const check = (verdict) => ({ judge: async () => verdict });
+  assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(null) }))], [], "no verdict keeps it open");
+  assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(true) }))], ["acme/deploy"]);
+});
+
+test("#970: with the plan-answer check off no reply counts toward the mid-run stop, and the Question is the no-decider one", () => {
+  const asked = { "acme/deploy": "2026-11-09T10:00:00Z" };
+  const reply = [{ author: "owner", at: "2026-11-09T10:05:00Z", body: "x", key: "comment:1" }];
+  assert.deepEqual([...repliedRepos(asked, reply)], ["acme/deploy"], "control: with a decider, a reply runs the stage on to be judged");
+  assert.deepEqual([...repliedRepos(asked, reply, { off: "route-off" })], [], "no decider: the rerun stops at its plan");
+  const plan = "Needs-Repository: acme/deploy";
+  const on = planNeeds(plan, { source });
+  const off = planNeeds(plan, { source, off: "no-key" });
+  assert.deepEqual(off.repos, on.repos);
+  assert.notEqual(off.reason, on.reason);
+  assert.notEqual(planNeeds(plan, { source, off: "route-off" }).reason, off.reason, "the cause is named: the route, or the key's code");
+});
+
+test("plan-time Question: one answered since Pendulum asked is not asked again, whatever the plan line still says", () => {
   const plan = "## Assumptions\n1. Needs-Repository: acme/deploy (dropped per the owner's decision)";
-  const answered = answeredRepos(asked, [d("do without acme/deploy", after)]);
+  const answered = new Set(["acme/deploy"]);
   assert.equal(ask(plan, { answered }), "");
   assert.match(ask(plan), /needs a change in acme\/deploy/, "control: unanswered, it is asked");
   assert.match(ask(`${plan}\nNeeds-Repository: acme/infra`, { answered }), /needs a change in acme\/infra, and/, "another repository is still asked about");

@@ -2,14 +2,14 @@
 // repository (one-repo.mjs planNeeds) answer how to handle the need for that repository. It is a decision call through
 // the one decision interface (decider.mjs, docs/ADAPTERS.md), on red-check triage's model setting and confidence floor
 // (triage.mjs confidenceFloor). Given: Pendulum's own question line for the repository and each maintainer comment
-// since the ask. A confident `answered` adds the repository to the answered set, a confident `open` leaves it out; no verdict, a lower
-// confidence or no decider falls back to the exact rule (one-repo.mjs answeredRepos: a comment naming the repository).
+// since the ask. Only a confident `answered` adds the repository to the answered set: a confident `open`, no verdict, a
+// lower confidence or no decider keeps the Question open, on every route. No comment's wording decides it.
 // This runs in Pendulum's own process, never in a harness: the comments are data between random-tag markers.
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
 import { redactSecrets } from "./inputs.mjs";
-import { NEED_KEY, answeredRepos, planNeeds } from "./one-repo.mjs";
+import { NEED_KEY, planNeeds } from "./one-repo.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
 /** The one question asked about each repository a plan-time Question named. */
@@ -59,16 +59,16 @@ export function planAnswerInput({ need, question, comments }, tag = randomBytes(
 }
 
 /**
- * The plan-answer check's decider (decider.mjs openDecider, triage's `triage_model`): `{off, judge(input), asked()}`.
- * `judge` never throws: `true` for `answered` at the confidence floor (triage.mjs confidenceFloor) or more, `false`
- * for `open` at it or more, else null.
- * With no decider, `off` is why and `judge` answers null.
+ * The plan-answer check's decider (decider.mjs openDecider, triage's `triage_model`): `{off, judge(input, {issue,
+ * repo}), asked()}`. `judge` never throws: `true` for `answered` at the confidence floor (triage.mjs confidenceFloor) or
+ * more, `false` for `open` at it or more, else null. `issue` and `repo` book a call made outside a stage
+ * (decision-spend.mjs). With no decider, `off` is why and `judge` answers null.
  */
 export function openPlanAnswerCheck({ inputs = {}, env = process.env, home = homedir(), stage = null, decider = null } = {}) {
   const ask = openDecider({ inputs, env, home, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
-  const judge = async (input) => {
+  const judge = async (input, { issue = null, repo = null } = {}) => {
     if (ask.off) return null;
-    const a = await Promise.resolve(ask.decide(input, PLAN_ANSWER_QUESTION)).catch(() => null);
+    const a = await Promise.resolve(ask.decide(input, PLAN_ANSWER_QUESTION, { issue, repo })).catch(() => null);
     if (typeof a?.confidence !== "number" || a.confidence < confidenceFloor(inputs, ask).min) return null;
     return a.verdict === "answered" ? true : a.verdict === "open" ? false : null;
   };
@@ -76,21 +76,21 @@ export function openPlanAnswerCheck({ inputs = {}, env = process.env, home = hom
 }
 
 /**
- * The repositories a plan-time Question asked about (`asked`, as answeredRepos) that the maintainers' comments since
- * (`decisions`) answer: each one with a comment since its ask is judged by `check` (openPlanAnswerCheck), given the
- * question line Pendulum asked it with (planNeeds for `source` and `label`); a judgement with no verdict falls back to
- * answeredRepos's exact rule. A Set of lower-cased names.
+ * The repositories a plan-time Question asked about (`asked`, as one-repo.mjs repliedRepos) that the maintainers'
+ * comments since (`decisions`) answer: each one with a comment since its ask is judged by `check`
+ * (openPlanAnswerCheck), given the question line Pendulum asked it with (planNeeds for `source` and `label`). Only the
+ * check's `answered` answers it; anything else (`open`, no verdict, no check) leaves the Question open. `issue` books a
+ * call made outside a stage. A Set of lower-cased names.
  */
-export async function judgedAnswers(asked, decisions, { source, label = "pendulum:objective", check }) {
-  const exact = answeredRepos(asked, decisions);
+export async function judgedAnswers(asked, decisions, { source, label = "pendulum:objective", check, issue = null }) {
   const out = new Set();
   for (const [repo, at] of Object.entries(asked || {})) {
     const since = Date.parse(at);
     const comments = (decisions || []).filter((d) => Date.parse(d?.seen ?? d?.at) > since);
     if (!comments.length) continue;
     const question = planNeeds(`${NEED_KEY}: ${repo}`, { source, label }).reason;
-    const verdict = question && check ? await check.judge(planAnswerInput({ need: repo, question, comments })) : null;
-    if (verdict ?? exact.has(repo.toLowerCase())) out.add(repo.toLowerCase());
+    const verdict = question && check ? await check.judge(planAnswerInput({ need: repo, question, comments }), { issue, repo: source?.full ?? null }) : null;
+    if (verdict === true) out.add(repo.toLowerCase());
   }
   return out;
 }

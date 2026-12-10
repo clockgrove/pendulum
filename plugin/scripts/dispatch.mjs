@@ -3,8 +3,8 @@
 //   node scripts/dispatch.mjs --repo OWNER/NAME [--issue N] [--json] [--dry-run]
 // With the App token (PENDULUM_APP_TOKEN, or app_id + app_private_key to mint one):
 // list open issues labelled pendulum:objective; drop those blocked by an open issue
-// (GitHub's blocked-by relations via REST when the endpoint answers, else
-// "Blocked by #N" lines in the body); drop Running, Blocked, Question and In review
+// (GitHub's issue dependencies only; relations it cannot read keep the issue
+// unpicked); drop Running, Blocked, Question and In review
 // (Project card Status, falling back to the pendulum:* labels the worker also sets);
 // order P0, P1, P2, then number; cap at max_concurrent minus running; start
 // nothing when today's spend (usage artifacts uploaded today) has reached
@@ -19,7 +19,7 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
@@ -673,8 +673,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   let liveJobsRead = null;
   const liveJobs = () => (liveJobsRead ??= activePendulumJobs(repo, readToken0, { strict: true }).catch(() => ({ failed: true })));
   const listed = await listIssuesByLabel(repo, inputs.objectiveLabel, opts);
-  // An open Objective blocks the ones that name it, a draft among them: it is not done.
-  const openNumbers = new Set(listed.map((i) => i.number));
   // A draft (pendulum:draft, lib/stop.mjs) is never run, its Objective label on or not: no pass below sees it. A Running
   // or In-review one (a person made a running Objective a draft) is stopped: the stopped pass tidies it.
   const { drafts, issues, draftSkips } = draftSplit(listed, inputs.objectiveLabel, { named: inputs.issue, routes: (i) => backend().trigger.routes(i) });
@@ -711,24 +709,28 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const spend = todaysSpend(repo, inputs, { token, now, cache: opts.cache });
 
   // Blocking: GitHub's count of open blockers in the listing when it carries one (logic.mjs openBlockersOf), which needs no
-  // read (#895); else REST relations when the API answers, else body lines. Recorded per issue; a few read at a time, so
-  // the reads beside them stay clear of GitHub's secondary rate limit. A rate-limited one leaves its issue unpicked this tick.
-  let relationSource = "body lines";
+  // read (#895); else REST relations. Only GitHub's dependency data blocks, never the issue's text. Recorded per issue; a
+  // few read at a time, so the reads beside them stay clear of GitHub's secondary rate limit. Relations not read are
+  // unknown, never none (logic.mjs relationFacts): rate limited, the issue waits for the next tick; refused (no issue
+  // dependencies on this host, or a token that may not read them), it waits with the cause and the fix named, and
+  // doctor's `issue dependencies` row FAILs with the same.
+  let relationSource = "none";
   const counted = (i) => Number.isInteger(i.issue_dependencies_summary?.blocked_by);
   if (wanted.some(counted)) relationSource = "issue dependency counts";
   await pooled(wanted.filter((i) => !counted(i)), RELATION_READS, async (issue) => {
     // A rate limit is this tick's to skip (a retry wake follows), not the client's to wait out.
-    const rel = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).catch((e) => {
-      if (!e.rateLimited) throw e;
-      issue.relationsUnread = true;
-      log(`#${issue.number}: blocked-by relations rate limited (HTTP ${e.status}); not picked this tick`);
+    const read = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).then(
+      (relations) => ({ relations }),
+      (error) => ({ error }),
+    );
+    const facts = relationFacts(read);
+    if (!facts) throw read.error;
+    Object.assign(issue, facts);
+    if (facts.blockedBy) relationSource = "REST dependencies/blocked_by";
+    else if (facts.relationsUnread.next) {
+      log(`#${issue.number}: blocked-by relations rate limited (HTTP ${read.error.status}); not picked this tick`);
       retry(`#${issue.number}'s blocked-by relations`);
-      return null;
-    });
-    if (rel) {
-      issue.blockedBy = rel;
-      relationSource = "REST dependencies/blocked_by";
-    }
+    } else log(`#${issue.number}: not picked: ${facts.relationsUnread.why}`);
   });
   watch.mark("relations");
 
@@ -1902,7 +1904,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       running,
       held,
       statuses,
-      openIssues: openNumbers,
       maxConcurrent: inputs.issue ? running + 1 : inputs.maxConcurrent,
       dailyUsd: inputs.dailyUsd,
       spentToday,
@@ -2325,7 +2326,7 @@ export function lateReviewOf(eventName, payload) {
  * Whether a run is worth its reads: every event but an issue closing is. A closed issue is when it was an Objective, or
  * when it blocks one by GitHub's own count in the payload (`issue_dependencies_summary.blocking`). That count is
  * GitHub's issue dependencies, which the dispatcher reads (blockedByRelations) wherever the payload carries it; a payload
- * with no such count is from a host without them, where body lines are the fallback, so the run goes ahead.
+ * with no such count tells nothing, so the run goes ahead.
  */
 export function closedIssueTicks(eventName, payload, { objectiveLabel }) {
   if (eventName !== "issues" || payload?.action !== "closed") return true;

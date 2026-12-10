@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
 import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/logic.mjs";
-import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverPathsNamed, handoverText, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
+import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
@@ -56,11 +56,11 @@ const blobId = (text) => execFileSync("git", ["hash-object", "--stdin"], { input
 const ci = (from, to) => `diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex ${blobId(`name: ci\n${from}\n`)}..${blobId(`name: ci\n${to}\n`)} 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1,2 +1,2 @@\n name: ci\n-${from}\n+${to}\n`;
 const RECIPE = /Pendulum reads only git's own diff$/;
 
-test("hand-over: the protected paths an issue names and a plan's Needs-Handover lines", () => {
-  assert.deepEqual(handoverPathsNamed("Add a macOS leg to .github/workflows/ci.yml and a new `.github/workflows/release.yml`.", PENDULUM_PROTECTED), [".github/workflows/ci.yml", ".github/workflows/release.yml"]);
-  assert.deepEqual(handoverPathsNamed("Anything under .github/workflows/ needs a person.", PENDULUM_PROTECTED), [".github/workflows/"]);
-  assert.deepEqual(handoverPathsNamed("Run the tests in CI on macOS. docs/.github/workflows-notes.md, x.github/workflows/a.yml", PENDULUM_PROTECTED), []);
-  assert.deepEqual(handoverPathsNamed("Edit .agents/skills/review/SKILL.md and docs/CODEOWNERS, nothing else under .claude/ or tools/gen.sh.", protectedPaths(["/tools/gen.sh"])), [".agents/skills/review/SKILL.md", "docs/CODEOWNERS", "tools/gen.sh"]);
+test("#963: a protected path named in passing needs no hand-over; only a Needs-Handover line does", () => {
+  assert.deepEqual(plannedHandovers("Do not touch .github/workflows/ci.yml; fix src/a.ts only.", PENDULUM_PROTECTED), []);
+});
+
+test("hand-over: the protected paths a plan's Needs-Handover lines name", () => {
   const plan = "## Checklist\n1. Needs-Handover: `.github/workflows/release.yml` builds and attests\n- **Needs-Handover:** .github/workflows/ci.yml, the macOS leg\nNeeds-Handover: none\nNeeds-Handover: src/ci.yml\nNeeds-Handover: .github/workflows/[x](https://e.example).yml\nNeeds-Handover: .github/workflows/../../evil.yml\n```\nNeeds-Handover: .github/workflows/fenced.yml\n```\n";
   assert.deepEqual(plannedHandovers(plan, PENDULUM_PROTECTED), [".github/workflows/release.yml", ".github/workflows/ci.yml"]);
   for (const bad of [".github/workflows/a b.yml", ".github/workflows/a`b.yml", ".github/workflows/../x.yml", ".github/workflows//x.yml", ".github/workflows/a\u202e.yml", ".github/workflows/", ""]) assert.equal(handoverName(bad), false, bad);
@@ -564,8 +564,8 @@ test("hand-over: the comment's by-hand steps quote every value; harness text lef
 
 test("hand-over: before any harness, the notice once, sanitised; a notice Pendulum already wrote stands", () => {
   assert.equal(upFrontText({ issue: 7, named: [] }, null), null);
-  assert.match(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"] }, null), /^Pendulum: this Objective's text names `\.github\/workflows\/ci\.yml`\. Pendulum never pushes a change to a protected path.*Pendulum posts the exact change here for a person to apply after the PR merges/);
-  assert.equal(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"], from: "plan" }, { text: "Pendulum: PR #70 carries no hand-over." }), null);
+  assert.match(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"] }, null), /^Pendulum: this Objective's plan needs a change to `\.github\/workflows\/ci\.yml`\. Pendulum never pushes a change to a protected path.*Pendulum posts the exact change here for a person to apply after the PR merges/);
+  assert.equal(upFrontText({ issue: 7, named: [".github/workflows/ci.yml"] }, { text: "Pendulum: PR #70 carries no hand-over." }), null);
 });
 
 test("hand-over: the checker gives git's patch, none, or keeps the published one, and names a refused one for the Block", async () => {
@@ -623,14 +623,10 @@ test("hand-over: the commit hook names the hand-over when it refuses a protected
   assert.equal(commit(".agents/skills/review/SKILL.md"), "pendulum: refusing commit on protected path(s): .agents/skills/review/SKILL.md\npendulum: Pendulum never pushes a protected path; keep the change out of your commits: make it under $PENDULUM_HANDOVER and Pendulum hands it over (pendulum-deliver-pr)");
 });
 
-test("hand-over: every route's work stage says it before any harness, and every publish carries the checked hand-over (worker, review's answer pass, a session's deliver)", () => {
+test("hand-over: every route's work stage says the plan's need as it is written, and every publish carries the checked hand-over (worker, review's answer pass, a session's deliver)", () => {
   // Actions runs worker.mjs and review.mjs; a cloud sandbox stage and local mode's loop run the same scripts (edit-after-plan.test.mjs).
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
-  const run = worker.indexOf("async function run()");
-  const notice = worker.indexOf("await handoverUpFront(repo, issue, { named: namedHandover }", run);
-  assert.ok(notice > worker.indexOf("await authorGate(", run), "on the text the trust check read");
-  for (const later of ["openOutbox(", "installPlugin(", "runHarness(", "openHandoff("]) assert.ok(worker.indexOf(later, run) > notice, `before ${later}`);
   assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept\);/);
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");

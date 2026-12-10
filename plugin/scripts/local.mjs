@@ -59,7 +59,7 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
 import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
@@ -74,7 +74,8 @@ import { choiceOf } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
-import { answeredRepos, declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
+import { declaredQuestion, planNeeds as planNeedsOf } from "./lib/one-repo.mjs";
+import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { localDatabaseChecks, noticeAppCheck, pluginVersionCheck, srtCheck, srtVersion } from "./doctor.mjs";
 import { RELEASES_URL, checkoutProblem, markInUse, pinDecision, releaseCheckout, runningPendulum, runningName, startProblem } from "./lib/release.mjs";
 import { SKIP_SMUDGE_ENV, lfsPinEnv } from "./lib/lfs.mjs";
@@ -3928,7 +3929,7 @@ export class Local {
    * A Question's PR a person marked ready (#339) is one too, as the Action's ready_for_review event makes it: out of
    * draft, its issue still a Question, and without an activation
    * by a person who can push since it was asked (the dispatcher requeues those for work). The review applies the answer;
-   * with none since the Question, a body still asking a `QUESTION:` makes it a Question again (review.mjs readyMark).
+   * with none since the Question, it is a Question again (review.mjs questionStands).
    */
   async pendingReviews() {
     // Conditional reads (a 304 for an unchanged page is not counted), every tick: the open PRs, the Questions (only when
@@ -5232,8 +5233,8 @@ async function deliver(issue, flags) {
   if (refused.length) log(`hand-off files refused: ${refused.join(", ")}`);
   const record = exitFromOut(files) || { exit: "blocked", reason: "the session left no exit record ($PENDULUM_OUT/exit.json)", questions: [] };
   // An issue body or a plan that needs another repository is the owner's Question (one-repo.mjs): the plan comment and
-  // the Question go up, and nothing is pushed. As in the worker, a repository a maintainer has answered about since
-  // Pendulum asked (its own progress record, written as this token's login) is not asked again, and the ask is recorded
+  // the Question go up, and nothing is pushed. As in the worker, a repository the maintainers' comments answer (as the
+  // plan-answer check judges them) since Pendulum asked (its own progress record, written as this token's login) is not asked again, and the ask is recorded
   // for the next run.
   const planText = typeof files["plan.md"] === "string" ? files["plan.md"] : await currentPlan(repo, issue, opts).catch(() => null);
   const asking = await findPr(repo, branch, opts).catch(() => null);
@@ -5248,9 +5249,13 @@ async function deliver(issue, flags) {
     return 1;
   }
   const askedAt = planAskedOf(await listComments(repo, issue, opts).catch(() => []), { issue, self: selfLogin() });
-  const answered = answeredRepos(askedAt, await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []));
+  // Whether the comments since the ask answer it is the plan-answer check's to judge, as in the worker; no verdict keeps it open.
+  // With no decider (decision_route off, or no AI Gateway key here) no reply can answer it: the Question says so (planNeeds `off`).
+  const planCheck = openPlanAnswerCheck({ inputs });
+  const answered = await judgedAnswers(askedAt, await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []), { source: repo, label: inputs.objectiveLabel, check: planCheck, issue });
+  await flushDecisionSpend(repo, opts, { role: "cli" });
   const named = declaredQuestion(issueData.body, { source: repo, label: inputs.objectiveLabel });
-  const needs = named ? { reason: named, repos: [] } : planNeedsOf(planText, { source: repo, label: inputs.objectiveLabel, answered });
+  const needs = named ? { reason: named, repos: [] } : planNeedsOf(planText, { source: repo, label: inputs.objectiveLabel, answered, off: planCheck.off });
   const planNeeds = needs.reason || "";
   if (planNeeds) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
@@ -5533,7 +5538,16 @@ async function filePlanCommand(planFile, flags) {
         if (e?.status === 404 || e?.status === 410 || e?.status === 301) return null;
         throw e;
       });
-    if (s.read === "blocked-by") return blockedByRelations(repo, s.number, opts).then((r) => (r || []).map((i) => i.number));
+    // A host with no issue dependencies (or a token that may not read them) has no blockers to read; the write that
+    // links one fails on its own.
+    if (s.read === "blocked-by")
+      return blockedByRelations(repo, s.number, opts).then(
+        (r) => r.map((i) => i.number),
+        (e) => {
+          if (dependenciesRefused(e)) return [];
+          throw e;
+        },
+      );
     if (s.read === "sub-issues") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number));
     if (s.write === "issue")
       return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels, ...(s.type ? { type: s.type } : {}) } })).then((i) => {

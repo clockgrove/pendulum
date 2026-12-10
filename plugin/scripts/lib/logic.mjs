@@ -497,13 +497,6 @@ export function scriptsChanged(before, after, names) {
 /** The setup files no entry of the protected list covers (protectedTouched): doctor FAILs on any, setup adds them. */
 export const unprotectedFiles = (files, protectedList) => files.filter((f) => !protectedTouched([f], protectedList).length);
 
-/** Whether `text` names `path` as a whole token (a path or file name in a log line, a plan item, a comment). */
-export function namesPath(text, path) {
-  if (!text || !path) return false;
-  const esc = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^\\w.-])${esc}(?![\\w-]|\\.\\w)`).test(text);
-}
-
 // A workspace's lockfile sits at its root, not beside a member's manifest. Each declaration file, the lockfiles at its
 // root it brings and the member manifest name; the members are the ones the declaration itself lists.
 const WORKSPACE_KINDS = [
@@ -672,10 +665,10 @@ export const settingsFile = (path) => fileName(String(path)) === SETTINGS_FILE;
 
 /**
  * The toolchain files (toolchainFile) a fix pass changed that its scope does not reach; outbox.mjs fences the pass with
- * it. In scope: a file the branch had changed before the fix passes began (`prior`), a path one of `texts` names, by
- * its path or its file name (the plan as it stood before the pass, the issue, the maintainers' decisions, the failing
- * checks' output, the review comments the pass answers), and a lockfile beside one of its own manifests (LOCK_PAIRS)
- * that is in scope: changed before, named, or changed by this pass too (a manifest is not toolchain, so a pass adding a
+ * it. In scope: a file the branch had changed before the fix passes began (`prior`), a path in `scoped` (the files the
+ * plan's `Files:` lines list as it stood before the first fix pass, overlap.mjs plannedFiles, and the files of the review
+ * comments the pass answers, GitHub's `path`: never a path someone's or the model's prose names), and a lockfile beside
+ * one of its own manifests (LOCK_PAIRS) that is in scope: changed before, scoped, or changed by this pass too (a manifest is not toolchain, so a pass adding a
  * dependency may change it, and its lockfile follows). A workspace's root lockfile (`workspaces`, from
  * workspaceDeclarations) is in scope when one of its member manifests is changed before or by this pass. A lockfile
  * changed without its manifest or a member manifest in scope is refused. `extra` (the files the repository's `setup`
@@ -684,11 +677,12 @@ export const settingsFile = (path) => fileName(String(path)) === SETTINGS_FILE;
  * `membership` (its change touches only the `packages` list, membershipOnly) is not. `paths`: the repository's
  * `toolchain_paths` setting (toolchainFile). Everything else a fix pass may change as before.
  */
-export function fixScopeRefused(changed, { prior = [], texts = [], extra = [], named: commandNamed = extra, unknown = [], workspaces = [], membership = [], paths = [] } = {}) {
+export function fixScopeRefused(changed, { prior = [], scoped = [], extra = [], named: commandNamed = extra, unknown = [], workspaces = [], membership = [], paths = [] } = {}) {
   const clean = (p) => String(p).replace(/^\.\//, "");
   const before = new Set(prior.map(clean));
   const setupPaths = new Set([...extra].map(clean));
-  const named = (p) => texts.some((t) => namesPath(t, p) || namesPath(t, fileName(p)));
+  const inScope = new Set(scoped.map(clean));
+  const named = (p) => inScope.has(p);
   const now = new Set(changed.map(clean));
   const manifestIn = (p) => (Object.hasOwn(LOCK_PAIRS, fileName(p)) ? LOCK_PAIRS[fileName(p)] : []).some((m) => [before, now].some((s) => s.has(`${dirOf(p)}${m}`)) || named(`${dirOf(p)}${m}`));
   const memberIn = (p) => workspaces.some((w) => w.dir === dirOf(p) && w.locks.includes(fileName(p)) && [before, now].some((s) => [...s].some((m) => workspaceMember(w, m))));
@@ -702,16 +696,16 @@ export function fixScopeRefused(changed, { prior = [], texts = [], extra = [], n
 
 /**
  * Whether the fence check (fence-check.mjs) may be asked about `entry`, one of fixScopeRefused's (or a package.json
- * script entry, `<path> scripts.<name>`), so that a confident "part of the fix" lets it go. Only a lockfile: never a
- * version pin (any program setup, install or a check runs may read one), a script entry, a protected path, what either
- * command names or runs (`extra`, each with what is under and above it: guardCovers), what the setup guard covers
- * (`guarded`, setupGuard `files`), nor anything while either command may run a file Pendulum cannot name (`unknown`).
- * A lockfile setup's install reads is no exception: its manifest beside it in scope already lets it go
- * (fixScopeRefused). Everything else stays refused as the fence found it.
+ * script entry, `<path> scripts.<name>`), so that a confident "part of the fix" lets it go: any toolchain file the plan
+ * and the answered comments leave out (a lockfile, a version pin, CI or package-manager configuration), with the
+ * maintainers' decisions and the red's lead lines as the check's data. Never a script entry, a protected path, what
+ * either command names or runs (`extra`, each with what is under and above it: guardCovers), what the setup guard
+ * covers (`guarded`, setupGuard `files`), nor anything while either command may run a file Pendulum cannot name
+ * (`unknown`): those stay refused as the fence found them, and only the plan's `Files:` lines let them in.
  */
-export function fenceDecidable(entry, { extra = [], unknown = [], protectedList = [], guarded = [] } = {}) {
+export function fenceDecidable(entry, { extra = [], unknown = [], protectedList = [], guarded = [], paths = [] } = {}) {
   const p = String(entry).replace(/^\.\//, "");
-  if (unknown.length || / scripts\./.test(p) || !LOCKFILES.has(fileName(p))) return false;
+  if (unknown.length || / scripts\./.test(p) || !toolchainFile(p, paths)) return false;
   if (protectedTouched([p], protectedList).length) return false;
   return ![...extra, ...guarded].some((g) => guardCovers(String(g).replace(/^\.\//, ""), p));
 }
@@ -719,10 +713,19 @@ export function fenceDecidable(entry, { extra = [], unknown = [], protectedList 
 /**
  * The Blocked reason (and the push refusal) for toolchain files a fix pass changed outside its scope. `unknown`: what
  * the setup or install command may run that Pendulum cannot name (fixScopeRefused), said once, with its fix. `judged`:
- * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict).
+ * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict). `checks`:
+ * whether a fence check can judge (a decider is on). The way to allow it works on the owner's first answer either way:
+ * the plan's `Files:` lines always let a file in; with a decider, so does a maintainer's comment the fence check reads
+ * (fenceDecidable's files only); with none, no comment can, and the reason says so.
  */
-export const fixScopeReason = (files, unknown = [], judged = []) =>
-  `a fix pass changed ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""} (toolchain, lockfile or CI configuration), which neither the plan nor the failing check names${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; to allow it, name the file in the issue or a maintainer comment and resume through Draft${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+export const fixScopeReason = (files, unknown = [], judged = [], { checks = false } = {}) => {
+  const named = `${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
+  const listed = `answer in a maintainer comment that the plan must list ${named} on its \`Files:\` lines, and resume through Draft: the next work stage's plan lists them, which puts them in the fix passes' scope`;
+  const allow = checks
+    ? `to allow it, ${listed}; or, for a file setup and install neither name nor run, say in a maintainer comment why the fix needs that change and resume: the next fix pass's fence check reads the maintainers' comments`
+    : `no decision model can judge such a change here (decision_route off, or no AI Gateway key), so no comment lets it go by itself; to allow it, ${listed}`;
+  return `a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+};
 
 /**
  * The Blocked reason for a push GitHub refused because it would create or update a workflow file, which a token
@@ -781,31 +784,44 @@ export function priorityOf(issue) {
 }
 
 /**
- * Issue numbers named by `Blocked by #N` (or `blocked-by: #N, #M`) lines in a body: the fallback where GitHub's issue
- * dependencies are unavailable (github.mjs blockedByRelations answers null). Where they answer, they are the only source.
+ * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its own count of open blockers when
+ * its listing carries one (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by`
+ * counts closed ones too), so a tick reads no relations for it; else its read relations (`blockedBy`). The body's text
+ * never blocks. Relations that could not be read are the caller's `relationsUnread` (selectReady): unknown, never none.
+ * `{count, numbers}`, `numbers` null when only the count is known.
  */
-export function parseBlockedBy(body) {
-  const out = new Set();
-  for (const line of String(body || "").split(/\r?\n/)) {
-    const m = /^\s*(?:[-*]\s*)?blocked[\s-]*by\s*:?\s*(.+)$/i.exec(line);
-    if (!m) continue;
-    for (const ref of m[1].matchAll(/#(\d+)/g)) out.add(Number(ref[1]));
-  }
-  return [...out];
+export function openBlockersOf(issue) {
+  const counted = issue.issue_dependencies_summary?.blocked_by;
+  if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, numbers: null };
+  const numbers = (issue.blockedBy ?? []).filter((r) => r.state === "open").map((r) => r.number);
+  return { count: numbers.length, numbers };
 }
 
 /**
- * The open issues that block `issue` (#895): GitHub's own count of its open blockers when its listing carries one
- * (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by` counts closed ones too),
- * so a tick reads no relations for it; else its read relations (`blockedBy`); else its body lines, where issue
- * dependencies are unavailable. `{count, numbers}`, `numbers` null when only the count is known.
+ * Why GitHub refused a `dependencies/blocked_by` read, and the fix, from its status (`{status, rateLimited}`, the
+ * error rest() throws): 404 or 410, the host has no issue dependencies; a 403 that is no rate limit, the token may not
+ * read them. Both last until someone fixes them, and since only GitHub's dependencies order Objectives, no Objective
+ * starts meanwhile. Null for any other answer (a rate limit, a 5xx): no such cause.
  */
-export function openBlockersOf(issue, openIssues = new Set()) {
-  const counted = issue.issue_dependencies_summary?.blocked_by;
-  if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, numbers: null };
-  const relations = issue.blockedBy ?? parseBlockedBy(issue.body).map((n) => ({ number: n, state: openIssues.has(n) ? "open" : "closed" }));
-  const numbers = relations.filter((r) => r.state === "open").map((r) => r.number);
-  return { count: numbers.length, numbers };
+export function dependenciesRefused(e) {
+  if (!e || e.rateLimited) return null;
+  if (e.status === 404 || e.status === 410)
+    return { cause: `GitHub's issue dependencies are unavailable on this host (HTTP ${e.status})`, fix: "only they order Objectives, so none starts until they are: run Pendulum on a GitHub host that has issue dependencies (github.com, or a GitHub Enterprise Server release with them)" };
+  if (e.status === 403) return { cause: "Pendulum's token may not read issue dependencies (HTTP 403)", fix: "give the GitHub App (or local mode's token) Issues read permission on this repository and accept it on the installation" };
+  return null;
+}
+
+/**
+ * What one issue's blocked_by read gives selectReady: `{blockedBy}` from GitHub's relations (`relations`), or
+ * `{relationsUnread: {why, next}}` when the read threw `error`: a rate limit is this tick's (`next`: the next tick reads
+ * again); a refusal (dependenciesRefused) lasts, so its `why` names the cause and the fix. Null for any other error:
+ * the caller throws it.
+ */
+export function relationFacts({ relations = null, error = null }) {
+  if (!error && Array.isArray(relations)) return { blockedBy: relations };
+  if (error?.rateLimited) return { relationsUnread: { why: "rate limited", next: true } };
+  const refused = dependenciesRefused(error);
+  return refused ? { relationsUnread: { why: `${refused.cause}; ${refused.fix}`, next: false } } : null;
 }
 
 /** The states that keep an issue out of the ready list. */
@@ -857,10 +873,10 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
 
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
- *  issues:      open issues with the objective label; each {number, labels, body, blockedBy?: [{number, state}], relationsUnread?}
+ *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state}],
+ *               relationsUnread?: {why, next} when its blocked-by relations could not be read (relationFacts)}
  *  statuses:    {number: state}, each Objective's state as reconcile decided it (lib/reconcile.mjs); Queued when absent
- *  openIssues:  Set of open issue numbers (to resolve body references)
- *  held:        {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
+ *  held:       {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
  *               today, usage.mjs UNKNOWN_WHY: shown beside the figure, never counted as dollars), billingToday (the
  *               known dollars by billing, usage.mjs BILLING: said beside the figure; daily_usd compares them all)
@@ -870,7 +886,7 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
  * Returns {ready: [numbers], skipped: [{number, reason, code?}], running, reason}: `reason` is for people; `code`
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn.
  */
-export function selectReady({ issues, statuses = {}, openIssues = new Set(), held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, statuses = {}, held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const candidates = [];
@@ -881,16 +897,18 @@ export function selectReady({ issues, statuses = {}, openIssues = new Set(), hel
       skipped.push({ number: issue.number, reason: state });
       continue;
     }
-    // Its REST relations were rate limited this tick: unknown, never "none"; the next tick reads them again.
+    // Its REST relations were not read (relationFacts): unknown, never "none". A rate limit is this tick's; a refusal
+    // lasts until fixed, so its reason names the cause and the fix and promises no next tick.
     if (issue.relationsUnread) {
-      skipped.push({ number: issue.number, reason: "blocked-by relations not read (rate limited); next tick" });
+      const { why, next } = issue.relationsUnread;
+      skipped.push({ number: issue.number, reason: next ? `blocked-by relations not read (${why}); next tick` : `blocked-by relations not read: ${why}` });
       continue;
     }
     if (deferred[issue.number]) {
       skipped.push({ number: issue.number, reason: deferred[issue.number] });
       continue;
     }
-    const open = openBlockersOf(issue, openIssues);
+    const open = openBlockersOf(issue);
     if (open.count) {
       skipped.push({ number: issue.number, reason: open.numbers ? `blocked by #${open.numbers.join(", #")}` : `blocked by ${open.count} open issue${open.count === 1 ? "" : "s"}` });
       continue;
@@ -1773,8 +1791,9 @@ const shownPath = (p) => String(p ?? "").replace(/[`\r\n]/g, "'");
 const findingAt = (path, line) => (path ? `\`${shownPath(path)}\`${Number.isInteger(line) ? ` line ${line}` : ""}` : "the PR as a whole (no file named)");
 /**
  * The record line Pendulum's reviewer's finding starts with (`<!-- pendulum:review-finding {...} -->`), what Pendulum
- * decides on later: `class` and `asks` under the safety-only policy (handoff.mjs reviewPost; findingClass, findingAsks)
- * and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
+ * decides on later: `class` and `asks` under the safety-only policy (handoff.mjs reviewPost; findingClass, findingAsks),
+ * `entry`, the acceptance entry a first-pass finding is about (the next review's open findings), `decision`, the
+ * trusted writer decision it carries out (findingDecision), and, on a finding fitComments moved to a line GitHub takes, the `path` and `line` it was raised on (`path` null for
  * the PR as a whole; findingPath). The reviewer's own text is sanitised (`<!--` escaped), so only Pendulum writes it.
  */
 export const findingLine = (v) => recordLine("review-finding", v);
@@ -1894,7 +1913,8 @@ const markerJson = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/
 /**
  * A review's body with the comments that cannot be line comments set out under it, each under its file and line and
  * after a marker (bodyFindings reads them back, so the answer pass gets them and they count until answered). A `<!--`
- * in a comment is escaped so no text in the body reads as a marker. Past `max`, a finding keeps its marker and place
+ * in a comment is escaped so no text in the body reads as a marker; the finding's record (findingLine: its class, ask,
+ * entry and decision) is written again by Pendulum as its first line, so the next review reads it. Past `max`, a finding keeps its marker and place
  * but not its text; past `hard`, the rest are one marker that says how many were cut, itself a finding to answer.
  * Pendulum's placeholder goes in as plain text: it is no finding.
  */
@@ -1907,10 +1927,12 @@ export function reviewBody(body, comments, max = REVIEW_BODY_MAX, hard = max + 5
   for (let i = 0; i < aside.length; i += 1) {
     const c = aside[i];
     const at = c?.at || { path: c?.path, line: Number.isInteger(c?.line) ? c.line : null };
-    // The finding's own record (findingLine: its class) stays the first line of its text as bodyFindings reads it,
-    // written again by Pendulum; the marker before it names its file and line.
+    // The finding's own record (findingLine: its class, ask, entry and decision) stays the first line of its text as
+    // bodyFindings reads it, written again by Pendulum; the marker before it names its file and line, so the record's
+    // own place (where fitComments moved it from) is left out.
     const { mark, text } = splitFinding(c?.at?.body ?? c?.body);
-    const own = mark ? `${findingLine({ ...(mark.class ? { class: mark.class } : {}), ...(mark.asks ? { asks: mark.asks } : {}) })}\n` : "";
+    const kept = mark ? Object.fromEntries(Object.entries(mark).filter(([k]) => k !== "path" && k !== "line")) : {};
+    const own = Object.keys(kept).length ? `${findingLine(kept)}\n` : "";
     const top = `\n\n${recordLine("finding", { n: i + 1, path: String(at.path ?? ""), line: at.line })}\n${own}**${findingAt(at.path, at.line)}**\n\n`;
     const full = `${top}${text.replace(/<!--/g, "&lt;!--")}`;
     const short = `${top}(This finding's text is cut: past GitHub's size limit for a review body.)`;
@@ -2940,14 +2962,15 @@ const JUDGED_AT_START = /^<!-- pendulum:\d+:judged:\S+ -->/;
 export const judgedReply = (reply) => trustedAuthor(reply) && JUDGED_AT_START.test(String(reply?.body ?? ""));
 
 /**
- * The writer comment a finding of Pendulum's own reviewer carries out, by the decision marker reviewPost puts in its
- * body (`<!-- pendulum:<issue>:decision:line:<id> -->`, handoff.mjs: only for a trusted `line:<id>` decision the
- * reviewer named in the comment's `decision`), as a string id; null on any other finding. Only Pendulum's own reviewer's
- * finding counts (neither `from` nor `writer`), and its text cannot forge the marker: reviewPost escapes every `<!--` in it.
+ * The writer comment a finding of Pendulum's own reviewer carries out, by the `decision` of its record (findingLine,
+ * findingMark; handoff.mjs reviewPost writes it only for a trusted `line:<id>` decision the reviewer named in the
+ * comment's `decision`), as a string id; null on any other finding. Only Pendulum's own reviewer's finding counts
+ * (neither `from` nor `writer`), and its text cannot forge the record: reviewPost escapes every `<!--` in it.
  */
-export function findingDecision(f, issue) {
+export function findingDecision(f) {
   if (!f || f.from || f.writer) return null;
-  return new RegExp(`<!-- pendulum:${Number(issue)}:decision:line:(\\d+) -->`).exec(String(f.body ?? ""))?.[1] ?? null;
+  const key = findingMark(f)?.decision;
+  return typeof key === "string" && /^line:\d+$/.test(key) ? key.slice("line:".length) : null;
 }
 
 /**
@@ -4159,12 +4182,6 @@ export function launchDecision({ ev, state, record = null, trusted = false, from
 export function checksResume(record, { headSha, checksDone, now = Date.now(), graceMs }) {
   return record?.waiting === "checks" && !!record.head && record.head === headSha && !!checksDone && now - Date.parse(record.at) > graceMs;
 }
-
-/**
- * Whether a PR body still asks a Question: an item of its Assumptions starting with `QUESTION:` (pendulum-deliver-pr).
- * A Question asked on the issue (the plan-time Question) is not in the body.
- */
-export const asksQuestion = (body) => /(^|\n)\s*(?:[-*]|\d+\.)?\s*(?:\*\*)?QUESTION:/.test(body || "");
 
 /**
  * Where a Question is answered (#344): `issue` when it was asked on the issue (`askOnIssue`: the plan-time Question) or
