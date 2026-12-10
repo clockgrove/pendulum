@@ -1614,8 +1614,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
   // parallel. The commands stay the harness's own tool (the task card names them).
   const byChecks = !!(checks && checks.names?.length && checks.prNumber);
   if (!byChecks && !commands.length && !regeneration) return { green: true, passes: 0, lastOutput: "", usage, skipped: "no validation commands" };
-  // The backend's gate: locally the heavy suites run on the box, not in CI (the commands first, then the checks).
-  const localFirst = byChecks && commands.length && backend().gate.commandsFirst;
+  // The backend's gate: locally the heavy suites run on the box, not in CI, so the commands run as well as the checks:
+  // on the pushed head, at the same time as CI (#907).
+  const localFirst = byChecks && commands.length && backend(env).gate.commandsWithChecks;
   // The pass's first line, once its head is known: a head a fix pass left unchanged is no pass (said where it is caught).
   const begin = async (sha = null) => {
     if (sha && sha === redHead) return;
@@ -1653,13 +1654,15 @@ export async function validationLoop({ checkout, commands, harness, model, effor
       }
     }
     if (!byChecks) return runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
+    // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks. The
+    // push comes before the commands (#907), so CI runs on the head while they do: a pass takes the longer of the two,
+    // not both. A red from the commands goes to the fix pass at once; the checks are read once they are green.
+    if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
+    const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
       const local = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
       if (!local.green) return local;
     }
-    // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks.
-    if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
-    const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     // Handed off: the checks on this head are the review stage's to wait for, beside its reviewer.
     if (handOff) return { handedOff: sha, ranCommands: commandsNow, command: `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}` };
     if (!commandsNow) await begin(sha);

@@ -71,7 +71,7 @@ In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pend
 
 ## Validation commands
 
-`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them. Without `ci_checks`, and in local mode, Pendulum runs them itself. Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
+`validation` (`PENDULUM_VALIDATION`, setup's `--validation`) lists the repository's validation commands, comma- or newline-separated. The task card names them; the agent runs only the tests its change touches. Without `ci_checks`, and in local mode, Pendulum runs them itself, all at the same time. Mark a command `serial:` to run it alone, after the ones before it (`'pnpm build, serial: pnpm test'`, quoted in YAML). Local mode prefers `PENDULUM_LOCAL_VALIDATION`.
 
 `budget_command` (`PENDULUM_BUDGET_COMMAND`) is the test-budget command. Pendulum runs it after the validation commands, and a red goes to the fix pass.
 

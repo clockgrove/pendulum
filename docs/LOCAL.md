@@ -439,10 +439,9 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.** Local mode runs the validation commands itself.
-- With required checks configured, the work stage pushes without waiting for them; the review stage waits for them and does not rerun the commands on that head.
-- Prefix a command with `parallel:` to run it together with adjacent `parallel:` commands; the next command waits for the group.
-  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm check, parallel: pnpm test'`), because an unquoted `: ` breaks the workflow.
-- Unmarked commands run one at a time, in order, each in its own sandbox.
+- With required checks configured, the work stage pushes first, then runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks and does not rerun the commands on that head.
+- Commands run at the same time, each in its own sandbox. Prefix a command with `serial:` to run it alone, after every command before it and before every command after it.
+  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`), because an unquoted `: ` breaks the workflow.
 - A failed group gives the fix run each failed command's output tail and full-output path.
 
 ## Accounts
