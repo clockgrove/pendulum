@@ -969,7 +969,7 @@ export const failedStartCause = (kind) => (kind === "quota" ? "provider-quota" :
 
 /** The Objective Blocked with Pendulum's own reason (codes and times) and its cause (logic.mjs BLOCK_CAUSES). */
 async function block({ repo, n, inputs, opts }, reason, cause = "pendulum", fix = null) {
-  await applyExit(repo, { issue: n, pr: null, exit: "blocked", reason, cause, notify: inputs.notify, stage: "launch", ...(fix ? { fix } : {}) }, opts).catch((x) => log(`exit: ${x.message.slice(0, 120)}`));
+  await applyExit(repo, { maxParts: inputs.maxParts, issue: n, pr: null, exit: "blocked", reason, cause, notify: inputs.notify, stage: "launch", ...(fix ? { fix } : {}) }, opts).catch((x) => log(`exit: ${x.message.slice(0, 120)}`));
   return { exit: "blocked", reason, failed: true };
 }
 

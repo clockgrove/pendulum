@@ -97,7 +97,7 @@ async function sweepOne({ issue, record, sandbox, card = null, hooks = () => ({}
   };
   setSelf(BOT.login);
   try {
-    const { value: r, error } = await stepsOf(sweepSteps({ adapter, repoId: "1", idleDays: 7, maxDestroys: 5, staleMs: 60 * 60_000, collectRoot: process.env.TMPDIR, images: false, seal }), answer);
+    const { value: r, error } = await stepsOf(sweepSteps({ adapter, repoId: "1", idleDays: 7, maxDestroys: 5, staleMs: 60 * 60_000, collectRoot: process.env.TMPDIR, images: false, seal, maxParts: 6 }), answer);
     if (error) throw error;
     return { r, calls, written, books, rec: world.record() };
   } finally {
