@@ -34,7 +34,7 @@ Rules:
 - **Env values never go on a command line,** because every user in the VM can read command lines. Only variable names go on the sudo line, and there is no sandbox-wide env.
 - **The network policy is per sandbox.** Pendulum and the harness reach the same hosts.
 - **Credentials come from env and are never printed:** `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`.
-- **The SDK loads only when an adapter opens,** installed from the adapter's lockfile into Pendulum's cache (`vercel-sdk.mjs`; PLAN.md, Dependencies). A failed install is `unavailable`.
+- **The SDK loads only when an adapter opens,** installed from the adapter's lockfile into Pendulum's cache (`vercel-sdk.mjs`). A failed install is `unavailable`.
 - **A snapshot is deleted only through its source sandbox,** because a snapshot id alone is valid team-wide.
 
 Vercel specifics: the id is the sandbox's name. A sandbox keeps only its latest stop's snapshot, and any call on a stopped one resumes it. vCPUs are 1 or even up to 32, with 2 GB each. The default user is `ubuntu` (home `/vercel`), with passwordless sudo that keeps the caller's environment. `baseImage` is `vercel/sandbox/node:<major>` for Node.js 22, 24 and 26, else `vercel/sandbox/universal`. An image is a Vercel snapshot, made in the same VM a stage runs in (no systemd, no Dockerfile). A snapshot expires 30 days after its last use. Cost uses Pro list rates in `iad1` (`VERCEL_RATES`); data transfer is included on Pro and not priced.
@@ -59,7 +59,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | Plan-answer check | `lib/plan-answer.mjs` | per repository a plan-time Question named | only a comment naming the repository answers |
 | Lapse check | `lib/lapse-check.mjs` | `serve`, on a stage that ended with no exit record | the lapse is resumed once |
 
-Triage and drift have their own gateway model settings; every other call uses triage's. The finding check is no decision call: the reviewer re-checks in its own session (PLAN.md, Review and merge).
+Triage and drift have their own gateway model settings; every other call uses triage's. The finding check is no decision call: the reviewer re-checks in its own session.
 
 | Operation | Does |
 | --- | --- |
@@ -71,7 +71,7 @@ To add a decision call: define the question (`type: "choice"`, `name`, `instruct
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
 - **No answer equals no decider** for triage, drift, the answer gate and the answer, edit and comment checks. The rebase check reads it as a change not shown kept, so the send-back Blocks naming the file. The fix-progress check ends the fix loop as Pendulum's, not the work's.
-- **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, Claims and deadlines).
+- **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
 - **A worker key** (`worker_secrets`) never answers decision calls.
@@ -187,8 +187,8 @@ Rules:
 The launcher starts the stage detached as the sandbox's default user, and exits. The stage runs the same `worker.mjs` or `review.mjs` as on Actions.
 
 - **Who holds what.** Pendulum's process keeps the App's write token and a read-only token in memory, never in a file; fresh ones come over a 600 socket. The harness runs as `pendulum-agent` with the read-only token. Only the stage harness's credential, `ai_gateway_api_key` and opted-in worker secrets enter the sandbox.
-- **The harness's own sandbox.** Each harness runs its commands in bubblewrap inside the agent's confinement, with local mode's lists and `allowed_domains` as the network allow list (PLAN.md, Credentials and billing). The start command installs bubblewrap and socat for every harness, ripgrep for Claude Code, and slirp4netns, iptables and iproute2 for Copilot. Package steps run with only `HOME` and `PATH`.
-- **Confinement without systemd** (`proc.mjs` `NAMESPACE_WRAP`): `unshare`, `setpriv` and a cgroup v2 group. Every mount is read-only, nosuid and nodev except `/proc`, `/dev/pts`, the agent's home and its private temp and lock directories. The agent has its own PID namespace, no capabilities and umask 077. Proof: `PENDULUM_CHECK_AGENT=1 node bench/sandbox-check.mjs --agent` in a throwaway VM.
+- **The harness's own sandbox.** Each harness runs its commands in bubblewrap inside the agent's confinement, with local mode's lists and `allowed_domains` as the network allow list. The start command installs bubblewrap and socat for every harness, ripgrep for Claude Code, and slirp4netns, iptables and iproute2 for Copilot. Package steps run with only `HOME` and `PATH`.
+- **Confinement without systemd** (`proc.mjs` `NAMESPACE_WRAP`): `unshare`, `setpriv` and a cgroup v2 group. Every mount is read-only, nosuid and nodev (`/dev`: read-only and nosuid) except `/proc`, `/dev/pts`, the agent's home and its private temp and lock directories. The agent has its own PID namespace, no capabilities and umask 077. Proof: `PENDULUM_CHECK_AGENT=1 node bench/sandbox-check.mjs --agent` in a throwaway VM.
 - **Open to every uid:** user namespaces, and no netfilter, so no per-uid network rule. Something outside the guest answers HTTP on TCP port 23456; Pendulum does not block it.
 - **Fresh session per stage, fitted to what the vendor grants.** A create asks for `timeout_minutes` plus 16 minutes. A plan with a lower cap refuses with HTTP 400 `bad_request`. The launcher then asks at the stated cap (45 minutes if none) and extends toward the rest. The stage's wall clock ends six minutes before the session. A stage the session cut Blocks naming the vendor's cap. Vercel Pro's documented maximum session is 24 hours.
 - **From the image.** A new sandbox starts from the adopter's image, else the base image with a cold setup. Setup re-runs either way, because a snapshot keeps files, not processes.
@@ -205,7 +205,7 @@ The launcher holds the vendor's credentials, so it prices each stage. Code: `ada
 | --- | --- |
 | Start | Usage totals before the resume are the baseline; a created sandbox starts at zero plus its creation. The record keeps them (`meter`, `progress`). |
 | Start: the cap | The session's ceiling (every vCPU busy and memory for the whole session, plus a creation) and the stopped stretch's storage come off `max_usd` (`harnessBudgetUsd`). The harness gets the rest (`PENDULUM_MAX_USD`). A cap the ceiling eats Blocks (`budget`). |
-| End | After the stop, the difference in totals, priced at `rates`. A failed read or stop leaves `usd` null, never a bound. A vendor error never Blocks here. |
+| End | After the stop, the difference in totals, priced at `rates`. A failed read or stop leaves `computeUsd` null with `usageUnknown`, never a bound; `usd` keeps creation and storage. A vendor error never Blocks here. |
 | Stopped | The stop snapshot's storage from `stoppedAt` to the next resume is booked on the next stage. |
 | Booked | Once per stage (`vendorBooked`): `vendor` in `result.json`, and a comment `<!-- pendulum:<n>:vendor:<stage>:<key> -->` with a spend line `{usd, vendorUsd}`. `daily_usd` sums it. An unanswered end is booked by the next start or the sweep. |
 

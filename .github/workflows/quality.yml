@@ -20,7 +20,8 @@ jobs:
       - name: The Action's manifest and the workflows parse as YAML
         run: python3 -c 'import glob, yaml; [yaml.safe_load(open(f)) for f in ["action.yml", *glob.glob(".github/workflows/*.yml")]]'
       # plugin/vendor holds the libraries the plugin ships (it runs with nothing installed): byte for byte what
-      # tools/deps/package-lock.json installs, with no install scripts (docs/PLAN.md, "Dependencies").
+      # tools/deps/package-lock.json installs, with no install scripts (tools/deps/package.json pins them; tools/deps/sync.mjs's
+      # header says why).
       # The product's old name is gone (#465): a case-insensitive match in a tracked path or line fails, outside
       # plugin/vendor (third-party code, byte for byte what the lockfile installs). The one way past it is an entry in
       # tools/old-name-allowlist.txt: the line's path and exact text, with its reason above it. The pattern is written

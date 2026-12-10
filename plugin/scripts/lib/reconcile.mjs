@@ -1,4 +1,4 @@
-// The one decision every pass makes on an Objective (PLAN.md "Reconcile"): read the facts from GitHub, ask the pure
+// The one decision every pass makes on an Objective: read the facts from GitHub, ask the pure
 // `reconcile` for the Objective's state and its next action, take the Objective's lease when the action writes, act,
 // and write only facts. The serve tick, the Action's dispatcher, a stage's start and its end, the merge and a stop or
 // restart all run this loop, so no two of them decide the same thing differently.

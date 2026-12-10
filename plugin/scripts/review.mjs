@@ -1338,7 +1338,7 @@ async function main() {
   }
   // The worker marks the PR ready and then applies pendulum:review after its validation pass; the App's own
   // ready_for_review is that transition seen first, never a review cue (the workflow's `if:` filters it out; this skip
-  // covers a workflow rendered before that filter). A person marking it ready is how a Question is answered (PLAN.md): the review job runs, and the answer pass applies
+  // covers a workflow rendered before that filter). A person marking it ready is how a Question is answered: the review job runs, and the answer pass applies
   // the maintainers' decisions even when the PR was already reviewed.
   if (eventAction() === "ready_for_review" && !readyMark({ action: eventAction(), sender: eventSender() })) {
     log(`PR #${pr.number} marked ready; the review runs on the pendulum:review label, not on this event`);
@@ -1801,7 +1801,7 @@ async function main() {
     await finish("waiting", reason, null, null, { event: "base", on: `${d.baseWait.jobs.join(", ")} on ${d.baseWait.branch}` });
     return true;
   };
-  // The reviewer runs on a head whose validation is green or under way (PLAN.md): a head the worker job validated
+  // The reviewer runs on a head whose validation is green or under way: a head the worker job validated
   // carries the marker; a head the worker handed off with its required checks running, a human pushed or marked ready
   // does not, so Pendulum's own pass runs here. With required checks and a reviewer to run, the reviewer starts at the
   // checks' first reading unless it already shows a required check red, and the wait goes on beside it; a red then is

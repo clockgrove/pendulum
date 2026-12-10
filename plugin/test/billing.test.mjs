@@ -355,7 +355,7 @@ test("a figure that names no billing (a record from before it) reads as it is; a
   assert.deepEqual(stageSpendLine({ usd: 1, usdByBilling: {} }).parts, {});
   assert.equal(spendOf(spendMarker(1, { usdByBilling: { credits: 1 }, billing: "credits" })).byBilling.credits, 1);
   // No "not a charge" words, and none of the old kind names, anywhere Pendulum writes them.
-  for (const f of ["plugin/scripts/lib/usage.mjs", "plugin/scripts/lib/logic.mjs", "bench/lib/cost.mjs", "README.md", "docs/INSTALL.md", "docs/LOCAL.md", "docs/PLAN.md", "bench/README.md"]) {
+  for (const f of ["plugin/scripts/lib/usage.mjs", "plugin/scripts/lib/logic.mjs", "bench/lib/cost.mjs", "README.md", "docs/INSTALL.md", "docs/LOCAL.md", "bench/README.md"]) {
     const text = readFileSync(join(ROOT, f), "utf8");
     assert.ok(!/not a charge|included-credits|API-equivalent \(included credits\)/.test(text), f);
   }

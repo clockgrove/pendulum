@@ -27,7 +27,7 @@ import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld,
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
-export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key (docs/PLAN.md, Worker secrets)";
+export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key";
 
 /** Whether `text` (a branch's patches and commit messages) carries any form of a held secret (inputs.mjs secretForms). */
 export function carriesSecret(text, values = heldSecrets()) {

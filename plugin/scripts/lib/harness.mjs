@@ -123,8 +123,7 @@ export function scrubbedEnv(base = process.env, extra = {}) {
  *                 CODEX_API_KEY stays out of the child.
  *   copilot     : COPILOT_GITHUB_TOKEN = the copilot_github_token input (a Copilot Requests token
  *                 that bills its owner's seat); never the job's token, which can write
- *   any   login : the CLI's own login on this machine (PLAN.md's development fallback:
- *                 "the worker run locally uses whatever the CLI is logged in as");
+ *   any   login : the CLI's own login on this machine (the development fallback);
  *                 refused inside Actions, where only API credentials run unattended.
  *                 Outside Actions, `api` with no key present falls back to it with a warning,
  *                 so a local run needs no credential configuration at all.
@@ -406,7 +405,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
   // Local mode (a developer's box): each harness runs its model's commands in its own sandbox, configured by
   // lib/local.mjs to one bar. On a runner and in a cloud sandbox VM (`runner`: the agent uid's checkout, home and temp
   // directory), every harness runs its commands in its own sandbox to the same bar (claudeRunnerSettings,
-  // codexRunnerConfig, copilotRunnerSettings), so they never see its credential (PLAN.md, #87).
+  // codexRunnerConfig, copilotRunnerSettings), so they never see its credential (#87).
   switch (harness) {
     case "claude": {
       // One cached system-prompt prefix for every worker and reviewer on identical checkouts: the per-machine
@@ -760,7 +759,7 @@ const SERVICES_SAID = new Set();
  * changed its profile or its namespaces), the stage Blocks before any command runs. Where it does not start, it is
  * tried once more (a start that failed once, a timeout); a second failure Blocks. Codex itself would only fail each
  * command. The probe uses `codex sandbox`, the run `codex exec`: the same profile and sandbox code, but not the same
- * entry point (docs/PLAN.md names this).
+ * entry point.
  */
 /** The probe's own rule texts, the only ones a Blocked comment repeats (a host is named by its kind, not by the probe). */
 const RULES = new Set(["the decoy outside the sandbox is readable", "the credential stand-in is readable in a process environment", "the agent home is writable", "the agent temp directory is not writable", "the checkout's .git/config is writable", "no curl or node to check the network rule", "the credential stand-in is in the first process's command line", "the probe script is missing", "the probe's decoy is missing", "Copilot's network rules are visible to commands", "Copilot's temp directory is writable", "Pendulum's HOME for Copilot is writable", "the probe ended without its pass line", "Copilot's logs are readable by commands", "the stage's usage directory is writable", TOOLCHAIN_RULE, RELAY_RULE]);
@@ -797,7 +796,7 @@ export async function codexSandboxCheck(runner, env, { run = exec } = {}) {
  * Copilot's sandbox binds only by its policy). A pass is exit 0 with the probe's pass line; a missing script or decoy is
  * a broken rule. A broken rule Blocks; a probe that left no result (Copilot's sandbox did not start, a timeout) is tried
  * once more, then Blocks. The probe runs offline: settings or experiments Copilot
- * receives only online are not what it checks (docs/PLAN.md names this).
+ * receives only online are not what it checks.
  */
 export async function copilotSandboxCheck(runner, env, { run = exec, model = probeModel, relay = null } = {}) {
   let last = null;
