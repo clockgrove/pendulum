@@ -14,6 +14,7 @@ import { humanActions, p1Escapes, scoreObjective } from "../lib/objective.mjs";
 import { pooledStreak, pooledTable, streaks, streakTable, verdict } from "../lib/streak.mjs";
 import { appendScorecard } from "../score.mjs";
 import { PREVIOUS_NAME } from "../../plugin/scripts/lib/local.mjs";
+import { harnessMarker } from "../../plugin/scripts/lib/logic.mjs";
 import { blocked, cleanMerge, localMerge, OPERATOR, REPO } from "./fixtures/github.mjs";
 
 const BENCH = join(import.meta.dirname, "..");
@@ -181,7 +182,7 @@ test("streaks: a row with an input source not read never extends a streak, and t
   // Without actions: read, the workflow runs read null: a person's rescue dispatch may hide there.
   const c = cleanMerge(52);
   c.workflowRuns = null;
-  c.issueComments.push({ user: { login: "acme-pendulum[bot]", type: "Bot" }, created_at: "2031-03-02T01:06:00Z", body: `<!-- pendulum:52:progress:work:7 -->\n- 01:06Z harness claude (claude-test) attempt 1` });
+  c.issueComments.push({ user: { login: "acme-pendulum[bot]", type: "Bot" }, created_at: "2031-03-02T01:06:00Z", body: `<!-- pendulum:52:progress:work:7 -->\n- 01:06Z harness claude (claude-test) attempt 1\n${harnessMarker("claude", "claude-test")}` });
   const r = score(c);
   assert.equal(r.harness, "claude");
   assert.deepEqual(r.walkAway.unseen, ["workflow runs"]);

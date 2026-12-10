@@ -1,0 +1,12 @@
+{
+  "name": "pendulum-scratch",
+  "private": true,
+  "type": "module",
+  "bin": { "notes": "src/cli.mjs" },
+  "scripts": {
+    "check": "node scripts/check.mjs && npm test",
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:db": "node --test --test-concurrency=1 \"test/db/*.db.test.mjs\""
+  },
+  "dependencies": { "pg": "8.23.1" }
+}

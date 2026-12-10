@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, judgedReply, latestRuns, unverifiedMember, personAnswer, gateStarted, filesDiff, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
+import { parseYaml } from "./yaml.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { exec } from "./proc.mjs";
 import { countResponse, hosted } from "./hosted-calls.mjs";
@@ -2158,17 +2159,45 @@ export async function downloadArtifactResult(repo, artifact, token) {
 export const workflowFile = (env = process.env) => /\/(\.github\/workflows\/([^@/]+))@/.exec(env.GITHUB_WORKFLOW_REF || "")?.[2] || "pendulum.yml";
 
 /**
- * The work job's last step, which ticks the dispatcher as the job ends (workflow-template.yml): its name as the
- * workflow file gives it, the part every rendered workflow carries.
+ * The work job's last step, which ticks the dispatcher as the job ends (workflow-template.yml): its `number` as GitHub's
+ * jobs API lists the job's steps, from the workflow file `doc` the run ran. GitHub's own "Set up job" is 1, and
+ * "Initialize containers" follows it when the job has a `container` or `services`. The job's steps follow in order: a
+ * skipped one keeps its number, and a composite action counts as one. Only GitHub's post steps come after the tick, so a
+ * step of that number or later that has started says the tick has. Null when the file has no work job with steps.
  */
-const FINAL_TICK_STEP = /^Dispatch tick \(this worker finished\b/;
+export function finalTickStep(doc) {
+  const work = doc?.jobs?.work;
+  if (!Array.isArray(work?.steps) || !work.steps.length) return null;
+  return work.steps.length + 1 + (work.container || work.services ? 1 : 0);
+}
+
+/**
+ * finalTickStep of the workflow file a run ran, at its commit, read once per file and commit. Null when the read
+ * failed, even for a strict caller: a job not seen as finishing is still live, and its own tick still comes.
+ */
+const tickSteps = new Map();
+function runTickStep(repo, run, opts) {
+  const path = run.path || `.github/workflows/${workflowFile()}`;
+  const key = `${repo.full}/${path}@${run.head_sha}`;
+  if (!tickSteps.has(key)) {
+    const text = rest(`repos/${repo.full}/contents/${path}?ref=${run.head_sha}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" }).catch(() => null);
+    tickSteps.set(key, text.then((t) => {
+      try {
+        return t == null ? null : finalTickStep(parseYaml(String(t)));
+      } catch {
+        return null;
+      }
+    }));
+  }
+  return tickSteps.get(key);
+}
 
 /**
  * The Objectives with a live Pendulum job, by kind: `work (N)` and `review (pendulum/N)` jobs not yet completed, and the
  * dispatcher's wakes queued or sleeping (`wake (<kind> <iso>)`, logic.mjs parseWake) as `wakes: [{kind, at, startedAt}]`.
- * `finishing`: the live work jobs whose final tick step (FINAL_TICK_STEP) has started or ended, so the tick it fires may
- * read the job before GitHub marks it completed. `strict` throws on a failed read instead of treating it as "none
- * running" (a caller that must fail safe).
+ * `finishing`: the live work jobs whose final tick step (finalTickStep of the run's own workflow file, at its commit)
+ * has started or ended, so the tick it fires may read the job before GitHub marks it completed. `strict` throws on a
+ * failed read instead of treating it as "none running" (a caller that must fail safe).
  */
 export async function activePendulumJobs(repo, opts, { strict = false } = {}) {
   const out = { work: new Set(), review: new Set(), wakes: [], finishing: new Set() };
@@ -2178,18 +2207,26 @@ export async function activePendulumJobs(repo, opts, { strict = false } = {}) {
   });
   for (const status of ["in_progress", "queued", "waiting", "requested", "pending"]) {
     const runs = (await read(`repos/${repo.full}/actions/workflows/${workflowFile()}/runs?status=${status}&per_page=50`))?.workflow_runs || [];
-    for (const run of runs) liveJobsOf((await read(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs || [], out);
+    for (const run of runs) {
+      const jobs = (await read(`repos/${repo.full}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs || [];
+      // The workflow file is read only for a run with a live work job.
+      liveJobsOf(jobs, out, liveJobsOf(jobs).work.size ? await runTickStep(repo, run, opts) : null);
+    }
   }
   return out;
 }
 
-/** One run's `jobs` added to activePendulumJobs' `out` by kind (work, finishing, review, wakes); a completed job is none. */
-export function liveJobsOf(jobs, out = { work: new Set(), review: new Set(), wakes: [], finishing: new Set() }) {
+/**
+ * One run's `jobs` added to activePendulumJobs' `out` by kind (work, finishing, review, wakes); a completed job is none.
+ * `tickStep`: the run's finalTickStep; null leaves no job finishing.
+ */
+export function liveJobsOf(jobs, out = { work: new Set(), review: new Set(), wakes: [], finishing: new Set() }, tickStep = null) {
   for (const j of jobs) {
     if (j.status === "completed") continue;
     const w = /^work \((\d+)\)$/.exec(j.name || "");
     if (w) out.work.add(Number(w[1]));
-    if (w && (j.steps || []).some((st) => FINAL_TICK_STEP.test(String(st?.name ?? "")) && (st.status === "in_progress" || st.status === "completed"))) out.finishing.add(Number(w[1]));
+    const ticked = (st) => Number.isInteger(st?.number) && st.number >= tickStep && (st.status === "in_progress" || st.status === "completed");
+    if (w && Number.isInteger(tickStep) && (j.steps || []).some(ticked)) out.finishing.add(Number(w[1]));
     const r = /^review \(pendulum\/(\d+)\)$/.exec(j.name || "");
     if (r) out.review.add(Number(r[1]));
     const wake = parseWake(j.name);

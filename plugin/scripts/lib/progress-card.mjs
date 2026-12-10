@@ -18,7 +18,7 @@ import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { AGENTS, BASIS_NOTE, codeSpan, basisText, causeSentences, causesShort, cellCost, centsOf, durationText, ganttChart, kindsOf, many, minutesText, modelId, modelName, moneyText, plainText, stateBadge, stateWords, tableCell } from "./card-kit.mjs";
 import { passKind } from "./usage.mjs";
 import { sanitize } from "./handoff.mjs";
-import { waitingText } from "./logic.mjs";
+import { recordLine, waitingText } from "./logic.mjs";
 
 /** The rows' words: [name, what the Now row says]. */
 export const ROWS = Object.freeze({
@@ -520,11 +520,15 @@ function chartSections(rows) {
 /** A row's cost cell: its AI runs' known cents and runs of unknown cost; "—" when no AI ran in it. */
 const costCell = (r) => ((r.usd === null || r.usd === 0) && !r.unknown ? "—" : cellCost(r.cents ? r.cents / 100 : (r.usd ?? 0), r.unknown));
 
-/** The Now row's hidden stamp after its time: the step's start in UTC, to the second ("" when unknown). */
-export const nowStamp = (t) => (Number.isFinite(t) ? `<!-- ${new Date(t).toISOString().replace(/\.\d+Z$/, "Z")} -->` : "");
+/**
+ * The Now row's record (`<!-- pendulum:now {step, since} -->`, logic.mjs recordLine), which progressBody writes and
+ * `pendulum status` reads (status.mjs progressNowOf): the row's words and its step's start in UTC, to the second (left
+ * out when unknown). "" for none.
+ */
+export const nowRecord = (now) => (now ? `\n${recordLine("now", { step: now.step, ...(Number.isFinite(now.since) ? { since: new Date(now.since).toISOString().replace(/\.\d+Z$/, "Z") } : {}) })}` : "");
 
 /** The words of the Now row's step, its model and what its agent last reported. */
-function nowCell(d, at) {
+function nowWords(d) {
   const c = d.current;
   const [, doing] = ROWS[c.kind];
   const model = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
@@ -534,7 +538,7 @@ function nowCell(d, at) {
   const state = (x) => (x.waiting ? `waiting on ${clean(waitingText(x), 300)}` : x.idleMin === 0 || x.idleMin === null ? "active now" : `last activity ${x.idleMin} min ago`);
   const activity = s ? `${s.elapsedMin} min, ${many(s.turns, "turn")}, ${many(s.toolCalls, "tool call")}, ${state(s)}` : minutesText(Math.max(0, d.now - c.since));
   const where = (c.kind === "ci" || c.kind === "crossOs") && c.sha ? ` on \`${c.sha}\`` : "";
-  return `**Now:** ${tableCell(`${doing}${where}${model ? ` · ${model}` : ""} · ${activity}`)}`;
+  return `${doing}${where}${model ? ` · ${model}` : ""} · ${activity}`;
 }
 
 /**
@@ -543,8 +547,9 @@ function nowCell(d, at) {
  * `sandbox`, `local`), `detailMax` (the Step cells' clause: DETAIL_MAX, SHORT_DETAIL near the limit), `chart` (false: no
  * timeline chart), `explain` (false: Run details without its explanatory sentences), `table` (false: no table, near
  * GitHub's limit), `notes` (Run details' lines the
- * reporter adds: the ledger cut). Returns `{card, details, chart}`: the headline, action line and table; Run details'
- * own lines (the Full log goes after them, progressBody); the timeline chart's block ("" for none).
+ * reporter adds: the ledger cut). Returns `{card, details, chart, now}`: the headline, action line and table; Run
+ * details' own lines (the Full log goes after them, progressBody); the timeline chart's block ("" for none); the Now
+ * row's `{step, since}` (null for none), whose record progressBody writes (nowRecord).
  */
 export function progressCard({ status = "", ran = null, harness = null, runId = null, runUrl = null, where = "local", detailMax = DETAIL_MAX, chart = true, explain = true, table: showTable = true, notes = [], ...args }) {
   const d = progressData(args);
@@ -579,10 +584,16 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
     const detail = rowDetail(r, { at, max: detailMax, data: d });
     return `| ${at(r.t)} | ${tableCell(`${rowName(r)}${detail ? ` · ${detail}` : ""}`, 400)} | ${r.took === null ? "—" : durationText(r.took)} | ${costCell(r)} |`;
   });
-  // The Now row, last: the step in progress; "starting" before any step; none between steps. Its time carries the step's
-  // start in a hidden UTC stamp (nowStamp), which `pendulum status` reads (status.mjs progressNowOf).
-  if (running && d.current) rows.push(`| ${at(d.current.since)}${nowStamp(d.current.since)} | ${nowCell(d, at)} | running | ${AI.has(d.current.kind) && d.current.pass !== false ? "when it ends" : "—"} |`);
-  else if (running && !d.rows.length) rows.push(`| ${at(d.started)} | **Now:** ${tableCell(clean(status, 400) ?? "starting")} | running | — |`);
+  // The Now row, last: the step in progress; "starting" before any step; none between steps. Its words and its step's
+  // start are also `now`, the record progressBody writes (nowRecord) and `pendulum status` reads.
+  let now = null;
+  if (running && d.current) {
+    now = { step: nowWords(d), since: d.current.since };
+    rows.push(`| ${at(d.current.since)} | **Now:** ${tableCell(now.step)} | running | ${AI.has(d.current.kind) && d.current.pass !== false ? "when it ends" : "—"} |`);
+  } else if (running && !d.rows.length) {
+    now = { step: clean(status, 400) ?? "starting", since: null };
+    rows.push(`| ${at(d.started)} | **Now:** ${tableCell(now.step)} | running | — |`);
+  }
   if (!running && d.live) rows.push(`| | **Total** | **${minutesText(wall)}** | **${usd === null ? "—" : cellCost(usd, u.runs)}** |`);
   const table = !showTable ? ["", "The steps are in Run details' Full log: this comment is near GitHub's size limit."] : rows.length ? ["", "| Time | Step | Took | Cost |", "| :-- | :-- | --: | --: |", ...rows] : [];
   // The timeline chart: at the end only, with three or more rows that took a recorded time, one section per row in the
@@ -590,7 +601,7 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const timed = d.rows.filter((r) => r.took !== null && r.spans.length);
   const gantt = chart && !running && timed.length >= 3 ? ganttChart(chartSections(timed), { zone: d.zone, days: d.crosses, leftPadding: SECTION_PAD, width: CHART_WIDTH }) : null;
   const chartBlock = gantt ? `<details><summary>Timeline chart</summary>\n\n${gantt}\n\nEvery bar's figures are in the table above.\n\n</details>` : "";
-  return { card: [...head, ...table].join("\n"), details: runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at }), chart: chartBlock };
+  return { card: [...head, ...table].join("\n"), details: runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at }), chart: chartBlock, now };
 }
 
 /** Every step of `kind` in the card's rows, in time order. */
@@ -670,9 +681,9 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
 
 /**
  * The whole comment body after its key (pure): the card, the timeline chart, then Run details with its own lines and the
- * Full log (`log`: the stage's header and lines, as every reader reads them); `tail`, the marker lines (with the carried
- * decision-spend text), after it, unchanged.
+ * Full log (`log`: the stage's header and lines, as every reader reads them); the Now row's record (nowRecord), when the
+ * card has one; `tail`, the marker lines (with the carried decision-spend text), after it, unchanged.
  */
 export function progressBody(card, log, tail = "") {
-  return `${card.card}${card.chart ? `\n\n${card.chart}` : ""}\n\n<details><summary>Run details</summary>\n\n${card.details ? `${card.details}\n\n` : ""}**Full log**\n\n${log}\n\n</details>${tail}`;
+  return `${card.card}${card.chart ? `\n\n${card.chart}` : ""}\n\n<details><summary>Run details</summary>\n\n${card.details ? `${card.details}\n\n` : ""}**Full log**\n\n${log}\n\n</details>${nowRecord(card.now)}${tail}`;
 }

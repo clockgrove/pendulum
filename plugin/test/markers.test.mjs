@@ -21,16 +21,19 @@ const OWNERS = {
   image: ["lib/image.mjs"],
   lease: ["lib/reconcile.mjs"],
   ledger: ["lib/logic.mjs"],
+  now: ["lib/progress-card.mjs", "lib/status.mjs"],
   placeholder: ["lib/logic.mjs"],
   "plan-asked": ["lib/logic.mjs"],
   "plan-ledger": ["lib/ledger.mjs"],
   "plan-text": ["lib/handoff.mjs"],
+  question: ["lib/session.mjs", "lib/status.mjs"],
   "queue-conflict": ["lib/session.mjs"],
   quota: ["lib/route-holds.mjs"],
   "rebase-cost": ["lib/logic.mjs"],
   relaunch: ["lib/relaunch.mjs"],
   release: ["lib/route-holds.mjs"],
   restart: ["lib/logic.mjs", "lib/stop.mjs"],
+  "review-finding": ["lib/logic.mjs"],
   sandbox: ["lib/logic.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   triage: ["lib/triage.mjs"],
@@ -45,6 +48,8 @@ test("every fixed hidden marker is used only by its owners", () => {
     for (const line of readFileSync(join(root, f), "utf8").split("\n")) {
       if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue;
       for (const m of line.matchAll(/<!-- pendulum:([a-z][a-z-]*)(?= |-->)/g)) (writers[m[1]] ??= new Set()).add(f.replaceAll("\\", "/"));
+      // A record line (logic.mjs recordLine) is named in the call that writes or reads it.
+      for (const m of line.matchAll(/\b(?:recordLine\(|(?:markerRecord|lastRecord)\([^,()]*(?:\([^()]*\))?[^,()]*, )"([a-z][a-z-]*)"/g)) (writers[m[1]] ??= new Set()).add(f.replaceAll("\\", "/"));
     }
   }
   assert.deepEqual(Object.fromEntries(Object.entries(writers).map(([k, v]) => [k, [...v].sort()]).sort()), OWNERS);

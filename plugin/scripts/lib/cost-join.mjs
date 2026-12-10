@@ -25,7 +25,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decisionSpendEntries } from "./logic.mjs";
-import { LINE_CLOCK } from "./clock.mjs";
 import { BILLING_WORDS, CODEX_NO_TOKENS, UNKNOWN_WHY, addBilling, billingCode, billingRead, priceStage, priceTokens, streamSessions, unknownOf, unknownRuns, unknownText } from "./usage.mjs";
 
 /** The one Codex price table, the worker's own (codex-prices.json beside this file). */
@@ -326,28 +325,23 @@ const HARNESSES = new Set(["claude", "codex", "copilot"]);
 /** An account name as accounts.mjs allows one. */
 export const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,33}$/;
 /**
- * The harness one stage ran, from its progress comment's structure: the `<!-- pendulum:harness {...} -->` line (plugin
- * logic.mjs harnessMarker, written from the stage's start), else the fixed line the worker writes as it starts the
- * harness, `harness <name>[ (<model>)] attempt N` (no model when none is set: Copilot's default). Null when neither.
+ * The harness one stage ran, from its progress comment's `<!-- pendulum:harness {...} -->` line (plugin logic.mjs
+ * harnessMarker, written from the stage's start). Null when it has none, or none that names a harness.
  */
 export function stageHarnessOf(body) {
   const line = /^<!-- pendulum:harness (\{[^\n]*\}) -->$/m.exec(body || "");
-  if (line) {
-    try {
-      const v = JSON.parse(line[1]);
-      // The line's `models` and `labels` (logic.mjs harnessMarker): the Objective's three models and the labels that chose them.
-      const str = (x) => (typeof x === "string" && x ? x : null);
-      const ran = v?.models && typeof v.models === "object" ? { ran: { worker: str(v.models.worker), subagent: str(v.models.subagent), reviewer: str(v.models.reviewer), labels: Array.isArray(v.labels) ? v.labels.filter((l) => typeof l === "string") : [] } } : {};
-      // The local account the stage ran on (accounts.mjs), by name.
-      const account = typeof v?.account === "string" && ACCOUNT.test(v.account) ? { account: v.account } : {};
-      if (HARNESSES.has(v?.harness)) return { harness: v.harness, model: str(v.model), ...ran, ...account };
-    } catch {
-      // a malformed line: read the progress line instead
-    }
+  if (!line) return null;
+  try {
+    const v = JSON.parse(line[1]);
+    // The line's `models` and `labels` (logic.mjs harnessMarker): the Objective's three models and the labels that chose them.
+    const str = (x) => (typeof x === "string" && x ? x : null);
+    const ran = v?.models && typeof v.models === "object" ? { ran: { worker: str(v.models.worker), subagent: str(v.models.subagent), reviewer: str(v.models.reviewer), labels: Array.isArray(v.labels) ? v.labels.filter((l) => typeof l === "string") : [] } } : {};
+    // The local account the stage ran on (accounts.mjs), by name.
+    const account = typeof v?.account === "string" && ACCOUNT.test(v.account) ? { account: v.account } : {};
+    return HARNESSES.has(v?.harness) ? { harness: v.harness, model: str(v.model), ...ran, ...account } : null;
+  } catch {
+    return null;
   }
-  const ran = new RegExp(`^- ${LINE_CLOCK} harness (claude|codex|copilot)(?: \\(([^)\\s]+)\\))? attempt \\d+`, "m").exec(body || "");
-  // LINE_CLOCK captures the line's UTC hour and minute first.
-  return ran ? { harness: ran[3], model: ran[4] ?? null } : null;
 }
 
 /**
