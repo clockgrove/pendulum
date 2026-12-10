@@ -42,8 +42,9 @@ import { triageKey } from "./lib/triage.mjs";
 import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
-import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables } from "./lib/github.mjs";
+import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
+import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, closesWith, exitsOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
@@ -599,6 +600,7 @@ export const COMMANDS = {
     check: (f) => (f.since !== undefined && !parseCursor(f.since) ? `--since needs a cursor a line printed or a time with its zone, not ${JSON.stringify(f.since)}` : f.on !== undefined && !parseKinds(f.on) ? `--on takes ${WAIT_KINDS.join(", ")}, not ${JSON.stringify(f.on)}` : null),
     about: `one JSON line per event on the queue (or the issues named): ${WAIT_KINDS.join(", ")}; exits 0 after the first, ${WAIT_TIMEOUT_EXIT} at --timeout (with --follow, keeps going)`,
   },
+  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority?: P0|P1|P2, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
   report: {
     args: [],
     flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true } },
@@ -5321,6 +5323,87 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
  * the commit from a scratch index and pushes it to `pendulum-handover/<issue>`, and opens its pull request with `gh`.
  * Nothing here runs a shell: every value goes to git or gh as one argument. Returns the exit code.
  */
+/** GitHub's guidance for many writes: at least a second between mutative requests (REST API docs, Rate limits). */
+const PLAN_WRITE_GAP_MS = 1000;
+/**
+ * A secondary rate limit the client's own retries did not outlast: GitHub's guidance is to wait at least a minute and
+ * back off exponentially. The longest wait is the hour its content-creation limit (500 an hour) counts over.
+ */
+const PLAN_LIMIT_WAIT_MS = 60_000;
+const PLAN_LIMIT_WAIT_MAX_MS = 60 * 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * `pendulum file-plan <plan.json> [--release]` (#898, lib/file-plan.mjs): files the plan's entries as Drafts with their
+ * relations, or releases them. Writes as the person's own token (sessionToken), so the issues are theirs, as a trusted
+ * Objective's must be. Returns the exit code: 0 done, 1 refused (a problem with the plan, a release before it is all
+ * filed), 64 an unreadable file.
+ */
+async function filePlanCommand(planFile, flags) {
+  let plan;
+  try {
+    plan = JSON.parse(readFileSync(resolve(planFile), "utf8"));
+  } catch (e) {
+    process.stderr.write(`pendulum file-plan: ${planFile} is no readable JSON (${String(e?.message || e).slice(0, 160)})\n`);
+    return 64;
+  }
+  const problems = planProblems(plan);
+  if (problems.length) {
+    process.stderr.write(`pendulum file-plan: the plan cannot be filed; nothing was written:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
+    return 1;
+  }
+  const { repo, opts } = sessionClone(flags);
+  let lastWrite = 0;
+  const write = async (what, fn) => {
+    for (let wait = PLAN_LIMIT_WAIT_MS; ; wait = Math.min(wait * 2, PLAN_LIMIT_WAIT_MAX_MS)) {
+      await sleep(Math.max(0, lastWrite + PLAN_WRITE_GAP_MS - Date.now()));
+      lastWrite = Date.now();
+      try {
+        return await fn();
+      } catch (e) {
+        if (!e?.rateLimited) throw e;
+        log(`${what}: GitHub's rate limit (HTTP ${e.status}); waiting ${Math.round(wait / 60_000)} min, then again`);
+        await sleep(wait);
+      }
+    }
+  };
+  const perform = (s) => {
+    if (s.read === "issues") return rest(`repos/${repo.full}/issues?state=all&per_page=100`, { ...opts, paginate: true });
+    if (s.read === "issue")
+      return rest(`repos/${repo.full}/issues/${s.number}`, opts).catch((e) => {
+        // None by that number yet (404), or one deleted or moved (410, 301): the newest issue is behind it.
+        if (e?.status === 404 || e?.status === 410 || e?.status === 301) return null;
+        throw e;
+      });
+    if (s.read === "blocked-by") return blockedByRelations(repo, s.number, opts).then((r) => (r || []).map((i) => i.number));
+    if (s.read === "sub-issues") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number));
+    if (s.write === "issue")
+      return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels } })).then((i) => {
+        log(`filed #${i.number} ${s.key}`);
+        return { number: i.number, id: i.id };
+      });
+    if (s.write === "blocked-by") return write(`#${s.number}'s blocker`, () => rest(`repos/${repo.full}/issues/${s.number}/dependencies/blocked_by`, { ...opts, method: "POST", body: { issue_id: s.blocker } }));
+    if (s.write === "sub-issue") return write(`#${s.number}'s sub-issue`, () => rest(`repos/${repo.full}/issues/${s.number}/sub_issues`, { ...opts, method: "POST", body: { sub_issue_id: s.child } }));
+    if (s.write === "undraft") return write(`releasing #${s.number}`, () => removeLabel(repo, s.number, DRAFT_LABEL, opts));
+    throw new Error(`file-plan: unknown step ${JSON.stringify(s)}`);
+  };
+  if (flags.release) {
+    const r = await drive(releasePlanSteps(plan), perform);
+    if (r.missing) {
+      process.stderr.write(`pendulum file-plan: not released; nothing was changed. Not yet filed and linked: ${r.missing.join(", ")}. Run \`pendulum file-plan ${planFile}\` first.\n`);
+      return 1;
+    }
+    log(`released ${r.released.length} Objective(s) of plan ${plan.plan}${r.released.length ? `: #${r.released.join(", #")}` : ""}`);
+    return 0;
+  }
+  // The labels the plan puts on, each made first where the repository lacks it.
+  for (const name of new Set(plan.objectives.flatMap(planLabels))) await ensureLabel(repo, name, "ededed", "", opts);
+  const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
+  const r = await drive(filePlanSteps(plan, { zone }), perform);
+  log(`plan ${plan.plan}: ${r.filed.size} issue(s), ${r.created.length} filed now, ${r.relations} relation(s) added; all are Drafts until \`pendulum file-plan ${planFile} --release\``);
+  return 0;
+}
+
 async function handoverForPerson(issue, flags) {
   const { dir, repo, opts } = sessionClone(flags);
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
@@ -5741,6 +5824,10 @@ async function main() {
   }
   if (cmd === "wait") {
     process.exitCode = await waitForQueue(flags);
+    return;
+  }
+  if (cmd === "file-plan") {
+    process.exitCode = await filePlanCommand(arg, flags);
     return;
   }
   if (cmd === "report") {
