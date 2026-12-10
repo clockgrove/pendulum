@@ -900,6 +900,20 @@ export async function recentlyClosedByLabel(repo, label, hours, opts) {
 }
 
 /**
+ * The closed pull requests changed (`updated_at`) at or after `since`, newest change first: GitHub's list sorted by
+ * update, page by page, ending at the first page that reaches back before `since` or is not full. Each page is a
+ * conditional read (`opts.cache`).
+ */
+export async function closedPrsUpdatedSince(repo, since, opts) {
+  const out = [];
+  for (let page = 1; ; page += 1) {
+    const items = (await rest(`repos/${repo.full}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`, opts)) || [];
+    out.push(...items.filter((p) => Date.parse(p.updated_at) >= Date.parse(since)));
+    if (items.length < 100 || Date.parse(items.at(-1).updated_at) < Date.parse(since)) return out;
+  }
+}
+
+/**
  * The open issues among a `state=open` list's items, pull requests left out. GitHub's list can go on returning an issue
  * for minutes after it closed, with the item's own `state` already `closed` (#989), so each item's own state decides.
  */

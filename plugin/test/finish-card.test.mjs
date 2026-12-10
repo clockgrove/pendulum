@@ -5,10 +5,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setSelf, setVerified, setWriters } from "../scripts/lib/logic.mjs";
 import { PREVIOUS_NAME } from "../scripts/lib/local.mjs";
-import { FINISH_RETRY_MS, centsOf, finishCardBody, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
+import { FINISH_RETRY_MS, centsOf, finishCardBody, lateThreadPrs, lateThreadSteps, finishData, finishMarker, labelTime, readSummary as readClockSummary, recordSteps, renderFinishCard } from "../scripts/lib/finish-card.mjs";
 import { drive } from "../scripts/lib/steps.mjs";
 import { repoOf } from "../scripts/lib/github.mjs";
-import { closedPrNeedsStop, doneSteps, lateReviewOf } from "../scripts/dispatch.mjs";
+import { closedPrNeedsStop, doneSteps } from "../scripts/dispatch.mjs";
 import { cardSteps, refusal as refused, stepNames, written } from "./fixtures/finish-steps.mjs";
 import { refusedMarker } from "../scripts/lib/stop.mjs";
 
@@ -368,13 +368,24 @@ test("finish card (#885): an App's review thread still open on the merged PR is 
   const three = await card3(world3([], { threads: { 4: [thread(7041, false), thread(7042, true)] } }));
   const body = written(three.steps);
   assert.deepEqual([body.includes("pull/4#discussion_r7041"), body.includes("#discussion_r7042")], [true, false]);
-  // After the merge: the App's review event names the merged PR; the card standing gets the new thread, in place.
-  assert.deepEqual(lateReviewOf("pull_request_review", { repository: { full_name: "acme/app" }, pull_request: { number: 4, merged_at: real.pr.merged_at, head: { ref: "pendulum/3", repo: { full_name: "acme/app" } } } }), { issue: 3, pr: 4 });
+  // After the merge: the card standing gets the new thread, in place.
   const clean = written((await card3(world3())).steps);
   let late = null;
-  const said = await asSelf(() => drive(lateThreadSteps(repoOf("acme/app"), 3, { prNumber: 4 }), (s) => (s.read === "comments" ? [{ id: 77, user: bot, created_at: real.issue.closed_at, body: clean }] : s.read === "pr" ? real.pr : s.read === "threads" ? [thread(7043, false)] : (late = s))));
+  const said = await asSelf(() => drive(lateThreadSteps(repoOf("acme/app"), 3, { prNumbers: [4] }), (s) => (s.read === "comments" ? [{ id: 77, user: bot, created_at: real.issue.closed_at, body: clean }] : s.read === "pr" ? real.pr : s.read === "threads" ? [thread(7043, false)] : (late = s))));
   assert.deepEqual([said, late.write, late.id], ["updated", "edit", 77]);
   assert.deepEqual([late.body.includes("pull/4#discussion_r7043"), late.body.replace(/\n\*\*Unanswered review threads:\*\*[^\n]*/, "")], [true, clean]);
+});
+
+test("finish card (#995): a merged PR changed after its card's threads were last read is read again by any tick, not only by its review's own run; once read, it is not read again until it changes", async () => {
+  const card = written((await card3(world3())).steps);
+  const pr = (updated, repo = "acme/app") => ({ number: 4, merged_at: real.pr.merged_at, updated_at: updated, head: { ref: "pendulum/3", repo: { full_name: repo } } });
+  // The Codex connector's review landed after the merge and the card (clockgrove/pendulum-scratch#466, PR #481).
+  assert.deepEqual(lateThreadPrs(card, 3, "acme/app", [pr("2026-11-17T02:40:00Z"), pr("2026-11-17T02:40:00Z", "someone/fork")]), [4]);
+  // Read again then (no thread open): the card records the PR's 02:40, and the PR is read once more only when it changes after it.
+  let edit = null;
+  const said = await asSelf(() => drive(lateThreadSteps(repoOf("acme/app"), 3, { prNumbers: [4] }), (s) => (s.read === "comments" ? [{ id: 77, user: bot, created_at: real.issue.closed_at, body: card }] : s.read === "pr" ? { ...real.pr, updated_at: "2026-11-17T02:40:00Z" } : s.read === "threads" ? [] : (edit = s))));
+  assert.equal(said, "checked");
+  assert.deepEqual([lateThreadPrs(edit.body, 3, "acme/app", [pr("2026-11-17T02:40:00Z")]), lateThreadPrs(edit.body, 3, "acme/app", [pr("2026-11-17T02:41:00Z")])], [[], [4]]);
 });
 
 test("finish card (#607): a read-only member's forged stage comment changes nothing on the card; a writer's stage is still a run of unknown cost", async () => {

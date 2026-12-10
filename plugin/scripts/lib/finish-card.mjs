@@ -22,7 +22,7 @@ import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
 import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
-import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, ledgerOfComment, marker, githubWriter, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -823,8 +823,26 @@ export const unansweredOf = (repo, pulls) =>
 /** The marker on a merged card before its unanswered review threads (unansweredLine), which a late one rewrites (lateThreadSteps). */
 export const unansweredMarker = (n) => marker(n, "unanswered");
 
-/** The card's unanswered block: its marker, then unansweredLine when there is any. */
-const unansweredBlock = (d) => [unansweredMarker(d.issue), unansweredLine(d)].filter(Boolean).join("\n");
+/**
+ * The record in a card's unanswered block of when its PRs' threads were last read again for it (#995): `through`, the
+ * newest `updated_at` of those PRs then. A card's first write carries none.
+ */
+const THREADS_READ = "threads-read";
+
+/**
+ * A card's unanswered block in `body`: where it starts (`at`, the newline before its marker) and ends (`end`, the blank
+ * line after it, -1 at the body's end), and its `through` (THREADS_READ; null with none); null when the card has none.
+ */
+export function unansweredMark(body, n) {
+  const text = String(body ?? "");
+  const at = text.indexOf(`\n${unansweredMarker(n)}`);
+  if (at < 0) return null;
+  const end = text.indexOf("\n\n", at + 1);
+  return { at, end, through: timeOf(lastRecord(text.slice(at + 1, end < 0 ? undefined : end), THREADS_READ)?.through) ?? null };
+}
+
+/** The card's unanswered block: its marker, its THREADS_READ record when the threads were read again, then unansweredLine when there is any. */
+const unansweredBlock = (d) => [unansweredMarker(d.issue), d.through ? recordLine(THREADS_READ, { through: d.through }) : null, unansweredLine(d)].filter(Boolean).join("\n");
 
 /**
  * The review threads the answer pass takes still open on the merged PRs (#885: opened too late for its answer round,
@@ -1788,37 +1806,61 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   return "updated";
 }
 
+/** Pendulum's own finish card of Objective `n` among `comments` (its `finish` marker, by Pendulum: `mine`), the first; undefined with none. */
+export const ownCard = (comments, n, mine) => (comments || []).filter((c) => mine(c) && (c.body || "").startsWith(finishMarker(n))).sort((a, b) => ms(a.created_at) - ms(b.created_at) || a.id - b.id)[0];
+
 /**
- * A merged card's unanswered review threads written again (#885): an App's review that lands after the merge (its
- * `pull_request_review` ticks the dispatcher, dispatch.mjs lateReviewOf) is named on the card that already stands. As
- * steps (steps.mjs): `{read: "comments"}`; for each merged PR of the card (its summary's, and `prNumber`) `{read: "pr",
- * number}` and `{read: "threads", number}`; then `{write: "edit", id, body}` with only the card's unanswered block
- * (unansweredMarker to the next paragraph) changed. Returns "updated", "same" (the block already says so), "no card"
- * (no merged card of Pendulum's) or "no mark" (a card with no unanswered block).
+ * The merged PRs whose review threads a dispatcher tick reads again for Objective `n`'s finish card (#885, #995),
+ * whichever event started the tick: of `pulls` (repository `repo`'s closed PRs, as GitHub lists them), each on the
+ * Objective's branch (`pendulum/<n>`, never a fork's), merged, and changed since the card's threads were last read for
+ * it (`updated_at`, which an App's review or thread moves, after its unanswered marker's `through`; a card that records
+ * none was not read again since it was written). None for a card (`body`) that is no merged one (finishEndOf) or has no
+ * unanswered marker. Returns their numbers.
  */
-export function* lateThreadSteps(repo, n, { prNumber, appId = null }) {
-  const mine = pendulumOwn(appId);
-  const card = (yield { read: "comments" }).filter((c) => mine(c) && (c.body || "").startsWith(finishMarker(n))).sort((a, b) => ms(a.created_at) - ms(b.created_at) || a.id - b.id)[0];
-  if (!card || finishEndOf(card.body, n)?.end !== "merged") return "no card";
-  const at = card.body.indexOf(`\n${unansweredMarker(n)}`);
-  if (at < 0) return "no mark";
-  const pulls = [];
-  for (const number of new Set([...(readSummary(card.body, n)?.prs ?? []), prNumber])) {
-    const pr = yield { read: "pr", number };
-    if (pr?.merged_at) pulls.push({ pr, threads: yield { read: "threads", number } });
-  }
-  const end = card.body.indexOf("\n\n", at + 1);
-  const body = `${card.body.slice(0, at + 1)}${unansweredBlock({ issue: n, unanswered: unansweredOf(repo.full, pulls) })}${end < 0 ? "" : card.body.slice(end)}`;
-  if (body === card.body) return "same";
-  yield { write: "edit", id: card.id, body };
-  return "updated";
+export function lateThreadPrs(body, n, repo, pulls) {
+  if (finishEndOf(body, n)?.end !== "merged") return [];
+  const mark = unansweredMark(body, n);
+  if (!mark) return [];
+  const read = mark.through ? ms(mark.through) : -Infinity;
+  return (pulls || []).filter((p) => p?.merged_at && p.head?.ref === `pendulum/${n}` && p.head?.repo?.full_name === repo && Number.isInteger(p.number) && ms(p.updated_at) > read).map((p) => p.number);
 }
 
-/** lateThreadSteps made on GitHub for Objective `n`'s merged PR `prNumber`; a read or write that fails throws. */
-export async function lateThreadCard(repo, n, prNumber, opts, { appId = null } = {}) {
+/**
+ * A merged card's unanswered review threads written again (#885, #995): an App's review that lands after the merge is
+ * named on the card that already stands, by the dispatcher tick that sees its PR changed (dispatch.mjs, lateThreadPrs).
+ * As steps (steps.mjs): `{read: "comments"}`; for each merged PR of the card (its summary's, and `prNumbers`) `{read:
+ * "pr", number}`, then `{read: "threads", number}`; then `{write: "edit", id, body}` with only the card's unanswered
+ * block (its marker to the next paragraph) changed, its marker's `through` the newest `updated_at` of those PRs. Each PR
+ * is read before its threads, so a review landing between the two is newer than `through` and read at a later tick.
+ * Returns "updated" (a thread named or gone), "checked" (only `through` moved), "same", "no card" (no merged card of
+ * Pendulum's) or "no mark" (a card with no unanswered block).
+ */
+export function* lateThreadSteps(repo, n, { prNumbers = [], appId = null }) {
+  const card = ownCard(yield { read: "comments" }, n, pendulumOwn(appId));
+  if (!card || finishEndOf(card.body, n)?.end !== "merged") return "no card";
+  const mark = unansweredMark(card.body, n);
+  if (!mark) return "no mark";
+  const pulls = [];
+  let through = mark.through;
+  for (const number of new Set([...(readSummary(card.body, n)?.prs ?? []), ...prNumbers])) {
+    const pr = yield { read: "pr", number };
+    if (!pr?.merged_at) continue;
+    if (timeOf(pr.updated_at) && (!through || ms(pr.updated_at) > ms(through))) through = pr.updated_at;
+    pulls.push({ pr, threads: yield { read: "threads", number } });
+  }
+  const unanswered = unansweredOf(repo.full, pulls);
+  const withBlock = (at) => `${card.body.slice(0, mark.at + 1)}${unansweredBlock({ issue: n, unanswered, through: at })}${mark.end < 0 ? "" : card.body.slice(mark.end)}`;
+  const body = withBlock(through);
+  if (body === card.body) return "same";
+  yield { write: "edit", id: card.id, body };
+  return withBlock(mark.through) === card.body ? "checked" : "updated";
+}
+
+/** lateThreadSteps made on GitHub for Objective `n`'s merged PRs `prNumbers`; a read or write that fails throws. */
+export async function lateThreadCard(repo, n, prNumbers, opts, { appId = null } = {}) {
   if (!selfLogin()) await primeSelf(opts);
   if (!selfLogin()) return "no self";
-  return drive(lateThreadSteps(repo, n, { prNumber, appId }), cardIo(repo, n, opts, async () => []));
+  return drive(lateThreadSteps(repo, n, { prNumbers, appId }), cardIo(repo, n, opts, async () => []));
 }
 
 /** The end a card is written for at an `exit` (endCard): a Block's or a Question's, at `now`; null for any other exit. */
