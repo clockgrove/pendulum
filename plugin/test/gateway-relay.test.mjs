@@ -1711,6 +1711,28 @@ const DECIDE_LIST = { data: [{ id: DECIDE.model, type: "evaluation", max_tokens:
 const DECIDE_BOUND = DECIDE.body.length * 0.001;
 const decide = (relay, model = DECIDE.model) => call(relay.socketPath, { token: relay.token, path: DECIDE.path, body: DECIDE.body, headers: { "ai-model-id": model } });
 const tick = () => new Promise((r) => setImmediate(r));
+/** Resolves once `cond()` holds: the relay's or the stand-in gateway's state is looked at again on each turn of the event loop. */
+async function until(cond) {
+  while (!cond()) await tick();
+}
+/** The relay booked a call's dollars: its settlement, which frees its reservation and looks at the line again. */
+const settlement = (relay) => {
+  const before = relay.totals().usd;
+  return until(() => relay.totals().usd !== before);
+};
+/**
+ * Decision calls held at the stand-in gateway: `gate` holds each as it arrives (`holds`, oldest first); `open()` lets
+ * every one go, now and later, so a test that fails part way never leaves a call held that its relay's close waits for.
+ */
+function holder() {
+  const h = { holds: [], opened: false };
+  h.gate = () => (h.opened ? Promise.resolve() : new Promise((r) => h.holds.push(r)));
+  h.open = () => {
+    h.opened = true;
+    for (const r of h.holds.splice(0)) r();
+  };
+  return h;
+}
 /** Every call held at the stand-in gateway (`holds`) let go, one at a time as each arrives, until `calls` have all answered. */
 async function drain(holds, calls) {
   let done = false;
@@ -1791,7 +1813,7 @@ test("#919 bound: an AI SDK v4 gateway call with inline images and provider opti
   assert.equal(long.usd, long.bytes * 0.0000045 + 10 * 0.000027);
 });
 
-test("#903 relay: with room under the cap, concurrent decision calls are all in flight at once and the pass books their sum", { timeout: 20_000 }, async () => {
+test("#903 relay: with room under the cap, concurrent decision calls are all in flight at once and the pass books their sum", async () => {
   const N = 6;
   let open;
   const all = new Promise((r) => (open = r));
@@ -1811,19 +1833,19 @@ test("#903 relay: with room under the cap, concurrent decision calls are all in 
   }
 });
 
-test("#903 relay: a call whose bound does not fit waits and goes when a settlement frees enough; a model the list cannot bound runs alone", { timeout: 20_000 }, async () => {
-  const holds = [];
-  const g = await decisionGateway(() => new Promise((r) => holds.push(r)), () => DECIDE_BOUND / 10);
+test("#903 relay: a call whose bound does not fit waits and goes when a settlement frees enough; a model the list cannot bound runs alone", async () => {
+  const { holds, gate, open } = holder();
+  const g = await decisionGateway(gate, () => DECIDE_BOUND / 10);
   const dir = mkdtempSync(join(tmpdir(), "relay-reserve-wait-"));
   const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1] });
   try {
     // Room for two bounds, not three.
     relay.beginPass(DECIDE_BOUND * 2.5);
     const calls = Array.from({ length: 3 }, () => decide(relay));
-    while (holds.length < 2 || relay.totals().waiting < 1) await tick();
+    await until(() => holds.length >= 2 && relay.totals().waiting >= 1);
     assert.deepEqual([g.inflight, relay.totals().waiting], [2, 1], "the third waits");
     holds.shift()();
-    while (holds.length < 2) await tick();
+    await until(() => holds.length >= 2);
     assert.equal(g.inflight, 2, "the first settled: the third is in flight");
     assert.deepEqual((await drain(holds, calls)).map((r) => r.status), [200, 200, 200]);
     const pass = await relay.endPass();
@@ -1835,22 +1857,25 @@ test("#903 relay: a call whose bound does not fit waits and goes when a settleme
     assert.equal(g.most, 1);
     await relay.endPass();
   } finally {
+    open();
     await relay.close();
     await g.gw.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("#903 relay: a call booked above its bound is marked and its model then runs alone, so the cap is passed by one call at most", { timeout: 20_000 }, async () => {
-  const holds = [];
-  const g = await decisionGateway(() => new Promise((r) => holds.push(r)), () => DECIDE_BOUND * 4);
+test("#903 relay: a call booked above its bound is marked and its model then runs alone, so the cap is passed by one call at most", async () => {
+  const { holds, gate, open } = holder();
+  const g = await decisionGateway(gate, () => DECIDE_BOUND * 4);
   const dir = mkdtempSync(join(tmpdir(), "relay-reserve-over-"));
   const callLog = join(dir, "usage", CALL_LOG);
   const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1], callLog });
   try {
     const budget = DECIDE_BOUND * 10;
     relay.beginPass(budget);
+    const first = settlement(relay);
     assert.equal((await drain(holds, [decide(relay)]))[0].status, 200);
+    await first;
     const statuses = (await drain(holds, Array.from({ length: 4 }, () => decide(relay)))).map((r) => r.status).sort();
     const pass = await relay.endPass();
     assert.equal(g.most, 1, "after the over-bound call, its model's calls ran one at a time");
@@ -1859,31 +1884,36 @@ test("#903 relay: a call booked above its bound is marked and its model then run
     const lines = readFileSync(callLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.deepEqual([lines[0].overBound, lines[0].bound, lines[1].alone], [true, Math.round(DECIDE_BOUND * 1e6) / 1e6, true]);
   } finally {
+    open();
     await relay.close();
     await g.gw.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("#903 relay: a call bounded before its model was booked above its bound runs alone once admitted", { timeout: 20_000 }, async () => {
-  const holds = [];
+test("#903 relay: a call bounded before its model was booked above its bound runs alone once admitted", async () => {
+  const { holds, gate, open } = holder();
   // The first settles above its bound, the rest well under: without the distrust, the fourth would fit beside the third.
   const costs = [1.5, 0.1, 0.1, 0.1];
-  const g = await decisionGateway(() => new Promise((r) => holds.push(r)), () => DECIDE_BOUND * costs.shift());
+  const g = await decisionGateway(gate, () => DECIDE_BOUND * costs.shift());
   const dir = mkdtempSync(join(tmpdir(), "relay-reserve-distrust-"));
   const relay = await openRelay({ key: KEY, dir: join(dir, "r"), maxUsd: 5, origin: g.gw.origin, lookupDelaysMs: [1] });
   try {
     relay.beginPass(DECIDE_BOUND * 3.8);
     const calls = Array.from({ length: 4 }, () => decide(relay));
-    while (holds.length < 3 || relay.totals().waiting < 1) await tick();
-    holds.shift()();
-    holds.shift()();
-    while (g.inflight > 1) await tick();
-    for (let i = 0; i < 20; i++) await tick();
+    await until(() => holds.length >= 3 && relay.totals().waiting >= 1);
+    // One at a time, each to its settlement: the first (above its bound), then the second. Let go together, the second
+    // could settle first, and the fourth would then fit beside the others before the first was booked.
+    for (let i = 0; i < 2; i++) {
+      const settled = settlement(relay);
+      holds.shift()();
+      await settled;
+    }
     assert.deepEqual([g.inflight, relay.totals().waiting], [1, 1], "the fourth no longer goes beside the third");
     assert.deepEqual((await drain(holds, calls)).map((r) => r.status), [200, 200, 200, 200]);
     await relay.endPass();
   } finally {
+    open();
     await relay.close();
     await g.gw.close();
     rmSync(dir, { recursive: true, force: true });
