@@ -142,6 +142,13 @@ export function probeHold({ recorded = null, current, running = false }) {
   return { start: true, rerun: !running, line: `the sandbox probe runs (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): new Objectives start meanwhile, and one it then finds a sandbox gap for is stopped and Blocked naming it` };
 }
 
+/**
+ * The sandbox gap a resumed work stage would meet (#908): one a probe of the current inputs (`current`, the key) found
+ * and holds starts for (`recorded`, the clone's probe record). A stage started before the gap was found and resumed after
+ * (a lapse, a Block that failed to post, a usage-limit pause, a serve restart) meets it as a new start would: null for none.
+ */
+export const resumeGap = ({ recorded, current }) => (recorded && recorded.key === current && recorded.hold ? probeStopReason(recorded) : null);
+
 /** The key of that Block's comment (its marker's id), so a repeat updates one comment and a drill can find it. */
 export const PROBE_STOP_KEY = "sandbox-probe";
 
