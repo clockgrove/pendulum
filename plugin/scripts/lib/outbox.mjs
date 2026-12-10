@@ -287,7 +287,10 @@ async function indexBundle(file, git) {
  * agent (local.mjs srtConfined), `deadlineAt` the stage's end (epoch
  * ms), which bounds every Git LFS hand-over, `readMaxBytes` the most Pendulum reads of one listing in its mirror (the
  * hand-over's tree reads; tests lower it). The mirror holds only what
- * GitHub has and what the agent's bundles brought: nothing of any other clone on the machine.
+ * GitHub has and what the agent's bundles brought: nothing of any other clone on the machine but `seed`'s.
+ * `seed`: the git directory of a full clone of the repository that only Pendulum writes, its objects fetched from GitHub
+ * (on Actions, the workflow's own checkout). The mirror borrows those objects (git alternates) and fetches only what is
+ * newer (#909). A shallow seed is not used: its commits lack their parents.
  */
 export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   const mirror = mkdtempSync(join(tmpBase, "mirror-"));
@@ -302,7 +305,7 @@ export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   }
 }
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote) }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote) }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -365,6 +368,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const agent = (args) => backend(agentGitEnv).sandbox.git(["git", "-C", checkout, ...args], agentGitEnv);
 
   await must(["init", "-q", "--bare"]);
+  if (seed && existsSync(join(seed, "objects")) && !existsSync(join(seed, "shallow"))) writeFileSync(join(mirror, "objects", "info", "alternates"), `${join(seed, "objects")}\n`);
   await must(["config", "remote.origin.url", remote]);
   /** GitHub's head of a branch, read from the server (never a remote-tracking ref), or "" when it does not exist. */
   const serverHead = async (ref) => {

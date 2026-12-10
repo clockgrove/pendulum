@@ -407,7 +407,7 @@ The harness pushes nothing.
 - When the default branch changed a file under `.github/workflows/` since the branch's base, Pendulum merges it into the branch first, because GitHub refuses a token without the Workflows permission a branch whose workflow file differs from every branch. A branch that conflicts with that merge gets one conflict pass from the harness.
 - A refused push Blocks: a workflow-file refusal in Pendulum's words, any other with git's status word and exit code; GitHub's text goes to the stage's log only.
 - **Transport retries** (`lib/outbox.mjs` `gitTransport`): a fetch, LFS upload or push with no answer from the remote, or `[remote rejected]`/`[remote failure]`, is tried up to four times within a minute. A push whose head GitHub now has counts as pushed. Still failing, a reachability probe decides between an outage (`pushOutage`) and a refusal. `[rejected]`, a stale lease and HTTP 4xx are never retried.
-- Pendulum's git runs only in its mirror, with hooks off and no global or system config. The agent's checkout gets the default branch, the branch and Pendulum's rebase as bundles, and every git command there runs in the agent's sandbox.
+- Pendulum's git runs only in its mirror, with hooks off and no global or system config. On Actions the mirror borrows the workflow checkout's objects, so it fetches only what is newer. The agent's checkout gets the default branch, the branch and Pendulum's rebase as bundles, and every git command there runs in the agent's sandbox.
 - Only Pendulum's own clean rebase of the covered head keeps the review and merges from the work stage. Any other head goes back to review.
 
 ### The merge
