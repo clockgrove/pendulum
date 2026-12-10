@@ -120,7 +120,7 @@ import {
   redLines,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -2710,6 +2710,13 @@ async function main() {
       const stay = here && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
       await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
       if (decision.stay) {
+        // The exit this round committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing,
+        // so the stage stops on it now, as confirmRunning does; a later one fences the next round as any stop does.
+        const stoppedMeanwhile = reopenExit();
+        if (stoppedMeanwhile) {
+          void stopNow(stoppedMeanwhile);
+          await holdIfStopped();
+        }
         // As a stage started on this head would: its review covers it, its decisions are applied, nothing ran beside it.
         roundBase = outbox.expected() || pr.head.sha;
         reviewedAt = roundBase;
