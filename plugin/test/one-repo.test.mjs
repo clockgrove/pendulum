@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decideExit, planAskedMarker, planAskedOf, setSelf } from "../scripts/lib/logic.mjs";
-import { declaredQuestion, declaredRepos, planNeeds, plannedRepos } from "../scripts/lib/one-repo.mjs";
+import { declaredQuestion, declaredRepos, planNeeds, plannedRepos, repliedRepos } from "../scripts/lib/one-repo.mjs";
 import { judgedAnswers } from "../scripts/lib/plan-answer.mjs";
 
 const source = { owner: "acme", name: "platform", full: "acme/platform" };
@@ -64,6 +64,19 @@ test("#963: a comment naming the repository answers no plan-time Question by its
   const check = (verdict) => ({ judge: async () => verdict });
   assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(null) }))], [], "no verdict keeps it open");
   assert.deepEqual([...(await judgedAnswers(asked, [comment], { source, check: check(true) }))], ["acme/deploy"]);
+});
+
+test("#970: with the plan-answer check off no reply counts toward the mid-run stop, and the Question is the no-decider one", () => {
+  const asked = { "acme/deploy": "2026-11-09T10:00:00Z" };
+  const reply = [{ author: "owner", at: "2026-11-09T10:05:00Z", body: "x", key: "comment:1" }];
+  assert.deepEqual([...repliedRepos(asked, reply)], ["acme/deploy"], "control: with a decider, a reply runs the stage on to be judged");
+  assert.deepEqual([...repliedRepos(asked, reply, { off: "route-off" })], [], "no decider: the rerun stops at its plan");
+  const plan = "Needs-Repository: acme/deploy";
+  const on = planNeeds(plan, { source });
+  const off = planNeeds(plan, { source, off: "no-key" });
+  assert.deepEqual(off.repos, on.repos);
+  assert.notEqual(off.reason, on.reason);
+  assert.notEqual(planNeeds(plan, { source, off: "route-off" }).reason, off.reason, "the cause is named: the route, or the key's code");
 });
 
 test("plan-time Question: one answered since Pendulum asked is not asked again, whatever the plan line still says", () => {

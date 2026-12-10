@@ -8,7 +8,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, evaluateChecks, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, dependenciesRefused, evaluateChecks, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
@@ -382,12 +382,17 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
   return view;
 }
 
-/** A single GET of `path` as a step (`read` names it), counted; GitHub's refusal (403, 404) is `{unknown: why}`, or `on404`'s answer. */
-function* getOne(budget, read, path, { on404 } = {}) {
+/**
+ * A single GET of `path` as a step (`read` names it), counted; GitHub's refusal (403, 404) is `{unknown: why}`, or
+ * `on404`'s answer, or `onRefused`'s when it gives one (it is handed the error).
+ */
+function* getOne(budget, read, path, { on404, onRefused } = {}) {
   budget.take(read);
   try {
     return yield { read, path };
   } catch (e) {
+    const own = onRefused?.(e);
+    if (own !== undefined) return own;
     if (on404 && e?.status === 404 && !e.rateLimited) return on404();
     if (!refused(e)) throw e;
     return { unknown: `${read} unreadable (${httpWhy(e)})` };
@@ -466,8 +471,14 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
       const counted = i.issue_dependencies_summary?.blocked_by;
       if (counted === 0) f.blockers = [];
       else {
-        // GitHub's relations only; where issue dependencies are off (404) they are unknown, as the dispatcher reads them.
-        const rel = yield* getOne(budget, "blocked-by", `repos/${repo.full}/issues/${n}/dependencies/blocked_by?per_page=100`, { on404: () => ({ unknown: "blocked-by unavailable (HTTP 404: GitHub's issue dependencies)" }) });
+        // GitHub's relations only; refused (no issue dependencies, or a token that may not read them) they are unknown,
+        // with the cause and the fix the dispatcher names (logic.mjs dependenciesRefused).
+        const rel = yield* getOne(budget, "blocked-by", `repos/${repo.full}/issues/${n}/dependencies/blocked_by?per_page=100`, {
+          onRefused: (e) => {
+            const d = dependenciesRefused(e);
+            return d ? { unknown: `${d.cause}; ${d.fix}` } : undefined;
+          },
+        });
         f.blockers = unread(rel) ? rel : openBlockersOf({ blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state })) }).numbers;
       }
       if (!f.blockers?.length && !unread(f.blockers)) {

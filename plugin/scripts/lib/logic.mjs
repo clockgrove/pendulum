@@ -696,16 +696,16 @@ export function fixScopeRefused(changed, { prior = [], scoped = [], extra = [], 
 
 /**
  * Whether the fence check (fence-check.mjs) may be asked about `entry`, one of fixScopeRefused's (or a package.json
- * script entry, `<path> scripts.<name>`), so that a confident "part of the fix" lets it go. Only a lockfile: never a
- * version pin (any program setup, install or a check runs may read one), a script entry, a protected path, what either
- * command names or runs (`extra`, each with what is under and above it: guardCovers), what the setup guard covers
- * (`guarded`, setupGuard `files`), nor anything while either command may run a file Pendulum cannot name (`unknown`).
- * A lockfile setup's install reads is no exception: its manifest beside it in scope already lets it go
- * (fixScopeRefused). Everything else stays refused as the fence found it.
+ * script entry, `<path> scripts.<name>`), so that a confident "part of the fix" lets it go: any toolchain file the plan
+ * and the answered comments leave out (a lockfile, a version pin, CI or package-manager configuration), with the
+ * maintainers' decisions and the red's lead lines as the check's data. Never a script entry, a protected path, what
+ * either command names or runs (`extra`, each with what is under and above it: guardCovers), what the setup guard
+ * covers (`guarded`, setupGuard `files`), nor anything while either command may run a file Pendulum cannot name
+ * (`unknown`): those stay refused as the fence found them, and only the plan's `Files:` lines let them in.
  */
-export function fenceDecidable(entry, { extra = [], unknown = [], protectedList = [], guarded = [] } = {}) {
+export function fenceDecidable(entry, { extra = [], unknown = [], protectedList = [], guarded = [], paths = [] } = {}) {
   const p = String(entry).replace(/^\.\//, "");
-  if (unknown.length || / scripts\./.test(p) || !LOCKFILES.has(fileName(p))) return false;
+  if (unknown.length || / scripts\./.test(p) || !toolchainFile(p, paths)) return false;
   if (protectedTouched([p], protectedList).length) return false;
   return ![...extra, ...guarded].some((g) => guardCovers(String(g).replace(/^\.\//, ""), p));
 }
@@ -713,10 +713,19 @@ export function fenceDecidable(entry, { extra = [], unknown = [], protectedList 
 /**
  * The Blocked reason (and the push refusal) for toolchain files a fix pass changed outside its scope. `unknown`: what
  * the setup or install command may run that Pendulum cannot name (fixScopeRefused), said once, with its fix. `judged`:
- * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict).
+ * what the fence check said of the files it was asked about (`<path>: <why>`, outbox.mjs box.fenceVerdict). `checks`:
+ * whether a fence check can judge (a decider is on). The way to allow it works on the owner's first answer either way:
+ * the plan's `Files:` lines always let a file in; with a decider, so does a maintainer's comment the fence check reads
+ * (fenceDecidable's files only); with none, no comment can, and the reason says so.
  */
-export const fixScopeReason = (files, unknown = [], judged = []) =>
-  `a fix pass changed ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; to allow it, ask for that change in the issue or a maintainer comment and resume through Draft, so the work stage makes it or its plan lists it${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+export const fixScopeReason = (files, unknown = [], judged = [], { checks = false } = {}) => {
+  const named = `${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
+  const listed = `answer in a maintainer comment that the plan must list ${named} on its \`Files:\` lines, and resume through Draft: the next work stage's plan lists them, which puts them in the fix passes' scope`;
+  const allow = checks
+    ? `to allow it, ${listed}; or, for a file setup and install neither name nor run, say in a maintainer comment why the fix needs that change and resume: the next fix pass's fence check reads the maintainers' comments`
+    : `no decision model can judge such a change here (decision_route off, or no AI Gateway key), so no comment lets it go by itself; to allow it, ${listed}`;
+  return `a fix pass changed ${named} (toolchain, lockfile or CI configuration), which neither the plan's \`Files:\` lines nor the review comments it answers list${judged.length ? `; the fence check: ${judged.slice(0, 3).join("; ")}${judged.length > 3 ? `; and ${judged.length - 3} more` : ""}` : ""}; ${allow}${unknown.length ? `. The setup or install command runs ${unknown.slice(0, 3).join(", ")}${unknown.length > 3 ? ` and ${unknown.length - 3} more` : ""}, which Pendulum cannot resolve to repository files, so every file counts as one it may run; name each file literally in the command, or move the command into a script file` : ""}`;
+};
 
 /**
  * The Blocked reason for a push GitHub refused because it would create or update a workflow file, which a token
@@ -788,6 +797,33 @@ export function openBlockersOf(issue) {
   return { count: numbers.length, numbers };
 }
 
+/**
+ * Why GitHub refused a `dependencies/blocked_by` read, and the fix, from its status (`{status, rateLimited}`, the
+ * error rest() throws): 404 or 410, the host has no issue dependencies; a 403 that is no rate limit, the token may not
+ * read them. Both last until someone fixes them, and since only GitHub's dependencies order Objectives, no Objective
+ * starts meanwhile. Null for any other answer (a rate limit, a 5xx): no such cause.
+ */
+export function dependenciesRefused(e) {
+  if (!e || e.rateLimited) return null;
+  if (e.status === 404 || e.status === 410)
+    return { cause: `GitHub's issue dependencies are unavailable on this host (HTTP ${e.status})`, fix: "only they order Objectives, so none starts until they are: run Pendulum on a GitHub host that has issue dependencies (github.com, or a GitHub Enterprise Server release with them)" };
+  if (e.status === 403) return { cause: "Pendulum's token may not read issue dependencies (HTTP 403)", fix: "give the GitHub App (or local mode's token) Issues read permission on this repository and accept it on the installation" };
+  return null;
+}
+
+/**
+ * What one issue's blocked_by read gives selectReady: `{blockedBy}` from GitHub's relations (`relations`), or
+ * `{relationsUnread: {why, next}}` when the read threw `error`: a rate limit is this tick's (`next`: the next tick reads
+ * again); a refusal (dependenciesRefused) lasts, so its `why` names the cause and the fix. Null for any other error:
+ * the caller throws it.
+ */
+export function relationFacts({ relations = null, error = null }) {
+  if (!error && Array.isArray(relations)) return { blockedBy: relations };
+  if (error?.rateLimited) return { relationsUnread: { why: "rate limited", next: true } };
+  const refused = dependenciesRefused(error);
+  return refused ? { relationsUnread: { why: `${refused.cause}; ${refused.fix}`, next: false } } : null;
+}
+
 /** The states that keep an issue out of the ready list. */
 export const NOT_READY_STATUSES = new Set(["Running", "Blocked", "Question", "In review", "Done"]);
 /** The label Pendulum puts on an Objective it is working. */
@@ -829,7 +865,7 @@ export const doneRecord = (labels) => `Pendulum: this Objective is closed, so it
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
  *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state}],
- *               relationsUnread?: why its blocked-by relations could not be read (rate limited, unavailable)}
+ *               relationsUnread?: {why, next} when its blocked-by relations could not be read (relationFacts)}
  *  statuses:    {number: state}, each Objective's state as reconcile decided it (lib/reconcile.mjs); Queued when absent
  *  held:       {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
@@ -851,10 +887,11 @@ export function selectReady({ issues, statuses = {}, held = {}, maxConcurrent, d
       skipped.push({ number: issue.number, reason: state });
       continue;
     }
-    // Its REST relations were not read this tick (rate limited, or GitHub's issue dependencies unavailable): unknown,
-    // never "none"; the next tick reads them again.
+    // Its REST relations were not read (relationFacts): unknown, never "none". A rate limit is this tick's; a refusal
+    // lasts until fixed, so its reason names the cause and the fix and promises no next tick.
     if (issue.relationsUnread) {
-      skipped.push({ number: issue.number, reason: `blocked-by relations not read (${issue.relationsUnread}); next tick` });
+      const { why, next } = issue.relationsUnread;
+      skipped.push({ number: issue.number, reason: next ? `blocked-by relations not read (${why}); next tick` : `blocked-by relations not read: ${why}` });
       continue;
     }
     if (deferred[issue.number]) {
@@ -1807,8 +1844,10 @@ export function snapComments(findings, diff) {
     if (!f || typeof f.body !== "string" || !f.body.trim()) continue;
     // A finding with no path names no place to point at: it goes to the first shown line as it is.
     const path = typeof f.path === "string" ? f.path.replace(/^\.\//, "") : null;
-    if (!first) clean.push({ path, line: Number.isInteger(Number(f.line)) && Number(f.line) > 0 ? Number(f.line) : null, side: "RIGHT", body: f.body.trim() });
-    else clean.push({ path: path ?? first, line: path ? f.line : shown.get(first).first, side: "RIGHT", body: f.body.trim() });
+    // Pendulum's own trailing markers (`trail`, handoff.mjs reviewPost) go along, for reviewBody.
+    const trail = typeof f.trail === "string" && f.trail ? { trail: f.trail } : {};
+    if (!first) clean.push({ path, line: Number.isInteger(Number(f.line)) && Number(f.line) > 0 ? Number(f.line) : null, side: "RIGHT", body: f.body.trim(), ...trail });
+    else clean.push({ path: path ?? first, line: path ? f.line : shown.get(first).first, side: "RIGHT", body: f.body.trim(), ...trail });
   }
   return first ? fitComments(clean, shown, "which this PR's diff does not show").inline : clean;
 }
@@ -1846,7 +1885,8 @@ const markerJson = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/
 /**
  * A review's body with the comments that cannot be line comments set out under it, each under its file and line and
  * after a marker (bodyFindings reads them back, so the answer pass gets them and they count until answered). A `<!--`
- * in a comment is escaped so no text in the body reads as a marker. Past `max`, a finding keeps its marker and place
+ * in a comment is escaped so no text in the body reads as a marker, except Pendulum's own markers after it (the
+ * comment's `trail`: its entry and decision markers), which the next review reads. Past `max`, a finding keeps its marker and place
  * but not its text; past `hard`, the rest are one marker that says how many were cut, itself a finding to answer.
  * Pendulum's placeholder goes in as plain text: it is no finding.
  */
@@ -1860,7 +1900,11 @@ export function reviewBody(body, comments, max = REVIEW_BODY_MAX, hard = max + 5
     const c = aside[i];
     const at = c?.at || { path: c?.path, line: Number.isInteger(c?.line) ? c.line : null };
     const top = `\n\n<!-- pendulum:finding ${markerJson({ n: i + 1, path: String(at.path ?? ""), line: at.line })} -->\n**${findingAt(at.path, at.line)}**\n\n`;
-    const full = `${top}${String(c?.at?.body ?? c?.body ?? "").replace(/<!--/g, "&lt;!--")}`;
+    // Pendulum's own trailing markers (`trail`: exactly what it appended after the text, handoff.mjs reviewPost) stay
+    // markers, so the next review reads which entry the finding is about; everything before them is escaped.
+    const text = String(c?.at?.body ?? c?.body ?? "");
+    const trail = typeof c?.trail === "string" && c.trail && text.slice(text.length - c.trail.length) === c.trail ? c.trail : "";
+    const full = `${top}${text.slice(0, text.length - trail.length).replace(/<!--/g, "&lt;!--")}${trail}`;
     const short = `${top}(This finding's text is cut: past GitHub's size limit for a review body.)`;
     if (out.length + full.length <= max) out += full;
     else if (out.length + short.length <= hard) out += short;

@@ -1002,7 +1002,7 @@ export async function holdScope({ outbox, session, harness, model, effort = null
  */
 export function scopeRefusal(out, verdict = null) {
   const cause = verdict?.cause && out.length && out.every((p) => (verdict.undecided ?? []).includes(p)) ? verdict.cause : null;
-  return { refused: fixScopeReason(out, [], verdict?.judged ?? []), ...(cause ? { cause } : {}) };
+  return { refused: fixScopeReason(out, [], verdict?.judged ?? [], { checks: !!verdict?.checks }), ...(cause ? { cause } : {}) };
 }
 
 /**
@@ -1017,7 +1017,7 @@ export function scopeTurnResult({ first, out, verdict = null, rec, exitBefore, e
   if (rec.timedOut || rec.budgetExceeded || rec.refusal || crashed(rec)) return { harness: crashed(rec) ? { ...rec, died: 1 } : rec, ...(out.length ? scopeRefusal(out, verdict) : {}) };
   if (out.length) return scopeRefusal(out, verdict);
   const asks = typeof exitNow === "string" && exitNow !== exitBefore && parseExitRecord(exitNow)?.exit === "question";
-  return asks ? { refused: fixScopeReason(first), question: true } : {};
+  return asks ? { refused: fixScopeReason(first, [], [], { checks: !!verdict?.checks }), question: true } : {};
 }
 
 /**
@@ -2066,7 +2066,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
         if (!denied) {
           freshHeads.set(head, { unchanged: v.unchanged, session: session.id });
           // The fence check's question reads this red's lead lines, as a fix pass's does.
-          if (red !== lastFix && outbox?.fence) await outbox.fence({ lead: lastLead }).catch((e) => log(`fresh-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
+          if (red !== lastFix && outbox?.fence) await outbox.fence({ lead: lastLead, decisions: io?.scope?.()?.decisions ?? [] }).catch((e) => log(`fresh-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
           const before = await checkoutHead();
           const ended = await fixPass(red, { fresh: true });
           if (ended?.capped) {
@@ -2165,10 +2165,10 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // Each failure's whole output goes to $PENDULUM_IN/checks/ with the rest of what the fix run reads.
     if (io) await io.beforeFix(failures, { diff: detail?.diff ?? null });
     // The fix pass's scope (outbox.mjs fence): what the branch changed so far and the files the plan's `Files:` lines list.
-    const scope = io?.scope?.() ?? { plan: "" };
-    // The failing checks' lead lines go to the fence check's question (fence-check.mjs); a command's red with no job
-    // lines, its output's end.
-    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), lead: lead || failures.map((f) => `--- ${f.command}\n${String(f.output || "").slice(-2000)}`).join("\n") };
+    const scope = io?.scope?.() ?? { plan: "", decisions: [] };
+    // The failing checks' lead lines and the maintainers' decisions go to the fence check's question (fence-check.mjs); a
+    // command's red with no job lines, its output's end.
+    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${String(f.output || "").slice(-2000)}`).join("\n") };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null };
     given.push(tail);

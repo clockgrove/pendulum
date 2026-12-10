@@ -880,19 +880,13 @@ export async function listIssuesByLabel(repo, label, opts) {
 }
 
 /**
- * The REST "blocked by" relations of an issue, or null when the endpoint is unavailable (the feature is off: 403, 404,
- * 410). A rate-limited read throws (`e.rateLimited`). Either way the relations are unknown, never "none": the caller
- * does not start the issue (dispatch.mjs `relationsUnread`).
+ * The REST "blocked by" relations of an issue. Any refusal throws, a rate limit (`e.rateLimited`) included: the caller
+ * decides what it means (logic.mjs relationFacts, dependenciesRefused). Never "none" for a read that did not answer.
  */
 export async function blockedByRelations(repo, number, opts) {
-  try {
-    const items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocked_by?per_page=100`, opts);
-    if (!Array.isArray(items)) return null;
-    return items.map((i) => ({ number: i.number, state: i.state }));
-  } catch (e) {
-    if (!e.rateLimited && (e.status === 404 || e.status === 410 || e.status === 403)) return null;
-    throw e;
-  }
+  const items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocked_by?per_page=100`, opts);
+  if (!Array.isArray(items)) throw Object.assign(new Error("blocked_by answered no list"), { status: 0 });
+  return items.map((i) => ({ number: i.number, state: i.state }));
 }
 
 export async function addLabels(repo, number, labels, opts) {

@@ -229,8 +229,14 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
     const m = firstPass.has(c) ? entryMarker(issue, c.entry) : "";
     return m ? `\n\n${m}` : "";
   };
+  // Pendulum's own markers end each body, after its sanitised text; `trail` records exactly them, so a comment set out in
+  // the review body keeps them as markers while its text is escaped (logic.mjs reviewBody).
   const comments = snapComments(
-    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${decidedBy(c)}${entryOf(c)}` : c.body })),
+    [...raw, ...unmet].map((c) => {
+      if (typeof c.body !== "string") return { path: c.path, line: c.line, body: c.body };
+      const trail = `${decidedBy(c)}${entryOf(c)}`;
+      return { path: c.path, line: c.line, body: `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${trail}`, ...(trail ? { trail } : {}) };
+    }),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];
@@ -1395,9 +1401,10 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     collect,
     /**
      * The plan a fix pass's scope is read from (outbox.mjs fence: its `Files:` lines), as of the last render: the plan
-     * comment, Pendulum's own read from GitHub, never a file the harness could have edited during the pass.
+     * comment, Pendulum's own read from GitHub, never a file the harness could have edited during the pass; and the
+     * maintainers' decisions, data for the fence check's question only (outbox.mjs fenceJudged), never scope.
      */
-    scope: () => ({ plan: plan || "" }),
+    scope: () => ({ plan: plan || "", decisions }),
     // The output as Pendulum holds it in memory; never a file a command could have swapped.
     beforeFix: (failures, { diff = null } = {}) => render({ checks: failures.map((f) => ({ name: f.command, output: f.full || f.output })), diff }),
     /** `onPlan` (optional): called with the plan.md this stage's harness has written, when it has written one. */

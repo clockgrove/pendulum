@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { EXIT_PROMPT, acceptanceEntries, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { EXIT_PROMPT, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { entryMarker, noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
@@ -205,8 +205,8 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   const post = reviewPost({ issue: 7, review, diff, entries });
   assert.equal(post.placeholder, false);
   assert.deepEqual(post.comments, [
-    { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance A: refs #12 for @\u200bsomeone &lt;!-- pendulum:1:plan -->\n\n<!-- pendulum:7:entry:A -->" },
-    { path: "src/new.ts", line: 2, side: "RIGHT", body: "acceptance B: not met. the rate limit is removed\n\n<!-- pendulum:7:entry:B -->" },
+    { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance A: refs #12 for @\u200bsomeone &lt;!-- pendulum:1:plan -->\n\n<!-- pendulum:7:entry:A -->", trail: "\n\n<!-- pendulum:7:entry:A -->" },
+    { path: "src/new.ts", line: 2, side: "RIGHT", body: "acceptance B: not met. the rate limit is removed\n\n<!-- pendulum:7:entry:B -->", trail: "\n\n<!-- pendulum:7:entry:B -->" },
   ]);
   assert.equal(
     post.body,
@@ -239,6 +239,17 @@ test("#963: which entry a finding covers is its `entry` field and Pendulum's ent
   assert.equal(count({ comments: [{ path: "src/a.ts", line: 3, body: "acceptance A: the limit is gone" }] }), 2, "a body prefix covers nothing: Pendulum adds the entry's own");
   assert.equal(count({ open: [{ body: "acceptance A: not met." }] }), 1, "an open finding's prose names no entry");
   assert.equal(count({ open: [{ body: `not met.\n\n${entryMarker(7, "A")}` }] }), 0, "Pendulum's entry marker on an open finding does");
+});
+
+test("#970: a not-met finding set out in the review body keeps its entry marker, so the next review adds no second one", () => {
+  const judged = [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "x <!-- y" }];
+  const post = (open = []) => reviewPost({ issue: 7, review: { comments: [], acceptance: judged }, diff: "", entries: [{ id: "A", text: "a" }], open });
+  const first = post();
+  assert.equal(first.comments.length, 1);
+  // GitHub takes no line comment for it: it goes in the review body, and the next review reads it back from there.
+  const open = bodyFindings(reviewBody("review", first.comments)).map((f) => ({ body: f.body }));
+  assert.equal(open.length, 1);
+  assert.equal(post(open).comments.length, 0);
 });
 
 test("#634: a not-met entry naming a trusted decision's exact key gets no comment and the body names that decision; any other key is a plain not met", () => {
@@ -677,12 +688,15 @@ test("#414: toolchain by exact lists and the toolchain_paths setting, never by a
   assert.equal(toolchainFile("a/scripts/install-toolchain.sh", paths), false, "a leading / matches at the root only");
   assert.deepEqual(resolveInputs({ env: {} }).toolchainPaths, [], "empty by default: the exact lists only");
   assert.deepEqual(resolveInputs({ env: { PENDULUM_TOOLCHAIN_PATHS: "toolchain/, scripts/zig.sh" } }).toolchainPaths, ["toolchain/", "scripts/zig.sh"]);
-  // What the fence check may let go: a lockfile, nothing else.
-  for (const p of ["package-lock.json", "web/yarn.lock", "Cargo.lock", "uv.lock"]) assert.equal(fenceDecidable(p), true, p);
-  // Never: version pins, CI and hooks, containers, wrappers, mise.toml, package-manager configuration, the setting's files.
-  for (const p of [".nvmrc", ".node-version", ".tool-versions", ".python-version", "rust-toolchain", "rust-toolchain.toml", "global.json", ".ruby-version", ".gitlab-ci.yml", ".circleci/config.yml", "ci/.buildkite/pipeline.yml", ".husky/pre-commit", ".pre-commit-config.yaml", "lefthook.yml", "Jenkinsfile", "Dockerfile", "docker/api.Containerfile", ".devcontainer/devcontainer.json", "gradle/wrapper/gradle-wrapper.properties", ".mvn/wrapper/maven-wrapper.properties", "mise.toml", ".mise.toml", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml", "pnpm-workspace.yaml"]) assert.equal(fenceDecidable(p), false, p);
-  assert.equal(fenceDecidable("toolchain/fetch.sh", { paths }), false, "a toolchain_paths file: refused unless in scope");
+  // #970: what the fence check may let go: any toolchain file the plan leaves out, lockfiles, version pins, CI and hooks,
+  // containers, wrappers, package-manager configuration and the setting's files alike, with the maintainers' decisions
+  // and the red's lead lines as its data.
+  for (const p of ["package-lock.json", "web/yarn.lock", "Cargo.lock", "uv.lock", ".nvmrc", ".node-version", ".tool-versions", ".python-version", "rust-toolchain", "rust-toolchain.toml", "global.json", ".ruby-version", ".gitlab-ci.yml", ".circleci/config.yml", "ci/.buildkite/pipeline.yml", ".husky/pre-commit", ".pre-commit-config.yaml", "lefthook.yml", "Jenkinsfile", "Dockerfile", "docker/api.Containerfile", ".devcontainer/devcontainer.json", "gradle/wrapper/gradle-wrapper.properties", ".mvn/wrapper/maven-wrapper.properties", "mise.toml", ".mise.toml", ".npmrc", ".yarnrc", ".yarnrc.yml", "pnpm-workspace.yaml"]) assert.equal(fenceDecidable(p), true, p);
+  assert.equal(fenceDecidable("toolchain/fetch.sh", { paths }), true, "a toolchain_paths file");
   assert.equal(fenceDecidable("src/app.ts"), false, "not toolchain: nothing to judge");
+  assert.equal(fenceDecidable(".nvmrc", { extra: [".nvmrc"] }), false, "a version pin setup names stays refused");
+  // #970: with no decider the refusal says only the plan's `Files:` lines let the file in; with one, a comment can too.
+  assert.notEqual(fixScopeReason([".nvmrc"], [], [], { checks: false }), fixScopeReason([".nvmrc"], [], [], { checks: true }));
   // Never: a protected path, what setup or install names or runs (with what is under it), the guard's files, a script entry.
   assert.equal(fenceDecidable("yarn.lock", { protectedList: protectedPaths(["/yarn.lock"]) }), false, "a protected path");
   assert.equal(fenceDecidable("tools/yarn.lock", { extra: ["tools/yarn.lock"] }), false, "what setup or install names");

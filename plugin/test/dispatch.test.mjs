@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { priorityOf, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
+import { dependenciesRefused, priorityOf, relationFacts, selectReady as selectReadyOf, sumSpend } from "../scripts/lib/logic.mjs";
 
 const source = (f) => readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
 
@@ -84,10 +84,26 @@ test("integration failure: a behind (no queue) or conflicting (any) In-review PR
 });
 
 test("blocking: an issue whose REST relations were rate limited is not picked this tick, even with no body lines", () => {
-  const issues = [issue(4, [], "", { relationsUnread: "rate limited" }), issue(6)];
+  const issues = [issue(4, [], "", relationFacts({ error: { status: 403, rateLimited: true } })), issue(6)];
   const { ready, skipped } = selectReady({ issues, maxConcurrent: 5, dailyUsd: 100 });
   assert.deepEqual(ready, [6]);
-  assert.match(skipped.find((s) => s.number === 4).reason, /rate limited/);
+  assert.match(skipped.find((s) => s.number === 4).reason, /rate limited\); next tick$/);
+});
+
+test("#970: a refused blocked_by read keeps the issue unpicked with its cause and fix: 404/410 unavailable, 403 a permission, never a next tick", () => {
+  assert.deepEqual(relationFacts({ relations: [{ number: 3, state: "closed" }] }), { blockedBy: [{ number: 3, state: "closed" }] });
+  assert.equal(relationFacts({ error: { status: 500 } }), null, "any other error is the caller's to throw");
+  const unavailable = relationFacts({ error: { status: 404 } }).relationsUnread;
+  const forbidden = relationFacts({ error: { status: 403 } }).relationsUnread;
+  assert.deepEqual([unavailable.next, forbidden.next], [false, false]);
+  assert.equal(relationFacts({ error: { status: 410 } }).relationsUnread.why, unavailable.why.replace("404", "410"));
+  assert.notEqual(dependenciesRefused({ status: 404 }).fix, dependenciesRefused({ status: 403 }).fix, "unavailable and forbidden have different fixes");
+  const { ready, skipped } = selectReady({ issues: [issue(4, [], "", relationFacts({ error: { status: 404 } })), issue(5, [], "", relationFacts({ error: { status: 403 } })), issue(6)], maxConcurrent: 5, dailyUsd: 100 });
+  assert.deepEqual(ready, [6]);
+  assert.deepEqual(
+    skipped.map((s) => s.reason),
+    [`blocked-by relations not read: ${unavailable.why}`, `blocked-by relations not read: ${forbidden.why}`],
+  );
 });
 
 test("queueRetry: a PR the merge queue dropped goes back in once; dropped again since its review, it Blocks with the queue's codes", async () => {

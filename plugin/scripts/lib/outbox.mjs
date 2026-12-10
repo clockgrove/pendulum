@@ -1735,10 +1735,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * prose widens it: not the issue's, a decision's, the red's output or a comment's body. `toolchain` (what the `setup` and `install` commands refer to, logic.mjs
    * setupPaths) counts as toolchain: the files they name, the package.json scripts they run, and, when they may run a
    * file Pendulum cannot name, every file. Every later push is checked against it (box.outside). A fence that could not be set fails closed: every
-   * later push is refused, never let through unchecked. `lead` (the failing checks' lead lines) and `comments` (the review
-   * comments the pass answers, [{path, line, body}]) are this pass's, for the fence check's question: each call replaces them.
+   * later push is refused, never let through unchecked. `lead` (the failing checks' lead lines), `comments` (the review
+   * comments the pass answers, [{path, line, body}]) and `decisions` (the maintainers' decisions, [{author, at, body}])
+   * are this pass's, data for the fence check's question (fenceJudged): each call replaces them. They never widen the
+   * scope themselves; only the fence check's yes lets a file they ask for go.
    */
-  box.fence = async ({ plan = "", planFiles = [], files = [], lead = "", comments = [] } = {}) => {
+  box.fence = async ({ plan = "", planFiles = [], files = [], lead = "", comments = [], decisions = [] } = {}) => {
     if (!fence) {
       const since = await take().catch(() => expected || base);
       try {
@@ -1752,6 +1754,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     fence.scoped = fence.scoped.filter((f) => typeof f === "string" && f);
     fence.lead = typeof lead === "string" ? lead : "";
     fence.comments = Array.isArray(comments) ? comments : [];
+    fence.decisions = Array.isArray(decisions) ? decisions.map((d) => ({ author: d?.author ?? null, at: d?.seen ?? d?.at ?? null, body: d?.body ?? "" })) : [];
   };
   box.fenced = () => !!fence;
   box.fenceStart = () => fence?.since ?? null;
@@ -1848,12 +1851,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   // comments, the plan), so another red or comment asks again; a no by file and diff, so the same change is not asked
   // again; and how many noes each file had (after two, a new change to it is not asked about). What it said in the last
   // reading of the fence: {judged: ["<path>: <why>"] (Pendulum's record), told: [...] (the same for the worker, without
-  // the model's confidence), undecided: [paths], cause, limited}.
+  // the model's confidence), undecided: [paths], cause, limited, checks: whether a fence check can judge at all (a
+  // decider is on), so the refusal says how the owner's first answer allows it (logic.mjs fixScopeReason)}.
   const allowed = new Set();
   const denied = new Map();
   const denials = new Map();
   let verdict = { judged: [], told: [], undecided: [], cause: null, limited: null };
-  box.fenceVerdict = () => verdict;
+  const fenceChecks = () => !!box.fenceCheck?.judge && !box.fenceCheck.off;
+  box.fenceVerdict = () => ({ ...verdict, checks: fenceChecks() });
   const hashOf = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
   // A path's entry at `rev` as git's literal pathspec reads it: its mode, null when `rev` has no such path.
   const modeAt = async (rev, path) => {
@@ -1880,7 +1885,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const guard = await box.setupFiles().catch(() => undefined);
     // A setup whose guard cannot be read: nothing is judged.
     if (guard === undefined) return refused;
-    const ctx = { extra: fence.extra, unknown: fence.unknown, protectedList, guarded: guard?.files ?? [] };
+    const ctx = { extra: fence.extra, unknown: fence.unknown, protectedList, guarded: guard?.files ?? [], paths: fence.paths };
     const decidable = refused.filter((p) => fenceDecidable(p, ctx));
     for (const path of decidable.slice(FENCE_MAX_PATHS)) verdict.judged.push(`${path}: not judged (over the cap of ${FENCE_MAX_PATHS} files)`);
     const goes = new Set();
@@ -1913,14 +1918,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         continue;
       }
       const change = hashOf(path, r.stdout);
-      const asked = hashOf(path, r.stdout, fence.lead, fence.comments, fence.plan);
+      const asked = hashOf(path, r.stdout, fence.lead, fence.comments, fence.decisions, fence.plan);
       let v = denied.get(change) ?? (allowed.has(asked) ? { allow: true, why: `${path}: judged part of the fix before`, told: "" } : null);
       if (!v && (denials.get(path) ?? 0) >= 2) {
         not(path, "judged twice already in this stage");
         continue;
       }
       if (!v) {
-        v = await check.judge({ path, diff: r.stdout, lead: fence.lead, comments: fence.comments, plan: fence.plan });
+        v = await check.judge({ path, diff: r.stdout, lead: fence.lead, comments: fence.comments, decisions: fence.decisions, plan: fence.plan });
         if (v.allow) allowed.add(asked);
         else if (!v.undecided) {
           denied.set(change, v);
@@ -2084,7 +2089,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     // A refusal that stands only because the fence check gave no answer on every file still refused is Pendulum's (or its
     // vendor's outage), not the work's.
-    if (outside.length) return refuse(fixScopeReason(outside, toolchain.unresolved, verdict.judged), { kind: "fix-scope", cause: undecidedCause(outside) });
+    if (outside.length) return refuse(fixScopeReason(outside, toolchain.unresolved, verdict.judged, { checks: fenceChecks() }), { kind: "fix-scope", cause: undecidedCause(outside) });
     const plain = await plainLfsBlobs(mirror, base, { source: "HEAD", env: gitEnv() }).catch(() => []);
     if (plain.length) return refuse(`committed as plain git blobs though .gitattributes routes them to Git LFS: ${plain.slice(0, 5).join(", ")}`, { lfs: true });
     const media = await lfsMedia(head);

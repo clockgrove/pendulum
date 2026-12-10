@@ -19,7 +19,7 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, objectiveRecords, postFinishCard } from "./lib/finish-card.mjs";
@@ -710,28 +710,27 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
 
   // Blocking: GitHub's count of open blockers in the listing when it carries one (logic.mjs openBlockersOf), which needs no
   // read (#895); else REST relations. Only GitHub's dependency data blocks, never the issue's text. Recorded per issue; a
-  // few read at a time, so the reads beside them stay clear of GitHub's secondary rate limit. Relations not read (rate
-  // limited, or GitHub answering that its issue dependencies are unavailable) are unknown, never none: the issue is not
-  // picked this tick (logic.mjs selectReady).
+  // few read at a time, so the reads beside them stay clear of GitHub's secondary rate limit. Relations not read are
+  // unknown, never none (logic.mjs relationFacts): rate limited, the issue waits for the next tick; refused (no issue
+  // dependencies on this host, or a token that may not read them), it waits with the cause and the fix named, and
+  // doctor's `issue dependencies` row FAILs with the same.
   let relationSource = "none";
   const counted = (i) => Number.isInteger(i.issue_dependencies_summary?.blocked_by);
   if (wanted.some(counted)) relationSource = "issue dependency counts";
   await pooled(wanted.filter((i) => !counted(i)), RELATION_READS, async (issue) => {
     // A rate limit is this tick's to skip (a retry wake follows), not the client's to wait out.
-    const rel = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).catch((e) => {
-      if (!e.rateLimited) throw e;
-      issue.relationsUnread = "rate limited";
-      log(`#${issue.number}: blocked-by relations rate limited (HTTP ${e.status}); not picked this tick`);
+    const read = await blockedByRelations(repo, issue.number, { ...opts, noRateWait: true }).then(
+      (relations) => ({ relations }),
+      (error) => ({ error }),
+    );
+    const facts = relationFacts(read);
+    if (!facts) throw read.error;
+    Object.assign(issue, facts);
+    if (facts.blockedBy) relationSource = "REST dependencies/blocked_by";
+    else if (facts.relationsUnread.next) {
+      log(`#${issue.number}: blocked-by relations rate limited (HTTP ${read.error.status}); not picked this tick`);
       retry(`#${issue.number}'s blocked-by relations`);
-      return undefined;
-    });
-    if (rel) {
-      issue.blockedBy = rel;
-      relationSource = "REST dependencies/blocked_by";
-    } else if (rel === null) {
-      issue.relationsUnread = "GitHub's issue dependencies unavailable";
-      log(`#${issue.number}: GitHub's issue dependencies are unavailable (blocked_by answered 403, 404 or 410); not picked`);
-    }
+    } else log(`#${issue.number}: not picked: ${facts.relationsUnread.why}`);
   });
   watch.mark("relations");
 

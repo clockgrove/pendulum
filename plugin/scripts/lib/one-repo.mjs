@@ -92,10 +92,12 @@ export function declaredQuestion(body, { source }) {
  * decision (objectiveDecisions, already checked for write access) made or edited after that time. A Set of lower-cased
  * names. Whether a reply answers the Question is the plan-answer check's to judge (plan-answer.mjs judgedAnswers); this
  * is the mid-run stop's set (worker.mjs), so a rerun after a reply runs on until the harness has re-planned with it, and
- * the end of the run decides with the judged set.
+ * the end of the run decides with the judged set. With the plan-answer check off (`off`, openPlanAnswerCheck's), no
+ * reply can answer it, so none is counted: the rerun stops at its plan, never running a whole stage on a reply.
  */
-export function repliedRepos(asked, decisions) {
+export function repliedRepos(asked, decisions, { off = null } = {}) {
   const out = new Set();
+  if (off) return out;
   for (const [repo, at] of Object.entries(asked || {})) {
     const since = Date.parse(at);
     if (!NAME.test(repo) || !Number.isFinite(since)) continue;
@@ -110,10 +112,17 @@ export function repliedRepos(asked, decisions) {
  * judgedAnswers). `reason` is
  * Pendulum's own one line, naming only values that are OWNER/NAME: Pendulum works in one repository per Objective, so the
  * owner splits the Objective, one per repository, and re-applies `label`, or answers in a comment how to do the work in
- * this repository alone. `repos` are the ones asked about, recorded so the answer is recognised on the rerun.
+ * this repository alone. `repos` are the ones asked about, recorded so the answer is recognised on the rerun. With the
+ * plan-answer check off (`off`: openPlanAnswerCheck's code, route-off or the key's), no comment can answer it, so the
+ * line names that cause and both ways out instead: give Pendulum a decision model and answer, or split the Objective.
  */
-export function planNeeds(plan, { source, answered = new Set() }) {
+export function planNeeds(plan, { source, answered = new Set(), off = null }) {
   const missing = plannedRepos(plan).repos.filter((r) => key(r) !== key(source.full) && !answered.has(key(r)));
   if (!missing.length) return {};
-  return { repos: missing, reason: `the plan needs a change in ${missing.join(", ")}, and ${ONE_REPO}; split it into one Objective per repository and resume through Draft, or answer in a comment how to do the work in ${source.full} alone` };
+  const head = `the plan needs a change in ${missing.join(", ")}, and ${ONE_REPO}`;
+  if (off) {
+    const why = off === "route-off" ? "decision_route is off" : `Pendulum has no AI Gateway key (${off})`;
+    return { repos: missing, reason: `${head}; no decision model can judge a reply to this Question (${why}), so a comment cannot answer it: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume through Draft; or give Pendulum a decision model (the workflow's ai_gateway_api_key input, or ~/.config/pendulum/ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
+  }
+  return { repos: missing, reason: `${head}; split it into one Objective per repository and resume through Draft, or answer in a comment how to do the work in ${source.full} alone` };
 }

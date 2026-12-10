@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { credentialChecks, doctorArgs, jobTokenCheck, nodeCheck, reviewGuardCheck, srtCheck, srtVersion, workflowText } from "../scripts/doctor.mjs";
+import { credentialChecks, dependenciesVerdict, doctorArgs, jobTokenCheck, nodeCheck, reviewGuardCheck, srtCheck, srtVersion, workflowText } from "../scripts/doctor.mjs";
 import { log, logTo } from "../scripts/lib/inputs.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -195,4 +195,16 @@ test("doctor --json: Pendulum's log lines go to stderr, so stdout is the report 
   }
   assert.deepEqual(err, ["[pendulum] GitHub answered 502; retrying in 2s\n"]);
   assert.equal(JSON.parse(out.join("")).ready, true);
+});
+
+test("#970: the issue dependencies row FAILs on a refused blocked_by read, unavailable (404, 410) and a permission (403) each with its own fix", () => {
+  const row = (read) => [dependenciesVerdict(read).status, dependenciesVerdict(read).fix ?? null];
+  assert.equal(dependenciesVerdict({}).status, "PASS");
+  assert.equal(row({ error: { status: 404 } })[0], "FAIL");
+  assert.deepEqual(row({ error: { status: 410 } }), row({ error: { status: 404 } }));
+  assert.equal(row({ error: { status: 403 } })[0], "FAIL");
+  assert.notEqual(row({ error: { status: 403 } })[1], row({ error: { status: 404 } })[1]);
+  assert.equal(dependenciesVerdict({ error: { status: 403, rateLimited: true } }).status, "WARN", "a rate limit is no refusal");
+  assert.equal(dependenciesVerdict({ error: { status: 502 } }).status, "WARN");
+  assert.equal(dependenciesVerdict({ none: true }).status, "WARN");
 });

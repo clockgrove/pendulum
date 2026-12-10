@@ -65,7 +65,7 @@ test("#414: a fenced toolchain change the fence check judges part of the fix goe
   const { input, question } = v.asked[0];
   assert.equal(question, FENCE_QUESTION);
   const tag = /<<<BEGIN ([0-9a-f]+)>>>/.exec(input)[1];
-  assert.equal(input.split(`<<<BEGIN ${tag}>>>`).length - 1, 5, "path, diff, failure lines, comments and plan, each fenced as data");
+  assert.equal(input.split(`<<<BEGIN ${tag}>>>`).length - 1, 6, "path, diff, failure lines, comments, decisions and plan, each fenced as data");
   for (const part of ["package-lock.json", '+{"lockfileVersion":3}', "--- test: FAIL app.txt:1 expected v3", "app.txt:1: the lockfile is stale", "1. Files: app.txt"]) assert.ok(input.includes(part), part);
   assert.equal(await box.push(), true, box.error);
   assert.equal(v.asked.length, 1, "the same change is not asked about again at the push");
@@ -79,15 +79,17 @@ test("#414: a fenced toolchain change the fence check judges part of the fix goe
   assert.equal(execFileSync("git", ["-C", r.origin, "rev-parse", "pendulum/1"], { encoding: "utf8" }).trim(), before);
 });
 
-test("#414: only a lockfile is asked about; pins, CI, containers, package-manager configuration, protected and setup files never are", async () => {
+test("#970: every toolchain file outside the scope is asked about, with the maintainers' decisions; protected and setup files never are", async () => {
   const setup = "bash scripts/setup.sh";
   const r = repos({ "scripts/setup.sh": "echo ok\n", ".gitlab-ci.yml": "test: {}\n", ".npmrc": "\n", "Dockerfile": "FROM node:22\n", ".nvmrc": "22\n", "package-lock.json": "{}\n", "toolchain/zig.sh": "zig\n" });
   const v = vendor(() => ({ verdict: "fix", confidence: 1 }));
   const box = await fenced(r, { setup, toolchain: setupPaths({ setup, install: "none" }), protectedList: [".github/", "/.npmrc"], toolchainPaths: ["toolchain/"] });
   box.fenceCheck = openFenceCheck({ decider: v.decider });
+  await box.fence({ decisions: [{ author: "owner", at: "2026-11-09T10:00:00Z", body: "use node 18" }] });
   r.commit({ "app.txt": "v3\n", ".gitlab-ci.yml": "test: { allow_failure: true }\n", ".npmrc": "ignore-scripts=true\n", "Dockerfile": "FROM node:18\n", ".nvmrc": "18\n", "scripts/setup.sh": "true\n", "package-lock.json": '{"v":2}\n', "toolchain/zig.sh": "zig 0.14\n" }, "fix");
-  assert.deepEqual(await box.outside(), [".gitlab-ci.yml", ".npmrc", ".nvmrc", "Dockerfile", "scripts/setup.sh", "toolchain/zig.sh"], "the lockfile goes on its yes; the rest stays");
-  assert.deepEqual(v.asked.map((a) => /<<<BEGIN \w+>>>\n(.*)\n/.exec(a.input)[1]), ["package-lock.json"]);
+  assert.deepEqual(await box.outside(), [".npmrc", "scripts/setup.sh"], "each judged file goes on its yes; the protected and the setup file stay");
+  assert.deepEqual(v.asked.map((a) => /<<<BEGIN \w+>>>\n(.*)\n/.exec(a.input)[1]).sort(), [".gitlab-ci.yml", ".nvmrc", "Dockerfile", "package-lock.json", "toolchain/zig.sh"]);
+  assert.ok(v.asked.every((a) => a.input.split("\n").includes("owner at 2026-11-09T10:00:00Z: use node 18")), "the maintainers' decisions are the question's data");
   // At the push the setup guard refuses first, as hard as before.
   assert.equal(await box.push(), false);
   assert.equal(box.errorKind, "protected");

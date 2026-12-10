@@ -1041,13 +1041,15 @@ async function main() {
   // has answered about it since a run asked (Pendulum's own record of the ask, in its progress comments), as the
   // plan-answer check judges the comments since (lib/plan-answer.mjs). A rebase send-back changes no plan.
   const askedAt = rebaseMode ? {} : planAskedOf(await listComments(repo, issue, token).catch(() => []), { issue, self: await progress.self() });
-  const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: openPlanAnswerCheck({ inputs, stage: decisionStage }) });
+  const planCheck = openPlanAnswerCheck({ inputs, stage: decisionStage });
+  const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: planCheck });
   if (answered.size) log(`plan-time Question answered since it was asked: ${[...answered].join(", ")}`);
   // The mid-run stop counts any maintainer decision since the ask: until the harness has re-planned with the answer, its
   // plan.md (a copy of the plan comment, a first draft) may still carry the line, and stopping there would ask again
-  // what the owner just answered. The end of the run decides with `answered` alone.
-  const replied = repliedRepos(askedAt, decisions);
-  const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen }));
+  // what the owner just answered. The end of the run decides with `answered` alone. With the check off no reply can
+  // answer it, so none counts and the Question names that cause (one-repo.mjs planNeeds `off`).
+  const replied = repliedRepos(askedAt, decisions, { off: planCheck.off });
+  const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen, off: planCheck.off }));
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
