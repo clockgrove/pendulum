@@ -499,14 +499,14 @@ test("hand-over: a publish that keeps it keeps a person's text below Pendulum's 
 test("hand-over: once someone who can write (or local mode's operator) has applied it (took the label off), a pass that leaves no handover.patch neither labels the issue again nor calls the change pending", () => {
   const r = repos();
   const self = BOT;
-  const label = (event, login, at) => ({ event, label: { name: HANDOVER_LABEL }, actor: { login }, created_at: at });
+  const label = (event, login, at, type = "User") => ({ event, label: { name: HANDOVER_LABEL }, actor: { login, type }, created_at: at });
   const timeline = [label("labeled", self, "2031-03-02T01:00:00Z"), label("unlabeled", "maintainer", "2031-03-02T03:00:00Z")];
   const applied = (events, permissions = {}) => appliedFrom(events, self, new Map(Object.entries(permissions)));
   assert.equal(applied(timeline, { maintainer: "maintain" }), true, "the person's step is done");
   // A triager's removal, or one by a writer whose permission cannot be read, is no application: the label goes on again.
   assert.equal(applied(timeline, { maintainer: "triage" }), false);
   assert.equal(applied(timeline, { maintainer: null }), false);
-  assert.equal(applied([timeline[0], label("unlabeled", "other[bot]", "2031-03-02T03:00:00Z")], { "other[bot]": "write" }), false, "a bot's removal never counts");
+  assert.equal(applied([timeline[0], label("unlabeled", "other[bot]", "2031-03-02T03:00:00Z", "Bot")], { "other[bot]": "write" }), false, "a bot's removal never counts");
   // Local mode: Pendulum posts as the operator, whose own removal after Pendulum's label counts as applied.
   assert.equal(applied([timeline[0], label("unlabeled", self, "2031-03-02T03:00:00Z")]), true);
   // Pendulum labelling it again after (a new hand-over) makes it pending again, whatever order GitHub lists them in.
@@ -651,7 +651,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
 
 const APP = { id: 42, slug: "acme-pendulum" };
 const labeled = (login, at = "2031-03-02T01:00:00Z", event = "labeled") => ({ event, label: { name: HANDOVER_LABEL }, actor: { login }, created_at: at });
-const posted = (id, login, patch, app = null) => ({ id, html_url: `https://github.test/acme/app/issues/7#issuecomment-${id}`, user: { login, type: app ? "Bot" : "User" }, ...(app ? { performed_via_github_app: app } : {}), body: `${handoverMarker(7)}\n${handoverText({ issue: 7, pr: 70, patch })}` });
+const posted = (id, login, patch, app = null, type = app ? "Bot" : "User") => ({ id, html_url: `https://github.test/acme/app/issues/7#issuecomment-${id}`, user: { login, type }, ...(app ? { performed_via_github_app: app } : {}), body: `${handoverMarker(7)}\n${handoverText({ issue: 7, pr: 70, patch })}` });
 /**
  * handoverVerdict on GitHub's data, as trustedHandover asks it, a permission read only when the verdict needs it:
  * `permissions`, login to permission (absent: none), or "broken" for a read that failed; `read` lists the logins read.
@@ -748,7 +748,7 @@ test("hand-over: `pendulum handover` trusts only the named Pendulum App or someo
     // Through the named App's id, but not by its bot.
     [{ timeline: [labeled("someone[bot]")], comments: [posted(9, "someone[bot]", evil, APP)] }, /came through your Pendulum App \(id 42\), but its author someone\[bot\] is not that App's bot/],
     // A bot account with no App on its comment, even one GitHub says can write.
-    [{ timeline: [labeled("machine[bot]")], comments: [posted(10, "machine[bot]", evil)], permissions: { "machine[bot]": "write" } }, /machine\[bot\]'s, a bot that is not the Pendulum App you named/],
+    [{ timeline: [labeled("machine[bot]")], comments: [posted(10, "machine[bot]", evil, null, "Bot")], permissions: { "machine[bot]": "write" } }, /machine\[bot\]'s, a bot that is not the Pendulum App you named/],
     // A writer's comment whose permission cannot be read: no fallback.
     [{ timeline: [labeled("maintainer")], comments: [posted(5, "maintainer", ok.patch)], permissions: { maintainer: "broken" } }, /maintainer's permission on acme\/app could not be read/],
     [{ timeline: [labeled("stranger")], comments: [posted(6, "stranger", evil)] }, /stranger, who wrote the hand-over comment, cannot write to acme\/app \(no access\)/],

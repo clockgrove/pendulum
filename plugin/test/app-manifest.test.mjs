@@ -7,7 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { request } from "node:http";
 import { test } from "node:test";
 import { APP_OPTIONAL_PERMISSIONS, APP_PERMISSIONS, permissionGaps } from "../scripts/lib/app-token.mjs";
-import { appManifest, appMismatch, appsSettingsUrl, browserCommands, createAppFromManifest, manifestPermissions, preflightProblems, scrub, secretSetCommand, webOrigin } from "../scripts/lib/app-manifest.mjs";
+import { appManifest, appMismatch, appsSettingsUrl, browserCommands, createAppFromManifest, isWsl, manifestPermissions, preflightProblems, scrub, secretSetCommand, webOrigin } from "../scripts/lib/app-manifest.mjs";
 import { SETUP_STEPS, probeAfter, setupSteps } from "../scripts/setup.mjs";
 
 const PEM = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
@@ -224,4 +224,10 @@ test("setup ends with the sandbox probe on a first setup (whole, or the step wri
   assert.equal(probeAfter(["--apply", "labels,protection"]), false);
   // The setup skill's first setup, one step at a time: the workflow step that writes a new file probes.
   assert.equal(probeAfter(["--yes", "--apply", "workflow"], { firstWorkflow: true }), true);
+});
+
+test("WSL is told by its interop variable or binfmt_misc entry, not /proc/version's text (#967)", () => {
+  assert.equal(isWsl({ WSL_INTEROP: "/run/WSL/1_interop" }, () => false), true);
+  assert.equal(isWsl({}, (p) => p === "/proc/sys/fs/binfmt_misc/WSLInterop-late"), true);
+  assert.equal(isWsl({}, () => false), false);
 });

@@ -6,9 +6,9 @@ import { test } from "node:test";
 import { resolveSteps, resolutionSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { inFiles, replyOf } from "../scripts/lib/handoff.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
-import { setSelf, setWriters } from "../scripts/lib/logic.mjs";
+import { findingClass, setSelf, setWriters } from "../scripts/lib/logic.mjs";
 import { ownReviewIdsOf } from "../scripts/lib/session.mjs";
-import { CODE_SCANNING, THIRD_PARTY_WAIT_MS, answeredReviewers, reviewedHead, thirdPartyLine, thirdPartyReviewers, thirdPartySteps, waitBody, waitOf, waitSteps } from "../scripts/lib/third-party-review.mjs";
+import { CODE_SCANNING, THIRD_PARTY_WAIT_MS, answeredReviewers, reviewedHead, thirdPartyComment, thirdPartyLine, thirdPartyReviewers, thirdPartySteps, waitBody, waitOf, waitSteps } from "../scripts/lib/third-party-review.mjs";
 import { waitReadHold } from "../scripts/dispatch.mjs";
 import { findingsOf, refusal, runSteps } from "./fixtures/review-steps.mjs";
 import { answerList, answerPrompt, answerScope } from "../scripts/review.mjs";
@@ -444,4 +444,10 @@ test("#311: run and review, which may have no serve behind them, never leave the
   const serve = make(true);
   assert.equal((await serve.loop.review(7, 12)).exit, "waiting", "serve's slot is free: its dispatcher ticks resume it");
   assert.deepEqual(serve.seen, { waits: 0, stages: 1 });
+});
+
+test("safety-only: an App's finding is follow-up by its author's GitHub type, which the listed finding carries, not by a [bot] login (#967)", () => {
+  const comment = (type) => ({ id: 1, path: "src/a.ts", line: 2, body: "Consider a guard.", user: { login: "Copilot", type } });
+  assert.equal(findingClass(thirdPartyComment(comment("Bot"), "copilot")), "follow-up");
+  assert.equal(findingClass(thirdPartyComment(comment("User"), "copilot")), "blocking");
 });

@@ -2,15 +2,16 @@
 /**
  * `node bench/drill.mjs --repo OWNER/NAME --count N`: the adopter drill. Files N small,
  * fresh Objectives on a scratch repository (each a one-function addition over the
- * repository's `greet`, named uniquely). Removes Draft after filing so the Action takes them (the Draft-removal tick,
+ * digit functions in its `src/math.mjs`, named uniquely). Removes Draft after filing so the Action takes them (the Draft-removal tick,
  * or `--dispatch` to fire one manually), waits until every one is closed or Blocked, then
  * scores them with bench/score.mjs. Exit 0 when every Objective merged with no human
  * input; 1 otherwise; 64 usage.
  *
  *   --repo OWNER/NAME        the scratch adopter (never Pendulum's own repository, never a product repository)
- *   --set small|medium|conflict  small: one-function additions over greet (default); conflict: two
- *                            small Objectives that must both add a line at the end of README.md's
- *                            API list, so the second to merge conflicts and is sent back to rebase;
+ *   --set small|medium|conflict  small: one-function additions over src/math.mjs, each in its own module and
+ *                            needing only `npm test`, so they hold with or without the medium base (lib/small.mjs;
+ *                            default); conflict: two small Objectives that must both add a line at the end of
+ *                            README.md, so the second to merge conflicts and is sent back to rebase;
  *                            medium: the fixed
  *                            five-Objective set over the notes CLI (a format, a command, a column with
  *                            its migration, a rule, a tagged similarity search), each several files with
@@ -84,6 +85,7 @@ import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { landFiles } from "./lib/land.mjs";
 import { baseGaps, mediumBase, mediumObjectives } from "./lib/medium.mjs";
+import { smallObjectives } from "./lib/small.mjs";
 import { drillRecord } from "./lib/objective.mjs";
 
 const run = promisify(execFile);
@@ -293,55 +295,9 @@ async function doctorOf(repo, { dir, signal }) {
   );
 }
 
-/** Fresh, concrete Objectives: one function over `greet` each, named with a stamp so repeated drills never collide. */
+/** Fresh, concrete Objectives (lib/small.mjs, lib/medium.mjs), named with a stamp so repeated drills never collide. */
 const stamp = new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "");
-const SHAPES = [
-  { fn: (s) => `twice${s}`, goal: "returns greet(name) repeated twice with one space between", ex1: "Hello, Ada. Hello, Ada.", ex2: "Hello. Hello.", decision: "the two copies are joined by exactly one space" },
-  { fn: (s) => `bracket${s}`, goal: "returns greet(name) wrapped in square brackets", ex1: "[Hello, Ada.]", ex2: "[Hello.]", decision: "no space inside the brackets" },
-  { fn: (s) => `shoutCount${s}`, goal: "returns the number of characters in greet(name) that are letters", ex1: "8", ex2: "5", decision: "only Unicode letters count; punctuation and spaces do not" },
-  { fn: (s) => `last${s}`, goal: "returns the last word of greet(name) without its trailing period", ex1: "Ada", ex2: "Hello", decision: "a word is a whitespace-separated token" },
-  { fn: (s) => `quote${s}`, goal: "returns greet(name) in double quotes", ex1: "\"Hello, Ada.\"", ex2: "\"Hello.\"", decision: "ASCII double quotes" },
-  { fn: (s) => `star${s}`, goal: "returns greet(name) with every space replaced by an asterisk", ex1: "Hello,*Ada.", ex2: "Hello.", decision: "only U+0020 is replaced" },
-];
-const objectives = set === "medium" ? mediumObjectives(count, stamp) : Array.from({ length: count }, (_, i) => {
-  const shape = SHAPES[i % SHAPES.length];
-  const fn = shape.fn(`${stamp}${i}`);
-  if (set === "conflict") {
-    const body = `## Goal
-A caller can get a transformed greeting: \`${fn}(name)\` ${shape.goal}, and the README lists it.
-
-## Acceptance
-- \`src/${fn}.mjs\` exports \`${fn}(name)\` built on \`greet\` from \`src/greet.mjs\`: \`${fn}("Ada")\` is \`${shape.ex1}\`; \`${fn}("")\` is \`${shape.ex2}\`.
-- \`test/${fn}.test.mjs\` proves both cases with exact values under \`node:test\`, one \`test()\` per case.
-- README.md's API list gains one bullet for \`${fn}(name)\` as its last item, in the same form as the bullets above it; no other README line changes.
-- \`npm run check\` and \`npm test\` pass; no other file changes.
-
-## Sources
-- \`src/greet.mjs\`, \`test/greet.test.mjs\` and README.md's API list (the patterns)
-- \`AGENTS.md\`
-
-## Context
-Filed by the Pendulum adopter drill (bench/drill.mjs, conflict set) at ${new Date().toISOString()}. Recorded decision: ${shape.decision}. Another Objective filed with this one adds its own bullet at the same place; keep both when they meet.
-`;
-    return { title: `Add ${fn}(name) over greet(name) and list it`, body, fn };
-  }
-  const body = `## Goal
-A caller can get a transformed greeting: \`${fn}(name)\` ${shape.goal}.
-
-## Acceptance
-- \`src/${fn}.mjs\` exports \`${fn}(name)\` built on \`greet\` from \`src/greet.mjs\`: \`${fn}("Ada")\` is \`${shape.ex1}\`; \`${fn}("")\` is \`${shape.ex2}\`.
-- \`test/${fn}.test.mjs\` proves both cases with exact values under \`node:test\`, one \`test()\` per case.
-- \`npm run check\` and \`npm test\` pass; no other file changes (the README is left alone so parallel drill Objectives never conflict).
-
-## Sources
-- \`src/greet.mjs\` and \`test/greet.test.mjs\` (the pattern)
-- \`AGENTS.md\`
-
-## Context
-Filed by the Pendulum adopter drill (bench/drill.mjs) at ${new Date().toISOString()}. Keep the change to the two files named above. Recorded decision: ${shape.decision}.
-`;
-  return { title: `Add ${fn}(name) over greet(name)`, body, fn };
-});
+const objectives = set === "medium" ? mediumObjectives(count, stamp) : smallObjectives(count, stamp, { conflict: set === "conflict" });
 
 async function setType(number) {
   if (!type) return;

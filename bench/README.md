@@ -123,9 +123,9 @@ Prints the median and p25..p75 over merged rows of model minutes, turns, cost (m
 ## Drill
 
 ```sh
-node bench/drill.mjs --repo OWNER/SCRATCH --count 2 --dispatch                 # small: one-function additions
+node bench/drill.mjs --repo OWNER/SCRATCH --count 2 --dispatch                 # small: one-function additions over src/math.mjs
 node bench/drill.mjs --repo OWNER/SCRATCH --set medium --count 5 --dispatch    # medium: five real-size Objectives over the notes CLI
-node bench/drill.mjs --repo OWNER/SCRATCH --set conflict --dispatch            # conflict: two Objectives editing one README section
+node bench/drill.mjs --repo OWNER/SCRATCH --set conflict --dispatch            # conflict: two Objectives adding README.md's last line
 ```
 
 The drill files Objectives on a scratch repository (never Pendulum's own or a product's), removes Draft, follows the dispatcher, and scores them once merged, Blocked or asking a Question. Each stage's usage artifact is awaited `--usage-wait-minutes` (default 10); a missing one is named in `usageMissing`. An Objective still running at `--wait-minutes` (default 40) has its finished stages scored; its dollars are a floor.
