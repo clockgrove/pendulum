@@ -8,9 +8,9 @@ user-invocable: false
 
 ## Rebase, then write the PR
 
-Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Never fetch, pull or push. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the tests the conflict touches after any non-trivial conflict.
+Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the tests the conflict touches after any non-trivial conflict.
 
-Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Pendulum opens it as a draft and marks it ready once its own validation is green, or, with required checks, once a pass that ended well has pushed (locally once the validation commands pass on the pushed head, CI running on it meanwhile; the review waits for the checks). Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
+Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
 
 ## The PR body
 
@@ -36,6 +36,6 @@ If Pendulum's validation is red after its push, it sends you the failure; fix it
 
 ## Stop
 
-Collect the command results as the task card directs. Write your exit record last, after all commands have finished, as one JSON object in `$PENDULUM_OUT/exit.json`: {"exit": "delivered" | "question" | "blocked", "questions": [{"question": "verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the decision it contradicts, or the access it grants"}], "reason": "why you are blocked, else empty", "delivers": ["i1"]}, "delivers" naming the plan.json items this PR delivers (naming none Blocks), with "deniedHosts": ["host.example.com"] only when you are blocked because the sandbox denied those hosts (bare host names; the operator decides whether to allow them), and "unproven" as pendulum-prove-acceptance says. Pendulum reads that file, never the PR body, to decide whether you delivered, raised a question or are blocked.
+Write your exit record last, after all commands have finished, as one JSON object in `$PENDULUM_OUT/exit.json`: {"exit": "delivered" | "question" | "blocked", "questions": [{"question": "verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the decision it contradicts, or the access it grants"}], "reason": "why you are blocked, else empty", "delivers": ["i1"]}, "delivers" naming the plan.json items this PR delivers (naming none Blocks), with "deniedHosts": ["host.example.com"] only when you are blocked because the sandbox denied those hosts (bare host names; the operator decides whether to allow them), and "unproven" as pendulum-prove-acceptance says.
 
 Your outputs are the commits on `pendulum/<issue>` and the files in `$PENDULUM_OUT`. Anything else is noise that a human has to read.
