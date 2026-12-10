@@ -214,7 +214,7 @@ The wait lives on the PR, so a restarted `serve` takes it up; `run` and `review`
 
 Each Objective gets its own clone in `<your clone>/.pendulum/<issue>/`, which git excludes.
 `serve` removes it once the issue is closed.
-Package caches start as a copy of `.pendulum/seed/`, which the latest fetch-only first install replaces.
+Package caches start as a copy of `.pendulum/seed/`, which each fetch-only first install replaces.
 
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
