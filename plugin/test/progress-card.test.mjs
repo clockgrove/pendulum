@@ -503,6 +503,40 @@ test("near GitHub's limit: a log of 80 lines of 2,000 characters stays under the
   assert.deepEqual(spendOf(huge), { usd: 1, unknown: 0, byBilling: { api: 1 } });
 });
 
+test("#920: a turn that ends on its own background command keeps the comment moving, naming the command, until the pass ends", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-10T05:40:00Z") });
+  const bodies = [];
+  let keyUsd = 0.5;
+  const soFar = async () => ({ usd: keyUsd, keyUsd, byBilling: { api: keyUsd }, unknown: 1, running: 1, commit: () => {} });
+  const p = progressReporter(repoOf("acme/app"), 886, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  };
+  const live = liveActivity(p, { harness: "claude", model: "claude-opus-5-5" });
+  const feed = (e) => live.onLine(JSON.stringify({ session_id: "s", ...e }));
+  // Claude Code's stream: the bench started in the background, then the turn's result while it runs.
+  feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command: "npx tsx scripts/style-references-bench.ts", run_in_background: true } }] } });
+  feed({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: "the live bench", is_backgrounded: true, task_type: "local_bash" });
+  feed({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "started" }] } });
+  feed({ type: "result", subtype: "success", total_cost_usd: 1.2, result: "the live bench is running in the background" });
+  await settle();
+  const before = bodies.length;
+  // Sixteen minutes with no line: the comment moves at every renewal, with the relay's spend, naming the command.
+  keyUsd = 3.4;
+  t.mock.timers.tick(16 * 60_000);
+  await settle();
+  assert.ok(bodies.length > before, "written again while it waits");
+  assert.equal(spendOf(bodies.at(-1))?.usd, 3.4);
+  assert.match(bodies.at(-1), /waiting on background command the live bench, 16 min/);
+  // The pass's end: the heartbeat stops.
+  await live.finish();
+  await settle();
+  const after = bodies.length;
+  t.mock.timers.tick(3 * LIVE_EVERY_MS);
+  await settle();
+  assert.equal(bodies.length, after);
+});
+
 test("#891: a pass that streams nothing (waiting on a background command) has its progress comment written again each lease renewal, with the relay's spend so far", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-09T20:00:00Z") });
   const bodies = [];
@@ -527,4 +561,14 @@ test("#891: a pass that streams nothing (waiting on a background command) has it
   t.mock.timers.tick(3 * LIVE_EVERY_MS);
   await settle();
   assert.equal(bodies.length, after);
+});
+
+test("#899 a progress write whose rendered comment equals the last one that landed sends nothing", async () => {
+  const bodies = [];
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer: { write: async (b) => (bodies.push(b), 1), writeNow: (id, b) => (bodies.push(b), { ok: true }) } });
+  await progress("planning");
+  // A status with no run snapshot is not on the card: the comment these writes render is the one already written.
+  await progress.live("reading the issue", { force: true });
+  await progress.live("reading the issue", { force: true });
+  assert.equal(bodies.length, 1);
 });

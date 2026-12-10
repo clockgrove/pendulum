@@ -12,6 +12,7 @@ import { STATE_LABELS, blockCauseOf, setSelf } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL } from "./local.mjs";
+import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 
 /** The view's JSON schema: its name and major version. */
 export const STATUS_SCHEMA = "pendulum-status/1";
@@ -76,6 +77,19 @@ export function statusRows(open, { repoFull, objectiveLabel = "pendulum:objectiv
   return rows;
 }
 
+/**
+ * The open issues (`open`) whose metadata is not whole (#918): no issue type where the owner has issue types (`types`;
+ * null: not read, so only the priority is checked), or not exactly one priority label. Each with what it lacks.
+ */
+export function metaRows(open, types) {
+  const out = [];
+  for (const i of open) {
+    const lacks = metaProblems(types ? metaOf(i) : { labels: i.labels }, types ?? []);
+    if (lacks.length) out.push({ number: i.number, title: plain(i.title), url: i.html_url, lacks });
+  }
+  return out;
+}
+
 /** The open PRs GitHub links to issue `n` (closing references) in a linked-PR query's data `d`, or null when it gave none. */
 export function linkedPrsOf(d, n) {
   const nodes = d?.repository?.[`i${n}`]?.closedByPullRequestsReferences?.nodes;
@@ -132,7 +146,7 @@ export function readStatus(repo, { token, ...o } = {}) {
  */
 export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
   const budget = new Budget(maxCalls, log, "pendulum status");
-  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
+  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
   let blocked = new Map();
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
@@ -143,6 +157,16 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     } catch (e) {
       if (!refused(e)) throw e;
       view.unknown.push(`the token's own login (${httpWhy(e)}): only notices through Pendulum's App count as Pendulum's`);
+    }
+    // The owner's issue types, so an issue without one is named: none for a user account (404).
+    budget.take("issue types");
+    let types = null;
+    try {
+      types = issueTypesOf(yield { read: "issue-types", path: `orgs/${repo.owner}/issue-types` });
+    } catch (e) {
+      if (e?.status === 404) types = [];
+      else if (!refused(e)) throw e;
+      else view.unknown.push(`the owner's issue types (${httpWhy(e)}): only the priority label is checked`);
     }
     // The open issues: a stop partway keeps the pages read (`into`), and the view says the list is incomplete.
     const listed = [];
@@ -157,6 +181,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     const open = listed.filter((i) => !i.pull_request);
     const rows = statusRows(open, { repoFull: repo.full, objectiveLabel });
     for (const k of ["needsOwner", "assigned", "objectives"]) view[k].push(...rows[k]);
+    view.incomplete.push(...metaRows(open, types));
     blocked = rows.blocked;
     const prs = new Map(rows.ordinary.map((n) => [n, null]));
     if (open.some((i) => !i.sub_issues_summary)) view.unknown.push("sub-issues of the issues GitHub gave no sub-issue summary for");
@@ -244,6 +269,8 @@ export function renderStatus(v) {
   section(v.needsOwner, (r) => `- ${link(r)}: needs an owner (${r.evidence.join("; ")}; ${prsText(r.linkedPrs)})${titled(r)}`);
   out.push("", `Not a claim that any is ready. To hand one to Pendulum: ${v.admission}.`, "", "## Assigned", "");
   section(v.assigned, (r) => `- ${link(r)}: assigned to ${r.assignees.join(", ")}; ${prsText(r.linkedPrs)}${titled(r)}`);
+  out.push("", "## Missing type or priority", "");
+  section(v.incomplete, (r) => `- ${link(r)}: needs ${r.lacks.join("; ")}${titled(r)}`);
   out.push("", "## Objectives", "");
   section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${o.state === "Blocked" ? `; ${reasonText(o.blockedReason)}` : ""}${titled(o)}`);
   out.push("", "## Parents", "");

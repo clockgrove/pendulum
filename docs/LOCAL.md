@@ -85,6 +85,7 @@ pendulum hold list | pendulum hold release <account>   # this machine's usage-li
 pendulum status [--json] [--max-calls N] [--app ID]   # the open issues and Objectives, read-only (/pendulum:pendulum-status)
 pendulum report [--since DATE] [--issue N] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
 pendulum file-plan <plan.json> [--release]      # file a plan of many Objectives as linked Drafts (Filing a plan)
+pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
 pendulum doctor [--json] [--probe] [--verbose]    # local readiness, as doctor.mjs --local
 pendulum token set                                # save the local token
 ```
@@ -200,9 +201,9 @@ Its 30-second conditional reads cost no rate limit while nothing changes.
 
 ### Filing a plan
 
-`pendulum file-plan <plan.json>` files many Objectives at once, as a PRD breaks down, with your own token. The JSON holds `plan` (a slug) and `objectives`, each with a `key` (a slug), `title`, `goal`, `acceptance` (a list), and optional `context`, `files` it owns, `priority` (P0 to P2), `labels`, `blockedBy` (keys) and `parent`. An entry with `objective: false` and a `body` is a tracking issue that parents others.
+`pendulum file-plan <plan.json>` files many Objectives at once, as a PRD breaks down, with your own token. The JSON holds `plan` (a slug) and `objectives`, each with a `key` (a slug), `title`, `goal`, `acceptance` (a list), `priority` (P0 to P2), `type` (an issue type of the owner's, where it has them), and optional `context`, `files` it owns, `labels`, `blockedBy` (keys) and `parent`. An entry with `objective: false` and a `body` is a tracking issue that parents others; it too takes `priority` and `type`.
 
-Every Objective is filed as a Draft, its blockers become GitHub issue dependencies and its parent a sub-issue (100 per parent, 8 levels). A plan with an unknown key, a cycle or an entry without acceptance is refused before anything is written. Each issue carries the plan's marker, so a rerun after an interruption files only what is missing. Past GitHub's rate limit it waits and goes on.
+Every Objective is filed as a Draft, its blockers become GitHub issue dependencies and its parent a sub-issue (100 per parent, 8 levels). A plan with an unknown key, a cycle, or an entry without acceptance, priority or type is refused before anything is written. Each issue carries the plan's marker, so a rerun after an interruption files only what is missing. Past GitHub's rate limit it waits and goes on.
 
 `pendulum file-plan <plan.json> --release` removes Draft from every Objective of the plan together, and only once GitHub shows every issue and relation in place.
 
@@ -439,10 +440,9 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.** Local mode runs the validation commands itself.
-- With required checks configured, the work stage pushes without waiting for them; the review stage waits for them and does not rerun the commands on that head.
-- Prefix a command with `parallel:` to run it together with adjacent `parallel:` commands; the next command waits for the group.
-  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm check, parallel: pnpm test'`), because an unquoted `: ` breaks the workflow.
-- Unmarked commands run one at a time, in order, each in its own sandbox.
+- With required checks configured, the work stage pushes first, then runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks and does not rerun the commands on that head.
+- Commands run at the same time, each in its own sandbox. Prefix a command with `serial:` to run it alone, after every command before it and before every command after it.
+  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`), because an unquoted `: ` breaks the workflow.
 - A failed group gives the fix run each failed command's output tail and full-output path.
 
 ## Accounts

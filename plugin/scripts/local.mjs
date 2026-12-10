@@ -45,6 +45,7 @@ import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
 import { drive } from "./lib/steps.mjs";
 import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
+import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, closesWith, exitsOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
@@ -84,7 +85,6 @@ import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitRecord } from "./lib/base-wait.mjs";
-import { reviewNow, reviewWaitOf } from "./lib/overlap.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { AUTO_ACCOUNT_ENV, HARNESS_NAMES, STAGE_AUTO_ENV, accountEnv, accountLabels, accountPin, accountReason, accountToken, autoAccountSetting, chooseAccount, defaultAccount, harnessAccounts, implicitAccount, loadAccounts, pinLabelText, pinnedAccount, sandboxRoots, validAccountName } from "./lib/accounts.mjs";
 import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
@@ -622,7 +622,13 @@ export const COMMANDS = {
     check: (f) => (f.since !== undefined && !parseCursor(f.since) ? `--since needs a cursor a line printed or a time with its zone, not ${JSON.stringify(f.since)}` : f.on !== undefined && !parseKinds(f.on) ? `--on takes ${WAIT_KINDS.join(", ")}, not ${JSON.stringify(f.on)}` : null),
     about: `one JSON line per event on the queue (or the issues named): ${WAIT_KINDS.join(", ")}; exits 0 after the first, ${WAIT_TIMEOUT_EXIT} at --timeout (with --follow, keeps going)`,
   },
-  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority?: P0|P1|P2, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
+  "file-issue": {
+    args: [],
+    flags: { ...WHERE, title: { value: "TITLE" }, body: { value: "FILE" }, type: { value: "TYPE" }, priority: { value: PRIORITIES.join("|") }, labels: { value: "NAME[,NAME...]", many: true } },
+    check: (f) => (f.body === undefined ? "--body names the file that holds the issue's body" : null),
+    about: "file one issue with its native issue type (one of the owner's; none where the owner has no issue types) and exactly one priority label, refused before any write when either is missing, and checked on GitHub after it; prints its URL (#918)",
+  },
+  "file-plan": { args: ["plan"], flags: { ...WHERE, release: "bool" }, about: "file a plan of many Objectives as Drafts (a JSON file: {plan: SLUG, objectives: [{key: SLUG, title, goal, acceptance: [...], context?, files?: [PATH], priority: P0|P1|P2, type: an issue type of the owner's, labels?, blockedBy?: [KEY], parent?: KEY}, or a tracking issue {key, title, objective: false, body, priority, type}]}; docs/LOCAL.md, Filing a plan), with their blockers as issue dependencies and their parents as sub-issues; a rerun files nothing twice (--release: take Draft off every Objective of the plan, once all of it is filed and linked)" },
   report: {
     args: [],
     flags: { ...WHERE, since: { value: "DATE" }, until: { value: "DATE" }, issue: { value: "N[,N...]", many: true }, label: { value: "NAME" }, parent: { value: "N", number: true }, compare: { value: "NAME[,NAME]", many: true }, "compare-label": { value: "LABEL", many: true }, json: "bool", "max-calls": { value: "N", number: true }, by: { value: "account" }, rates: { value: "MODEL[,MODEL...]", many: true }, app: { value: "ID", number: true }, self: { value: "LOGIN", many: true } },
@@ -3328,11 +3334,8 @@ export class Local {
     return false;
   }
 
-  /**
-   * One Objective, start to delivered review (and, with `wait`, to merged). `named`: a person named it (`pendulum run`),
-   * so its hand-off to review never waits for a sibling (work).
-   */
-  async runObjective(issue, { wait = false, named = false } = {}) {
+  /** One Objective, start to delivered review (and, with `wait`, to merged). */
+  async runObjective(issue, { wait = false } = {}) {
     // A stage of this Objective still running on this machine (an earlier serve's, orphaned): never a second beside it,
     // and its lease stays as it is.
     this.reapHere(issue);
@@ -3342,7 +3345,7 @@ export class Local {
       return { exit: "skipped" };
     }
     try {
-      return await this.withLease(issue, "work", () => this.work(issue, { wait, named }), { onStop: () => this.unpickStopped(issue) });
+      return await this.withLease(issue, "work", () => this.work(issue, { wait }), { onStop: () => this.unpickStopped(issue) });
     } catch (e) {
       if (!e?.startFailed) throw e;
       return this.unstart(issue, e);
@@ -3627,19 +3630,10 @@ export class Local {
         const resumed = await this.withLease(issue, "review", async () => ((await this.thirdPartyWait(issue, pr.number)) ? this.review(issue, pr.number, { wait }) : null));
         if (resumed) return resumed;
       }
-      // Its hand-off to review waits for a sibling on the same files (overlap.mjs reviewHold): a run named by hand reviews now.
-      const held = reviewWaitOf(prComments, issue);
-      if (held && !held.released) {
-        log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-        return this.withLease(issue, "review", async () => {
-          await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts);
-          return this.review(issue, pr.number, { wait });
-        });
-      }
       if (!wait) return { exit: "delivered" };
       return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
     }
-    return this.runObjective(issue, { wait, named: true });
+    return this.runObjective(issue, { wait });
   }
 
   /**
@@ -3805,10 +3799,9 @@ export class Local {
   }
 
   /**
-   * The work stage, then its review: in a lease this loop holds. `named` (or `wait`): a run a person named, whose review
-   * starts now even when its hand-off waits for a sibling on the same files (overlap.mjs reviewHold, reviewNow).
+   * The work stage, then its review: in a lease this loop holds. `wait`: a run a person named, followed to its merge.
    */
-  async work(issue, { wait = false, named = false } = {}) {
+  async work(issue, { wait = false } = {}) {
     // The stage only rejects before its process starts: a failed start (runObjective).
     const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)]).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startFailed: "work" });
@@ -3820,17 +3813,7 @@ export class Local {
     const pr = await findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr && (pr.labels || []).some((l) => l.name === REVIEW_LABEL)) return this.review(issue, pr.number, { wait });
     // A delivered PR without the review label conflicts with the default branch, so the dispatcher's send-back takes it
-    // (`unreviewed` tells sendBack it conflicts again after its rebase), or its review waits for a sibling on the same
-    // files, which the dispatcher ends; a run a person named reviews now.
-    const held = pr && (named || wait) ? reviewWaitOf(await listComments(this.repo, pr.number, this.opts).catch(() => []), issue) : null;
-    if (held && !held.released) {
-      log(`#${issue}: PR #${pr.number}'s review waits for #${held.on}; a run named by hand reviews it now`);
-      const now = await reviewNow(this.repo, { issue, prNumber: pr.number, wait: held }, this.opts).then(
-        () => true,
-        (e) => log(`#${issue}: its review could not be started (${String(e?.message || e).slice(0, 120)}); it waits for the dispatcher`),
-      );
-      if (now) return this.review(issue, pr.number, { wait });
-    }
+    // (`unreviewed` tells sendBack it conflicts again after its rebase).
     return { ...work, unreviewed: true };
   }
 
@@ -3846,7 +3829,7 @@ export class Local {
     const seen = pr?.state === "open" ? await rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts) : {};
     if (seen.unread) return { action: "wait" };
     const facts = await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { pr, label: inputs.objectiveLabel, holder: this.stageOf(issue), queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
-    const merge = { queue: s.queue, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    const merge = { queue: s.queue, siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
     return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
   }
 
@@ -5393,12 +5376,13 @@ async function filePlanCommand(planFile, flags) {
     process.stderr.write(`pendulum file-plan: ${planFile} is no readable JSON (${String(e?.message || e).slice(0, 160)})\n`);
     return 64;
   }
-  const problems = planProblems(plan);
+  const { repo, opts } = sessionClone(flags);
+  const types = await ownerIssueTypes(repo, opts);
+  const problems = planProblems(plan, { types });
   if (problems.length) {
     process.stderr.write(`pendulum file-plan: the plan cannot be filed; nothing was written:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
     return 1;
   }
-  const { repo, opts } = sessionClone(flags);
   let lastWrite = 0;
   const write = async (what, fn) => {
     for (let wait = PLAN_LIMIT_WAIT_MS; ; wait = Math.min(wait * 2, PLAN_LIMIT_WAIT_MAX_MS)) {
@@ -5424,7 +5408,8 @@ async function filePlanCommand(planFile, flags) {
     if (s.read === "blocked-by") return blockedByRelations(repo, s.number, opts).then((r) => (r || []).map((i) => i.number));
     if (s.read === "sub-issues") return rest(`repos/${repo.full}/issues/${s.number}/sub_issues?per_page=100`, { ...opts, paginate: true }).then((r) => (r || []).map((i) => i.number));
     if (s.write === "issue")
-      return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels } })).then((i) => {
+      return write(`filing ${s.key}`, () => rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: s.title, body: s.body, labels: s.labels, ...(s.type ? { type: s.type } : {}) } })).then((i) => {
+        filedWhole(i, types, "file-plan");
         log(`filed #${i.number} ${s.key}`);
         return { number: i.number, id: i.id };
       });
@@ -5447,6 +5432,61 @@ async function filePlanCommand(planFile, flags) {
   const zone = zoneMarker(timeZoneName(machineZone()) ?? "UTC");
   const r = await drive(filePlanSteps(plan, { zone }), perform);
   log(`plan ${plan.plan}: ${r.filed.size} issue(s), ${r.created.length} filed now, ${r.relations} relation(s) added; all are Drafts until \`pendulum file-plan ${planFile} --release\``);
+  return 0;
+}
+
+/**
+ * The issue types `repo`'s owner has (issue-meta.mjs issueTypesOf): an organization's enabled ones; none for a user
+ * account, whose GET orgs/{owner}/issue-types answers 404.
+ */
+async function ownerIssueTypes(repo, opts) {
+  try {
+    return issueTypesOf(await rest(`orgs/${repo.owner}/issue-types`, opts));
+  } catch (e) {
+    if (e?.status === 404) return [];
+    // A token without the organization's read: a type is still required, and GitHub's answer to the filing decides it.
+    if (e?.status === 403) return null;
+    throw e;
+  }
+}
+
+/** An issue just filed (GitHub's answer `i`) checked for its type and one priority (#918): throws, naming it, when GitHub does not hold both. */
+function filedWhole(i, types, cmd) {
+  const missing = metaProblems(metaOf(i), types);
+  if (missing.length) throw Object.assign(new Error(`pendulum ${cmd}: #${i.number} (${i.html_url}) was filed, but GitHub holds it without ${missing.join("; ")}: set it on the issue`), { filedIssue: i.number });
+}
+
+/**
+ * `pendulum file-issue --title T --body FILE --priority P --type TYPE [--labels A,B]` (#918): one issue, with its native
+ * type (where the owner has issue types) and exactly one priority, as the person's own token (sessionToken). Refused,
+ * writing nothing, when either is missing or not the owner's; the issue GitHub then holds is checked for both. Prints
+ * its URL. Returns the exit code: 0 filed, 1 refused or filed incomplete (named), 64 an unreadable body file.
+ */
+async function fileIssueCommand(flags) {
+  let body;
+  try {
+    body = readFileSync(resolve(flags.body), "utf8");
+  } catch (e) {
+    process.stderr.write(`pendulum file-issue: --body ${flags.body} is no readable file (${String(e?.code || e?.message || e).slice(0, 80)})\n`);
+    return 64;
+  }
+  const { repo, opts } = sessionClone(flags);
+  const types = await ownerIssueTypes(repo, opts);
+  const labels = [...new Set([...(flags.priority ? [flags.priority] : []), ...(flags.labels ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean)])];
+  const problems = [...(String(flags.title ?? "").trim() ? [] : ["a title (--title)"]), ...metaProblems({ type: flags.type ?? null, labels }, types)];
+  if (problems.length) {
+    process.stderr.write(`pendulum file-issue: not filed; nothing was written. It needs:\n${problems.map((p) => `- ${p}`).join("\n")}\n`);
+    return 1;
+  }
+  for (const name of labels) await ensureLabel(repo, name, "ededed", "", opts);
+  const i = await rest(`repos/${repo.full}/issues`, { ...opts, method: "POST", body: { title: flags.title, body, labels, ...(flags.type ? { type: flags.type } : {}) } });
+  try {
+    filedWhole(i, types, "file-issue");
+  } catch (e) {
+    process.stderr.write(`${e.message}\n`);
+    return 1;
+  }
+  process.stdout.write(`${i.html_url}\n`);
   return 0;
 }
 
@@ -5870,6 +5910,10 @@ async function main() {
   }
   if (cmd === "wait") {
     process.exitCode = await waitForQueue(flags);
+    return;
+  }
+  if (cmd === "file-issue") {
+    process.exitCode = await fileIssueCommand(flags);
     return;
   }
   if (cmd === "file-plan") {

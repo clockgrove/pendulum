@@ -191,3 +191,28 @@ test("#910 reviewOverlap: the reviewer starts at the first reading even before a
   g.open();
   await o.done;
 });
+
+test("#897 a PR's records share one comment of Pendulum's: each head's records and the one mergeable head read back from it", async () => {
+  const { mergeableOf, recordsBody } = await import("../scripts/lib/session.mjs");
+  const { lastGreenHead } = await import("../scripts/lib/reds.mjs");
+  const [h1, h2] = ["1".repeat(40), "2".repeat(40)];
+  setSelf("pendulum-app[bot]");
+  try {
+    let body = "";
+    for (const [line, replace] of [
+      [`<!-- pendulum:7:handed-off:${h1} --> handed off`],
+      [`<!-- pendulum:7:validated:${h1} --> green`],
+      [`<!-- pendulum:7:mergeable:${h1} --> mergeable`, "<!-- pendulum:7:mergeable:"],
+      [`<!-- pendulum:7:handed-off:${h2} --> handed off`],
+      [`<!-- pendulum:7:mergeable:${h2} --> mergeable`, "<!-- pendulum:7:mergeable:"],
+    ])
+      body = recordsBody(body, 7, line, { replace }) ?? body;
+    assert.equal(recordsBody(body, 7, `<!-- pendulum:7:handed-off:${h2} --> handed off`), null, "a record already there is not written again");
+    const comments = [{ id: 1, body, user: { login: "pendulum-app[bot]", type: "Bot" }, author_association: "NONE", created_at: "2026-12-10T00:00:00Z" }];
+    assert.deepEqual([headMarksOf(comments, 7, h1).validated, headMarksOf(comments, 7, h2).handedOff, headMarksOf(comments, 7, h2).validated], [true, true, false]);
+    assert.equal(mergeableOf(comments, 7), h2, "the newest mergeable head replaced the first");
+    assert.equal(lastGreenHead(comments, 7), h1);
+  } finally {
+    setSelf(null);
+  }
+});

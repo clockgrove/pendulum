@@ -8,16 +8,16 @@ user-invocable: false
 
 ## Rebase, then write the PR
 
-Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Never fetch, pull or push. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the validation commands after any non-trivial conflict (with required checks on the task card, the tests the conflict touches).
+Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Never fetch, pull or push. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the tests the conflict touches after any non-trivial conflict.
 
-Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Pendulum opens it as a draft and marks it ready once its own validation is green, or, with required checks, once a pass that ended well has pushed (locally after the validation commands pass; the review waits for the checks). Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
+Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Pendulum opens it as a draft and marks it ready once its own validation is green, or, with required checks, once a pass that ended well has pushed (locally once the validation commands pass on the pushed head, CI running on it meanwhile; the review waits for the checks). Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
 
 ## The PR body
 
 These sections, in this order, each under exactly this `##` heading (Pendulum reads the headings; do not number or rename them):
 
 - `## Acceptance`: one row per acceptance entry: the entry, the change that satisfies it (files), and the proving test (file and name). An entry split into a later PR says so.
-- `## Validation`: every validation command and the budget command, exactly as run, each with its result and, for a failure, whether it fails identically on the base commit.
+- `## Validation`: each command you ran, exactly as run, each with its result and, for a failure, whether it fails identically on the base commit.
 - `## Fake-only proofs`: each entry proved only against a fake or in-memory stand-in, and why the real path could not run here. Write `none` when there are none.
 - `## Design checklist`: when the repository has one, each question answered with `file:line` evidence, or `n/a` with the reason.
 - `## Assumptions`: the plan's list, with any item that starts with `QUESTION:` first and phrased as the question a human must answer; an answered one no longer starts with it.

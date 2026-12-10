@@ -292,7 +292,7 @@ export function runnerFileEnv(env = process.env) {
 }
 
 /**
- * Run the validation commands in order, each group of `parallel:` ones at once (validationGroups); stop after the
+ * Run the validation commands in order, each group of unmarked ones at once (validationGroups: a `serial:` one alone); stop after the
  * first group with a failure. Every failure of that group is reported (`failures`, `failed` the first), each with the
  * tail of its output for the prompt (`output`) and up to 256 KB of it (`full`), which the fix run reads in
  * $PENDULUM_IN/checks/; Pendulum writes no log file of its own. GITHUB_SHA is the HEAD under test.

@@ -730,7 +730,7 @@ function testRepo({ lockfile = false } = {}) {
   put("test/slow.test.mjs", "await new Promise((r) => setTimeout(r, 3000));\n");
   if (lockfile) put("package-lock.json", '{"lockfileVersion": 3, "packages": {}}\n');
   const head = commit("fix");
-  return { dir, before, head, git, commands: ["npm run lint", "parallel: node scripts/test.mjs", "node scripts/test.mjs | tee out.txt"], env: { PATH: process.env.PATH, HOME: process.env.HOME } };
+  return { dir, before, head, git, commands: ["npm run lint", "serial: node scripts/test.mjs", "node scripts/test.mjs | tee out.txt"], env: { PATH: process.env.PATH, HOME: process.env.HOME } };
 }
 
 /** A reviewer whose re-check answers every finding with `verdict`. */
