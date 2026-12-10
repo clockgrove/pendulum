@@ -14,7 +14,7 @@
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { activePendulumJobs, addLabels, blockedByRelations, checksOn, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, queueCheckTimeout, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
@@ -26,7 +26,7 @@ import { FINISH_RETRY_MS, lateThreadCard, objectiveRecords, postFinishCard } fro
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
-import { applyExit, hungChecks, mergeReadyOne, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice } from "./lib/session.mjs";
+import { applyExit, checkHungMs, hangsOn, hungChecks, mergeReadyOne, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { WAIT_MAX_MS, announceStarts, clearRebaseWait, orderSiblings, prFinder, rebaseWaitReason, sayRebaseWait, sendBackOrder, siblingTrials } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeAutoAccounts, routeTwoLine } from "./lib/accounts.mjs";
@@ -69,6 +69,13 @@ const SERVE_FIX = "start `pendulum serve` on the machine that runs it, then resu
  * PR's last review label (`owed`), or the third-party wait record's last write (`waited`, third-party-review.mjs waitOf)
  * in its place. Null when a review label applied since that write took the wait up, so none is owed.
  */
+/**
+ * The wait an unlabelled In review Objective's review is owed from (reviewLapsed): its third-party wait record
+ * (third-party-review.mjs waitOf), else its review stage's wait on its head's checks (reconcile.mjs checksWaitOf) as
+ * `{updatedAt}`, the time that wait was written; null when it has neither.
+ */
+export const owedWait = ({ thirdParty, checks }) => thirdParty ?? (checks?.at != null ? { updatedAt: checks.at } : null);
+
 export function reviewOwedSince({ entered, waited, owed }) {
   if (waited && owed && Date.parse(owed) >= waited.updatedAt) return null;
   const from = waited ? new Date(waited.updatedAt).toISOString() : owed;
@@ -125,9 +132,10 @@ export const adoptableBy = (issue, { adopt, named, state }) => adopt && !named &
 /**
  * Whether a review is owed with nothing holding it (#730): reconcile says start review, the PR is open and ready, the
  * Objective is not a local loop's and it has no lease. With no live review job it never began, judged from its cue
- * (relaunch.mjs reviewLost).
+ * (relaunch.mjs reviewLost). Not a PR parked on its checks with no review label (#908): the checks pass puts the label
+ * back when that wait is over, and the review is owed from then.
  */
-export const reviewUnbegun = ({ facts, decision }) => !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review";
+export const reviewUnbegun = ({ facts, decision }) => !facts.lease && !facts.issue.local && facts.pr?.state === "open" && !facts.pr.draft && decision.action === "start review" && !(decision.resumes === "checks" && !facts.pr.review);
 
 /** Whether a review holds the Objective under a live lease on the runners or a sandbox: its job's state says at once whether it is lost. */
 export const reviewLeased = ({ facts }) => !!facts.lease && !facts.lease.unread && facts.lease.live && facts.lease.route !== "local" && ["review", "start review"].includes(facts.lease.action) && facts.pr?.state === "open" && !facts.pr.draft;
@@ -970,6 +978,9 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
   // A stage that stopped to wait for CI on its branch's head is resumed by the check event; when that event is lost,
   // the sweep names the Objective once its checks are done (launch.mjs re-reads the head and the checks).
   let checkNames = null;
+  // The hung bound and the jobs' readings for a PR parked on its checks (#908), once a tick.
+  let hangMs = null;
+  const hangReads = {};
   const checksFinished = async (n, record) => {
     if (record?.waiting !== "checks" || !record.head) return false;
     const head = await rest(`repos/${repo.full}/git/ref/heads/pendulum/${n}`, opts).then((r) => r?.object?.sha ?? null, () => null);
@@ -1017,7 +1028,8 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
     }
     const pr = await findPr(repo, `pendulum/${n}`, opts).catch(() => null);
     if (!pr || pr.draft) return false;
-    // Unlabelled: owed only when its review stage ended waiting for a third-party reviewer (a loop stopped meanwhile).
+    // Unlabelled: owed only when its review stage ended waiting for a third-party reviewer or for its head's checks (a
+    // loop stopped meanwhile: its own ticks put the label back, and none come).
     let waited = null;
     if (!(pr.labels || []).some((l) => l.name === REVIEW_LABEL)) {
       const comments = await listComments(repo, pr.number, opts).catch(() => null);
@@ -1025,7 +1037,7 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         retry(`PR #${pr.number}'s comments`);
         return false;
       }
-      waited = waitOf(comments, n);
+      waited = owedWait({ thirdParty: waitOf(comments, n), checks: checksWaitOf(facts.exits) });
       if (!waited) return false;
     }
     const owed = await objectiveLabeledAt(repo, pr.number, REVIEW_LABEL, opts).then((at) => ({ at }), () => null);
@@ -1553,22 +1565,36 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
         // doing work): its PR is left as it is until those checks end, its head moves or the stage's deadline passes
         // (checksWaitResume); then the review label goes back on and a review stage takes it up, which merges on green
         // or gives a red its fix pass. A check's end ticks this job by its event (check_suite, workflow_run).
-        const checksWait = !reviewing ? checksWaitOf(recon[issue.number]?.facts?.exits) : null;
+        // A review label put on since the wait was written is a review stage that took it up and has not written its exit:
+        // the wait is not read as live then (its time is read only for a PR parked on its checks).
+        const parked = !reviewing && checksWaitOf(recon[issue.number]?.facts?.exits);
+        const labelledAt = parked ? await objectiveLabeledAt(repo, open.number, REVIEW_LABEL, opts).catch(() => undefined) : null;
+        if (labelledAt === undefined) {
+          retry(`PR #${open.number}'s review label time`);
+          continue;
+        }
+        const checksWait = parked ? checksWaitOf(recon[issue.number].facts.exits, { labelledAt }) : null;
+        if (parked && !checksWait) continue;
         if (checksWait) {
           const head = pr?.head?.sha ?? open.head?.sha ?? null;
           checkNames ??= inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []);
-          const done = head === checksWait.sha && checkNames.length ? ((await checksOn(repo, head, checkNames, opts).catch(() => null))?.done ?? false) : false;
+          const on = head === checksWait.sha && checkNames.length ? await checksOn(repo, head, checkNames, opts).catch(() => null) : null;
+          // The bounds the stage's own wait had: a required check that made no progress (hangsOn, with the merge queue
+          // rule's check timeout as the stage reads it), read only while one is running.
+          hangMs ??= checkHungMs(await queueCheckTimeout(repo, opts).catch(() => null));
+          const hung = on?.pending?.length ? ((await hangsOn(repo, head, { names: checkNames, headAt: new Date(checksWait.at ?? Date.now()).toISOString(), hungMs: hangMs, actionsToken: backend().name === "local" ? null : inputs.githubToken || token, cache: hangReads }, opts).catch(() => [])).length > 0) : false;
           // A PR made conflicting meanwhile (a sibling merged) keeps its head, and checks that never started stay missing:
           // the review stage takes it up, which gives the conflict to the send-back (GitHub's settled `mergeable`).
-          const resume = checksWaitResume({ wait: checksWait, head, done, conflict: pr?.mergeable === false });
+          const resume = checksWaitResume({ wait: checksWait, head, done: on?.done ?? false, conflict: pr?.mergeable === false, hung, missing: !!on?.missing?.length });
           if (!resume) {
+            if (checksWait.at !== null && on?.missing?.length) due(issue.number, "checks", checksWait.at + CHECKS_APPEAR_MS + WAKE_SLACK_MS);
             if (checksWait.until !== null) due(issue.number, "checks", checksWait.until + WAKE_SLACK_MS);
             continue;
           }
           if (dryRun) continue;
           try {
             await addLabels(repo, open.number, [REVIEW_LABEL], opts);
-            log(`  #${issue.number}: PR #${open.number}: ${{ head: `its head moved from ${checksWait.sha.slice(0, 7)}`, conflict: "it conflicts with the default branch", done: `the required checks on ${checksWait.sha.slice(0, 7)} ended`, deadline: `the wait for the required checks on ${checksWait.sha.slice(0, 7)} reached its stage's deadline` }[resume]}; the review label is back on`);
+            log(`  #${issue.number}: PR #${open.number}: ${{ head: `its head moved from ${checksWait.sha.slice(0, 7)}`, conflict: "it conflicts with the default branch", hung: "a required check made no progress", missing: "a required check never started", done: `the required checks on ${checksWait.sha.slice(0, 7)} ended`, deadline: `the wait for the required checks on ${checksWait.sha.slice(0, 7)} reached its stage's deadline` }[resume]}; the review label is back on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back (${String(e.message).slice(0, 120)}); the next tick tries again`);
             retry(`#${issue.number}'s review label`);

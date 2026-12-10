@@ -260,6 +260,13 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
 export class InstallBlocked extends Error {}
 
 /**
+ * Whether a review stage ends waiting on its head's required checks (#908): only while its checks pass is only waiting
+ * for them (`waiting`, reviewOverlap), with no red held (`heldRed`) and nothing to answer (`answer`). With something to
+ * answer it never does, whatever its budget: a spent cap is the stage's Block, not a wait a fresh stage would end.
+ */
+export const parkOnChecks = ({ heldRed, answer, waiting }) => !heldRed && !answer && !!waiting;
+
+/**
  * The review stage's install (#909), run once by `run()` ({ok, reason}): `installed()` waits for it before a step that
  * runs the repository's code, and throws InstallBlocked when it failed. `beside` (the backend keeps each run apart) starts
  * it at once, beside the reviewer; otherwise the first `installed()` starts it, so a review none of whose steps runs code
@@ -2411,6 +2418,8 @@ async function main() {
   const endOnChecks = async () => {
     const sha = overlap.sha();
     await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
+    // A stop's end stands: no In review label and no handed-off marker after it.
+    await holdIfStopped();
     const ended = await waitEnd({ repo, issue, prNumber: pr.number, labels: issueData.labels, token: token.token });
     if (!ended.ok) {
       await progress(`${ended.why}, so this stage waits for the required checks on ${sha.slice(0, 7)} itself`);
@@ -2428,7 +2437,7 @@ async function main() {
   let besideAt = null;
   if (overlap) {
     if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
-    else if (!heldRed && overlap.waiting() && (await endOnChecks())) return;
+    else if (parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, waiting: overlap.waiting() }) && (await endOnChecks())) return;
     else if (!(await overlapSettle())) return;
   }
   // A red required check the stage held (heldRed: the checks the reviewer ran beside, or the merge queue's run) is the

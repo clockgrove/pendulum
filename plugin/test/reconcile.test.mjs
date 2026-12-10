@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { LEASE_MS, PROJECTION, STATES, checksWaitOf, checksWaitResume, closesWith, epochOf, exitRecord, exitsOf, factsOf, holderOf, holderRun, holds, lastBlockAt, leaseBody, leaseOf, leaseVerdict, questionReady, reconcile, stageHolder, stintOf, waitFields, writes } from "../scripts/lib/reconcile.mjs";
 import { ledgerLine } from "../scripts/lib/ledger.mjs";
 import { startVerdict } from "../scripts/lib/act.mjs";
-import { drawn, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
+import { drawn, owedWait, reviewLeased, reviewUnbegun } from "../scripts/dispatch.mjs";
 import { RUN_SHOWS_MS, reviewLost } from "../scripts/lib/relaunch.mjs";
 import { doneTidies } from "../scripts/lib/logic.mjs";
 import { reopenedIn } from "../scripts/lib/stop.mjs";
@@ -613,4 +613,28 @@ test("#908: a review stage waiting on its head's checks is taken up again once t
   const sha = "c".repeat(40);
   const wait = checksWaitOf([exitRecord({ kind: "waiting", stage: "review", event: "checks", on: sha, until: "2026-12-10T12:00:00Z" })]);
   assert.equal(checksWaitResume({ wait, head: sha, done: false, conflict: true, now: Date.parse("2026-12-10T10:00:00Z") }), "conflict");
+});
+
+test("#908: a parked review is taken up again where the stage's own wait would have ended: a hung required check, or one never started past the appear bound", () => {
+  const sha = "d".repeat(40);
+  const wait = checksWaitOf([exitRecord({ kind: "waiting", stage: "review", event: "checks", on: sha, until: "2026-12-10T14:00:00Z", at: "2026-12-10T10:00:00Z" })]);
+  const at = (t) => Date.parse(`2026-12-10T${t}Z`);
+  assert.deepEqual(
+    [checksWaitResume({ wait, head: sha, done: false, hung: true, now: at("10:05:00") }), checksWaitResume({ wait, head: sha, done: false, missing: true, now: at("10:05:00") }), checksWaitResume({ wait, head: sha, done: false, missing: true, now: at("10:20:00") })],
+    ["hung", null, "missing"],
+  );
+});
+
+test("#908: a checks wait the review label was put back on since is no live wait: the review stage that took it up has not written its exit yet", () => {
+  const exits = [exitRecord({ kind: "waiting", stage: "review", event: "checks", on: "e".repeat(40), until: "2026-12-10T14:00:00Z", at: "2026-12-10T10:00:00Z" })];
+  assert.deepEqual([checksWaitOf(exits, { labelledAt: "2026-12-10T10:30:00Z" }), checksWaitOf(exits, { labelledAt: "2026-12-10T09:00:00Z" })?.sha], [null, "e".repeat(40)]);
+});
+
+test("#908: an unlabelled In review Objective parked on its checks is owed its review from that wait, as a third-party wait is", () => {
+  assert.deepEqual(owedWait({ thirdParty: null, checks: { sha: "f".repeat(40), at: 1000, until: null } }), { updatedAt: 1000 });
+});
+
+test("#908: the lost-review sweep leaves a PR parked on its checks with no review label to the checks pass", () => {
+  const facts = { lease: null, issue: { local: false }, pr: { state: "open", draft: false, review: false } };
+  assert.equal(reviewUnbegun({ facts, decision: { action: "start review", resumes: "checks" } }), false);
 });

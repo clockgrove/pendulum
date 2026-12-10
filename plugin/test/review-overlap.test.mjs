@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { handedOffMarker, headMarksOf, redLines, validatedMarker } from "../scripts/lib/session.mjs";
-import { answerPrompt, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
+import { answerPrompt, parkOnChecks, reviewOverlap, validatedSteps } from "../scripts/review.mjs";
 import { runSteps } from "./fixtures/review-steps.mjs";
 
 const SHA = "a".repeat(40);
@@ -240,4 +240,8 @@ test("#908: reviewOverlap reads as only waiting once its pass waits for the head
   await waiting;
   assert.deepEqual([before, o.waiting()], [false, true]);
   o.stop();
+});
+
+test("#908: a review stage with something to answer never ends waiting on its checks, whatever its budget: a spent cap is its Block", () => {
+  assert.equal(parkOnChecks({ heldRed: null, answer: true, waiting: true }), false);
 });

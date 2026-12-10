@@ -10,7 +10,7 @@
 //  - A stage's exit writes its exit record and stops there; what follows is the next reconcile's call.
 //  - One lease per Objective, a marker comment: taken by write-then-read-back, the oldest unexpired holder wins,
 //    renewed while the action runs, released at its end.
-import { addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
+import { CHECKS_APPEAR_MS, addLabels, findPr, findProject, getIssue, getPr, listTimeline, moveCard, removeLabel, rest, listComments, primeWriters, githubNow } from "./github.mjs";
 import { isSelf, knownWriter, marker, ownRecord, pinnedMaintainer, restartedAt, selfLogin, staleDecision } from "./logic.mjs";
 import { goTrust, labelTrust, reopenedIn, requeuedIn } from "./stop.mjs";
 import { NO_LEDGER, NO_LEDGER_FIX, claimOf, leftAfter, ledgerIn, planHomeIn } from "./ledger.mjs";
@@ -337,22 +337,36 @@ const EXITS = (issue) => marker(issue, "exits");
 export const WAIT_EVENTS = Object.freeze(["account", "usage-limit", "base", "third-party", "account-labels", "outage", "lease", "checks"]);
 
 /**
- * A review stage that ended only waiting for the required checks on its head (#908): `{sha, until}` from the Objective's
- * last exit record (`exits`, facts' `exits`), or null when the last exit is any other.
+ * A review stage that ended only waiting for the required checks on its head (#908): `{sha, at, until}` from the
+ * Objective's last exit record (`exits`, facts' `exits`), or null when the last exit is any other, or when the review
+ * label was put on at or after it (`labelledAt`, the PR's last pendulum:review label).
  */
-export const checksWaitOf = (exits) => {
+export const checksWaitOf = (exits, { labelledAt = null } = {}) => {
   const last = exits?.at?.(-1);
-  return last?.kind === "waiting" && last.event === "checks" && typeof last.on === "string" && last.on ? { sha: last.on, until: Number.isFinite(Date.parse(last.until)) ? Date.parse(last.until) : null } : null;
+  if (!(last?.kind === "waiting" && last.event === "checks" && typeof last.on === "string" && last.on)) return null;
+  const at = Date.parse(last.at);
+  // The review label put on since the wait was written: a review stage took it up and has not written its exit yet.
+  if (labelledAt !== null && Number.isFinite(at) && Date.parse(labelledAt) >= at) return null;
+  return { sha: last.on, at: Number.isFinite(at) ? at : null, until: Number.isFinite(Date.parse(last.until)) ? Date.parse(last.until) : null };
 };
 
 /**
- * When that wait is over, so the review label goes back on and a review stage takes the PR up again: the PR's head
- * moved (`head`), the PR conflicts (`conflict`: a sibling merged, and checks that never started would stay missing), the
- * required checks on the waited head all ended (`done`, github.mjs checksOn), or the stage's own
- * deadline passed (`now` past `until`: a check that never starts is the resumed stage's to bound, as it would have been
- * the stage's). Returns why, or null while it waits.
+ * When that wait is over, so the review label goes back on and a review stage takes the PR up again, with the bounds the
+ * stage's own wait had: the PR's head moved (`head`); the PR conflicts (`conflict`: a sibling merged, and checks that
+ * never started would stay missing); a required check made no progress (`hung`, session.mjs hangsOn, as the stage's
+ * wait reads it); one has no run past `appearMs` from the wait (`missing`, github.mjs awaitChecks' appear bound); the
+ * required checks on the waited head all ended (`done`, github.mjs checksOn); or the stage's own deadline passed (`now`
+ * past `until`). The review stage that takes it up triages a hung or missing check as its own wait would. Returns why,
+ * or null while it waits.
  */
-export const checksWaitResume = ({ wait, head, done, conflict = false, now = Date.now() }) => (head && head !== wait.sha ? "head" : conflict ? "conflict" : done ? "done" : wait.until !== null && now >= wait.until ? "deadline" : null);
+export const checksWaitResume = ({ wait, head, done, conflict = false, hung = false, missing = false, appearMs = CHECKS_APPEAR_MS, now = Date.now() }) => {
+  if (head && head !== wait.sha) return "head";
+  if (conflict) return "conflict";
+  if (done) return "done";
+  if (hung) return "hung";
+  if (missing && wait.at !== null && now - wait.at > appearMs) return "missing";
+  return wait.until !== null && now >= wait.until ? "deadline" : null;
+};
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
 const REASON_MAX = 300;
