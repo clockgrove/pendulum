@@ -121,7 +121,7 @@ import {
   redLines,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -1008,6 +1008,17 @@ export async function blockingWritten(mgit, { base, from, head, comments = [], t
 }
 
 /**
+ * Whether a review stage takes the next answer round itself rather than end for a new stage to take it (#911): not on a
+ * PR that conflicts (the send-back answers them after the rebase), nor when the answer gate held anything (`cover`: a
+ * review pass or a Block comes first), nor past its dollar cap, nor when the finding check met the harness's usage limit
+ * (`limited`: the stage ends as a pass meeting it does), nor with third-party reviewers named (`thirdParty`: a stage
+ * started on the round's head runs their gate first); and only while the time and dollars the last round took
+ * (`roundMs`, `roundUsd`) are still left (`leftMs`, `leftUsd`).
+ */
+export const roundHere = ({ conflict, cover, overBudget, limited = false, thirdParty = false, leftMs, roundMs, leftUsd, roundUsd }) =>
+  !conflict && !!cover && !cover.review && !cover.block && !overBudget && !limited && !thirdParty && leftMs >= roundMs && leftUsd >= roundUsd;
+
+/**
  * A delivered review stage's exit after the answer gate (`cover`, coverAfter), applied to `decision`: commits that need a
  * review pass put the review back on (`rerun`, returns "review"); an answer held a second time (`cover.block`) Blocks for
  * a person, naming why (returns "block"). Null when the exit stands (not delivered, already a rerun, or nothing held).
@@ -1702,11 +1713,11 @@ async function main() {
   // the question still in the body, the PR goes back to a Question rather than merging an unanswered one.
   const questionAt = humanReady ? await questionRaisedAt(repo, pr, token) : null;
   // An earlier comment edited after the Question counts as its answer.
-  const newDecisions = humanReady ? decisions.filter((d) => Date.parse(d.seen ?? d.at) > Date.parse(questionAt)) : [];
+  let newDecisions = humanReady ? decisions.filter((d) => Date.parse(d.seen ?? d.at) > Date.parse(questionAt)) : [];
   // A maintainer's word no pass has read (posted or edited during or after the worker's run, or during an earlier
   // review job: a change asked for after the review, a regression found by a person) has not reached the code: the
   // answer pass applies it before anything merges, review or no review. A Question answered keeps its own rule above.
-  const afterPush = humanReady && newDecisions.length ? [] : unread;
+  let afterPush = humanReady && newDecisions.length ? [] : unread;
   if (afterPush.length) log(`${afterPush.length} maintainer decision(s) no pass has read yet; the answer pass applies them`);
   if (humanReady && !newDecisions.length && asksQuestion(pr.body)) {
     const reason = "marked ready, but no maintainer answer since the question; answer in a comment on the issue or the PR, then mark it ready again";
@@ -2295,12 +2306,15 @@ async function main() {
   // asked (answerGate); the answer to a pass that read such commits (`scope.answer`), held again, Blocks (coverExit).
   // Where it starts: on a covered PR the head it was found covered at (the fix passes before the answer pass are the
   // stage's own), else the head the review went up on.
-  const reviewedAt = alreadyReviewed ? startHead : (postedAt ?? read.head);
+  let reviewedAt = alreadyReviewed ? startHead : (postedAt ?? read.head);
   // The named reviewers outside Pendulum, as the safety-only review policy classes their findings (logic.mjs findingClass).
   const thirdPartyNames = answeredReviewers(inputs.thirdPartyReviewers);
+  // The head a later answer round of this stage starts from (#911), which becomes `reviewedAt`: its review covers what
+  // came before, as a stage started on that head finds (scope.covered). Null in the stage's first round.
+  let roundBase = null;
   const settleCover = async ({ answerQuestion = false, answerFrom, answerTo, comments: answered }) => {
     const head = outbox.failed ? null : outbox.expected();
-    const answering = !!scope.answer && !alreadyReviewed;
+    const answering = !roundBase && !!scope.answer && !alreadyReviewed;
     const { gate, cover: c } = await answerSettle(outbox.git, { base: outbox.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: [...fixTexts, ...(heldRed ? [heldRed.tail] : [])], generated: (paths) => outbox.generated(paths), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames });
     const said = answerGateLine(gate, answerAsk);
     if (said) log(said);
@@ -2389,492 +2403,535 @@ async function main() {
     unjudged.push(...r.unjudged);
     checkFound.push(...(r.found || []));
   };
-  // Answers the last stage's check held with no verdict are judged again first, with no worker pass for them (a re-check
-  // that errored costs no answer round); one still without a verdict waits for the exit (session.mjs openFindingsExit).
-  const listedOpen = await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided });
-  // The stage's findings record (#546): each open finding it lists, open until the finding check finds otherwise.
-  await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });
-  // A stage started only to judge them (no answer round: checkState judgeOnly) gives the worker none of them, so a re-check
-  // that errored never buys an answer pass past the rounds; one read as not resolved waits for the round the exit takes.
-  // The record also says which named tests failed on the findings its last check left open (#677, lastTests): the answer
-  // pass hears why each did not prove its fix.
-  const roundsRec = listedOpen.some((c) => c.earlier) ? await readAnswerRounds(repo, { issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
-  const lastCheck = roundsRec ? checkState(roundsRec) : { unjudged: [] };
-  const failedTests = lastTests(roundsRec);
-  judgeOnly = lastCheck.judgeOnly === true;
-  const again = listedOpen.filter((c) => c.earlier && lastCheck.unjudged.some((id) => String(id) === String(c.id)));
-  if (again.length) {
-    await progress(`finding check: judging again ${again.length} answer(s) the last stage got no verdict on`, { step: "check", again: again.length });
-    await judgeAnswers(again, againReplies(again));
-  }
-  const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
-  const toAnswer = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }) : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)));
-  if (again.length) await progress.findings({ items: listedFindings(toAnswer), listed: true });
-  // A Question answered (a person marked the PR ready): the answer pass applies the decisions even with no comment open.
-  const answerQuestion = newDecisions.length > 0 || afterPush.length > 0;
-  // The checks the reviewer ran beside (on a head already reviewed, those the answer pass starts beside), still going
-  // (#700): the answer pass runs beside them when it has comments or maintainers' decisions to answer; otherwise the
-  // stage waits for them here, and a red they show is the fix run's.
-  // With nothing to answer and the pass only waiting for those checks (#908: a slot is held only by a stage doing work),
-  // the stage ends `waiting` on that head: what its review covers is recorded and the head marked handed off, as the
-  // worker's hand-off does (its commands ran), the PR unlabelled and the Objective In review (waitEnd). The dispatcher
-  // puts the review label back once the checks end (checksWaitResume), and that review stage reads them, merging on
-  // green or giving a red its fix pass. A wait that cannot be set up is waited out here, as before.
-  const endOnChecks = async () => {
-    const sha = overlap.sha();
-    await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
-    // A stop's end stands: no In review label and no handed-off marker after it.
-    await holdIfStopped();
-    const ended = await waitEnd({ repo, issue, prNumber: pr.number, labels: issueData.labels, token: token.token });
-    if (!ended.ok) {
-      await progress(`${ended.why}, so this stage waits for the required checks on ${sha.slice(0, 7)} itself`);
-      return false;
+  // The answer rounds (#911): a round this stage may take itself (roundHere) runs here, from the open findings on, as a
+  // stage started for it would; any other ends the stage, and the review label starts the next.
+  for (let round = 1; ; round++) {
+    const roundAt = Date.now();
+    const roundUsd = sumSpend(records).usd;
+    // Answers the last stage's check held with no verdict are judged again first, with no worker pass for them (a re-check
+    // that errored costs no answer round); one still without a verdict waits for the exit (session.mjs openFindingsExit).
+    const listedOpen = await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided });
+    // The stage's findings record (#546): each open finding it lists, open until the finding check finds otherwise.
+    await progress.findings({ pr: pr.number, items: listedFindings(listedOpen), listed: true });
+    // A stage started only to judge them (no answer round: checkState judgeOnly) gives the worker none of them, so a re-check
+    // that errored never buys an answer pass past the rounds; one read as not resolved waits for the round the exit takes.
+    // The record also says which named tests failed on the findings its last check left open (#677, lastTests): the answer
+    // pass hears why each did not prove its fix.
+    const roundsRec = listedOpen.some((c) => c.earlier) ? await readAnswerRounds(repo, { issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel }, token).catch(() => null) : null;
+    const lastCheck = roundsRec ? checkState(roundsRec) : { unjudged: [] };
+    const failedTests = lastTests(roundsRec);
+    judgeOnly = lastCheck.judgeOnly === true;
+    const again = listedOpen.filter((c) => c.earlier && lastCheck.unjudged.some((id) => String(id) === String(c.id)));
+    if (again.length) {
+      await progress(`finding check: judging again ${again.length} answer(s) the last stage got no verdict on`, { step: "check", again: again.length });
+      await judgeAnswers(again, againReplies(again));
     }
-    overlap.stop();
-    overlap = null;
-    stopOverlap = null;
-    await postHandedOff(repo, pr.number, issue, sha, token).catch((e) => log(`handed-off marker: ${String(e?.message || e).slice(0, 120)}`));
-    const reason = `waiting for the required checks on ${sha.slice(0, 7)} after the review`;
-    log(`${reason}; this stage ends, holding no slot, and the review goes on when the dispatcher puts the review label back`);
-    await finish("waiting", reason, null, null, { event: "checks", on: sha, until: new Date(deadlineAt).toISOString() });
-    return true;
-  };
-  let besideAt = null;
-  if (overlap) {
-    if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
-    else if (parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, waiting: overlap.waiting() }) && (await endOnChecks())) return;
-    else if (!(await overlapSettle())) return;
-  }
-  // A red required check the stage held (heldRed: the checks the reviewer ran beside, or the merge queue's run) is the
-  // answer pass's too, comments or none.
-  let answering = toAnswer.length > 0 || answerQuestion || !!heldRed;
-  // With the cap spent the answer pass is not run; the job Blocks below with what the reviewer left.
-  if (answering && (over() || overBudget)) {
-    log(`max_usd ${inputs.maxUsd} (less the drift reserve) spent before the answer pass; not running it`);
-    overBudget = true;
-    answering = false;
-  }
-  const fromThirdParty = toAnswer.filter((c) => c.from).length;
-  const redSaid = heldRed ? `the red required checks on ${String(heldRed.sha || "").slice(0, 7)}${heldRed.queue ? " (the merge queue's run)" : ""}` : "";
-  // The pass this is: the answer pass, or a fix pass when the held red is all it is given (answerPass).
-  const afterPass = answerPass({ comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes });
-  const besideSaid = besideAt && overlap ? overlap.besideText() : "";
-  if (answering) await progress(`${toAnswer.length ? `answer pass: ${toAnswer.length} comment(s)${fromThirdParty ? ` (${fromThirdParty} from third-party reviewers)` : ""}${answerQuestion ? " and the maintainers' answer" : ""}${redSaid ? ` and ${redSaid}` : ""}` : afterPush.length ? `answer pass: ${afterPush.length} unread maintainer decision(s)${redSaid ? ` and ${redSaid}` : ""}` : answerQuestion ? `answer pass: the maintainers' answer to the question${redSaid ? ` and ${redSaid}` : ""}` : `fix run: ${redSaid}`}${besideSaid}`, { ...afterPass.step, ...(besideSaid ? { beside: true } : {}) });
-
-  // The wait the answer pass ran beside ends with it, before its push (#700): the validation that follows the pass (in
-  // this stage, or, after a Question or a "review runs again" exit, in the next review stage) reads the head the pass
-  // leaves, and a red that wait showed is that validation's, with its own fix pass; a Question names it. A green one, read when the wait
-  // ended or once more before the finding check (besideMarker), puts the validated marker on its head, the one the review
-  // read. Ended before the push, the wait asks no rerun on a head the push replaces.
-  let besideEnd = null;
-  // A usage limit or an outage the wait met (besideError), thrown once the answer pass's work is pushed and posted; the
-  // passes of a held red, counted only when no validation follows in this stage to count its own.
-  let besideError = null;
-  let besideHeldPasses = 0;
-  const endBeside = async () => {
-    if (!besideAt || !overlap) return;
-    overlap.now(null);
-    if (overlap.settled()) {
-      // A usage limit or an outage the wait met ends the stage as it would at reviewerDone, after the answer pass's push,
-      // replies and records (besideError); anything else is logged, and the validation after the pass reads the checks again.
-      besideEnd = await overlap.done.catch((e) => {
-        if (e?.code === USAGE_LIMIT || outageMet(e)) besideError = e;
-        else log(`required checks on ${besideAt.slice(0, 7)}: ${String(e?.message || e).slice(0, 160)}`);
-        return null;
-      });
-      if (besideEnd?.usage?.length) records.push(...besideEnd.usage);
-      // A held red is the validation's after the pass, which counts its own pass on it: not counted twice.
-      if (besideEnd?.held) besideHeldPasses = besideEnd.passes ?? 0;
-      else passes += besideEnd?.passes ?? 0;
+    const held = new Set([...unjudged.map((u) => String(u.id)), ...(lastCheck.judgeOnly ? again.map((c) => String(c.id)) : [])]);
+    const toAnswer = answerList(again.length ? await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }) : listedOpen, { placeholder, first: scope.first }).filter((c) => !held.has(String(c.id)));
+    if (again.length) await progress.findings({ items: listedFindings(toAnswer), listed: true });
+    // A Question answered (a person marked the PR ready): the answer pass applies the decisions even with no comment open.
+    const answerQuestion = newDecisions.length > 0 || afterPush.length > 0;
+    // The checks the reviewer ran beside (on a head already reviewed, those the answer pass starts beside), still going
+    // (#700): the answer pass runs beside them when it has comments or maintainers' decisions to answer; otherwise the
+    // stage waits for them here, and a red they show is the fix run's.
+    // With nothing to answer and the pass only waiting for those checks (#908: a slot is held only by a stage doing work),
+    // the stage ends `waiting` on that head: what its review covers is recorded and the head marked handed off, as the
+    // worker's hand-off does (its commands ran), the PR unlabelled and the Objective In review (waitEnd). The dispatcher
+    // puts the review label back once the checks end (checksWaitResume), and that review stage reads them, merging on
+    // green or giving a red its fix pass. A wait that cannot be set up is waited out here, as before.
+    const endOnChecks = async () => {
+      const sha = overlap.sha();
+      await settleCover({ answerFrom: outbox.expected() || read.head, answerTo: outbox.expected() || read.head, comments: [] });
+      // A stop's end stands: no In review label and no handed-off marker after it.
+      await holdIfStopped();
+      const ended = await waitEnd({ repo, issue, prNumber: pr.number, labels: issueData.labels, token: token.token });
+      if (!ended.ok) {
+        await progress(`${ended.why}, so this stage waits for the required checks on ${sha.slice(0, 7)} itself`);
+        return false;
+      }
+      overlap.stop();
+      overlap = null;
+      stopOverlap = null;
+      await postHandedOff(repo, pr.number, issue, sha, token).catch((e) => log(`handed-off marker: ${String(e?.message || e).slice(0, 120)}`));
+      const reason = `waiting for the required checks on ${sha.slice(0, 7)} after the review`;
+      log(`${reason}; this stage ends, holding no slot, and the review goes on when the dispatcher puts the review label back`);
+      await finish("waiting", reason, null, null, { event: "checks", on: sha, until: new Date(deadlineAt).toISOString() });
+      return true;
+    };
+    let besideAt = null;
+    if (overlap) {
+      if ((toAnswer.length > 0 || answerQuestion) && !(over() || overBudget) && overlap.now("answer pass")) besideAt = overlap.sha();
+      else if (parkOnChecks({ heldRed, answer: toAnswer.length > 0 || answerQuestion, waiting: overlap.waiting() }) && (await endOnChecks())) return;
+      else if (!(await overlapSettle())) return;
     }
-    overlap.stop();
-    overlap = null;
-    stopOverlap = null;
-    if (besideEnd && !besideEnd.green) log(`required checks on ${besideAt.slice(0, 7)} ${besideEnd.held ? "red" : "settled"} beside the answer pass; the validation that follows it decides`);
-  };
+    // A red required check the stage held (heldRed: the checks the reviewer ran beside, or the merge queue's run) is the
+    // answer pass's too, comments or none.
+    let answering = toAnswer.length > 0 || answerQuestion || !!heldRed;
+    // With the cap spent the answer pass is not run; the job Blocks below with what the reviewer left.
+    if (answering && (over() || overBudget)) {
+      log(`max_usd ${inputs.maxUsd} (less the drift reserve) spent before the answer pass; not running it`);
+      overBudget = true;
+      answering = false;
+    }
+    const fromThirdParty = toAnswer.filter((c) => c.from).length;
+    const redSaid = heldRed ? `the red required checks on ${String(heldRed.sha || "").slice(0, 7)}${heldRed.queue ? " (the merge queue's run)" : ""}` : "";
+    // The pass this is: the answer pass, or a fix pass when the held red is all it is given (answerPass).
+    const afterPass = answerPass({ comments: toAnswer.length, thirdParty: fromThirdParty, decisions: afterPush.length, question: !!answerQuestion, red: heldRed, passes });
+    const besideSaid = besideAt && overlap ? overlap.besideText() : "";
+    if (answering) await progress(`${toAnswer.length ? `answer pass: ${toAnswer.length} comment(s)${fromThirdParty ? ` (${fromThirdParty} from third-party reviewers)` : ""}${answerQuestion ? " and the maintainers' answer" : ""}${redSaid ? ` and ${redSaid}` : ""}` : afterPush.length ? `answer pass: ${afterPush.length} unread maintainer decision(s)${redSaid ? ` and ${redSaid}` : ""}` : answerQuestion ? `answer pass: the maintainers' answer to the question${redSaid ? ` and ${redSaid}` : ""}` : `fix run: ${redSaid}`}${besideSaid}`, { ...afterPass.step, ...(besideSaid ? { beside: true } : {}) });
 
-  // One worker pass to answer, then validation again. Its exit record (JSON it writes, or answers
-  // with) says whether it raised a question; the PR's draft state does not.
-  let answerRecord = null;
-  let answerRun = null;
-  // The replies the answer pass posted (its replies.json), for the finding check.
-  let repliesPosted = null;
-  // The answer pass put back toolchain files its fix needs and asked a Question (holdScope): no validation pass follows.
-  let heldQuestion = false;
-  let jobRead = {};
-  // The heads before and after the answer pass's own push (#350): commits it made applying maintainers' decisions are
-  // new work, which gets a review pass before the merge (coverAfter).
-  const answerFrom = outbox.expected() || pr.head.sha;
-  let answerTo = answerFrom;
-  if (answering) {
-    // The pass reads its comments and the PR from $PENDULUM_IN; an exit record from an earlier pass must not speak for it.
-    io.set({ reviewComments: toAnswer });
-    await io.clear(["exit.json", "replies.json"]);
-    // A held red's whole outputs go to $PENDULUM_IN/checks/ with the rest (as a fix pass gets them).
-    if (heldRed) await io.beforeFix(heldRed.failures, { diff: heldRed.detail?.diff ?? null });
-    else await io.render();
-    const answerLive = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick, drift: drift?.watch({ stage: "answer", goal: GOALS.answer, root: checkout, plan: io.plan }) });
-    const resumeAnswer = inputs.resumePolicy === "fix-passes" && session.id ? session.id : null;
-    let fed = [];
-    const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
-    // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/).
-    const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: redLines(heldRed), ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
-    const listedFor = (resume) => (afterPush.length ? afterPush : resume ? decisions : []);
-    const answerArgs = (resume) => {
-      const listed = listedFor(resume);
-      fed = answerFed({ fresh: !resume, decisions, listed, afterPush: afterPush.length > 0 });
-      return {
-        onLine: answerLive.onLine,
-        onPass: answerLive.onPass,
-        onResume: answerLive.onResume,
-        ...workerRun(inputs),
-        resume,
-        prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0 }),
-        // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
-        ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0 }) } : {}),
-        maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
-        cwd: checkout,
-        env: passEnv,
-        timeoutMs: remainingMs(deadlineAt),
-        eventsFile,
-        label: afterPass.label,
+    // The wait the answer pass ran beside ends with it, before its push (#700): the validation that follows the pass (in
+    // this stage, or, after a Question or a "review runs again" exit, in the next review stage) reads the head the pass
+    // leaves, and a red that wait showed is that validation's, with its own fix pass; a Question names it. A green one, read when the wait
+    // ended or once more before the finding check (besideMarker), puts the validated marker on its head, the one the review
+    // read. Ended before the push, the wait asks no rerun on a head the push replaces.
+    let besideEnd = null;
+    // A usage limit or an outage the wait met (besideError), thrown once the answer pass's work is pushed and posted; the
+    // passes of a held red, counted only when no validation follows in this stage to count its own.
+    let besideError = null;
+    let besideHeldPasses = 0;
+    const endBeside = async () => {
+      if (!besideAt || !overlap) return;
+      overlap.now(null);
+      if (overlap.settled()) {
+        // A usage limit or an outage the wait met ends the stage as it would at reviewerDone, after the answer pass's push,
+        // replies and records (besideError); anything else is logged, and the validation after the pass reads the checks again.
+        besideEnd = await overlap.done.catch((e) => {
+          if (e?.code === USAGE_LIMIT || outageMet(e)) besideError = e;
+          else log(`required checks on ${besideAt.slice(0, 7)}: ${String(e?.message || e).slice(0, 160)}`);
+          return null;
+        });
+        if (besideEnd?.usage?.length) records.push(...besideEnd.usage);
+        // A held red is the validation's after the pass, which counts its own pass on it: not counted twice.
+        if (besideEnd?.held) besideHeldPasses = besideEnd.passes ?? 0;
+        else passes += besideEnd?.passes ?? 0;
+      }
+      overlap.stop();
+      overlap = null;
+      stopOverlap = null;
+      if (besideEnd && !besideEnd.green) log(`required checks on ${besideAt.slice(0, 7)} ${besideEnd.held ? "red" : "settled"} beside the answer pass; the validation that follows it decides`);
+    };
+
+    // One worker pass to answer, then validation again. Its exit record (JSON it writes, or answers
+    // with) says whether it raised a question; the PR's draft state does not.
+    let answerRecord = null;
+    let answerRun = null;
+    // The replies the answer pass posted (its replies.json), for the finding check.
+    let repliesPosted = null;
+    // The answer pass put back toolchain files its fix needs and asked a Question (holdScope): no validation pass follows.
+    let heldQuestion = false;
+    let jobRead = {};
+    // The heads before and after the answer pass's own push (#350): commits it made applying maintainers' decisions are
+    // new work, which gets a review pass before the merge (coverAfter).
+    const answerFrom = outbox.expected() || pr.head.sha;
+    let answerTo = answerFrom;
+    if (answering) {
+      // The pass reads its comments and the PR from $PENDULUM_IN; an exit record from an earlier pass must not speak for it.
+      io.set({ reviewComments: toAnswer });
+      await io.clear(["exit.json", "replies.json"]);
+      // A held red's whole outputs go to $PENDULUM_IN/checks/ with the rest (as a fix pass gets them).
+      if (heldRed) await io.beforeFix(heldRed.failures, { diff: heldRed.detail?.diff ?? null });
+      else await io.render();
+      const answerLive = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick: io.tick, drift: drift?.watch({ stage: "answer", goal: GOALS.answer, root: checkout, plan: io.plan }) });
+      const resumeAnswer = inputs.resumePolicy === "fix-passes" && session.id ? session.id : null;
+      let fed = [];
+      const comments = toAnswer.map((c) => ({ id: c.id, path: c.path, line: c.line ?? c.original_line, body: c.body, ...(c.from ? { from: c.from } : {}), ...(c.earlier ? { earlier: c.earlier } : {}), ...(c.earlier && failedTests.has(String(c.id)) ? { testFailed: failedTests.get(String(c.id)) } : {}) }));
+      // The held red as the prompt shows it (session.mjs redLines; its whole outputs are in $PENDULUM_IN/checks/).
+      const red = heldRed ? { sha: heldRed.sha, queue: !!heldRed.queue, lines: redLines(heldRed), ...(heldRed.unsure ? { unsure: heldRed.unsure } : {}) } : null;
+      const listedFor = (resume) => (afterPush.length ? afterPush : resume ? decisions : []);
+      const answerArgs = (resume) => {
+        const listed = listedFor(resume);
+        fed = answerFed({ fresh: !resume, decisions, listed, afterPush: afterPush.length > 0 });
+        return {
+          onLine: answerLive.onLine,
+          onPass: answerLive.onPass,
+          onResume: answerLive.onResume,
+          ...workerRun(inputs),
+          resume,
+          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0 }),
+          // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
+          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0 }) } : {}),
+          maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
+          cwd: checkout,
+          env: passEnv,
+          timeoutMs: remainingMs(deadlineAt),
+          eventsFile,
+          label: afterPass.label,
+        };
       };
-    };
-    // The answer pass is a fix pass (outbox.mjs fence): the plan, the issue, the decisions and the comments it answers name its scope.
-    const scope = io.scope();
-    await outbox.fence({ plan: scope.plan, texts: [...scope.texts, ...answerScope(toAnswer, protectedList, inputs.toolchainPaths), ...(heldRed ? heldRed.failures.map((f) => f.output || "") : [])], lead: heldRed?.lead || "", comments: toAnswer.map((c) => ({ path: c.path || "", line: c.line ?? c.original_line ?? null, body: c.body || "" })) }).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
-    // The checkout's HEAD before the pass: a queue fix counts once the pass itself committed and that went up
-    // (recordQueueFix), never for a merge commit Pendulum makes at the push.
-    const checkoutHead = async () => {
-      const r = await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
-      return r?.code === 0 ? String(r.stdout).trim() : null;
-    };
-    const headBefore = queueFix ? await checkoutHead() : null;
-    await installed();
-    let rec = await runHarness(answerArgs(resumeAnswer));
-    // It ran fresh: the decisions it read are a fresh pass's.
-    if (rec.resumeRefused) {
-      fed = answerFed({ fresh: true, decisions, listed: listedFor(null), afterPush: afterPush.length > 0 });
-      reentry = { ...(reentry || {}), resumed: false, reason: "resume refused by the provider" };
-    }
-    // A resumed session the CLI could not continue falls back to a fresh answer pass with the full card, budget left.
-    if (answerFreshAfter(resumeAnswer, rec) && !mark(rec, rec).budgetExceeded) {
+      // The answer pass is a fix pass (outbox.mjs fence): the plan, the issue, the decisions and the comments it answers name its scope.
+      const scope = io.scope();
+      await outbox.fence({ plan: scope.plan, texts: [...scope.texts, ...answerScope(toAnswer, protectedList, inputs.toolchainPaths), ...(heldRed ? heldRed.failures.map((f) => f.output || "") : [])], lead: heldRed?.lead || "", comments: toAnswer.map((c) => ({ path: c.path || "", line: c.line ?? c.original_line ?? null, body: c.body || "" })) }).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
+      // The checkout's HEAD before the pass: a queue fix counts once the pass itself committed and that went up
+      // (recordQueueFix), never for a merge commit Pendulum makes at the push.
+      const checkoutHead = async () => {
+        const r = await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
+        return r?.code === 0 ? String(r.stdout).trim() : null;
+      };
+      const headBefore = queueFix ? await checkoutHead() : null;
+      await installed();
+      let rec = await runHarness(answerArgs(resumeAnswer));
+      // It ran fresh: the decisions it read are a fresh pass's.
+      if (rec.resumeRefused) {
+        fed = answerFed({ fresh: true, decisions, listed: listedFor(null), afterPush: afterPush.length > 0 });
+        reentry = { ...(reentry || {}), resumed: false, reason: "resume refused by the provider" };
+      }
+      // A resumed session the CLI could not continue falls back to a fresh answer pass with the full card, budget left.
+      if (answerFreshAfter(resumeAnswer, rec) && !mark(rec, rec).budgetExceeded) {
+        records.push(rec);
+        log(`resumed session ${resumeAnswer.slice(0, 8)} failed (${rec.error}); answering fresh`);
+        await progress("re-entry: resume failed; answering fresh", { step: afterPass.step.step, freshAfterFail: true, pass: false });
+        reentry = { ...(reentry || {}), resumed: false, reason: "resume failed" };
+        session.id = null;
+        rec = await runHarness(answerArgs(null));
+      }
+      mark(rec, rec);
+      await answerLive.finish();
       records.push(rec);
-      log(`resumed session ${resumeAnswer.slice(0, 8)} failed (${rec.error}); answering fresh`);
-      await progress("re-entry: resume failed; answering fresh", { step: afterPass.step.step, freshAfterFail: true, pass: false });
-      reentry = { ...(reentry || {}), resumed: false, reason: "resume failed" };
-      session.id = null;
-      rec = await runHarness(answerArgs(null));
-    }
-    mark(rec, rec);
-    await answerLive.finish();
-    records.push(rec);
-    if (rec.sessionId) session.id = rec.sessionId;
-    answerRun = rec;
-    let out = await io.collect();
-    // Toolchain files the answer changed outside its scope: one turn to put them back, else the push below is refused.
-    if (!crashed(rec) && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) {
-      const held = await holdScope({ outbox, session, harness: inputs.harness, model: inputs.model, effort: inputs.effort, taskCard, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, label: afterPass.scopeLabel, progress, io });
-      for (const r of held.usage) mark(r, r);
-      records.push(...held.usage);
-      if (held.usage.length) out = io.files();
-      if (held.question) {
-        heldQuestion = true;
-        await progress(`answer-scope: put back and asked a Question: ${held.refused}`, { step: "scope", answer: true });
-      }
-    }
-    // Pendulum pushes the answer, updates the PR from pr.md, then posts the replies: only to the comments this pass was given.
-    // A refused push leaves GitHub without the answer: its pr.md and replies ("fixed") would describe work the branch lacks.
-    const answered = queueFix ? await checkoutHead() : null;
-    await endBeside();
-    if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
-    const pushed = !outbox.failed;
-    if (pushed) pr = await publish(pr);
-    if (pushed) answerTo = outbox.expected() || answerFrom;
-    const replied = !pushed
-      ? 0
-      : await postReplies(repo, pr.number, issue, out["replies.json"], toAnswer.map((c) => c.id), token).catch((e) => {
-          log(`replies: ${e.message.slice(0, 160)}`);
-          return 0;
-        });
-    if (toAnswer.length) log(`${replied} of ${toAnswer.length} reviewer comment(s) answered`);
-    if (replied) repliesPosted = out["replies.json"];
-    // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
-    // A provider's refusal is not asked again: the answer Blocks with it.
-    const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });
-    records.push(...asked.usage);
-    for (const r of asked.usage) mark(r);
-    answerRecord = asked.record;
-    // How the queue's fix pass ended, once its exit record is read (session.mjs queueTryEnd): committed and on GitHub,
-    // recorded `fixed`; ran and committed nothing, ok or not, recorded `idle`, which the next read Blocks; an early end
-    // records nothing and leaves the drop handed, for the next stage.
-    if (queueFix) {
-      await recordQueueTry(repo, issue, pr.number, queueFix, { before: headBefore, after: answered, pushed, rec, question: heldQuestion || answerRecord?.exit === "question" }, token).catch((e) => log(`queue fix record: ${e.message.slice(0, 120)}`));
-      queueFix = null;
-    }
-    // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
-    if (asked.checked) {
-      await io.collect();
-      pr = await publish(pr);
-    }
-    // Read means applied: only a pass that finished and did not stop blocked records the decisions it was given.
-    if (rec.ok && !outbox.failed && answerRecord.exit !== "blocked") {
-      jobRead = decisionsRead(fed);
-      await progress.decisionsRead(jobRead);
-    }
-    if (answerRecord.exit === "question") log(`answer pass raised a question: ${(answerRecord.questions[0] || answerRecord.reason || "").slice(0, 160)}`);
-  }
-  await endBeside();
-  if (besideError) throw besideError;
-  const besideMarker = async () => {
-    if (!besideAt) return;
-    const sha = besideAt;
-    besideAt = null;
-    const green = besideEnd ? besideEnd.green : (await checksOn(repo, sha, inputs.ciChecks, token).catch(() => null))?.green;
-    if (green) await postValidated(repo, pr.number, issue, sha, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
-  };
-  // A Question the answer pass raised goes up as soon as it ends (#700): no validation follows it in this stage; the
-  // head it leaves is validated by the review stage that applies its answer (its answer pass beside that head's checks,
-  // then the validation after that pass, or, when the answer is new commits, the review stage after it). Nor after an
-  // answer pass that applied maintainers' decisions in new commits (answerApplied): the exit is "review runs again", and
-  // that next review stage validates them beside its reviewer. Neither exit merges.
-  const asking = answering && answerRecord?.exit === "question";
-  const applyingDecisions = answerApplied({ answerQuestion, answerFrom, answerTo });
-  // No fix pass after a failed push, a held Question or the provider's refusal; a run of unknown cost stops nothing.
-  const validating = answering && !outbox.failed && !heldQuestion && !answerRun?.refusal && !asking && !applyingDecisions;
-  if (!validating) passes += besideHeldPasses;
-  if (validating) await installed();
-  const validation = validating
-    ? await validationLoop({ regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress })
-    : { green: true, passes: 0, usage: [] };
-  records.push(...validation.usage);
-  passes += validation.passes;
-  if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
-  if (validation.usage.length) {
-    if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
-    if (!outbox.failed) pr = await publish(pr);
-  }
-  if (validating && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
-  // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
-  if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
-  await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
-
-  // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
-  // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
-  // re-check of its findings against the replies and the head (#815); only that test or the re-check's fixed or answered
-  // resolves its thread, with the evidence posted there (finding-check.mjs). Not after a refused push. After a Question
-  // the answer pass raised, it runs once the Question is up (#700): the Question carries the findings still open.
-  const checkFindings = async () => {
-    await besideMarker();
-    if (repliesPosted && !outbox.failed) await judgeAnswers(toAnswer, repliesPosted);
-    // A writer's line comment the answer pass was fed as a decision and applied gets the handled reply in its own thread
-    // (#780), after the finding check, whose reply for it (a reviewer's finding that carried it out) goes first.
-    if (!outbox.failed && Object.keys(jobRead).length) await answerFedHandled({ repo, issue, prNumber: pr.number, read: jobRead, decisions, commit: answerTo !== answerFrom ? answerTo : null, answered: toAnswer.map((c) => c.id), thirdParty, opts: token }).catch((e) => log(`handled reply: ${String(e?.message || e).slice(0, 160)}`));
-    // Threads a person answered (and no-finding ones) are resolved so a ruleset that requires thread resolution
-    // can merge; they stay visible on the PR. Not after a refused push: the answers never reached the branch.
-    const resolvedThreads = outbox.failed
-      ? 0
-      : await resolvePendulumThreads(repo, pr.number, issue, token, { thirdParty }).catch((e) => {
-          log(`threads: ${e.message.slice(0, 120)}`);
-          return 0;
-        });
-    if (resolvedThreads) log(`resolved ${resolvedThreads} answered review thread(s)`);
-  };
-  if (!asking) await checkFindings();
-
-  // The exit. A question is open only if the PR is still a draft now: the worker converts
-  // to draft when it raises one, and a human's "mark ready" answers it.
-  const after = await observe(repo, outbox, { branch, prNumber: pr.number }, token);
-  pr = after.pr;
-  // A named reviewer's comment counts only when the answer pass was given it (third-party-review.mjs exitUnaddressed).
-  // And one whose answer the finding check is still to judge.
-  const stillOpen = exitUnaddressed(await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }), [...toAnswer.map((c) => c.id), ...again.map((c) => c.id), ...unjudged.map((u) => u.id)]);
-  // The answer pass's own result counts: one that failed while applying maintainers' decisions Blocks even on green
-  // validation (green proves the old code, not the change asked for); one that only answered findings is judged as
-  // the worker's run is, where green validation outweighs a late harness error.
-  const answerOk = !answerRun || answerRun.ok || (!answerQuestion && validation.green && inputs.validation.length > 0);
-  // A PR that started conflicting during validation is not red: every other gate still decides (a Question, a Blocked
-  // answer, findings still open past their answer rounds); a delivered exit merges nothing and goes to the dispatcher's
-  // send-back, whose rebase brings it back to review, where open findings within their rounds get their answer (#677).
-  const conflict = !!validation.conflict;
-  const exitArgs = {
-    ciChecks: inputs.ciChecks,
-    harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
-    pr: { exists: true, draft: pr.draft, body: pr.body },
-    commits: after.delta.count,
-    validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause },
-    protectedHits: protectedTouched(after.delta.files, protectedList),
-    record: answerRecord,
-    question: answerRecord ? answerRecord.exit === "question" : false,
-    reviewUnaddressed: stillOpen.length,
-    sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
-    // Every push went through the outbox, which refuses plain blobs LFS should hold and media over the cap.
-    pushRejected: outbox.failed ? outbox.error : "",
-    pushCause: outbox.failed ? outbox.errorCause : null,
-    lfsRefused: outbox.lfsRefused,
-    lfsQuota: outbox.errorKind === "lfs-quota",
-    handoverRefused: handover.refused(),
-  };
-  const decision = decideExit(exitArgs);
-  if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
-  if (overBudget && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: capReason(), cause: capCause() });
-  // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
-  // merge, no ready mark, no label); the stop's end stands.
-  await holdIfStopped();
-  // The exit begins here (stop.mjs confirmRunning `commit`): a stop after this read ends nothing, and the dispatcher's
-  // stopped pass tidies what this exit leaves; the merge pass reads the issue once more before any merge.
-  await beforeExit?.(true);
-  // On Actions, a Question answered while this job ran (a writer's decision and a person's ready mark, both) is not put
-  // back to draft (locally the Question stands: logic.mjs answerDuring). The PR stays ready and unlabelled: the review job the ready mark started runs next, and its answer pass
-  // applies the answer (or, with nothing new since the Question, makes it a Question again). Either alone, or
-  // unreadable comments, keep the Question.
-  if (decision.exit === "question") {
-    const answered = await answeredDuringJob(repo, { issue, prNumber: pr.number, self: await progress.self(), readAt, startedAt }, token, jobRead).catch((e) => {
-      log(`the maintainers' comments could not be re-read before the Question exit: ${e.message.slice(0, 160)}`);
-      return "";
-    });
-    if (answered) {
-      log(`${answered}; not reverting it to a Question, the review the ready mark started applies it`);
-      Object.assign(decision, { exit: "delivered", rerun: true, reason: `${answered}; the review the ready mark started applies it` });
-    }
-  }
-  // A Question goes up now, before the answer gate and the finding check (#700): neither changes a Question's exit, and
-  // the maintainer answers it while they run. No validation followed the answer pass that raised it, so a red the
-  // required checks showed (the one it was given, or one beside it) is named in it: its fix pass comes once the answer
-  // is applied.
-  let asked = null;
-  if (decision.exit === "question") {
-    if (asking) {
-      const reds = [heldRed, besideEnd?.held].filter(Boolean);
-      for (const red of reds) {
-        const names = (red.failures || []).map((f) => f.command).join(", ");
-        decision.reason += `; the required checks on ${String(red.sha || "").slice(0, 7)} are red${names ? ` (${names})` : ""}: they get their fix pass once the answer is applied`;
-      }
-    }
-    await dropLabel();
-    asked = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason: decision.reason, notify: inputs.notify, stage: "review", cause: decision.cause }, token);
-  }
-  // What this stage's review covers as it ends (#350, coverAfter): its own answer and fix passes, unless the answer pass
-  // applied maintainers' decisions in new commits, which get a review pass before any merge. With the Question already
-  // up, a step that fails here is logged: the stage still ends on the Question it applied, with its end written.
-  let cover = null;
-  try {
-    cover = await settleCover({ answerQuestion, answerFrom, answerTo, comments: toAnswer });
-    if (asking) await checkFindings();
-  } catch (e) {
-    if (!asked) throw e;
-    log(`after the Question: ${String(e?.message || e).slice(0, 160)}`);
-  }
-  // The AI Gateway refused a relayed call for its own budget or credits: a Block names it first, not a cap of Pendulum's.
-  if (decision.exit === "blocked") {
-    decision.reason = relayReason(decision.reason);
-    decision.cause = relayCause(decision.cause);
-  }
-  if (!asked) await dropLabel();
-  // Findings still open after the answer pass (no answer, or one the finding check did not read as resolving them), with
-  // the rest of the exit delivered: another answer round within the bound, else the Block names them (session.mjs).
-  // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
-  // Under the safety-only review policy there is no other round: a `blocking` finding Blocks, and the rest are left open,
-  // their threads resolved and listed in one comment on the Objective, while the PR goes on to merge.
-  let heldFindings = "";
-  if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
-    await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
-    if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
-  }
-  // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
-  // the follow-up ones this stage left open, with the link of the Objective's comment that lists them.
-  if (inputs.reviewPolicy === SAFETY_ONLY) {
-    const blocking = listedOpen.filter((c) => findingClass(c, { thirdParty: thirdPartyNames }) === "blocking").length;
-    const left = decision.followUp;
-    await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${left ? `${left.count} follow-up finding(s) left open, listed on the Objective${left.url ? ` (${left.url})` : ""}` : "no follow-up finding left open"}`, { step: "note" });
-  }
-  // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
-  // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
-  if (decision.usageLimit) throw new UsageLimitReached(decision.usageLimit, { since: Date.now(), label: "finding check" });
-  // A maintainer who commented while this job ran (after its read above) has not been heard: no merge yet. The review
-  // runs again (the label re-applied), and its answer pass applies the comment. Unreadable comments Block.
-  if (decision.exit === "delivered" && !decision.rerun && conflict) {
-    decision.reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase${heldFindings ? `; ${heldFindings}` : ""}`;
-    log(decision.reason);
-  } else if (decision.exit === "delivered" && !decision.rerun) {
-    // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst).
-    const late = (await exitStep(decision, "the maintainers' comments could not be re-read before the merge", async () => unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead)))?.unread || [];
-    if (late.length) {
-      log(`${late.length} maintainer decision(s) arrived during this review; not merging, the review runs again to apply them`);
-      decision.rerun = true;
-      decision.reason = `${late.length} maintainer comment(s) arrived during the review; the review runs again to apply them`;
-      await exitStep(decision, `${late.length} maintainer comment(s) arrived during the review and the review label could not be re-applied to run it again`, () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
-    }
-  }
-  // The answer pass applied maintainers' decisions in new commits, or the answer gate held what the stage wrote (#350,
-  // #367): no merge before a review pass reads them. The review runs again (the label re-applied) on the changes since
-  // the head this stage covers; an answer to such a pass held again Blocks for a person (coverExit).
-  const covering = conflict ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: pr.number });
-  if (covering) log(decision.reason);
-  if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
-  let stoppedAtMerge = null;
-  // The exit this stage's end already applied (its delivery's record, or the Block its merge ended in).
-  let ended = null;
-  if (decision.exit === "delivered" && !decision.rerun && !conflict) {
-    // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
-    pr = await markReady(repo, pr, token).catch((e) => (log(`ready: ${e.message.slice(0, 120)}`), pr));
-    // The merge closes the issue only through a closing reference GitHub itself parsed; add one when it is missing (a
-    // split part that leaves work for the next says `Refs #N` and closes nothing).
-    const closes = splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null);
-    if (closes && !closes.includes(issue)) {
-      await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\nCloses #${issue}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
-    }
-    if (inputs.autoMerge) {
-      // The head Pendulum validated and pushed is the one it merges; nothing armed rides a later push.
-      // The merge closes the issue, which is no stop of a merged Objective: the watch ends here.
-      watch?.stop();
-      let recorded = false;
-      try {
-        await recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token);
-        recorded = true;
-        // The stage ends as every pass does (act.mjs endStage): its delivery is recorded, the facts are read again and
-        // reconciled, and the next action is done under the lease this stage still holds. That action is the merge
-        // when the facts say so; what the merge call answers is reconciled too (a wait, a branch update, the review
-        // again, a Block), so this stage and the dispatcher read one refusal one way. A conflict's send-back is the
-        // dispatcher's to order among its siblings.
-        ended = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review" }, token);
-        const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
-        log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
-        // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
-        if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";
-        if (end.applied) {
-          ended = end.applied;
-          lastApplied = appliedExit({ issue, pr, exit: "blocked", reason: end.applied.reason, cause: end.applied.cause }, end.applied);
-          Object.assign(decision, { exit: "blocked", cause: end.applied.cause, reason: end.applied.reason });
-        } else if (end.action !== "finish" && end.action !== "next part") decision.reason = end.why;
-      } catch (e) {
-        log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
-        const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
-        // GitHub or the network failing for now, after the mergeable head is recorded: the PR stays delivered and the
-        // dispatcher's merge pass (ticked as this stage ends) merges it. A transient error requeues; it never Blocks.
-        if (recorded && transientError(e)) log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
-        else {
-          // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
-          Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
-          ended = null;
+      if (rec.sessionId) session.id = rec.sessionId;
+      answerRun = rec;
+      let out = await io.collect();
+      // Toolchain files the answer changed outside its scope: one turn to put them back, else the push below is refused.
+      if (!crashed(rec) && !rec.timedOut && !rec.budgetExceeded && !rec.refusal) {
+        const held = await holdScope({ outbox, session, harness: inputs.harness, model: inputs.model, effort: inputs.effort, taskCard, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd, label: afterPass.scopeLabel, progress, io });
+        for (const r of held.usage) mark(r, r);
+        records.push(...held.usage);
+        if (held.usage.length) out = io.files();
+        if (held.question) {
+          heldQuestion = true;
+          await progress(`answer-scope: put back and asked a Question: ${held.refused}`, { step: "scope", answer: true });
         }
       }
-    } else log(`auto_merge is false: PR #${pr.number} is ready for a human merge`);
-  }
-  if (stoppedAtMerge) {
-    await dropLabel();
-    await stoppedEnd({ cause: stoppedAtMerge, label: inputs.objectiveLabel, repo, issue, pr, finish, opts: token });
+      // Pendulum pushes the answer, updates the PR from pr.md, then posts the replies: only to the comments this pass was given.
+      // A refused push leaves GitHub without the answer: its pr.md and replies ("fixed") would describe work the branch lacks.
+      const answered = queueFix ? await checkoutHead() : null;
+      await endBeside();
+      if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
+      const pushed = !outbox.failed;
+      if (pushed) pr = await publish(pr);
+      if (pushed) answerTo = outbox.expected() || answerFrom;
+      const replied = !pushed
+        ? 0
+        : await postReplies(repo, pr.number, issue, out["replies.json"], toAnswer.map((c) => c.id), token).catch((e) => {
+            log(`replies: ${e.message.slice(0, 160)}`);
+            return 0;
+          });
+      if (toAnswer.length) log(`${replied} of ${toAnswer.length} reviewer comment(s) answered`);
+      if (replied) repliesPosted = out["replies.json"];
+      // An exit file the pass wrote is read as ever; with none, the harness is asked for one within what max_usd left.
+      // A provider's refusal is not asked again: the answer Blocks with it.
+      const asked = rec.refusal ? { record: { exit: "blocked", reason: refusalReason(rec.refusal), questions: [] }, usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: passEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });
+      records.push(...asked.usage);
+      for (const r of asked.usage) mark(r);
+      answerRecord = asked.record;
+      // How the queue's fix pass ended, once its exit record is read (session.mjs queueTryEnd): committed and on GitHub,
+      // recorded `fixed`; ran and committed nothing, ok or not, recorded `idle`, which the next read Blocks; an early end
+      // records nothing and leaves the drop handed, for the next stage.
+      if (queueFix) {
+        await recordQueueTry(repo, issue, pr.number, queueFix, { before: headBefore, after: answered, pushed, rec, question: heldQuestion || answerRecord?.exit === "question" }, token).catch((e) => log(`queue fix record: ${e.message.slice(0, 120)}`));
+        queueFix = null;
+      }
+      // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
+      if (asked.checked) {
+        await io.collect();
+        pr = await publish(pr);
+      }
+      // Read means applied: only a pass that finished and did not stop blocked records the decisions it was given.
+      if (rec.ok && !outbox.failed && answerRecord.exit !== "blocked") {
+        jobRead = decisionsRead(fed);
+        await progress.decisionsRead(jobRead);
+      }
+      if (answerRecord.exit === "question") log(`answer pass raised a question: ${(answerRecord.questions[0] || answerRecord.reason || "").slice(0, 160)}`);
+    }
+    await endBeside();
+    if (besideError) throw besideError;
+    const besideMarker = async () => {
+      if (!besideAt) return;
+      const sha = besideAt;
+      besideAt = null;
+      const green = besideEnd ? besideEnd.green : (await checksOn(repo, sha, inputs.ciChecks, token).catch(() => null))?.green;
+      if (green) await postValidated(repo, pr.number, issue, sha, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
+    };
+    // A Question the answer pass raised goes up as soon as it ends (#700): no validation follows it in this stage; the
+    // head it leaves is validated by the review stage that applies its answer (its answer pass beside that head's checks,
+    // then the validation after that pass, or, when the answer is new commits, the review stage after it). Nor after an
+    // answer pass that applied maintainers' decisions in new commits (answerApplied): the exit is "review runs again", and
+    // that next review stage validates them beside its reviewer. Neither exit merges.
+    const asking = answering && answerRecord?.exit === "question";
+    const applyingDecisions = answerApplied({ answerQuestion, answerFrom, answerTo });
+    // No fix pass after a failed push, a held Question or the provider's refusal; a run of unknown cost stops nothing.
+    const validating = answering && !outbox.failed && !heldQuestion && !answerRun?.refusal && !asking && !applyingDecisions;
+    if (!validating) passes += besideHeldPasses;
+    if (validating) await installed();
+    const validation = validating
+      ? await validationLoop({ regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress })
+      : { green: true, passes: 0, usage: [] };
+    records.push(...validation.usage);
+    passes += validation.passes;
+    if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
+    if (validation.usage.length) {
+      if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
+      if (!outbox.failed) pr = await publish(pr);
+    }
+    if (validating && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
+    // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
+    if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
+    await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
+
+    // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
+    // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
+    // re-check of its findings against the replies and the head (#815); only that test or the re-check's fixed or answered
+    // resolves its thread, with the evidence posted there (finding-check.mjs). Not after a refused push. After a Question
+    // the answer pass raised, it runs once the Question is up (#700): the Question carries the findings still open.
+    const checkFindings = async () => {
+      await besideMarker();
+      if (repliesPosted && !outbox.failed) await judgeAnswers(toAnswer, repliesPosted);
+      // A writer's line comment the answer pass was fed as a decision and applied gets the handled reply in its own thread
+      // (#780), after the finding check, whose reply for it (a reviewer's finding that carried it out) goes first.
+      if (!outbox.failed && Object.keys(jobRead).length) await answerFedHandled({ repo, issue, prNumber: pr.number, read: jobRead, decisions, commit: answerTo !== answerFrom ? answerTo : null, answered: toAnswer.map((c) => c.id), thirdParty, opts: token }).catch((e) => log(`handled reply: ${String(e?.message || e).slice(0, 160)}`));
+      // Threads a person answered (and no-finding ones) are resolved so a ruleset that requires thread resolution
+      // can merge; they stay visible on the PR. Not after a refused push: the answers never reached the branch.
+      const resolvedThreads = outbox.failed
+        ? 0
+        : await resolvePendulumThreads(repo, pr.number, issue, token, { thirdParty }).catch((e) => {
+            log(`threads: ${e.message.slice(0, 120)}`);
+            return 0;
+          });
+      if (resolvedThreads) log(`resolved ${resolvedThreads} answered review thread(s)`);
+    };
+    if (!asking) await checkFindings();
+
+    // The exit. A question is open only if the PR is still a draft now: the worker converts
+    // to draft when it raises one, and a human's "mark ready" answers it.
+    const after = await observe(repo, outbox, { branch, prNumber: pr.number }, token);
+    pr = after.pr;
+    // A named reviewer's comment counts only when the answer pass was given it (third-party-review.mjs exitUnaddressed).
+    // And one whose answer the finding check is still to judge.
+    const stillOpen = exitUnaddressed(await unaddressedReviewComments(repo, pr.number, reviewerLogin, { ...token, reviewIds: await pendulumReviewIds(), thirdParty, decided }), [...toAnswer.map((c) => c.id), ...again.map((c) => c.id), ...unjudged.map((u) => u.id)]);
+    // The answer pass's own result counts: one that failed while applying maintainers' decisions Blocks even on green
+    // validation (green proves the old code, not the change asked for); one that only answered findings is judged as
+    // the worker's run is, where green validation outweighs a late harness error.
+    const answerOk = !answerRun || answerRun.ok || (!answerQuestion && validation.green && inputs.validation.length > 0);
+    // A PR that started conflicting during validation is not red: every other gate still decides (a Question, a Blocked
+    // answer, findings still open past their answer rounds); a delivered exit merges nothing and goes to the dispatcher's
+    // send-back, whose rebase brings it back to review, where open findings within their rounds get their answer (#677).
+    const conflict = !!validation.conflict;
+    const exitArgs = {
+      ciChecks: inputs.ciChecks,
+      harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
+      pr: { exists: true, draft: pr.draft, body: pr.body },
+      commits: after.delta.count,
+      validation: validation.died || validation.harness || validation.question || conflict ? undefined : { passes: validation.passes, green: validation.green, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause },
+      protectedHits: protectedTouched(after.delta.files, protectedList),
+      record: answerRecord,
+      question: answerRecord ? answerRecord.exit === "question" : false,
+      reviewUnaddressed: stillOpen.length,
+      sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
+      // Every push went through the outbox, which refuses plain blobs LFS should hold and media over the cap.
+      pushRejected: outbox.failed ? outbox.error : "",
+      pushCause: outbox.failed ? outbox.errorCause : null,
+      lfsRefused: outbox.lfsRefused,
+      lfsQuota: outbox.errorKind === "lfs-quota",
+      handoverRefused: handover.refused(),
+    };
+    const decision = decideExit(exitArgs);
+    if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+    if (overBudget && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: capReason(), cause: capCause() });
+    // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
+    // merge, no ready mark, no label); the stop's end stands.
+    await holdIfStopped();
+    // The exit begins here (stop.mjs confirmRunning `commit`): a stop after this read ends nothing, and the dispatcher's
+    // stopped pass tidies what this exit leaves; the merge pass reads the issue once more before any merge.
+    await beforeExit?.(true);
+    // On Actions, a Question answered while this job ran (a writer's decision and a person's ready mark, both) is not put
+    // back to draft (locally the Question stands: logic.mjs answerDuring). The PR stays ready and unlabelled: the review job the ready mark started runs next, and its answer pass
+    // applies the answer (or, with nothing new since the Question, makes it a Question again). Either alone, or
+    // unreadable comments, keep the Question.
+    if (decision.exit === "question") {
+      const answered = await answeredDuringJob(repo, { issue, prNumber: pr.number, self: await progress.self(), readAt, startedAt }, token, jobRead).catch((e) => {
+        log(`the maintainers' comments could not be re-read before the Question exit: ${e.message.slice(0, 160)}`);
+        return "";
+      });
+      if (answered) {
+        log(`${answered}; not reverting it to a Question, the review the ready mark started applies it`);
+        Object.assign(decision, { exit: "delivered", rerun: true, reason: `${answered}; the review the ready mark started applies it` });
+      }
+    }
+    // A Question goes up now, before the answer gate and the finding check (#700): neither changes a Question's exit, and
+    // the maintainer answers it while they run. No validation followed the answer pass that raised it, so a red the
+    // required checks showed (the one it was given, or one beside it) is named in it: its fix pass comes once the answer
+    // is applied.
+    let asked = null;
+    if (decision.exit === "question") {
+      if (asking) {
+        const reds = [heldRed, besideEnd?.held].filter(Boolean);
+        for (const red of reds) {
+          const names = (red.failures || []).map((f) => f.command).join(", ");
+          decision.reason += `; the required checks on ${String(red.sha || "").slice(0, 7)} are red${names ? ` (${names})` : ""}: they get their fix pass once the answer is applied`;
+        }
+      }
+      await dropLabel();
+      asked = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "question", reason: decision.reason, notify: inputs.notify, stage: "review", cause: decision.cause }, token);
+    }
+    // What this stage's review covers as it ends (#350, coverAfter): its own answer and fix passes, unless the answer pass
+    // applied maintainers' decisions in new commits, which get a review pass before any merge. With the Question already
+    // up, a step that fails here is logged: the stage still ends on the Question it applied, with its end written.
+    let cover = null;
+    try {
+      cover = await settleCover({ answerQuestion, answerFrom, answerTo, comments: toAnswer });
+      if (asking) await checkFindings();
+    } catch (e) {
+      if (!asked) throw e;
+      log(`after the Question: ${String(e?.message || e).slice(0, 160)}`);
+    }
+    // The AI Gateway refused a relayed call for its own budget or credits: a Block names it first, not a cap of Pendulum's.
+    if (decision.exit === "blocked") {
+      decision.reason = relayReason(decision.reason);
+      decision.cause = relayCause(decision.cause);
+    }
+    // The review label stays on through a round this stage takes itself (#911): unlabelled, the PR would read as no review
+    // running (logic.mjs staleDecision) while that round runs. Any other end drops it, before a new stage's relabel.
+    let labelDropped = !!asked;
+    const dropOnce = async () => {
+      if (labelDropped) return;
+      labelDropped = true;
+      await dropLabel();
+    };
+    // Findings still open after the answer pass (no answer, or one the finding check did not read as resolving them), with
+    // the rest of the exit delivered: another answer round within the bound, else the Block names them (session.mjs).
+    // On a PR that conflicts (#677) the round goes to the send-back: delivered, the review after the rebase answers them.
+    // Under the safety-only review policy there is no other round: a `blocking` finding Blocks, and the rest are left open,
+    // their threads resolved and listed in one comment on the Objective, while the PR goes on to merge.
+    let heldFindings = "";
+    if (decision.findingsOpen && !publishRefused && !overBudget && decideExit({ ...exitArgs, reviewUnaddressed: 0 }).exit === "delivered") {
+      // The next round is this stage's own while what the last one took, in time and dollars, is left, and no
+      // maintainer's comment came meanwhile (a stage started for the round would apply it).
+      const here = roundHere({ conflict, cover, overBudget, limited: !!findingCheck.limited(), thirdParty: (inputs.thirdPartyReviewers ?? []).length > 0, leftMs: remainingMs(deadlineAt), roundMs: Date.now() - roundAt, leftUsd: Number(passCap()) > 0 ? Number(passCap()) - sumSpend(records).usd : Infinity, roundUsd: sumSpend(records).usd - roundUsd });
+      const stay = here && !(await unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead).then((r) => r?.unread?.length ?? 1, () => 1));
+      if (!stay) await dropOnce();
+      await openFindingsExit(decision, { repo, issue, prNumber: pr.number, objectiveLabel: inputs.objectiveLabel, open: stillOpen, unjudged, found: checkFound, model: findingCheck.model, limit: findingCheck.limited(), stay, sendBack: conflict, policy: inputs.reviewPolicy, thirdParty: thirdPartyNames }, token);
+      // The exit put the label back itself (an answer with no verdict, for the next stage to judge): it stays on.
+      if (decision.relabelled) labelDropped = true;
+      if (decision.stay) {
+        // The exit this round committed to (beforeExit) is not the stage's end: a stop that came meanwhile ended nothing,
+        // so the stage stops on it now, as confirmRunning does; a later one fences the next round as any stop does.
+        const stoppedMeanwhile = reopenExit();
+        if (stoppedMeanwhile) {
+          void stopNow(stoppedMeanwhile);
+          await holdIfStopped();
+        }
+        // As a stage started on this head would: its review covers it, its decisions are applied, nothing ran beside it.
+        roundBase = outbox.expected() || pr.head.sha;
+        reviewedAt = roundBase;
+        heldRed = null;
+        overlap = null;
+        newDecisions = [];
+        afterPush = [];
+        fixTexts.length = 0;
+        unjudged.length = 0;
+        checkFound.length = 0;
+        await progress(`answer round ${round + 1} in this stage, on ${roundBase.slice(0, 7)}`);
+        continue;
+      }
+      if (conflict && decision.exit === "delivered") heldFindings = decision.reason;
+    }
+    await dropOnce();
+    // The safety-only policy's count on the progress comment: the open findings this stage listed that were `blocking`, and
+    // the follow-up ones this stage left open, with the link of the Objective's comment that lists them.
+    if (inputs.reviewPolicy === SAFETY_ONLY) {
+      const blocking = listedOpen.filter((c) => findingClass(c, { thirdParty: thirdPartyNames }) === "blocking").length;
+      const left = decision.followUp;
+      await progress(`review policy safety-only: ${blocking} of ${listedOpen.length} open finding(s) blocking; ${left ? `${left.count} follow-up finding(s) left open, listed on the Objective${left.url ? ` (${left.url})` : ""}` : "no follow-up finding left open"}`, { step: "note" });
+    }
+    // The finding check met the stage harness's usage limit with nothing else to answer: the stage ends as a pass meeting
+    // it does (paused locally until the reset, held or Blocked `provider-quota` elsewhere), never the check's own Block.
+    if (decision.usageLimit) throw new UsageLimitReached(decision.usageLimit, { since: Date.now(), label: "finding check" });
+    // A maintainer who commented while this job ran (after its read above) has not been heard: no merge yet. The review
+    // runs again (the label re-applied), and its answer pass applies the comment. Unreadable comments Block.
+    if (decision.exit === "delivered" && !decision.rerun && conflict) {
+      decision.reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase${heldFindings ? `; ${heldFindings}` : ""}`;
+      log(decision.reason);
+    } else if (decision.exit === "delivered" && !decision.rerun) {
+      // Each of these exit steps that fails Blocks, tagged with the outage it met, if any (session.mjs exitStep, outageFirst).
+      const late = (await exitStep(decision, "the maintainers' comments could not be re-read before the merge", async () => unreadNow(repo, { issue, prNumber: pr.number, self: await progress.self() }, token, jobRead)))?.unread || [];
+      if (late.length) {
+        log(`${late.length} maintainer decision(s) arrived during this review; not merging, the review runs again to apply them`);
+        decision.rerun = true;
+        decision.reason = `${late.length} maintainer comment(s) arrived during the review; the review runs again to apply them`;
+        await exitStep(decision, `${late.length} maintainer comment(s) arrived during the review and the review label could not be re-applied to run it again`, () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+      }
+    }
+    // The answer pass applied maintainers' decisions in new commits, or the answer gate held what the stage wrote (#350,
+    // #367): no merge before a review pass reads them. The review runs again (the label re-applied) on the changes since
+    // the head this stage covers; an answer to such a pass held again Blocks for a person (coverExit).
+    const covering = conflict ? null : coverExit(decision, cover, { reviewedAt, answerFrom, prNumber: pr.number });
+    if (covering) log(decision.reason);
+    if (covering === "review") await exitStep(decision, "the answer pass's new commits need a review pass and the review label could not be re-applied to run it", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
+    let stoppedAtMerge = null;
+    // The exit this stage's end already applied (its delivery's record, or the Block its merge ended in).
+    let ended = null;
+    if (decision.exit === "delivered" && !decision.rerun && !conflict) {
+      // A harness may have converted the PR to a draft (the task card keeps PRs drafts until Pendulum's pass); delivered means ready.
+      pr = await markReady(repo, pr, token).catch((e) => (log(`ready: ${e.message.slice(0, 120)}`), pr));
+      // The merge closes the issue only through a closing reference GitHub itself parsed; add one when it is missing (a
+      // split part that leaves work for the next says `Refs #N` and closes nothing).
+      const closes = splitPart ? null : await closingIssues(repo, pr.number, token).catch(() => null);
+      if (closes && !closes.includes(issue)) {
+        await rest(`repos/${repo.full}/pulls/${pr.number}`, { ...token, method: "PATCH", body: { body: `${pr.body || ""}\n\nCloses #${issue}\n` } }).catch((e) => log(`body: ${e.message.slice(0, 120)}`));
+      }
+      if (inputs.autoMerge) {
+        // The head Pendulum validated and pushed is the one it merges; nothing armed rides a later push.
+        // The merge closes the issue, which is no stop of a merged Objective: the watch ends here.
+        watch?.stop();
+        let recorded = false;
+        try {
+          await recordMergeable(repo, pr.number, issue, outbox.expected() || pr.head.sha, token);
+          recorded = true;
+          // The stage ends as every pass does (act.mjs endStage): its delivery is recorded, the facts are read again and
+          // reconciled, and the next action is done under the lease this stage still holds. That action is the merge
+          // when the facts say so; what the merge call answers is reconciled too (a wait, a branch update, the review
+          // again, a Block), so this stage and the dispatcher read one refusal one way. A conflict's send-back is the
+          // dispatcher's to order among its siblings.
+          ended = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review" }, token);
+          const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
+          log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
+          // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
+          if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";
+          if (end.applied) {
+            ended = end.applied;
+            lastApplied = appliedExit({ issue, pr, exit: "blocked", reason: end.applied.reason, cause: end.applied.cause }, end.applied);
+            Object.assign(decision, { exit: "blocked", cause: end.applied.cause, reason: end.applied.reason });
+          } else if (end.action !== "finish" && end.action !== "next part") decision.reason = end.why;
+        } catch (e) {
+          log(`merge: ${String(e.stderr || e.message).slice(0, 300)}`);
+          const code = Number.isInteger(e?.status) && e.status > 0 ? `HTTP ${e.status}` : e?.transport ? "network" : "error";
+          // GitHub or the network failing for now, after the mergeable head is recorded: the PR stays delivered and the
+          // dispatcher's merge pass (ticked as this stage ends) merges it. A transient error requeues; it never Blocks.
+          if (recorded && transientError(e)) log(`PR #${pr.number}: the merge pass failed for now (${code}); the dispatcher merges it on its next tick`);
+          else {
+            // Tagged with the outage it met, if any (network.mjs outageMet, session.mjs outageFirst).
+            Object.assign(decision, { exit: "blocked", cause: "pendulum", reason: `the merge failed (${code}); the job log has GitHub's answer`, outage: outageMet(e) });
+            ended = null;
+          }
+        }
+      } else log(`auto_merge is false: PR #${pr.number} is ready for a human merge`);
+    }
+    if (stoppedAtMerge) {
+      await dropLabel();
+      await stoppedEnd({ cause: stoppedAtMerge, label: inputs.objectiveLabel, repo, issue, pr, finish, opts: token });
+      return;
+    }
+    // A red that is the default branch's (#727): the stage ends waiting for it to pass there (baseWaited).
+    if (decision.exit === "waiting" && (await baseWaited(decision))) return;
+    // Hosts the answer pass's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS).
+    const fix = decision.exit === "blocked" && decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null;
+    // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs
+    // outageFirst, outageExit); with its label already off, serve's resume runs the review again (local.mjs resume).
+    outageFirst(decision);
+    const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause }, token));
+    await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
     return;
   }
-  // A red that is the default branch's (#727): the stage ends waiting for it to pass there (baseWaited).
-  if (decision.exit === "waiting" && (await baseWaited(decision))) return;
-  // Hosts the answer pass's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS).
-  const fix = decision.exit === "blocked" && decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null;
-  // A Block that came from an outage (a merge-path step that met it) ends the stage on that outage instead (session.mjs
-  // outageFirst, outageExit); with its label already off, serve's resume runs the review again (local.mjs resume).
-  outageFirst(decision);
-  const applied = asked ?? (ended?.exit === decision.exit ? ended : null) ?? (await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: decision.exit, reason: decision.reason, detail: decision.exit === "blocked" ? (decision.detail ?? validation.lastOutput) : "", notify: inputs.notify, stage: "review", fix, cause: decision.cause }, token));
-  await finish(applied?.exit ?? decision.exit, applied?.exit === decision.exit ? decision.reason : (applied?.reason ?? decision.reason));
   }
 }
 

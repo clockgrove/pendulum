@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { STOP_GRACE_MS, claimExit, holdIfStopped, requestStageStop, resetStageStop, stageStopped, stopCause, stopSteps, stoppedRecords } from "../scripts/lib/stop.mjs";
+import { STOP_GRACE_MS, claimExit, holdIfStopped, reopenExit, requestStageStop, resetStageStop, stageStopped, stopCause, stopSteps, stoppedRecords } from "../scripts/lib/stop.mjs";
 import { sumSpend } from "../scripts/lib/logic.mjs";
 import { stopDue } from "../scripts/dispatch.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
@@ -142,4 +142,13 @@ setTimeout(() => {}, 60000);
   assert.equal(r.ends[0].records[0].stopped, true);
   assert.ok(r.ends[0].records[0].usd > 0, "with the turn it reported");
   assert.deepEqual(r.tidies, [{ issue: 7, pr: { number: 70 }, closed: false }], "its PR a draft, its state label off: once");
+});
+
+test("#911: a stop that came while a review round's exit was committed stops the stage once it goes on to its next round", async () => {
+  resetStageStop();
+  const { commitExit, stopping } = await import("../scripts/lib/stop.mjs");
+  commitExit();
+  requestStageStop("unlabeled");
+  assert.deepEqual([reopenExit(), stopping()], ["unlabeled", true]);
+  resetStageStop();
 });

@@ -249,6 +249,16 @@ export function commitExit() {
 /** Whether the stage committed to its own exit. */
 export const exitCommitted = () => STOP.committed;
 
+/**
+ * The stage goes on past an exit it committed to and did not end on (review.mjs's next answer round, #911): the commit
+ * is taken back, so a stop fences its work again. Returns the cause of a stop that came meanwhile, which ended nothing
+ * (session.mjs stopStage), for the stage to stop on now; null for none.
+ */
+export function reopenExit() {
+  STOP.committed = false;
+  return STOP.cause;
+}
+
 /** Ask this stage to stop: every running harness pass is ended and none starts after. False when it was asked already. */
 export function requestStageStop(cause) {
   if (STOP.cause) return false;
