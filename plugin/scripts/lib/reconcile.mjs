@@ -347,11 +347,12 @@ export const checksWaitOf = (exits) => {
 
 /**
  * When that wait is over, so the review label goes back on and a review stage takes the PR up again: the PR's head
- * moved (`head`), the required checks on the waited head all ended (`done`, github.mjs checksOn), or the stage's own
+ * moved (`head`), the PR conflicts (`conflict`: a sibling merged, and checks that never started would stay missing), the
+ * required checks on the waited head all ended (`done`, github.mjs checksOn), or the stage's own
  * deadline passed (`now` past `until`: a check that never starts is the resumed stage's to bound, as it would have been
  * the stage's). Returns why, or null while it waits.
  */
-export const checksWaitResume = ({ wait, head, done, now = Date.now() }) => (head && head !== wait.sha ? "head" : done ? "done" : wait.until !== null && now >= wait.until ? "deadline" : null);
+export const checksWaitResume = ({ wait, head, done, conflict = false, now = Date.now() }) => (head && head !== wait.sha ? "head" : conflict ? "conflict" : done ? "done" : wait.until !== null && now >= wait.until ? "deadline" : null);
 /** GitHub's limit on a comment's size: the oldest records go when the list would pass it. */
 const COMMENT_MAX = 65_536;
 const REASON_MAX = 300;

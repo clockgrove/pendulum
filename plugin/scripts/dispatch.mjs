@@ -1558,11 +1558,17 @@ export async function dispatch(inputs, { token, decisionRole = "dispatcher", not
           const head = pr?.head?.sha ?? open.head?.sha ?? null;
           checkNames ??= inputs.ciChecks.length ? inputs.ciChecks : await requiredChecks(repo, opts).catch(() => []);
           const done = head === checksWait.sha && checkNames.length ? ((await checksOn(repo, head, checkNames, opts).catch(() => null))?.done ?? false) : false;
-          const resume = checksWaitResume({ wait: checksWait, head, done });
-          if (!resume || dryRun) continue;
+          // A PR made conflicting meanwhile (a sibling merged) keeps its head, and checks that never started stay missing:
+          // the review stage takes it up, which gives the conflict to the send-back (GitHub's settled `mergeable`).
+          const resume = checksWaitResume({ wait: checksWait, head, done, conflict: pr?.mergeable === false });
+          if (!resume) {
+            if (checksWait.until !== null) due(issue.number, "checks", checksWait.until + WAKE_SLACK_MS);
+            continue;
+          }
+          if (dryRun) continue;
           try {
             await addLabels(repo, open.number, [REVIEW_LABEL], opts);
-            log(`  #${issue.number}: PR #${open.number}: ${{ head: `its head moved from ${checksWait.sha.slice(0, 7)}`, done: `the required checks on ${checksWait.sha.slice(0, 7)} ended`, deadline: `the wait for the required checks on ${checksWait.sha.slice(0, 7)} reached its stage's deadline` }[resume]}; the review label is back on`);
+            log(`  #${issue.number}: PR #${open.number}: ${{ head: `its head moved from ${checksWait.sha.slice(0, 7)}`, conflict: "it conflicts with the default branch", done: `the required checks on ${checksWait.sha.slice(0, 7)} ended`, deadline: `the wait for the required checks on ${checksWait.sha.slice(0, 7)} reached its stage's deadline` }[resume]}; the review label is back on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back (${String(e.message).slice(0, 120)}); the next tick tries again`);
             retry(`#${issue.number}'s review label`);

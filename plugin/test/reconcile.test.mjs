@@ -608,3 +608,9 @@ test("#908: a review stage that ended only waiting for its head's checks is take
   const now = Date.parse("2026-12-10T10:00:00Z");
   assert.deepEqual([checksWaitResume({ wait, head: sha, done: false, now }), checksWaitResume({ wait, head: sha, done: true, now })], [null, "done"]);
 });
+
+test("#908: a review stage waiting on its head's checks is taken up again once the PR conflicts, though its head and checks are unchanged", () => {
+  const sha = "c".repeat(40);
+  const wait = checksWaitOf([exitRecord({ kind: "waiting", stage: "review", event: "checks", on: sha, until: "2026-12-10T12:00:00Z" })]);
+  assert.equal(checksWaitResume({ wait, head: sha, done: false, conflict: true, now: Date.parse("2026-12-10T10:00:00Z") }), "conflict");
+});
