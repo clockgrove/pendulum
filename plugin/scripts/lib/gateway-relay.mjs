@@ -316,16 +316,19 @@ const OUTPUT_RATES = new Set(["output", "audio_output_token_cost"]);
 /** The keys an `image_dimension_quality_pricing` entry or a `video_duration_pricing` entry may carry beside its cost. */
 const IMAGE_PRICE_KEYS = new Set(["cost", "size", "quality", "style", "min_pixels", "max_pixels"]);
 const VIDEO_PRICE_KEYS = new Set(["cost_per_second", "resolution", "mode", "audio", "voice_control", "duration_over_seconds"]);
+/** Per-use fees: charged per search the model runs, which only a search tool or a model that searches unasked runs (boundOf). */
+const PER_USE_FEES = new Set(["web_search", "maps_search"]);
 
 /**
  * The highest of each rate a model's `pricing` lists (the gateway's `/v1/models`), over every variant it names (tiers by
- * length, `regional`, `service_tiers`, `fast`), times its peak multiplier: {input, output, request, image, second, mult},
- * or null when a term in it cannot be bounded from the request (a per-use fee such as `web_search`, a price that
+ * length, a service tier's `long_context`, `regional`, `service_tiers`, `fast`), times its peak multiplier: {input,
+ * output, request, image, second, mult, perUse}, `perUse` true when it lists a per-use fee (PER_USE_FEES), which boundOf
+ * decides on from the request; or null when a term in it cannot be bounded from the request (a price that
  * `varies_by_provider`, a token price per video, an image price per operation, or any key not named here) or it lists no
  * rate at all.
  */
 export function ratesOf(pricing) {
-  const r = { input: 0, output: 0, request: 0, image: 0, second: 0, mult: 1, any: false };
+  const r = { input: 0, output: 0, request: 0, image: 0, second: 0, mult: 1, perUse: false, any: false };
   const take = (k, v) => {
     const n = num(v);
     if (n === null) return false;
@@ -349,6 +352,13 @@ export function ratesOf(pricing) {
         if (!Array.isArray(v) || !v.every((e) => e && typeof e === "object" && Object.keys(e).every((x) => VIDEO_PRICE_KEYS.has(x)) && take("second", e.cost_per_second))) return false;
       } else if (k === "fast") {
         if (!walk(v)) return false;
+      } else if (k === "long_context") {
+        // A tier's rates past a prompt length: the highest of them bounds any length.
+        const { threshold, ...rates } = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+        if (num(threshold) === null || !walk(rates)) return false;
+      } else if (PER_USE_FEES.has(k)) {
+        if (num(v) === null) return false;
+        r.perUse = true;
       } else if (k === "regional" || k === "service_tiers") {
         if (!v || typeof v !== "object" || Array.isArray(v) || !Object.values(v).every(walk)) return false;
       } else if (k === "peak_pricing") {
@@ -404,7 +414,7 @@ export function carriesOf(doc) {
 
 /** The request field that caps a route's output tokens, by the API each route speaks; none for the others. */
 const OUTPUT_CAPS = [
-  [/\/ai\/language-model$/, ["maxOutputTokens"]],
+  [/\/ai\/(language|decision)-model$/, ["maxOutputTokens"]],
   [/^\/v1\/chat\/completions$/, ["max_tokens", "max_completion_tokens"]],
   [/^\/v1\/responses$/, ["max_output_tokens"]],
   [/^\/v1\/messages$/, ["max_tokens"]],
@@ -424,6 +434,9 @@ const OUTPUT_CAPS = [
  *   image-generation route only. A per-second price: `n` videos of the model's longest supported duration (or the
  *   request's `duration`, if longer or the model lists none), at the highest per-second price, on a video route only.
  *   Either with provider options set is not bounded: they may ask for more. A per-request fee once.
+ * - A per-use fee (a search) is charged only for a search the model runs: none when the request enables no tool
+ *   (searchAsked) and the model runs none unasked (searchesUnasked). Otherwise the call is not bounded. A call booked
+ *   above its bound all the same makes its model run alone for the rest of the pass, as any call does.
  * - All of it times the model's peak multiplier.
  */
 export function boundOf({ path, model, body, type = "", prices }) {
@@ -442,6 +455,7 @@ export function boundOf({ path, model, body, type = "", prices }) {
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) return null;
   const carries = carriesOf(doc);
   if (carries.remote || carries.media) return null;
+  if (r.perUse && (searchesUnasked(entry) || searchAsked(doc))) return null;
   const count = (v, dflt) => {
     if (v === undefined || v === null) return dflt;
     const n = Number(v);
@@ -476,6 +490,27 @@ export function boundOf({ path, model, body, type = "", prices }) {
     usd += n * seconds * r.second;
   }
   return usd * r.mult;
+}
+
+/**
+ * Whether a model searches without being asked, from its price-list entry: it is tagged `web-search` and takes no
+ * `tools` among its `supported_parameters`, so a search is its own (perplexity/sonar), not a tool the request enables.
+ */
+export function searchesUnasked(entry) {
+  const tags = Array.isArray(entry?.tags) ? entry.tags : [];
+  const params = Array.isArray(entry?.supported_parameters) ? entry.supported_parameters : [];
+  return tags.includes("web-search") && !params.includes("tools");
+}
+
+/**
+ * Whether a request enables a tool or a search, by the fields each API names them in: any `tools` (the AI SDK's, OpenAI's
+ * and Anthropic's), OpenAI's `web_search_options` or xAI's `search_parameters`. Any tool counts: a provider's search
+ * tool is one of them, under whatever name.
+ */
+export function searchAsked(doc) {
+  const tools = doc.tools;
+  const some = (v) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length) && !(typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
+  return some(tools) || some(doc.web_search_options) || some(doc.search_parameters);
 }
 
 /** The route a request takes, or null: refused. */
