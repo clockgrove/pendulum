@@ -40,7 +40,7 @@ const pausesText = (n) => `${n} pause${n === 1 ? "" : "s"}`;
 import { PLUGIN_ROOT, installCommand, installDeps, installTools, runnerFileEnv, sh as sandboxSh, throughOutages } from "./lib/checkout.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { triageKey } from "./lib/triage.mjs";
-import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, violationGaps, writeProbe } from "./lib/probe.mjs";
+import { PROBE_OWNER, branchLockfiles, commandStatus, gapFixes, secretPresence, staleProbeDirs, holdsStarts, missingWorkerSecrets, probeHold, probeInputs, PROBE_STOP_KEY, probeStopReason, readProbe, resumeGap, violationGaps, writeProbe } from "./lib/probe.mjs";
 import { STATUS_MAX_CALLS, readStatus, renderStatus } from "./lib/status.mjs";
 import { DEFAULT_DAYS, DEFAULT_MAX_CALLS, PARTIAL_CODES, REPORT_SCHEMA, STOPPED_EXIT, buildReport, readReport, renderReport, reportCheck, reportModels, reportScope } from "./lib/report.mjs";
 import { ReadCache, githubNow, logCallsHourly, ghLoginToken, addLabels, collaboratorPermission, ensureLabel, hasMergeQueue, findPr, mergeQueueEntry, mergeQueueHeads, getIssue, getPr, getPrSettled, listComments, listIssuesByLabel, markReady, postReview, prDiff, primeSelf, primeWriters, removeLabel, repoOf, rest, upsertComment, organizationVariableNames, repositoryVariables, blockedByRelations } from "./lib/github.mjs";
@@ -1759,6 +1759,11 @@ export class Local {
     return resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }).objectiveLabel;
   }
 
+  /** The max_parts setting this repository's workflow sets (6 by default): the split's cap reconcile reads. */
+  maxParts() {
+    return resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() }).maxParts;
+  }
+
   /**
    * The hosts this machine's sandboxes allow: LOCAL_DOMAINS and PENDULUM_LOCAL_DOMAINS (the workflow's and this shell's
    * together, #761) for every Objective, plus `hosts`,
@@ -2272,10 +2277,12 @@ export class Local {
    */
   async probeStopped(issue, name, ended) {
     const reason = this.probeStopOf(issue, name);
-    this.probeStarts.delete(issue);
+    this.probeStarts?.delete(issue);
+    // A Block that could not be written ends the stage as a lapse (leaseEnd), whether its process ran or not: the lease
+    // stays, and the resume meets the same gap (probeStopOf) and Blocks again, never running in it.
     return this.block(issue, name, reason, { key: PROBE_STOP_KEY }).then(
       () => ({ ...ended, exit: "blocked" }),
-      (e) => (log(`#${issue}: its Block for the probe's sandbox gap could not be written: ${String(e?.message || e).slice(0, 160)}`), ended),
+      (e) => (log(`#${issue}: its Block for the probe's sandbox gap could not be written: ${String(e?.message || e).slice(0, 160)}`), { ...ended, exit: null, stage: name }),
     );
   }
 
@@ -2296,7 +2303,7 @@ export class Local {
     const inputs = resolveInputs({ args: { repo: this.repoFull }, env: this.baseEnv() });
     const pr = await gh.findPr(this.repo, `pendulum/${issue}`, this.opts).catch(() => null);
     if (pr) await gh.removeLabel(this.repo, pr.number, REVIEW_LABEL, this.opts).catch((e) => log(`#${issue} review label: ${e.message.slice(0, 120)}`));
-    await gh.applyExit(this.repo, { issue, pr, exit: "blocked", reason, key, cause, ...(fix ? { fix } : {}), notify: inputs.notify, stage: name }, this.opts);
+    await gh.applyExit(this.repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason, key, cause, ...(fix ? { fix } : {}), notify: inputs.notify, stage: name }, this.opts);
   }
 
   /**
@@ -3239,7 +3246,20 @@ export class Local {
    * request after one more try (serverVerdict), with the cause `pendulum`: GitHub has no incident, so the request fails
    * on its own. `wait` (`run --wait`): the stage resumed follows its PR to the merge, as the run would have.
    */
-  async resume(issue, { wait = false, now: at = null } = {}) {
+  /**
+   * Resume `issue` (pausedHere, waitPaused): while it runs, its work stage is checked against a sandbox gap a probe of
+   * the current inputs found (probeStopOf, lib/probe.mjs resumeGap), since nothing marked it when it first started.
+   */
+  async resume(issue, opts = {}) {
+    (this.resuming ??= new Set()).add(issue);
+    try {
+      return await this.resumeOne(issue, opts);
+    } finally {
+      this.resuming.delete(issue);
+    }
+  }
+
+  async resumeOne(issue, { wait = false, now: at = null } = {}) {
     const off = this.offline?.get(issue);
     // `now`: the moment the caller judged the pause by (waitPaused), so the bound is read at the same time.
     const now = at ?? (this.clock ?? Date.now)();
@@ -3287,7 +3307,7 @@ export class Local {
     if (stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
     // A PR still waiting for its review pass goes to review (as pendingReviews); Running work (a first run, or a
     // send-back rebase) runs again; anything else (reviewed, waiting in the merge queue) needs nothing here.
-    const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.stageOf(issue), resume: true })));
+    const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true })));
     // The one more try a 5xx got (serverVerdict) is only granted here: it is made when the stage's process starts
     // (tryStarted), so a resume skipped above, a lease that cannot be read or written, or a start that fails makes none.
     if (verdict?.once) off.server.tryGranted = true;
@@ -3580,7 +3600,7 @@ export class Local {
   /** Back to Queued: the Running label off, the card to Queued, this loop's lease dropped. */
   async requeue(issue) {
     await releaseLease(this.repo, issue, this.holder, this.opts);
-    await settle(this.repo, issue, this.opts, { label: this.objectiveLabel(), holder: this.holder }, { note: log });
+    await settle(this.repo, issue, this.opts, { label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts() }, { note: log });
   }
 
   /** A pick this loop marked and never started, back to Queued: only pendulum:running comes off, and the card to Queued. */
@@ -3652,7 +3672,7 @@ export class Local {
     await this.adoptForRun(issue, data);
     const pr = await retried(`reading the open PR of pendulum/${issue}`, () => gh.findPr(this.repo, `pendulum/${issue}`, this.opts), { waitMs });
     const comments = await retried(`reading the records of #${issue}`, () => gh.listComments(this.repo, issue, this.opts), { waitMs });
-    const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.stageOf(issue), resume: true }))) ?? "work";
+    const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, comments, events, openPr: pr, writersKnown: await gh.primeWriters(this.repo, this.opts), label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }))) ?? "work";
     if (next === "review") log(`#${issue}: PR #${pr.number} waits for its review; starting there`);
     if (next === "merge") log(`#${issue}: PR #${pr.number} has no review pending (reviewed, or waiting for its rebase); ${wait ? "following it to its merge" : "nothing to run here"}`);
     if (next === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
@@ -3916,7 +3936,7 @@ export class Local {
       try {
         const data = await getIssue(this.repo, issue, cached);
         if (!data || data.state !== "open" || !BACKENDS.local.trigger.routes(data, this.baseEnv())) return;
-        const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder });
+        const facts = await readFacts(this.repo, issue, cached, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.holder, maxParts: this.maxParts() });
         reads.set(issue, { ...facts.read, openPr: pr });
         const decision = reconcile(facts);
         if (decision.action !== "start review" && decision.action !== "answer pass") return;
@@ -4558,9 +4578,21 @@ export class Local {
     for (const child of this.children || []) if (child.issue === n && child.stage === "work") child.kill("SIGTERM");
   }
 
-  /** The Blocked reason of `issue`'s stage `name` when a probe's sandbox gap stops it (stopProbeStart), else null. */
+  /**
+   * The Blocked reason of `issue`'s stage `name` when a probe's sandbox gap stops it, else null: a work start made while
+   * the probe ran (stopProbeStart), or a resumed one (resume) that a probe of the current inputs found a gap for.
+   */
   probeStopOf(issue, name) {
-    return name === "work" ? (this.probeStarts?.get(issue)?.reason ?? null) : null;
+    if (name !== "work") return null;
+    const started = this.probeStarts?.get(issue)?.reason;
+    if (started || !this.resuming?.has(issue)) return started ?? null;
+    let current;
+    try {
+      current = this.probeInputsNow().key;
+    } catch {
+      return null;
+    }
+    return resumeGap({ recorded: readProbe(this.dev), current });
   }
 
   async serve({ once = false, intervalMs = RESUME_POLL_MS } = {}) {
@@ -4959,7 +4991,7 @@ const SESSION_GATES = { checkDraftRelease, startTime, authorGate, trustedIssue }
 
 /**
  * Session command `command`'s gates (LOCAL_COMMAND_GATES) on the issue as read (`data`), each by its check in `gates`
- * (SESSION_GATES): {events, mayGo, labeledAt, trusted}. A refusal throws `<what>: <reason>`; with `block` ({notify}:
+ * (SESSION_GATES): {events, mayGo, labeledAt, trusted}. A refusal throws `<what>: <reason>`; with `block` ({notify, maxParts}:
  * deliver's), an untrusted issue is Blocked (authorGate) and comes back with `trusted.ok` false instead.
  */
 export async function sessionGates(command, { repo, issue, label, opts, data, what, block = null }, gates = SESSION_GATES) {
@@ -4968,7 +5000,7 @@ export async function sessionGates(command, { repo, issue, label, opts, data, wh
     if (gate === "draftRelease") Object.assign(out, await gates.checkDraftRelease(repo, issue, label, opts, data, what));
     else if (gate === "activation") out.labeledAt = await gates.startTime(out.events, label, goTrust(out.events, issue, out.mayGo), data);
     else if (gate === "trustedIssue") {
-      out.trusted = block ? await gates.authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: applyExit }) : await gates.trustedIssue(repo, issue, data, opts);
+      out.trusted = block ? await gates.authorGate({ repo, issue, issueData: data, notify: block.notify, opts, apply: (r, exit, o) => applyExit(r, { ...exit, maxParts: block.maxParts }, o) }) : await gates.trustedIssue(repo, issue, data, opts);
       if (!block && !out.trusted.ok) throw untrustedRefusal(out.trusted, what);
     } else throw new Error(`${command}: no gate ${gate}`);
   }
@@ -5161,7 +5193,7 @@ async function deliver(issue, flags) {
   const issueNow = await getIssue(repo, issue, opts);
   // The worker's checks, made again here: the body the session read may have been edited since by someone who cannot
   // push; the activation clock is read before the checked text, as the worker does.
-  const { labeledAt, trusted } = await sessionGates("deliver", { repo, issue, label: inputs.objectiveLabel, opts, data: issueNow, what: "nothing was delivered", block: { notify: inputs.notify } });
+  const { labeledAt, trusted } = await sessionGates("deliver", { repo, issue, label: inputs.objectiveLabel, opts, data: issueNow, what: "nothing was delivered", block: { notify: inputs.notify, maxParts: inputs.maxParts } });
   if (!trusted.ok) {
     log(`#${issue}: blocked, nothing pushed: ${trusted.reason}`);
     return 1;
@@ -5199,7 +5231,7 @@ async function deliver(issue, flags) {
   await primePendulumApp(repo, { token: opts.token, read: { noRateWait: true, deadlineAt: Date.now() + APP_ID_READ_MS, signal: AbortSignal.timeout(APP_ID_READ_MS) } });
   const refusedPlan = planRefusal(await listComments(repo, issue, opts), issue);
   if (refusedPlan) {
-    await applyExit(repo, { issue, pr: asking, exit: "blocked", reason: refusedPlan.reason, cause: "setup", fix: refusedPlan.fix, notify: inputs.notify, stage: "work" }, opts);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "blocked", reason: refusedPlan.reason, cause: "setup", fix: refusedPlan.fix, notify: inputs.notify, stage: "work" }, opts);
     log(`#${issue}: blocked: ${refusedPlan.reason}`);
     return 1;
   }
@@ -5211,7 +5243,7 @@ async function deliver(issue, flags) {
   if (planNeeds) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
     await postNote(repo, issue, files["note.md"], opts);
-    await applyExit(repo, { issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true }, opts);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true }, opts);
     // A `--here` run is not counted (skills/pendulum-score): its comment carries no spend line.
     if (needs.repos.length) await progressReporter(repo, issue, opts, { stage: "work", soFar: null }).planAsked(needs.repos);
     log(`#${issue}: question at plan time (${planNeeds}); nothing pushed`);
@@ -5257,7 +5289,7 @@ async function deliver(issue, flags) {
   if (only?.handoverOnly) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
     await handoverOnIssue(repo, { issue, handover, defaultBranch }, opts);
-    await applyExit(repo, { issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" }, opts);
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: only.exit, reason: only.reason, cause: only.cause, notify: inputs.notify, stage: "work" }, opts);
     log(`#${issue}: blocked: ${only.reason}`);
     return 1;
   }
@@ -5284,7 +5316,7 @@ async function deliver(issue, flags) {
     await addLabels(repo, pr.number, [REVIEW_LABEL], opts);
   }
   const fix = end.deniedHosts ? BACKENDS.local.sandbox.deniedFix(end.deniedHosts) : (end.fix ?? null);
-  await applyExit(repo, { issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers }, opts);
+  await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: end.exit, reason: end.reason, cause: end.cause, fix, next: end.next ?? null, notify: inputs.notify, stage: "work", delivers: plan.delivers }, opts);
   log(`#${issue}: ${end.exit}; PR #${pr.number} ${pr.html_url}${replied ? `; ${replied} repl${replied === 1 ? "y" : "ies"} posted` : ""}`);
   return end.exit === "delivered" ? 0 : 1;
 }
@@ -5789,13 +5821,14 @@ async function waitForQueue(flags) {
   const timeoutMs = flags.timeout ? flags.timeout * 1000 : null;
   const deadline = timeoutMs ? Date.now() + timeoutMs : Infinity;
   waitOutages({ until: () => deadline });
-  const { objectiveLabel } = resolveInputs({ args: { repo: repoFull }, env: process.env });
+  const { objectiveLabel, maxParts } = resolveInputs({ args: { repo: repoFull }, env: process.env });
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
   const r = await waitQueue(repoOf(repoFull), {
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
     opts: { token: sessionToken(repoFull), deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
     objectiveLabel,
+    maxParts,
     issues: flags._.slice(1).map(Number),
     kinds: parseKinds(flags.on),
     since: flags.since !== undefined ? parseCursor(flags.since) : null,

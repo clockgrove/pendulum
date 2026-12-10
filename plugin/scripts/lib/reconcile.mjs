@@ -489,10 +489,11 @@ export function prFact(pr, { reviewLabel = "pendulum:review" } = {}) {
  * answered: `{how, report}`), `rebase` (`{rebases, stuck, limit, reviewRunning}`), `queue` (the base has a merge queue),
  * `reopened` (ISO: when a person who can push last reopened the issue), `lost` (the lost-stage rule's inputs:
  * `{relaunch, reason, cause}`), `resume` (this pass is the local loop that may take a paused or lost stage of its own
- * up again now) and the settings `autoMerge`, `maxParts`, `pauseMs`. A wait is no fact a pass adds: it is read from
- * the exit record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf).
+ * up again now) and the settings `autoMerge`, `pauseMs`. `maxParts`, the repository's max_parts setting as the pass
+ * read it, has no default: every pass gives it (partCap). A wait is no fact a pass adds: it is read from the exit
+ * record that began it (`event`, `on`, `until`). `ledger`: the plan ledger on the plan comment (ledgerOf).
  */
-export function factsOf({ issue, comments, pr = null, now, label = "pendulum:objective", writersKnown = true, ...read }) {
+export function factsOf({ issue, comments, pr = null, now, label = "pendulum:objective", writersKnown = true, maxParts, ...read }) {
   const labels = names(issue);
   const exits = exitsOf(comments, issue.number, { writersKnown });
   const lease = leaseOf(comments, issue.number, now, { writersKnown });
@@ -513,10 +514,19 @@ export function factsOf({ issue, comments, pr = null, now, label = "pendulum:obj
     lost: null,
     resume: false,
     autoMerge: true,
-    maxParts: 6,
+    maxParts: partCap(maxParts),
     pauseMs: LEASE_PAUSE_MS,
     ...read,
   };
+}
+
+/**
+ * The max_parts setting a pass read (inputs.mjs resolveInputs `maxParts`), checked: a whole number above 0, else it
+ * throws. The split's cap is never a default here, so a pass that leaves it out fails rather than cap at another number.
+ */
+export function partCap(maxParts) {
+  if (!Number.isSafeInteger(maxParts) || maxParts < 1) throw new Error(`the max_parts setting is required: the pass gave ${maxParts}, not a whole number above 0`);
+  return maxParts;
 }
 
 /** The exits after which a person's go (stop.mjs requeuedIn) puts the Objective back to its work stage. */
@@ -528,10 +538,12 @@ const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused
  * resumes, its timeline for that go. Anything a pass has read already is given (`issue`, `comments`, `pr`, `events`,
  * `writersKnown`: whether the repository's writers are known, github.mjs primeWriters;
  * `openPr`: its open PR as a listing gave it, null for none, so only a merged one is looked up)
- * and not read again; `extra` adds the facts only that pass knows (factsOf). `goUnread`: who gave the newest go could
+ * and not read again; `maxParts` is the max_parts setting the pass read, required (partCap); `extra` adds the facts only
+ * that pass knows (factsOf). `goUnread`: who gave the newest go could
  * not be checked this time. Throws when a read fails: no fact is ever guessed.
  */
-export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, ...extra } = {}) {
+export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, ...extra } = {}) {
+  partCap(maxParts);
   writersKnown ??= await primeWriters(repo, opts);
   issue ??= await getIssue(repo, n, opts);
   comments ??= await listComments(repo, n, opts);
@@ -561,7 +573,7 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
     goUnread ||= r.unread;
   }
   // `read`: the comments and timeline this read made, which a later reader of the same tick may take (#911).
-  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
+  return { ...factsOf({ issue, comments, pr, now: githubNow(), label, writersKnown, holder, go, reopened, maxParts, ...extra }), goUnread, goRefused: refused, events: events ?? null, labels: names(issue), read: { comments, ...(events ? { events } : {}) } };
 }
 
 /**

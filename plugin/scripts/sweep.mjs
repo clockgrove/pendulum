@@ -138,7 +138,7 @@ export const sweepStep = ({ adapter, repo, repoId, opts, harness, now, dryRun })
 };
 
 /** sweep's control flow as steps (sweepStep): every decision on what GitHub and the vendor answer is here. */
-export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, collectRoot, now = Date.now(), dryRun = false, collectSlots = COLLECT_SLOTS, images = true, seal = null, objectiveLabel = "pendulum:objective" }) {
+export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, collectRoot, now = Date.now(), dryRun = false, collectSlots = COLLECT_SLOTS, images = true, seal = null, objectiveLabel = "pendulum:objective", maxParts }) {
   const mine = objectiveSandboxes(yield { await: adapter.list({ tag: ["pendulum-repo", String(repoId)] }) }, repoId);
   const numbers = [...new Set(mine.map((s) => Number(s.tags["pendulum-issue"])))];
   const out = [];
@@ -162,7 +162,7 @@ export function* sweepSteps({ adapter, repoId, idleDays, maxDestroys, staleMs, c
     // The record as written, without the comment's own id and time that sandboxRecord adds.
     const written = record && Object.fromEntries(Object.entries(record).filter(([k]) => k !== "commentId" && k !== "updatedAt"));
     // Its state is reconcile's, from its issue and Pendulum's records on it (lib/reconcile.mjs).
-    const state = issue ? reconcile(factsOf({ issue, comments, now, label: objectiveLabel })).state : null;
+    const state = issue ? reconcile(factsOf({ issue, comments, now, label: objectiveLabel, maxParts })).state : null;
     for (const s of mine.filter((x) => x.tags["pendulum-issue"] === String(n))) {
       const d = sweepDecision({ sandbox: s, issue, state, record, holds: stageHolds(record, now, staleMs), now, idleMs: idleDays * 86_400_000, graceMs: GRACE_MS });
       if (d.keep) {
@@ -338,7 +338,7 @@ async function main() {
   const storage = () => storageReport(adapter, repoId).catch((e) => (log(`sweep: storage not read (${e.code ?? "error"})`), null));
   const before = await storage();
   if (before) log(`sweep: storage before: ${storageLine(before)}`);
-  const { results, usage, images, imagesUntil, imagesFailed } = await sweep({ adapter, repo, repoId, opts, objectiveLabel: inputs.objectiveLabel, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot, dryRun: args.dry_run === "true", harness: inputs.harness, seal });
+  const { results, usage, images, imagesUntil, imagesFailed } = await sweep({ adapter, repo, repoId, opts, objectiveLabel: inputs.objectiveLabel, maxParts: inputs.maxParts, idleDays: inputs.sandboxIdleDays, maxDestroys: inputs.sweepMaxDestroys, staleMs: inputs.timeoutMinutes * 60_000, collectRoot, dryRun: args.dry_run === "true", harness: inputs.harness, seal });
   for (const r of results) log(`sweep: #${r.issue} ${r.id}: ${r.action} (${r.reason})${r.usage ? `; usage collected as ${r.usage}` : ""}`);
   for (const i of images) log(`sweep: image ${i.source} (${i.snapshot}): ${i.action} (${i.reason})`);
   const after = await storage();

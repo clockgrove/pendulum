@@ -190,7 +190,7 @@ const BOT = { login: "pendulum[bot]", type: "Bot" };
 setSelf(BOT.login);
 const PLAN = { id: 2, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: `<!-- pendulum:7:plan -->\n## Plan\n\n${ledgerLine({ items: [{ id: "i1", text: "t", acceptance: ["1"] }], revisions: [] })}` };
 const record = (...exits) => [{ id: 1, user: BOT, created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", body: exitsBody(7, exits.map((x) => exitRecord({ at: "2026-11-01T00:00:00Z", ...x }))) }, PLAN];
-const decisionOf = (p, exits = [], more = {}) => reconcile(factsOf({ issue: { ...issue("pendulum:objective"), state: "open" }, comments: record(...exits), pr: p, now: Date.parse("2026-11-01T01:00:00Z"), holder: "box", ...more }));
+const decisionOf = (p, exits = [], more = {}) => reconcile(factsOf({ issue: { ...issue("pendulum:objective"), state: "open" }, comments: record(...exits), pr: p, now: Date.parse("2026-11-01T01:00:00Z"), holder: "box", maxParts: 6, ...more }));
 
 test("stageFor: the stage an Objective's state calls for", () => {
   const delivered = { kind: "delivered", stage: "work", pr: 5 };

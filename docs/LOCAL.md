@@ -594,7 +594,7 @@ On Linux srt refuses a Unix socket silently, so that shows only as a failed comm
 A first setup runs the probe once at its end.
 `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
 Work starts meanwhile; on a sandbox gap, that work is stopped and Blocked naming it, and new work waits until the inputs change.
-Reviews and resumes never wait.
+Reviews never wait; resumed work meets a found gap too.
 
 ### Git LFS media is uploaded by Pendulum, not the sandbox
 

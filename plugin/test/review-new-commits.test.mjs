@@ -462,3 +462,18 @@ test("#350: a moved head honours a stop before the review label goes back on", a
   const same = await runSteps(headMovedSteps(pr.head.sha), { pr });
   assert.deepEqual([same.result, same.names], [null, ["pr"]]);
 });
+
+test("#909: the stage's mirror borrows a full seed clone's objects and fetches none of what the seed holds", async () => {
+  const r = repos();
+  const seed = join(r.root, "seed");
+  execFileSync("git", ["clone", "-q", "--bare", r.origin, seed], { stdio: "pipe", env: { ...process.env, ...quiet } });
+  const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, protectedList: [], base: r.root, seed });
+  try {
+    // git count-objects -v: one "name: value" field a line.
+    const own = Object.fromEntries(execFileSync("git", ["-C", box.mirror, "count-objects", "-v"], { encoding: "utf8", env: { ...process.env, ...quiet } }).trim().split("\n").map((l) => l.split(": ")));
+    assert.deepEqual([Number(own.count), Number(own["in-pack"])], [0, 0]);
+    assert.equal(box.expected(), r.reviewed);
+  } finally {
+    await box.close?.();
+  }
+});

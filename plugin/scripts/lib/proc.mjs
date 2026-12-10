@@ -29,7 +29,7 @@ const inAgentHome = (cwd) => !!AGENT && !!cwd && (cwd === AGENT.home || String(c
  * agent.mjs allowAgentEnv), Pendulum's hand-off names, and `extra` (the harness's model credential). Never a token, a
  * runner credential or anything else from the job's env.
  */
-const AGENT_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|TERM|COLORTERM|CI|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|npm_config_[a-z_]+|COREPACK_[A-Z_]+|JAVA_HOME[A-Z0-9_]*|GOROOT[A-Z0-9_]*|GOPATH|CARGO_HOME|RUSTUP_HOME|PYTHONPATH|PIPX_[A-Z_]+|CHROME[A-Z_]*|CHROMEWEBDRIVER|EDGEWEBDRIVER|GECKOWEBDRIVER|SELENIUM_JAR_PATH|ANDROID_[A-Z_]+|DOTNET_[A-Z_]+|GITHUB_(ACTIONS|REPOSITORY|REPOSITORY_OWNER|REF|REF_NAME|SHA|SERVER_URL|API_URL|GRAPHQL_URL|EVENT_NAME|RUN_ID|RUN_NUMBER|JOB|WORKFLOW)|RUNNER_(OS|ARCH|NAME|ENVIRONMENT)|ImageOS|ImageVersion|PENDULUM_(IN|OUT|ISSUE|BRANCH|COMPACTION_WINDOW|DB_WRAP|LOCAL_DB))$/;
+const AGENT_ENV = /^(LANG|LANGUAGE|LC_[A-Z]+|TZ|TERM|COLORTERM|CI|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|npm_config_[a-z_]+|COREPACK_[A-Z_]+|JAVA_HOME[A-Z0-9_]*|GOROOT[A-Z0-9_]*|GOPATH|CARGO_HOME|RUSTUP_HOME|PYTHONPATH|PIPX_[A-Z_]+|GIT_OPTIONAL_LOCKS|CHROME[A-Z_]*|CHROMEWEBDRIVER|EDGEWEBDRIVER|GECKOWEBDRIVER|SELENIUM_JAR_PATH|ANDROID_[A-Z_]+|DOTNET_[A-Z_]+|GITHUB_(ACTIONS|REPOSITORY|REPOSITORY_OWNER|REF|REF_NAME|SHA|SERVER_URL|API_URL|GRAPHQL_URL|EVENT_NAME|RUN_ID|RUN_NUMBER|JOB|WORKFLOW)|RUNNER_(OS|ARCH|NAME|ENVIRONMENT)|ImageOS|ImageVersion|PENDULUM_(IN|OUT|ISSUE|BRANCH|COMPACTION_WINDOW|DB_WRAP|LOCAL_DB))$/;
 
 /**
  * On Actions, Pendulum's own commands run by absolute path with a fixed PATH: the runner image leaves directories that
@@ -50,7 +50,10 @@ const UNIT_PREFIX = "pendulum-agent-";
  * command line, where every uid could read them. Returns [cmd, args, env] for spawn.
  */
 export function asAgent(cmd, args, env = {}, extra = [], cwd = null) {
-  const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && (AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k)));
+  // The package managers' stores in the agent's home (agent.mjs STORE_DIRS), unless the env names its own.
+  const store = AGENT.store || {};
+  env = { ...store, ...env };
+  const keys = Object.keys(env).filter((k) => env[k] !== undefined && env[k] !== null && (AGENT_ENV.test(k) || AGENT.allow.has(k) || extra.includes(k) || k in store));
   const out = Object.fromEntries(keys.map((k) => [k, String(env[k])]));
   if (AGENT.launcher === "namespace") return [...asAgentInNamespace(cmd, args, env, keys, cwd), out];
   const props = [
