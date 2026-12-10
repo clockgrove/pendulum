@@ -379,6 +379,38 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "blocked-order",
+    issues: "#895",
+    minutes: 70,
+    proves: "an Objective blocked by another (a GitHub issue dependency) is not started while its blocker is open, and starts once it closes: the dispatcher decides from the listing's open blocker count",
+    cost: "two small Objectives, one after the other",
+    changes: "none",
+    covers: ["plugin/scripts/dispatch.mjs"],
+    bases: ["digitMeanOf", "digitModeOf"],
+    steps: ["file A; file B blocked by A", "while A is open, assert B is never picked", "wait for A to end, then B", "assert both merged and closed, B picked only after A closed"],
+    objectives: ([a, b]) => [mathObjective(a, "the mean of the decimal digits of an integer's absolute value", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 7, \`${a}(123)\` returns 2 and \`${a}(-48)\` returns 6 (the sign is ignored)`), mathObjective(b, "the most frequent decimal digit of an integer's absolute value, the smallest on a tie", `\`${b}(0)\` returns 0, \`${b}(7)\` returns 7, \`${b}(1223)\` returns 2 and \`${b}(-9911)\` returns 1 (the sign is ignored)`)],
+    async run(c) {
+      const [oa, ob] = this.objectives(c.names);
+      const a = await c.file(oa);
+      const b = await c.file({ ...ob, blockedBy: a.number });
+      // B is watched until A ends: a pick of B while A is still open fails the scenario.
+      let early = null;
+      const endA = await c.waitFor(`#${a.number} to end, #${b.number} held behind it`, async () => {
+        const [va, vb] = [await c.issue(a.number), await c.issue(b.number)];
+        if (va.state !== "CLOSED" && vb.labels.some((l) => PICKED.includes(l))) early = vb.labels.find((l) => PICKED.includes(l));
+        if (early) return "early";
+        return va.state === "CLOSED" ? "closed" : va.labels.includes(BLOCKED) ? "blocked" : va.labels.includes(QUESTION) ? "question" : null;
+      }, { every: 20_000 });
+      if (early) return c.fail(`#${b.number} was picked (${early}) while its blocker #${a.number} was open`);
+      if (endA !== "closed") return c.fail(`blocker #${a.number} ended ${endA}`);
+      const endB = await c.ended(b.number);
+      const [pa, pb] = [await c.prOf(a.number), await c.prOf(b.number)];
+      const merged = async (p) => !!p && !!(await c.pull(p.number))?.merged;
+      if (endB !== "closed" || !(await merged(pa)) || !(await merged(pb))) return c.fail(`#${b.number} ended ${endB}; PRs merged: A ${await merged(pa)}, B ${await merged(pb)}`);
+      return c.pass(`#${b.number} waited for #${a.number}, then merged`);
+    },
+  },
+  {
     name: "behind-no-queue",
     shared: true,
     covers: [...STATE, "plugin/scripts/lib/github.mjs"],
