@@ -362,6 +362,15 @@ async function main() {
   };
   const finishNow = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
     keeper.stop();
+    // A stage whose exit is applied already (its exit record written, the next stage's label on: lastApplied) hands off
+    // now (#910): its lease goes first, so the next stage, which waits for it (act.mjs), starts while this one prices its
+    // passes (the relay's endPass lookups, up to ENDPASS_LOOKUP_MS), archives and writes its spend line. Its usage record
+    // still holds the final totals: it is written below as before.
+    const handedOn = !!leased && EXIT_KINDS.includes(exit) && lastApplied?.exit === exit && !outage;
+    if (handedOn) {
+      await stopLease();
+      await endLease(repo, issue, leased, token);
+    }
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
     const workerKey = relay ? relay.totals() : null;
@@ -428,7 +437,7 @@ async function main() {
     stopWaiting();
     // The stage's end as a fact (reconcile.mjs): an exit applyExit did not write (a wait, a pause, a stop) is recorded
     // here, the state drawn from it, and the lease released. A stage that never began holds nothing and records nothing.
-    if (leased) {
+    if (leased && !handedOn) {
       await stopLease();
       if (EXIT_KINDS.includes(exit) && lastApplied?.exit !== exit && !outage) {
         await writeExit(repo, issue, { kind: exit, stage: "work", pr: pr?.number ?? null, reason, delivers, ...waitFields(exit, { wait, usageLimit }) }, token).catch((e) => log(`exit record: ${String(e?.message || e).slice(0, 120)}`));

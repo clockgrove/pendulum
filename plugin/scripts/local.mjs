@@ -185,6 +185,9 @@ export const runExit = (r) => (r?.exit === "delivered" ? 0 : r?.exit === "paused
  * now); `{read: "queue-heads", base}` while it waits for the queue ahead; `{wait: ms}` (the poll's pause), and at a
  * bound `{read: "pending-line"}` (Local.pendingMergeLine). Returns followMerge's answer.
  */
+/** How often a merge follow reads its PR between passes (followSteps, #910): a conditional read, free when unchanged. */
+export const FOLLOW_QUICK_MS = 15_000;
+
 export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = Date.now, stopping = () => false }) {
   let queue = true;
   try {
@@ -336,7 +339,24 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
           : ` after ${minutes(stillMs.wait)} min waiting for the merge queue ahead of it (${still.desc}), which did not change, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`;
       break;
     }
-    yield { wait: pollMs };
+    // The poll's pause (#910): the PR read again every FOLLOW_QUICK_MS, conditionally (an unchanged PR answers 304,
+    // which the rate limit does not count); the next pass runs as soon as the PR changed (merged, a label, a push, a
+    // comment), else after `pollMs` as before, so no more passes run than before.
+    const until = now() + pollMs;
+    let mark = null;
+    while (!stopping()) {
+      yield { wait: Math.max(1, Math.min(FOLLOW_QUICK_MS, until - now())) };
+      if (now() >= until) break;
+      let pr = null;
+      try {
+        pr = yield { read: "pr-quick" };
+      } catch {
+        pr = null;
+      }
+      const seen = pr ? `${pr.updated_at}|${pr.state}|${pr.head?.sha}` : null;
+      if (mark && seen && seen !== mark) break;
+      mark = seen ?? mark;
+    }
   }
   if (stopping()) return false;
   log(`#${issue}: stopped following PR #${prNumber}${stop}`);
@@ -3278,9 +3298,13 @@ export class Local {
    */
   async thirdPartyWait(issue, prNumber, { pollMs = THIRD_PARTY_POLL_MS, gh = { getPr, listComments, addLabels } } = {}) {
     const reads = new Map();
+    // Its PR and comments read conditionally (#910: an unchanged page answers 304, outside the rate limit), so the
+    // first reads come quickly (FOLLOW_QUICK_MS), each pause doubling to `pollMs`.
+    const ropts = { ...this.opts, cache: new ReadCache() };
+    let pause = Math.min(FOLLOW_QUICK_MS, pollMs);
     while (!this.stopping) {
-      const pr = await gh.getPr(this.repo, prNumber, this.opts).catch(() => null);
-      const comments = pr ? await gh.listComments(this.repo, prNumber, this.opts).catch(() => null) : null;
+      const pr = await gh.getPr(this.repo, prNumber, ropts).catch(() => null);
+      const comments = pr ? await gh.listComments(this.repo, prNumber, ropts).catch(() => null) : null;
       if (pr && (pr.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL)) return true;
       if (pr && comments) {
         const state = await waitState({ repo: this.repo, issue, pr, wait: waitOf(comments, issue), opts: this.opts, now: (this.clock ?? Date.now)(), reads });
@@ -3296,7 +3320,8 @@ export class Local {
           }
         }
       }
-      await this.pause(pollMs);
+      await this.pause(pause);
+      pause = Math.min(pause * 2, pollMs);
     }
     return false;
   }
@@ -3916,6 +3941,7 @@ export class Local {
         case "entry":
           return mergeQueueEntry(this.repo, prNumber, this.opts);
         case "pr":
+        case "pr-quick":
           return getPr(this.repo, prNumber, reads);
         case "queue-heads":
           return mergeQueueHeads(this.repo, s.base, this.opts);
@@ -4485,11 +4511,14 @@ export class Local {
     // fresh read shows it Queued (dispatch.mjs localStopped), so a read from before the exit landed never re-leases one.
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
     const stopped = new Map();
+    // A stage that ends wakes the tick's pause (#910): its slot and its Objective's next step are taken at once, not at
+    // the next interval.
+    let wake = null;
     const track = (n, p) =>
       p.then((r) => {
         const why = stopHold(r);
         if (why) stopped.set(n, { why });
-      });
+      }).finally(() => wake?.());
     const first = this.machineBox(0);
     let shownCap = Math.min(first.cap, first.budget);
     log(`machine budget: ${first.budget} Objective stage(s) at once on this machine, shared by every Pendulum loop here (${first.from === "setting" ? first.file : "from its CPU threads and memory"}); this loop: at most ${Math.min(first.cap, first.budget)}${first.cap > first.budget ? `, the budget (PENDULUM_LOCAL_MAX_CONCURRENT ${first.cap} is above it)` : " (PENDULUM_LOCAL_MAX_CONCURRENT)"}`);
@@ -4716,9 +4745,24 @@ export class Local {
       // newly queued Objective is picked within two minutes instead of thirty seconds.
       const active = new Set(["Running", "In review", "Question"]);
       const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
-      await new Promise((r) => setTimeout(r, idle ? intervalMs * IDLE_TICKS : intervalMs));
+      await tickPause(idle ? intervalMs * IDLE_TICKS : intervalMs, (w) => (wake = w));
+      wake = null;
     }
   }
+}
+
+/**
+ * serve's pause between ticks: `ms`, or until a stage it started ends (`onWake` is handed the function that ends it
+ * early, track's `wake`, #910).
+ */
+export function tickPause(ms, onWake) {
+  return new Promise((done) => {
+    const t = setTimeout(done, ms);
+    onWake(() => {
+      clearTimeout(t);
+      done();
+    });
+  });
 }
 
 /** One account's holds as `pendulum hold` says them (holds.mjs list's entry), at `now`: `state` alone, its state's words. */

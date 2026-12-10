@@ -175,3 +175,19 @@ test("validatedOn: the validated marker goes on the head the checks were green o
   const stuck = await runSteps(validatedSteps({ prNumber: 5, sha: SHA }), { pr, unlabel: new Error("HTTP 404") });
   assert.deepEqual(stuck.names, ["pr", "unlabel", "label"]);
 });
+
+test("#910 reviewOverlap: the reviewer starts at the first reading even before any check run exists on the head", { timeout: 5_000 }, async () => {
+  const g = gate();
+  const o = reviewOverlap({
+    run: async ({ onRead }) => {
+      onRead({ failed: [] }, []);
+      await g.ended;
+      return { green: true, usage: [] };
+    },
+    progress: async () => {},
+    head: () => SHA,
+  });
+  assert.equal(await o.beside(), true, "no check run yet, none red: the reviewer starts");
+  g.open();
+  await o.done;
+});
