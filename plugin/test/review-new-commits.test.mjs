@@ -469,9 +469,9 @@ test("#909: the stage's mirror borrows a full seed clone's objects and fetches n
   execFileSync("git", ["clone", "-q", "--bare", r.origin, seed], { stdio: "pipe", env: { ...process.env, ...quiet } });
   const box = await openOutbox({ branch: "pendulum/7", defaultBranch: "main", checkout: r.work, remote: r.origin, agentEnv: { ...process.env, ...quiet }, protectedList: [], base: r.root, seed });
   try {
-    const own = execFileSync("git", ["-C", box.mirror, "count-objects", "-v"], { encoding: "utf8", env: { ...process.env, ...quiet } });
-    assert.match(own, /^count: 0$/m);
-    assert.match(own, /^in-pack: 0$/m);
+    // git count-objects -v: one "name: value" field a line.
+    const own = Object.fromEntries(execFileSync("git", ["-C", box.mirror, "count-objects", "-v"], { encoding: "utf8", env: { ...process.env, ...quiet } }).trim().split("\n").map((l) => l.split(": ")));
+    assert.deepEqual([Number(own.count), Number(own["in-pack"])], [0, 0]);
     assert.equal(box.expected(), r.reviewed);
   } finally {
     await box.close?.();
