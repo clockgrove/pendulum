@@ -131,6 +131,30 @@ test("serve: probeGate holds on a sandbox gap, not on a failed command or a prob
   assert.equal(runs, 3);
 });
 
+test("#908 serve: a probe's gap stops the work stages started while it ran, pending or launched after it ended, never a review", async () => {
+  const dev = mkdtempSync(join(tmpdir(), "probe-stop-"));
+  execFileSync("git", ["init", "-q", dev]);
+  let found;
+  const gap = new Promise((r) => (found = r));
+  const child = (issue, stage) => ({ issue, stage, killed: null, kill(sig) { this.killed = sig; } });
+  const work = child(2, "work");
+  const review = child(3, "review");
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set([work, review]), probeInputsNow: () => ({ key: "k1" }), sandboxProbe: () => gap });
+  assert.equal(loop.probeGate(), null);
+  const window = loop.probeWindow;
+  // #1 is still taking its lease (no process yet), #2's work stage runs, #3 delivered and its review runs.
+  for (const n of [1, 2, 3]) loop.probeStart(window, n);
+  found({ key: "k1", passed: false, hold: true, gaps: 1, rows: [{ kind: "host", subject: "cdn.playwright.dev", fix: "add it" }] });
+  await loop.probeRun;
+  assert.equal(work.killed, "SIGTERM");
+  assert.match(loop.probeStopOf(1, "work"), /1 sandbox gap/);
+  assert.equal(review.killed, null);
+  assert.equal(loop.probeStopOf(3, "review"), null);
+  // A pick of the same tick launched after the probe ended: stopped before its stage starts.
+  loop.probeStart(window, 4);
+  assert.match(loop.probeStopOf(4, "work"), /1 sandbox gap/);
+});
+
 test("probe: doctor's rows are one per command, then one FAIL per gap", () => {
   const rows = probeRows({ commands: [{ step: "install", command: "pnpm i", ok: true }, { step: "validation", command: "pnpm t", ok: false, code: 1 }], rows: [{ kind: "host", subject: "a.example", fix: "add it" }] });
   assert.deepEqual(rows.map((r) => [r.name, r.status]), [["probe: install", "PASS"], ["probe: validation", "FAIL"], ["probe gap: host", "FAIL"]]);

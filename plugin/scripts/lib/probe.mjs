@@ -142,6 +142,9 @@ export function probeHold({ recorded = null, current, running = false }) {
   return { start: true, rerun: !running, line: `the sandbox probe runs (${recorded ? "the lockfile, install, validation or hosts settings changed" : "none has run for this clone yet"}): new Objectives start meanwhile, and one it then finds a sandbox gap for is stopped and Blocked naming it` };
 }
 
+/** The key of that Block's comment (its marker's id), so a repeat updates one comment and a drill can find it. */
+export const PROBE_STOP_KEY = "sandbox-probe";
+
 /** The Blocked reason of a work stage serve started while a probe ran that then found a sandbox gap (Local.probeGate). */
 export const probeStopReason = (record) => `this work stage started while the sandbox probe of the repository's current lockfile and settings ran, and that probe found ${record?.gaps ?? "?"} sandbox gap(s) (a refused host or socket, a missing worker secret) the stage would meet, so it was stopped; \`pendulum doctor --probe\` names each with its fix, and new work starts once a probe passes`;
 
