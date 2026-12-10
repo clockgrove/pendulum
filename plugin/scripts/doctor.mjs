@@ -47,7 +47,7 @@ import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal
 import { Lexer, Parser } from "../vendor/@actions/expressions/dist/index.js";
 import { forEachChild, parse as parseShell } from "../vendor/unbash/dist/parser.js";
 import { Binary, ContextAccess, FunctionCall, Grouping, IndexAccess, Literal, Logical, Unary } from "../vendor/@actions/expressions/dist/ast.js";
-import { renderWorkflow } from "./setup.mjs";
+import { renderWorkflow, usesTag } from "./setup.mjs";
 import { TokenType } from "../vendor/@actions/expressions/dist/lexer.js";
 import { dropOwned } from "./lib/fsafe.mjs";
 import { sdkCommand, vercelSdk } from "./lib/adapters/vercel-sdk.mjs";
@@ -412,10 +412,8 @@ export function secretReferences(text) {
   const dynamic = [];
   const exprs = [];
   const walk = (v, key) => {
-    if (typeof v === "string") {
-      for (const m of v.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) exprs.push(m[1]);
-      if (key === "if" && !v.includes("${{")) exprs.push(v);
-    } else if (Array.isArray(v)) v.forEach((x) => walk(x));
+    if (typeof v === "string") exprs.push(...expressionsOf(v, key === "if"));
+    else if (Array.isArray(v)) v.forEach((x) => walk(x));
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k);
   };
   walk(parseYaml(text));
@@ -610,6 +608,15 @@ export function pendulumRef(text) {
 /** A `vX.Y.Z` release's numbers, or null for any other ref (a commit, a floating vX.Y, a branch). */
 export const releaseOf = (ref) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(String(ref || ""))?.slice(1).map(Number) ?? null;
 
+/**
+ * The release the workflow's Action pin names (pendulumRef): a `vX.Y.Z` tag's numbers, or for a commit pin those of the
+ * `# vX.Y.Z` setup writes beside it (setup's usesTag); null for a bare commit, a floating tag or a branch.
+ */
+export function pinnedRelease(text) {
+  const ref = pendulumRef(text);
+  return releaseOf(ref) ?? (ref ? releaseOf(usesTag(text, `clockgrove/pendulum@${ref}`)) : null);
+}
+
 /** The first Pendulum release: every earlier tag is the product under its previous name, which reads none of Pendulum's names. */
 export const FIRST_RELEASE = [0, 10, 0];
 
@@ -633,14 +640,15 @@ export const PLUGIN_UPDATE =
 /**
  * The installed plugin (this process's, `version`) against the release the workflow pins: a session's skills and
  * scripts, and local mode's stages, are the plugin's, so one older than the pin follows an older Pendulum than the Action
- * runs. WARN when older, PASS otherwise; null when the workflow pins no `vX.Y.Z` release (a commit, a floating tag).
+ * runs. WARN when older, PASS otherwise; null when the workflow pins no release it names (pinnedRelease).
  */
 export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
-  const pin = releaseOf(pendulumRef(text));
+  const pin = pinnedRelease(text);
   const have = releaseOf(`v${version}`);
   if (!pin || !have) return null;
   const i = have.findIndex((n, k) => n !== pin[k]);
-  const pinned = `v${pin.join(".")}`;
+  const ref = pendulumRef(text);
+  const pinned = releaseOf(ref) ? ref : `${ref.slice(0, 12)} (v${pin.join(".")})`;
   if (i < 0 || have[i] > pin[i]) return PASS("plugin version", `the installed plugin is v${version}; the workflow pins clockgrove/pendulum@${pinned}`);
   return WARN("plugin version", `the installed plugin is v${version}, older than clockgrove/pendulum@${pinned}, which the workflow pins: a session's skills and local mode's stages run the older release`, PLUGIN_UPDATE);
 }
@@ -1058,14 +1066,25 @@ export function containerRunner(label) {
 
 /**
  * Pendulum's runner jobs need Linux: the agent launcher wants systemd-run, or unshare with cgroup v2 (runnerChecks).
- * Linux here is GitHub's ubuntu-* images, or a self-hosted label list holding `linux`, the default label GitHub gives a
- * self-hosted runner on Linux; not a container-only runner, and not a label that cannot be read.
+ * Read in GitHub's own label vocabulary (runnerOs): Linux when a label is an ubuntu-* image or the `linux` label GitHub
+ * gives a self-hosted runner on Linux; not Linux when a label names another OS that way (a windows-* or macos-* image,
+ * the `windows` or `macOS` label). Custom labels alone (a larger runner's `linux-x64-8core`, an ARC scale set's name,
+ * `[self-hosted, linux-arm64]`) say nothing GitHub defines, so the runner stays a candidate. Never a container-only
+ * runner, nor a label that cannot be read.
  */
 export function linuxRunner(label) {
   const labels = runnerLabels(label);
   if (!labels || containerRunner(label)) return false;
-  return labels.some((l) => /^ubuntu-/i.test(l) || l.toLowerCase() === "linux");
+  const os = labels.map(runnerOs).filter(Boolean);
+  return !os.length || os.includes("linux");
 }
+
+/** The OS a runner label names in GitHub's vocabulary: its hosted images' families (ubuntu-, windows-, macos-) and its self-hosted OS labels (Linux, Windows, macOS); null for any other label. */
+const runnerOs = (l) => {
+  const [, image, own] = /^(?:(ubuntu|windows|macos)-.|(linux|windows|macos)$)/i.exec(l) || [];
+  const os = (image || own || "").toLowerCase();
+  return os === "ubuntu" ? "linux" : os || null;
+};
 
 /** The distinct runner labels among `labels` that cannot be read (runnerLabels). */
 export function unreadableRunners(labels) {
@@ -1350,8 +1369,10 @@ export function varsInputCheck(text) {
  * this release's renderWorkflow renders them for the same route (the file's PENDULUM_SANDBOX), compared on structure by
  * workflowJobDiffs. A workflow rendered before a tick (any issue closing, the wake job, the launch jobs' tick on a failed
  * or deferred launch, the sweep's own wakes, the owed image build, an App's review on a Pendulum PR) leaves that wait to
- * GitHub's cron, which fires late or not at all. FAIL from a person's doctor run; WARN inside a run, as mergeTickCheck.
- * Null when the installed plugin is older than the release the workflow pins: its template is not that release's.
+ * GitHub's cron, which fires late or not at all: FAIL from a person's doctor run, WARN inside a run (as mergeTickCheck)
+ * or when the pin names no release (pinnedRelease), so the file may be another release's render. A difference in no
+ * tick (a step another release adds, such as a cache step) is a WARN. Null when the installed plugin is older than the
+ * release the workflow pins (pluginVersionCheck): its template is not that release's.
  */
 export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACTIONS, template = readFileSync(join(PLUGIN_ROOT, "workflow-template.yml"), "utf8"), version = PENDULUM_VERSION } = {}) {
   let doc = null;
@@ -1360,20 +1381,39 @@ export function ownedTickCheck(text, env = process.env, { job = !!env.GITHUB_ACT
   } catch {
     return WARN("dispatcher ticks", "the workflow file could not be parsed here", "re-run setup --apply workflow");
   }
-  // An installed plugin older than the release the workflow pins holds an older template (pluginVersionCheck names the update).
   if (pluginVersionCheck(text, version)?.status === "WARN") return null;
   const sandbox = String(doc?.env?.PENDULUM_SANDBOX ?? "").trim();
-  const diffs = workflowJobDiffs(doc, parseYaml(renderWorkflow(template, { sandbox, maintainer_ids: { raw: "" } })));
-  if (!diffs.length) return PASS("dispatcher ticks", `the triggers and jobs are this release's render${sandbox ? " (sandbox route)" : ""}: a closed issue, a failed launch and the waits only time ends tick the dispatcher on time`);
-  return (job ? WARN : FAIL)("dispatcher ticks", `the workflow differs from this release's render in ${diffs.join(", ")}: an Objective whose start failed or was deferred, whose blocker closed, or whose stage died, a review waiting for a third-party reviewer, a sandbox left to sweep or an image build an earlier day left, may stall until GitHub's cron fires, often hours late`, "re-render with pendulum-setup (setup --apply workflow) and commit the result");
+  const { ticks, other } = workflowJobDiffs(doc, parseYaml(renderWorkflow(template, { sandbox, maintainer_ids: { raw: "" } })));
+  const fix = "re-render with pendulum-setup (setup --apply workflow) and commit the result";
+  if (ticks.length) {
+    const unknown = pinnedRelease(text) ? "" : " (its Action pin names no release, so it may be another release's render)";
+    const also = other.length ? `; it also differs in ${other.join(", ")}` : "";
+    return (job || unknown ? WARN : FAIL)("dispatcher ticks", `the workflow's ticks differ from this release's render in ${ticks.join(", ")}${unknown}: an Objective whose start failed or was deferred, whose blocker closed, or whose stage died, a review waiting for a third-party reviewer, a sandbox left to sweep or an image build an earlier day left, may stall until GitHub's cron fires, often hours late${also}`, fix);
+  }
+  if (other.length) return WARN("dispatcher ticks", `every tick is this release's, but the workflow differs from its render in ${other.join(", ")}: rendered by an older or other release`, fix);
+  return PASS("dispatcher ticks", `the triggers and jobs are this release's render${sandbox ? " (sandbox route)" : ""}: a closed issue, a failed launch and the waits only time ends tick the dispatcher on time`);
 }
 
 /**
- * A workflow expression (an `if:`) as GitHub's expression library parses it, in a form two files compare by: parentheses
- * and a chain's grouping dropped, context and function names lower-cased, and a `fromJSON` list of numbers (the launch
- * gate's maintainer ids, the adopter's own) as one placeholder. The text itself when the library cannot parse it.
+ * A workflow value's expressions: each `${{ … }}` a string holds; for an `if:` (`cond`) that holds none, the whole
+ * condition, which GitHub reads as one expression.
  */
-export function expressionShape(src) {
+const expressionsOf = (v, cond = false) => {
+  if (typeof v !== "string") return [];
+  const wrapped = [...v.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+  return wrapped.length || !cond || !v.trim() ? wrapped : [v];
+};
+
+/** An expression's syntax tree from GitHub's expression library; throws when the library cannot parse it. */
+const parseExpression = (src) => new Parser(new Lexer(String(src)).lex().tokens, EXPRESSION_CONTEXTS, EXPRESSION_FUNCTIONS).parse();
+
+/**
+ * A workflow `if:` as GitHub's expression library parses it (bare, or wrapped in `${{ }}`: expressionsOf), in a form
+ * two files compare by: parentheses and a chain's grouping dropped, context and function names lower-cased, and a
+ * `fromJSON` list of numbers (the launch gate's maintainer ids, the adopter's own) as one placeholder. An expression the
+ * library cannot parse stays as its text.
+ */
+export function expressionShape(cond) {
   const shape = (n) => {
     if (n instanceof Grouping) return shape(n.group);
     if (n instanceof Logical) return [n.operator.lexeme, ...n.args.flatMap((a) => (a instanceof Logical && a.operator.lexeme === n.operator.lexeme ? shape(a).slice(1) : [shape(a)]))];
@@ -1389,11 +1429,14 @@ export function expressionShape(src) {
     }
     return ["star"];
   };
-  try {
-    return JSON.stringify(shape(new Parser(new Lexer(String(src)).lex().tokens, EXPRESSION_CONTEXTS, EXPRESSION_FUNCTIONS).parse()));
-  } catch {
-    return JSON.stringify(String(src));
-  }
+  const shapeOf = (src) => {
+    try {
+      return shape(parseExpression(src));
+    } catch {
+      return String(src);
+    }
+  };
+  return JSON.stringify(expressionsOf(cond, true).map(shapeOf));
 }
 
 /** Whether `text` is a JSON list of numbers only (an empty one included). */
@@ -1406,53 +1449,103 @@ const numberList = (text) => {
   }
 };
 
+/** The step ids the expressions in `values` (`[value, isIf]` pairs, expressionsOf) read as `steps.<id>`, from their syntax trees. */
+function stepsRead(values) {
+  const ids = new Set();
+  const visit = (n) => {
+    if (n instanceof IndexAccess && n.expr instanceof ContextAccess && n.expr.name.lexeme.toLowerCase() === "steps" && n.index instanceof Literal) ids.add(String(n.index.literal.coerceString()));
+    for (const v of Object.values(n)) for (const x of [v].flat()) if (x instanceof Object) visit(x);
+  };
+  for (const src of values.flatMap(([v, cond]) => expressionsOf(v, cond))) {
+    try {
+      visit(parseExpression(src));
+    } catch {
+      // an expression the library cannot parse reads no step
+    }
+  }
+  return ids;
+}
+
+/** Whether a step's `run` dispatches this workflow (`gh workflow run pendulum.yml …`), read from its bash syntax tree. */
+function dispatchesTick(run) {
+  if (typeof run !== "string") return false;
+  const want = JSON.stringify(["gh", "workflow", "run", "pendulum.yml"]);
+  let found = false;
+  const visit = (n) => {
+    if (found) return;
+    const words = n.type === "Command" && n.name ? [n.name, ...(n.suffix || []).filter((w) => w.type === "Word")].slice(0, 4) : [];
+    if (words.length === 4 && words.every(fixedWord) && JSON.stringify(words.map((w) => w.value)) === want) found = true;
+    else forEachChild(n, visit);
+  };
+  visit(parseShell(run));
+  return found;
+}
+
 /**
- * How the installed workflow `doc` (parsed) differs from `want` (this release's render for the same route) in what makes
- * its ticks: each rendered event's presence, `types`, crons and manual inputs; each rendered job's presence, `needs`,
- * `if:` (expressionShape) and outputs, and each of its steps' id, `if:` and `run`. The adopter's own values (the Action
- * pin, runners, secrets, the CI workflow's and the branch's names, maintainer ids) are not compared. One phrase per
- * difference; [] when none.
+ * A job's steps keyed so that a step added or removed around them does not move the key: `step <id>` for a step with an
+ * id, else the nth `tick step` (one that dispatchesTick), the nth `<action> step` of an action (its ref, which the
+ * adopter's Dependabot may move, left out), or the nth `run step`.
+ */
+function keyedSteps(jobDef) {
+  const seen = {};
+  const nth = (kind) => `${kind} ${(seen[kind] = (seen[kind] || 0) + 1)}`;
+  const key = (st) => (st?.id ? `step ${st.id}` : dispatchesTick(st?.run) ? nth("tick step") : typeof st?.uses === "string" ? nth(`${st.uses.split("@")[0]} step`) : nth("run step"));
+  return new Map((Array.isArray(jobDef?.steps) ? jobDef.steps : []).map((st) => [key(st), st]));
+}
+
+/**
+ * How the installed workflow `doc` (parsed) differs from `want` (this release's render for the same route), one phrase
+ * per difference. `ticks`, what makes its ticks: each rendered event's presence, `types`, crons and manual inputs; each
+ * rendered job's presence (one that ticks, has outputs or another job needs), `needs`, `if:` (expressionShape) and
+ * outputs; the presence, `if:` and `run` of each step that dispatches the workflow (dispatchesTick) or whose outputs the
+ * job's outputs or such a step's `if:` or `env` read. `other`, the rest: any other rendered step's presence, `if:` and
+ * `run`, and a step the render lacks. Steps match by keyedSteps, not by position. The adopter's own values (the Action
+ * pin, runners, secrets, the CI workflow's and the branch's names, maintainer ids) are not compared.
  */
 export function workflowJobDiffs(doc, want) {
-  const out = [];
+  const ticks = [];
+  const other = [];
   const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   const onOf = (d) => d?.on ?? d?.true ?? {};
   const have = onOf(doc);
   for (const [event, w] of Object.entries(onOf(want))) {
     const h = have?.[event];
-    if (h === undefined) out.push(`the ${event} trigger`);
+    if (h === undefined) ticks.push(`the ${event} trigger`);
     else if (event === "schedule") {
-      if (!same([h].flat().map((c) => c?.cron), [w].flat().map((c) => c?.cron))) out.push("the schedule's crons");
-    } else if (!same(h?.types, w?.types)) out.push(`the ${event} trigger's types`);
+      if (!same([h].flat().map((c) => c?.cron), [w].flat().map((c) => c?.cron))) ticks.push("the schedule's crons");
+    } else if (!same(h?.types, w?.types)) ticks.push(`the ${event} trigger's types`);
     else {
       const missing = Object.keys(w?.inputs || {}).filter((k) => !Object.hasOwn(h?.inputs || {}, k));
-      if (missing.length) out.push(`the ${event} input${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`);
+      if (missing.length) ticks.push(`the ${event} input${missing.length === 1 ? "" : "s"} ${missing.join(", ")}`);
     }
   }
   const jobs = doc?.jobs && typeof doc.jobs === "object" ? doc.jobs : {};
+  const needed = new Set(Object.values(want?.jobs || {}).flatMap((w) => [w?.needs ?? []].flat()));
   for (const [id, w] of Object.entries(want?.jobs || {})) {
+    const ws = keyedSteps(w);
+    const dispatching = [...ws.values()].filter((st) => dispatchesTick(st?.run));
+    const read = stepsRead([...Object.values(w?.outputs || {}).map((v) => [v, false]), ...dispatching.flatMap((st) => [[st.if, true], ...Object.values(st.env || {}).map((v) => [v, false])])]);
     const j = jobs[id];
     if (!j || typeof j !== "object") {
-      out.push(`the ${id} job`);
+      (dispatching.length || w?.outputs || needed.has(id) ? ticks : other).push(`the ${id} job`);
       continue;
     }
-    if (!same([j.needs ?? []].flat(), [w.needs ?? []].flat())) out.push(`the ${id} job's needs`);
-    if (expressionShape(j.if ?? "") !== expressionShape(w.if ?? "")) out.push(`the ${id} job's if condition`);
-    if (!same(j.outputs, w.outputs)) out.push(`the ${id} job's outputs`);
-    const hs = Array.isArray(j.steps) ? j.steps : [];
-    const ws = Array.isArray(w.steps) ? w.steps : [];
-    if (hs.length !== ws.length) {
-      out.push(`the ${id} job's steps (${hs.length}; the render has ${ws.length})`);
-      continue;
+    if (!same([j.needs ?? []].flat(), [w.needs ?? []].flat())) ticks.push(`the ${id} job's needs`);
+    if (expressionShape(j.if ?? "") !== expressionShape(w.if ?? "")) ticks.push(`the ${id} job's if condition`);
+    if (!same(j.outputs, w.outputs)) ticks.push(`the ${id} job's outputs`);
+    const hs = keyedSteps(j);
+    for (const [key, st] of ws) {
+      const to = dispatching.includes(st) || (st?.id && read.has(String(st.id))) ? ticks : other;
+      const h = hs.get(key);
+      if (!h) to.push(`the ${id} job's ${key} (missing)`);
+      else {
+        if (expressionShape(h.if ?? "") !== expressionShape(st.if ?? "")) to.push(`the ${id} job's ${key} if condition`);
+        if (!same(h.run, st.run)) to.push(`the ${id} job's ${key} run`);
+      }
     }
-    ws.forEach((st, i) => {
-      const at = `the ${id} job's step ${i + 1}${st.id ? ` (${st.id})` : ""}`;
-      if (!same(hs[i]?.id, st.id)) out.push(`${at} id`);
-      if (expressionShape(hs[i]?.if ?? "") !== expressionShape(st.if ?? "")) out.push(`${at} if condition`);
-      if (!same(hs[i]?.run, st.run)) out.push(`${at} run`);
-    });
+    for (const key of hs.keys()) if (!ws.has(key)) other.push(`the ${id} job's ${key} (not in the render)`);
   }
-  return out;
+  return { ticks, other };
 }
 
 /**

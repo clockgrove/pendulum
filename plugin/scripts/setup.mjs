@@ -401,8 +401,8 @@ export function workflowSettings(text) {
 /** A full commit SHA, as a `uses:` line pins one. */
 const COMMIT = /^[0-9a-f]{40}$/;
 
-/** The tag a `uses: OWNER/REPO@SHA # TAG` line of `text` names beside `uses` when it pins a commit SHA, else null. */
-const usesTag = (text, uses) => {
+/** The tag a `uses: OWNER/REPO@SHA # TAG` line of `text` names beside `uses` when it pins a commit SHA, as setup writes it (actionUses), else null. */
+export const usesTag = (text, uses) => {
   if (!COMMIT.test(uses.slice(uses.lastIndexOf("@") + 1))) return null;
   for (const line of String(text).split("\n")) {
     const m = /^\s*(?:-\s+)?uses:\s*(\S+)\s+#\s*(\S+)\s*$/.exec(line);
