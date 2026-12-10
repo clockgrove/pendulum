@@ -1,7 +1,8 @@
 // ESLint over plugin/, bench/ and tools/: correctness rules only, no style and no formatting. Each rule catches code
 // that throws or misbehaves at run time while unit tests stay green (they stub what they call). Run it with
 // `npm run lint --prefix tools/deps`; the Quality workflow runs the same.
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 import globals from "globals";
 
 // A local that hides an import: `import { startedAt }` and, inside a function, `const startedAt = Date.now()`, so a
@@ -206,6 +207,80 @@ const noMessageDecision = {
   },
 };
 
+// Hard-coded text matching: a regex or a string literal that decides on text (`/rate limit/.test(body)`,
+// `line.startsWith("Error:")`, `assert.match(out, /merged/)`). Text is prose someone can reword; decide on structure, and
+// in a test assert on the value the decision returns. Parsing a format (git's porcelain, a URL) is sometimes the only way
+// in, so the rules are ratchets: text-match-baseline.json holds each file's count when they came in, a file over its
+// count fails, and a new match lands only with its baseline raised in the same diff, where review sees it.
+const REPO = resolve(dirname(new URL(import.meta.url).pathname), "../..");
+const TEXT_MATCH_BASELINE = JSON.parse(readFileSync(new URL("./text-match-baseline.json", import.meta.url), "utf8"));
+const ratchet = (context, key, messageId) => {
+  const allowed = TEXT_MATCH_BASELINE[key][relative(REPO, context.filename)] ?? 0;
+  const hits = [];
+  return {
+    hits,
+    "Program:exit"() {
+      if (hits.length <= allowed) return;
+      const over = allowed ? ` This file may hold ${allowed} (tools/deps/text-match-baseline.json) and holds ${hits.length}.` : "";
+      for (const node of hits) context.report({ node, messageId, data: { over } });
+    },
+  };
+};
+const isRegex = (context, n) => {
+  if (!n) return false;
+  if (n.type === "Literal" && n.regex) return true;
+  if (n.type === "NewExpression" && n.callee.name === "RegExp") return true;
+  if (n.type !== "Identifier") return false;
+  let scope = context.sourceCode.getScope(n);
+  for (; scope; scope = scope.upper) {
+    const v = scope.set.get(n.name);
+    if (!v) continue;
+    const init = v.defs[0]?.node?.init;
+    return v.defs[0]?.node?.parent?.kind === "const" && !!init && ((init.type === "Literal" && !!init.regex) || (init.type === "NewExpression" && init.callee.name === "RegExp"));
+  }
+  return false;
+};
+const isText = (n) => n?.type === "Literal" && typeof n.value === "string";
+const noTextMatch = {
+  meta: { type: "problem", messages: { text: "A decision on hard-coded text; decide on structure (a field, a code, an exit status).{{over}}" } },
+  create(context) {
+    const r = ratchet(context, "no-text-match", "text");
+    return {
+      CallExpression(node) {
+        const c = node.callee.type === "ChainExpression" ? node.callee.expression : node.callee;
+        if (c.type !== "MemberExpression" || c.computed) return;
+        const name = c.property.name;
+        const [arg] = node.arguments;
+        if ((name === "test" || name === "exec") && isRegex(context, c.object)) r.hits.push(node);
+        else if (["match", "matchAll", "search"].includes(name) && (isRegex(context, arg) || isText(arg))) r.hits.push(node);
+        else if ((name === "startsWith" || name === "endsWith") && isText(arg)) r.hits.push(node);
+      },
+      "Program:exit": r["Program:exit"],
+    };
+  },
+};
+const noWordingAssert = {
+  meta: { type: "problem", messages: { wording: "An assertion on wording; assert on the value the decision returns.{{over}}" } },
+  create(context) {
+    const r = ratchet(context, "no-wording-assert", "wording");
+    const textCheck = (n) => {
+      const c = n?.type === "CallExpression" && (n.callee.type === "ChainExpression" ? n.callee.expression : n.callee);
+      return c?.type === "MemberExpression" && ["includes", "startsWith", "endsWith"].includes(c.property.name) && isText(n.arguments[0]) && !(c.object.type === "ArrayExpression");
+    };
+    return {
+      CallExpression(node) {
+        const c = node.callee;
+        const name = c.type === "MemberExpression" ? c.property.name : c.name;
+        const onAssert = c.type === "Identifier" ? c.name === "assert" : c.type === "MemberExpression" && (c.object.name === "assert" || c.object.property?.name === "assert");
+        if (!onAssert) return;
+        if (name === "match" || name === "doesNotMatch") r.hits.push(node);
+        else if ((name === "assert" || name === "ok" || name === "equal" || name === "strictEqual") && textCheck(node.arguments[0])) r.hits.push(node);
+      },
+      "Program:exit": r["Program:exit"],
+    };
+  },
+};
+
 export default [
   { ignores: ["plugin/vendor/**", "**/node_modules/**"] },
   {
@@ -213,7 +288,7 @@ export default [
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: globals.node },
     // Directives name rules this config leaves off on purpose; an unused one is no fault.
     linterOptions: { reportUnusedDisableDirectives: "off" },
-    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-message-decision": noMessageDecision } } },
+    plugins: { pendulum: { rules: { "no-shadowed-import": noShadowedImport, "no-message-decision": noMessageDecision, "no-text-match": noTextMatch } } },
     rules: {
       "pendulum/no-shadowed-import": "error",
       "no-undef": "error",
@@ -268,15 +343,16 @@ export default [
     },
   },
   // The product decides on structure; the bench may read a server's words where it proves what GitHub did.
-  { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error" } },
+  { files: ["plugin/scripts/**/*.mjs", "plugin/bin/pendulum"], rules: { "pendulum/no-message-decision": "error", "pendulum/no-text-match": "error" } },
   {
     files: ["plugin/test/*.test.mjs", "bench/test/*.test.mjs"],
-    plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-real-wait": noRealWait, "child-env-home": childEnvHome } } },
+    plugins: { tests: { rules: { "temp-import-first": tempImportFirst, "no-source-text": noSourceText, "no-real-wait": noRealWait, "child-env-home": childEnvHome, "no-wording-assert": noWordingAssert } } },
     rules: {
       "tests/temp-import-first": "error",
       "tests/no-source-text": ["error", { baseline: SOURCE_TEXT_BASELINE }],
       "tests/no-real-wait": ["error", { baseline: REAL_WAIT_BASELINE }],
       "tests/child-env-home": "error",
+      "tests/no-wording-assert": "error",
     },
   },
 ];

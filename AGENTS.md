@@ -1,9 +1,9 @@
 # Pendulum
 
-A GitHub Action (`action.yml`), a plugin (`plugin/`: skills, agents, task card, scripts, tests) and a bench (`bench/`). `npm test` runs every test and `npm run lint` the correctness lint. CI enforces the mechanical rules (lint, doc word budgets, skill format, vendored libraries, temp-folder hygiene, the per-PR job set). These are the rules it cannot check:
+A GitHub Action (`action.yml`), a plugin (`plugin/`: skills, agents, task card, scripts, tests) and a bench (`bench/`). `npm test` runs every test and `npm run lint` the correctness lint. CI enforces the mechanical rules (lint, including ratchets on hard-coded text matching in code and wording assertions in tests; doc word budgets, skill format, vendored libraries, temp-folder hygiene, the per-PR job set). These are the rules it cannot check:
 
 - **No back-compat before 1.0.** Change a record, marker, setting or format in place: no migrations, no code that reads the old form and the new, no tests that old data still reads.
-- **One regression test per fix:** the smallest unit test of the decision that fails without the fix. No case tables, wording or snapshot assertions, and no end-to-end run where a unit test covers the rule.
+- **One regression test per fix:** the smallest unit test of the decision that fails without the fix. No case tables or snapshot assertions, and no end-to-end run where a unit test covers the rule.
 - **No fake GitHub.** A test never stands a server or a stubbed client in for GitHub's API; it hands the decision GitHub's data as plain values. What GitHub itself does is proven by a `bench/drill.mjs` scenario on the scratch repository: a change to how Pendulum acts on GitHub names the scenario that covers it, or adds one.
 - **Decide on structure** (harness JSON, GitHub fields, exit codes, counts), never on prose, a magic number, a fixed wait or a name match. Where no exact check answers, ask the decision model (`plugin/scripts/lib/decider.mjs`). Policy constants a person owns stay constants.
 - **No reflex limits.** A cap on size, concurrency or count names beside it the measured cause that makes more fail; fix the mechanism first.
