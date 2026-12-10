@@ -58,6 +58,15 @@ const check = (name, status, detail = "", fix = "") => ({ name, status, detail, 
 const PASS = (n, d) => check(n, "PASS", d);
 const WARN = (n, d, f) => check(n, "WARN", d, f);
 const FAIL = (n, d, f) => check(n, "FAIL", d, f);
+/** A harness's credential row (`<harness> credential`): its `kind`, `credential`, is what accountRow names an account's secret on. */
+const credential = (h, status, detail = "", fix = "") => ({ ...check(`${h} credential`, status, detail, fix), kind: "credential" });
+/**
+ * Doctor row `c` as a stage on an account sees it (`env`: the stage's environment, lib/accounts.mjs routeStageAccount;
+ * `h`: its harness): a credential row's (`kind` credential) FAIL line and any fix name the account's own secret
+ * (accountSecretText), so a fix never sets the default account's; a PASS or WARN row says what is there, as it is
+ * named. Any other row, or no account, is `c` as it is.
+ */
+export const accountRow = (c, env, h) => (routeStageAccount(env) && c?.kind === "credential" ? { ...c, detail: c.status === "FAIL" ? accountSecretText(c.detail, env, h) : c.detail, fix: c.fix ? accountSecretText(c.fix, env, h) : c.fix } : c);
 
 /** The one-page cap for a SKILL.md; the only place the number lives. */
 export const SKILL_PAGE = { lines: 60, words: 700 };
@@ -90,23 +99,21 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
   // never sets the default account's.
   const account = routeStageAccount(given);
   const env = routeCredentialEnv(given);
-  // A FAIL's line and any fix name the account's secret; a PASS or WARN row says what is there, as it is named.
-  const named = (c) => (account && / credential$/.test(c.name) ? { ...c, detail: c.status === "FAIL" ? accountSecretText(c.detail, given, h) : c.detail, fix: c.fix ? accountSecretText(c.fix, given, h) : c.fix } : c);
   // Job-level credential variables (the default account's, or a gateway key) a stage on an account never uses: named.
   const jobLevel = account ? jobLevelCredentials(given) : [];
-  if (jobLevel.length) out.push(WARN(`${h} credential`, `${jobLevel.join(", ")} ${jobLevel.length === 1 ? "is a job-level variable" : "are job-level variables"}, which a stage on account \`${account}\` never uses`, "remove them from the workflow's env block: each account's credential is its own secret, passed to the stage's step as its input"));
+  if (jobLevel.length) out.push(credential(h, "WARN", `${jobLevel.join(", ")} ${jobLevel.length === 1 ? "is a job-level variable" : "are job-level variables"}, which a stage on account \`${account}\` never uses`, "remove them from the workflow's env block: each account's credential is its own secret, passed to the stage's step as its input"));
   // A developer's run: the job's credential is a secret (checked by name under secrets); here the CLI's own login runs.
   const planToken = h === "claude" && (inputs.claudeCodeOauthToken || env.CLAUDE_CODE_OAUTH_TOKEN);
   // A person's shell checking a repository on the Actions route with `credential: plan`: the stages run on the
   // CLAUDE_CODE_OAUTH_TOKEN secret (secretChecks checks it by name), which this shell never holds.
   if (h === "claude" && inputs.credential === "plan" && !planToken && !env.GITHUB_ACTIONS && !local) {
-    out.push(WARN("claude credential", PLAN_ROW.detail, PLAN_ROW.fix));
+    out.push(credential("claude", "WARN", PLAN_ROW.detail, PLAN_ROW.fix));
     if (probe) out.push(await probeHarness({ inputs: { ...inputs, credential: "login" }, env }));
     return out;
   }
   const localFallback = !env.GITHUB_ACTIONS && ((inputs.credential === "api" && !hasApiCredential({ harness: h, inputs, env })) || (inputs.credential === "plan" && !planToken));
   if (inputs.credential === "login" || localFallback) {
-    out.push(env.GITHUB_ACTIONS ? FAIL(`${h} credential`, "credential: login inside Actions", "use api (ANTHROPIC_API_KEY, CODEX_API_KEY or the job token) or plan on your own repository") : WARN(`${h} credential`, `the ${CLI[h].bin} CLI's own login on this machine${localFallback ? " (no API credential present; local fallback)" : ""}`, "a developer's run; unattended runs bill an API credential"));
+    out.push(env.GITHUB_ACTIONS ? credential(h, "FAIL", "credential: login inside Actions", "use api (ANTHROPIC_API_KEY, CODEX_API_KEY or the job token) or plan on your own repository") : credential(h, "WARN", `the ${CLI[h].bin} CLI's own login on this machine${localFallback ? " (no API credential present; local fallback)" : ""}`, "a developer's run; unattended runs bill an API credential"));
     if (probe) out.push(await probeHarness({ inputs, env }));
     return out;
   }
@@ -115,15 +122,15 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
     const oauth = inputs.claudeCodeOauthToken || env.CLAUDE_CODE_OAUTH_TOKEN;
     const fed = !!(env.ACTIONS_ID_TOKEN_REQUEST_URL && inputs.anthropicOidcExchangeUrl);
     if (inputs.credential === "plan") {
-      if (!oauth) out.push(FAIL("claude credential", "credential: plan but CLAUDE_CODE_OAUTH_TOKEN is absent", "claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN; or credential: api"));
-      else out.push(WARN("claude credential", PLAN_ROW.detail, PLAN_ROW.fix));
+      if (!oauth) out.push(credential("claude", "FAIL", "credential: plan but CLAUDE_CODE_OAUTH_TOKEN is absent", "claude setup-token, then gh secret set CLAUDE_CODE_OAUTH_TOKEN; or credential: api"));
+      else out.push(credential("claude", "WARN", PLAN_ROW.detail, PLAN_ROW.fix));
       // credentialEnv gives the harness the plan token alone, so a key beside it is never used.
-      if (key) out.push(WARN("claude credential", "ANTHROPIC_API_KEY is also set and goes unused: credential: plan runs on CLAUDE_CODE_OAUTH_TOKEN alone", "delete the ANTHROPIC_API_KEY secret, or set credential: api to bill it instead"));
-    } else if (key) out.push(PASS("claude credential", "ANTHROPIC_API_KEY present"));
-    else if (fed) out.push(PASS("claude credential", "workload identity federation configured (id-token: write, exchange URL set)"));
-    else if (account) out.push(FAIL("claude credential", "no ANTHROPIC_API_KEY for this account", "gh secret set ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN with credential: plan); an account takes no federation"));
-    else out.push(FAIL("claude credential", "no ANTHROPIC_API_KEY and no federation", "gh secret set ANTHROPIC_API_KEY, or add id-token: write and anthropic_oidc_exchange_url"));
-    if (inputs.credential !== "plan" && oauth) out.push(WARN("claude credential", "CLAUDE_CODE_OAUTH_TOKEN is set on an api run", "remove it; a present API key silently wins, but a plan token must never reach unattended runs"));
+      if (key) out.push(credential("claude", "WARN", "ANTHROPIC_API_KEY is also set and goes unused: credential: plan runs on CLAUDE_CODE_OAUTH_TOKEN alone", "delete the ANTHROPIC_API_KEY secret, or set credential: api to bill it instead"));
+    } else if (key) out.push(credential("claude", "PASS", "ANTHROPIC_API_KEY present"));
+    else if (fed) out.push(credential("claude", "PASS", "workload identity federation configured (id-token: write, exchange URL set)"));
+    else if (account) out.push(credential("claude", "FAIL", "no ANTHROPIC_API_KEY for this account", "gh secret set ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN with credential: plan); an account takes no federation"));
+    else out.push(credential("claude", "FAIL", "no ANTHROPIC_API_KEY and no federation", "gh secret set ANTHROPIC_API_KEY, or add id-token: write and anthropic_oidc_exchange_url"));
+    if (inputs.credential !== "plan" && oauth) out.push(credential("claude", "WARN", "CLAUDE_CODE_OAUTH_TOKEN is set on an api run", "remove it; a present API key silently wins, but a plan token must never reach unattended runs"));
   }
   if (h === "codex") {
     // Codex's JSONL names no model, so the worker prices tokens by the `model` input; without it the row is of unknown cost.
@@ -138,27 +145,27 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
     const key = inputs.codexApiKey || env.CODEX_API_KEY;
     const gateway = inputs.codexGatewayKey;
     // A ChatGPT login never runs on GitHub Actions or the cloud sandbox (harness.mjs CODEX_LOGIN_REFUSED, #267).
-    if (env.GITHUB_ACTIONS && [gateway, key].some(chatgptLogin)) out.push(FAIL("codex credential", "the Codex credential is a ChatGPT login (an auth.json or its access token), not an API key", "OpenAI advises an API key for CI: set CODEX_API_KEY or PENDULUM_CODEX_GATEWAY_KEY to one, or run that account in local mode"));
+    if (env.GITHUB_ACTIONS && [gateway, key].some(chatgptLogin)) out.push(credential("codex", "FAIL", "the Codex credential is a ChatGPT login (an auth.json or its access token), not an API key", "OpenAI advises an API key for CI: set CODEX_API_KEY or PENDULUM_CODEX_GATEWAY_KEY to one, or run that account in local mode"));
     else if (gateway) {
-      if (env.PENDULUM_CODEX_GATEWAY_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_GATEWAY_KEY) out.push(WARN("codex credential", "PENDULUM_CODEX_GATEWAY_KEY is a job-level variable", "pass it as the codex_gateway_key input so only the harness child sees it"));
-      else out.push(PASS("codex credential", `PENDULUM_CODEX_GATEWAY_KEY present, step-scoped: Codex runs through the Vercel AI Gateway${key ? "; CODEX_API_KEY is set too and goes unused (the gateway key wins)" : ""}`));
+      if (env.PENDULUM_CODEX_GATEWAY_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_GATEWAY_KEY) out.push(credential("codex", "WARN", "PENDULUM_CODEX_GATEWAY_KEY is a job-level variable", "pass it as the codex_gateway_key input so only the harness child sees it"));
+      else out.push(credential("codex", "PASS", `PENDULUM_CODEX_GATEWAY_KEY present, step-scoped: Codex runs through the Vercel AI Gateway${key ? "; CODEX_API_KEY is set too and goes unused (the gateway key wins)" : ""}`));
       // Unused, but a job-level CODEX_API_KEY is still in the job's environment for every step.
-      if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(WARN("codex credential", "CODEX_API_KEY is a job-level variable (unused: the gateway key wins)", "remove it from the job's env, or pass it as the codex_api_key input"));
+      if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(credential("codex", "WARN", "CODEX_API_KEY is a job-level variable (unused: the gateway key wins)", "remove it from the job's env, or pass it as the codex_api_key input"));
       if (probe) out.push(await gatewayKeyProbe(gateway));
-    } else if (!key) out.push(FAIL("codex credential", "no Codex credential: PENDULUM_CODEX_GATEWAY_KEY and CODEX_API_KEY absent", "gh secret set PENDULUM_CODEX_GATEWAY_KEY (a Vercel AI Gateway key with a budget) or CODEX_API_KEY; the action passes it to the harness step only"));
-    else if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(WARN("codex credential", "CODEX_API_KEY is a job-level variable", "pass it as the codex_api_key input so only the harness child sees it"));
-    else out.push(PASS("codex credential", "CODEX_API_KEY present, step-scoped"));
+    } else if (!key) out.push(credential("codex", "FAIL", "no Codex credential: PENDULUM_CODEX_GATEWAY_KEY and CODEX_API_KEY absent", "gh secret set PENDULUM_CODEX_GATEWAY_KEY (a Vercel AI Gateway key with a budget) or CODEX_API_KEY; the action passes it to the harness step only"));
+    else if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(credential("codex", "WARN", "CODEX_API_KEY is a job-level variable", "pass it as the codex_api_key input so only the harness child sees it"));
+    else out.push(credential("codex", "PASS", "CODEX_API_KEY present, step-scoped"));
     // Codex reports no service tier, and an OpenAI project can make Fast its default for every request that names none
     // (Pendulum's never do): the Codex price table's dollars assume Standard (codex-prices.json).
     if (key && !gateway && !(env.GITHUB_ACTIONS && chatgptLogin(key))) out.push(WARN("codex tier", CODEX_TIER_ROW.detail, CODEX_TIER_ROW.fix));
   }
   if (h === "copilot") {
     const tok = inputs.copilotGithubToken || env.COPILOT_GITHUB_TOKEN;
-    if (!tok) out.push(FAIL("copilot credential", "no token for Copilot", "gh secret set COPILOT_GITHUB_TOKEN to a fine-grained token with only the Copilot Requests permission (the job's own token can write, so it is never used)"));
+    if (!tok) out.push(credential("copilot", "FAIL", "no token for Copilot", "gh secret set COPILOT_GITHUB_TOKEN to a fine-grained token with only the Copilot Requests permission (the job's own token can write, so it is never used)"));
     else out.push(await copilotWriteProbe({ repo: inputs.repo, token: tok }));
   }
   if (probe) out.push(await probeHarness({ inputs, env: given }));
-  return out.map(named);
+  return out.map((c) => accountRow(c, given, h));
 }
 
 /**

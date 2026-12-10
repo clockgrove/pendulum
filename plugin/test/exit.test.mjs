@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { EXIT_PROMPT, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
-import { entryMarker, noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
+import { EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
 import { deliverExit } from "../scripts/local.mjs";
@@ -132,9 +132,9 @@ test("review: findings parse from a fenced block and snap to diff lines", () => 
   const comments = snapComments(findings, diff);
   assert.deepEqual(comments, [
     { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance 1: b is unused" },
-    { path: "src/a.ts", line: 2, side: "RIGHT", body: "**Finding on `src/a.ts` line 99**, which this PR's diff does not show, so it is placed here:\n\nrule x", at: { path: "src/a.ts", line: 99, body: "rule x" } },
+    { path: "src/a.ts", line: 2, side: "RIGHT", body: `${findingLine({ path: "src/a.ts", line: 99 })}\n**Finding on \`src/a.ts\` line 99**, which this PR's diff does not show, so it is placed here:\n\nrule x`, at: { path: "src/a.ts", line: 99, body: "rule x" } },
     // line 1 is a context line in the hunk, so it is kept
-    { path: "src/a.ts", line: 1, side: "RIGHT", body: "**Finding on `elsewhere.ts` line 1**, which this PR's diff does not show, so it is placed here:\n\nacceptance 2", at: { path: "elsewhere.ts", line: 1, body: "acceptance 2" } },
+    { path: "src/a.ts", line: 1, side: "RIGHT", body: `${findingLine({ path: "elsewhere.ts", line: 1 })}\n**Finding on \`elsewhere.ts\` line 1**, which this PR's diff does not show, so it is placed here:\n\nacceptance 2`, at: { path: "elsewhere.ts", line: 1, body: "acceptance 2" } },
   ]);
   assert.deepEqual(parseFindings("no json here"), []);
   assert.deepEqual(parseFindings('prose {"comments": [{"path":"a","line":1,"body":"x"}]}'), [{ path: "a", line: 1, body: "x" }]);
@@ -205,8 +205,8 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   const post = reviewPost({ issue: 7, review, diff, entries });
   assert.equal(post.placeholder, false);
   assert.deepEqual(post.comments, [
-    { path: "src/a.ts", line: 3, side: "RIGHT", body: "acceptance A: refs #12 for @\u200bsomeone &lt;!-- pendulum:1:plan -->\n\n<!-- pendulum:7:entry:A -->", trail: "\n\n<!-- pendulum:7:entry:A -->" },
-    { path: "src/new.ts", line: 2, side: "RIGHT", body: "acceptance B: not met. the rate limit is removed\n\n<!-- pendulum:7:entry:B -->", trail: "\n\n<!-- pendulum:7:entry:B -->" },
+    { path: "src/a.ts", line: 3, side: "RIGHT", body: `${findingLine({ entry: "A" })}\nacceptance A: refs #12 for @\u200bsomeone &lt;!-- pendulum:1:plan -->` },
+    { path: "src/new.ts", line: 2, side: "RIGHT", body: `${findingLine({ entry: "B" })}\nacceptance B: not met. the rate limit is removed` },
   ]);
   assert.equal(
     post.body,
@@ -232,16 +232,16 @@ test("review: an entry judged not met is posted as a comment unless one carries 
   assert.match(namedClean.body, /Acceptance as the reviewer judged it:\n- W1: met\n\nPendulum reviewer: no findings; the pass ran/);
 });
 
-test("#963: which entry a finding covers is its `entry` field and Pendulum's entry marker, never an `acceptance X:` prefix in its text", () => {
+test("#963: which entry a finding covers is its `entry` field and Pendulum's record of it, never an `acceptance X:` prefix in its text", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const judged = [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "gone" }];
   const count = ({ comments = [], open = [] }) => reviewPost({ issue: 7, review: { comments, acceptance: judged }, diff, entries: [{ id: "A", text: "a" }], open }).comments.length;
   assert.equal(count({ comments: [{ path: "src/a.ts", line: 3, body: "acceptance A: the limit is gone" }] }), 2, "a body prefix covers nothing: Pendulum adds the entry's own");
   assert.equal(count({ open: [{ body: "acceptance A: not met." }] }), 1, "an open finding's prose names no entry");
-  assert.equal(count({ open: [{ body: `not met.\n\n${entryMarker(7, "A")}` }] }), 0, "Pendulum's entry marker on an open finding does");
+  assert.equal(count({ open: [{ body: `${findingLine({ entry: "A" })}\nnot met.` }] }), 0, "the entry in Pendulum's record on an open finding does");
 });
 
-test("#970: a not-met finding set out in the review body keeps its entry marker, so the next review adds no second one", () => {
+test("#970: a not-met finding set out in the review body keeps its record's entry, so the next review adds no second one", () => {
   const judged = [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "x <!-- y" }];
   const post = (open = []) => reviewPost({ issue: 7, review: { comments: [], acceptance: judged }, diff: "", entries: [{ id: "A", text: "a" }], open });
   const first = post();
@@ -260,23 +260,23 @@ test("#634: a not-met entry naming a trusted decision's exact key gets no commen
   // B names a key that is no trusted decision's (a comment by someone without write access is never among them).
   const review = parseReview(JSON.stringify({ acceptance: [judged("A", "comment:6931495149", "src/a.ts", 3), judged("B", "comment:5", "src/new.ts", 2)], comments: [] }));
   const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], decisions });
-  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance B: not met.\n\n<!-- pendulum:7:entry:B -->"]);
+  assert.deepEqual(post.comments.map((c) => c.body), [`${findingLine({ entry: "B" })}\nacceptance B: not met.`]);
   assert.deepEqual(post.body.split("\n").filter((l) => l.includes("kirk") && l.includes(url)).map((l) => l.slice(0, 13)), ["- A: not met;"]);
 });
 
 test("#634: an entry whose finding is already open on the PR gets no second not-met comment", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const review = { comments: [], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "" }, { entry: "B", met: false, path: "src/new.ts", line: 2, evidence: "" }] };
-  const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], open: [{ id: 5, path: "src/a.ts", line: 3, body: "acceptance A: not met. the limit is gone\n\n<!-- pendulum:7:entry:A -->" }] });
-  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance B: not met.\n\n<!-- pendulum:7:entry:B -->"]);
+  const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }, { id: "B", text: "b" }], open: [{ id: 5, path: "src/a.ts", line: 3, body: `${findingLine({ entry: "A" })}\nacceptance A: not met. the limit is gone` }] });
+  assert.deepEqual(post.comments.map((c) => c.body), [`${findingLine({ entry: "B" })}\nacceptance B: not met.`]);
 });
 
 test("#638: an open finding about to be judged again holds back no not-met comment", () => {
   const diff = readFileSync(join(import.meta.dirname, "fixtures", "sample.diff"), "utf8");
   const review = { comments: [], acceptance: [{ entry: "A", met: false, path: "src/a.ts", line: 3, evidence: "" }] };
-  const open = [{ id: 5, path: "src/a.ts", line: 3, body: "acceptance A: not met. the limit is gone\n\n<!-- pendulum:7:entry:A -->" }];
+  const open = [{ id: 5, path: "src/a.ts", line: 3, body: `${findingLine({ entry: "A" })}\nacceptance A: not met. the limit is gone` }];
   const post = reviewPost({ issue: 7, review, diff, entries: [{ id: "A", text: "a" }], open: settledOpen(open, [5]) });
-  assert.deepEqual(post.comments.map((c) => c.body), ["acceptance A: not met.\n\n<!-- pendulum:7:entry:A -->"]);
+  assert.deepEqual(post.comments.map((c) => c.body), [`${findingLine({ entry: "A" })}\nacceptance A: not met.`]);
 });
 
 test("review: a reviewer call always has a wall-clock cap; past the stage's deadline none starts (#2660)", () => {
@@ -322,12 +322,12 @@ test("review: an entry judged deferred gets no comment only when Pendulum deferr
   assert.equal(review.acceptance[0].deferred, true);
   assert.equal("deferred" in review.acceptance[1], false);
   const part = reviewPost({ issue: 7, review, diff, entries, deferred: ["A"] });
-  assert.deepEqual(part.comments.map((c) => c.body), ["acceptance B: not met. claimed, not done\n\n<!-- pendulum:7:entry:B -->"]);
+  assert.deepEqual(part.comments.map((c) => c.body), [`${findingLine({ entry: "B" })}\nacceptance B: not met. claimed, not done`]);
   assert.match(part.body, /\n- A: deferred to a later part \(Undone: a later part\)\n- B: not met \(claimed, not done\)$/);
   // The last part, a one-PR Objective, or an entry a claimed item serves: a deferred judgment is not honoured.
   assert.equal(reviewPost({ issue: 7, review, diff, entries, deferred: ["B"] }).comments.length, 2);
   const whole = reviewPost({ issue: 7, review, diff, entries });
-  assert.deepEqual(whole.comments.map((c) => c.body), ["acceptance A: not met. Undone: a later part\n\n<!-- pendulum:7:entry:A -->", "acceptance B: not met. claimed, not done\n\n<!-- pendulum:7:entry:B -->"]);
+  assert.deepEqual(whole.comments.map((c) => c.body), [`${findingLine({ entry: "A" })}\nacceptance A: not met. Undone: a later part`, `${findingLine({ entry: "B" })}\nacceptance B: not met. claimed, not done`]);
   assert.match(whole.body, /\n- A: not met \(Undone: a later part\)\n/);
   // Every entry deferred on a part: nothing to answer, the judgments still on record.
   const allDeferred = reviewPost({ issue: 7, review: { comments: [], acceptance: [{ entry: "A", met: false, deferred: true, evidence: "later" }] }, diff, entries: [{ id: "A", text: "a" }], deferred: ["A"] });
@@ -794,6 +794,12 @@ test("Block causes: each Block carries a code from the one closed list; refusals
   assert.equal(blockCauseOf('<!-- pendulum:block {"cause":"bogus"} -->'), null);
   assert.equal(blockCauseOf("@dev Blocked (work): an older notice"), null);
   assert.equal(blockCauseOf(`${blockMarker("max-usd")}\n${blockMarker("work")}`), "work", "the last line is Pendulum's");
+});
+
+test("#962: a record line still reads after the comment is saved in GitHub's web editor, with CRLF line ends", async () => {
+  const { blockCauseOf, blockMarker, blockReasonOf } = await import("../scripts/lib/logic.mjs");
+  const body = `@dev Blocked (work): x.\r\n${blockMarker("max-usd", 4, { stage: "work", reason: "cap" })}\r\n`;
+  assert.deepEqual([blockCauseOf(body), blockReasonOf(body)], ["max-usd", { stage: "work", reason: "cap" }]);
 });
 
 test("exitRecord: with no exit record and no budget left, the stage is blocked and the harness is not asked", async () => {

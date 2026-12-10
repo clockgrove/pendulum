@@ -194,8 +194,8 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable, because it gates a merge.
 
-- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`. The comment's first line reads `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`; a follow-up asking only for a test adds `· asks: test`.
-- **A finding of Pendulum's reviewer with no class line,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
+- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`. The comment opens with `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`; a follow-up asking only for a test adds `· asks: test`. Pendulum reads the class from a hidden record, not this line.
+- **A finding of Pendulum's reviewer with no class,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
 - **After the answer round,** an open `blocking` finding Blocks. Each open `follow-up` gets a reply, its thread is resolved, and the PR merges. One comment on the Objective lists them.
 - **The answer pass's commits get no second review** unless they touch a file a `blocking` finding was raised on.
 

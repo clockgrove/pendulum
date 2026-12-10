@@ -28,7 +28,7 @@ import { runError } from "./adapters/decider-harness.mjs";
 import { listComments, listReviewComments, postReply, rest, resolveThread, reviewThreads } from "./github.mjs";
 import { parseReplies, sanitize } from "./handoff.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
-import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, findingDecision, handledReply, isBodyFindingId, isSelf, marker, promptDiff, selfLogin, trustedAuthor } from "./logic.mjs";
+import { CODE_SCANNING, acceptanceEntries, commandText, dependencyFile, findingAsks, findingDecision, handledReply, isBodyFindingId, isSelf, marker, promptDiff, selfLogin, splitFinding, trustedAuthor } from "./logic.mjs";
 import { runValidation } from "./checkout.mjs";
 import { backend } from "./backend.mjs";
 import { USAGE_LIMIT, runHarness, scrubbedEnv } from "./harness.mjs";
@@ -661,7 +661,7 @@ export function handledDue({ issue, repoFull, prNumber, findings = [], answered 
   const own = new Set(answered.map((f) => String(f.id)));
   const due = new Map();
   for (const f of findings) {
-    const writerId = findingDecision(f, issue);
+    const writerId = findingDecision(f);
     const t = writerId ? threads.get(writerId) : null;
     if (handledOpen(t) && t.path && t.path === f.path && byKey.has(`line:${writerId}`) && !own.has(writerId) && !due.has(writerId)) {
       due.set(writerId, { decision: byKey.get(`line:${writerId}`), answerUrl: f.html_url || `https://github.com/${repoFull}/pull/${prNumber}#discussion_r${f.id}`, commit: head, verdict: yes.get(String(f.id)) ?? null });
@@ -969,7 +969,7 @@ function followUpEntry(issue, f, { prNumber, repoFull, short = false }) {
   const by = f.from ? `\`${sanitize(f.from, { max: 60 }).replace(/[`\n]/g, "")}\`` : `Pendulum's reviewer${isBodyFindingId(f.id) ? " (review body)" : ""}`;
   const head = `- PR #${Number(prNumber)} [\`${place}\`](${findingLink(f, { repoFull, prNumber })}), raised by ${by} ${marker(issue, "follow-up-finding", f.id)}`;
   if (short) return head;
-  return [head, `  - Finding: ${oneLine(f.body) || "(no text)"}`, `  - Answer: ${(f.earlier && oneLine(f.earlier)) || "(none)"}`].join("\n");
+  return [head, `  - Finding: ${oneLine(splitFinding(f.body).text) || "(no text)"}`, `  - Answer: ${(f.earlier && oneLine(f.earlier)) || "(none)"}`].join("\n");
 }
 
 /**

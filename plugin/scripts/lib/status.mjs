@@ -8,7 +8,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, dependenciesRefused, evaluateChecks, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, lastRecord, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
@@ -125,38 +125,38 @@ export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum
 
 /**
  * Blocked Objective `number`'s reason from its `comments`: the newest Blocked notice of Pendulum's own (`own`), never
- * anyone else's paste, as {stage, cause, text, url}; null when there is none.
+ * anyone else's paste, as {stage, cause, text, url}, from its record (logic.mjs blockMarker, blockReasonOf): a notice
+ * written before its record held the stage and reason gives those as null. Null when there is no notice.
  */
 export function blockedReasonOf(comments, number, own) {
   const notice = comments.filter((c) => own(c) && String(c.body || "").startsWith(`<!-- pendulum:${number}:blocked:`)).at(-1);
-  const line = notice && /^Blocked \(([^)\n]*)\): ([^\n]*)/m.exec(notice.body);
-  return line ? { stage: plain(line[1], 40), cause: blockCauseOf(notice.body), text: plain(line[2], 300), url: notice.html_url ?? null } : null;
+  if (!notice) return null;
+  const r = blockReasonOf(notice.body);
+  return { stage: r?.stage ? plain(r.stage, 40) : null, cause: blockCauseOf(notice.body), text: r?.reason ? plain(r.reason, 300) : null, url: notice.html_url ?? null };
 }
 
 /** The newest of `comments` that is Pendulum's own (`own`) and whose body starts with `prefix`. */
 const newestOwn = (comments, own, test) => (comments || []).filter((c) => own(c) && test(String(c.body || ""))).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)).at(-1) ?? null;
 
-/** A progress comment's Now row (progress-card.mjs): its time cell's hidden UTC stamp (nowStamp), then its step cell. */
-const NOW_ROW = /^\| [^|\n]*?(?:<!-- (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->)? \| \*\*Now:\*\* ([^\n]*?) \| running \|/m;
-
 /**
  * Objective `number`'s stage as its newest progress comment of Pendulum's own (`own`) records it: {stage, ended (the
- * final spend line's exit; null while it runs), step (the Now row's words; null between steps), since (the Now row's
- * start, ISO; null when unrecorded), asOf (the comment's last write), url}; null when there is none.
+ * final spend line's exit; null while it runs), step (the Now row's words, from its record: progress-card.mjs nowRecord;
+ * null between steps), since (the step's start, ISO; null when unrecorded), asOf (the comment's last write), url}; null
+ * when there is none.
  */
 export function progressNowOf(comments, number, own) {
   const marker = new RegExp(`^<!-- pendulum:${number}:progress:(work|review):[^\\n]* -->`);
   const c = newestOwn(comments, own, (b) => marker.test(b));
   if (!c) return null;
   const parts = spendParts(c.body);
-  const row = NOW_ROW.exec(c.body);
-  return { stage: marker.exec(c.body)[1], ended: parts && !parts.running ? (parts.exit ?? null) : null, step: row ? plain(row[2], 300) : null, since: row?.[1] ?? null, asOf: c.updated_at ?? c.created_at ?? null, url: c.html_url ?? null };
+  const now = lastRecord(c.body, "now");
+  return { stage: marker.exec(c.body)[1], ended: parts && !parts.running ? (parts.exit ?? null) : null, step: typeof now?.step === "string" ? plain(now.step, 300) : null, since: typeof now?.since === "string" ? now.since : null, asOf: c.updated_at ?? c.created_at ?? null, url: c.html_url ?? null };
 }
 
 /** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */
 const QUESTION_LABEL = Object.keys(STATE_LABELS).find((l) => STATE_LABELS[l] === "Question");
-/** A Question notice's line (session.mjs questionNotice), after the `@<notify> ` mention it carries when one is set. */
-const QUESTION_LINE = /^(?:@\S+ )?Question \(([^)\n]*)\): ([^\n]*)/m;
+/** A Question notice's record (session.mjs questionNotice): `{stage, text}`, the stage that asked and the question. */
+const questionRecord = (body) => lastRecord(body, "question");
 
 /**
  * Objective `number`'s current Question from Pendulum's own notices (`own`) posted or edited since `since` (the issue's
@@ -171,9 +171,10 @@ export function questionOf(comments, number, own, since) {
   const current = (comments || []).filter((c) => Math.max(Date.parse(c.created_at) || 0, Date.parse(c.updated_at) || 0) >= at);
   const latest = newestOwn(current, own, (b) => marker.test(b));
   if (!latest) return null;
-  const asked = newestOwn(current, own, (b) => marker.test(b) && QUESTION_LINE.test(b));
-  const line = asked && QUESTION_LINE.exec(asked.body);
-  return { stage: line ? plain(line[1], 40) : null, text: line ? plain(line[2], 300) : null, form: marker.exec(latest.body)[1], url: (asked ?? latest).html_url ?? null };
+  const asked = newestOwn(current, own, (b) => marker.test(b) && !!questionRecord(b));
+  const q = asked ? questionRecord(asked.body) : null;
+  const str = (x, max) => (typeof x === "string" && x ? plain(x, max) : null);
+  return { stage: str(q?.stage, 40), text: str(q?.text, 300), form: marker.exec(latest.body)[1], url: (asked ?? latest).html_url ?? null };
 }
 
 /** The required check names of a branch's active rules (`rules/branches/{branch}`) and, with none there, its protection. */
@@ -519,7 +520,14 @@ export const codeSpan = (t) => {
 /** The title last on its line, as a code span, so nothing in it reads as the evidence before it. */
 const titled = (r) => `; title ${codeSpan(r.title)}`;
 const prsText = (prs) => (prs === null ? "linked PRs unknown" : prs.length ? `linked PR ${prs.map((p) => `#${p.number}${p.draft ? " (draft)" : ""} ${p.url}`).join(", ")}` : "no linked PR");
-const reasonText = (r) => (r?.unknown ? `reason unknown: ${r.unknown}` : r ? `Blocked (${r.stage}${r.cause ? `, cause ${r.cause}` : ""}): ${codeSpan(r.text)}` : "reason unknown");
+/** A Blocked reason (blockedReasonOf) in words: a notice with no stage or reason recorded gives its cause and its link. */
+function reasonText(r) {
+  if (r?.unknown) return `reason unknown: ${r.unknown}`;
+  if (!r) return "reason unknown";
+  const why = [r.stage, r.cause ? `cause ${r.cause}` : null].filter(Boolean).join(", ");
+  const text = r.text ? codeSpan(r.text) : `its reason is in the notice${r.url ? ` (${r.url})` : ""}`;
+  return `Blocked${why ? ` (${why})` : ""}: ${text}`;
+}
 const at = (t, none = "an unknown time") => t ?? none;
 const short = (sha) => codeSpan(String(sha).slice(0, 7));
 /** An Objective's now line (nowOf's value) in words; `o` its row (a Blocked one's reason, its route). */

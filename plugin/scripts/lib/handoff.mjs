@@ -11,7 +11,7 @@ import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
 import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, rebaseHandoverText, withoutHandoverLine } from "./handover.mjs";
-import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
+import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
@@ -61,26 +61,18 @@ const judgedLine = (a, { deferred = false, by = null, open = false } = {}) => {
 };
 
 /**
- * A finding's text under the safety-only policy: its class line first (logic.mjs classLine), from the class and reason
- * the reviewer gave it, one line and cut at 300 characters, with `asks: test` when the reviewer gave a `follow-up` finding
- * `"asks": "test"` (its only ask is a test, #776; logic.mjs FINDING_ASKS); a finding with no class it names is `blocking`.
+ * A finding under the safety-only policy: `record`, its record's values (logic.mjs findingLine: the class and, when the reviewer
+ * gave a `follow-up` finding `"asks": "test"`, that ask: its only ask is a test, #776; logic.mjs FINDING_ASKS), and
+ * `text`, its class line first (logic.mjs classLine), from the class and reason the reviewer gave it, one line and cut at
+ * 300 characters; a finding with no class it names is `blocking`.
  */
 const classed = (c) => {
   const cls = FINDING_CLASSES.includes(c.class) ? c.class : null;
   const reason = typeof c.reason === "string" ? c.reason.replace(/\s+/g, " ").trim().slice(0, 300) : "";
   // Only a follow-up finding is test-only: a blocking one never carries `asks`.
   const asks = cls === "follow-up" && FINDING_ASKS.includes(c.asks) ? c.asks : null;
-  return `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
-};
-
-/**
- * The marker after the text of each of Pendulum's review comments that names an acceptance entry (the reviewer's
- * `entry`, entryKey): how a later review knows which entry a finding still open on the PR is about, by Pendulum's own
- * structure, never by the comment's wording. The key is URI-encoded, so it cannot end the marker early.
- */
-export const entryMarker = (issue, entry) => {
-  const key = entryKey(entry);
-  return key ? marker(issue, "entry", encodeURIComponent(key)) : "";
+  const text = `${cls ? classLine(cls, reason, { asks }) : classLine("blocking", "The reviewer gave this finding no class, so it is taken as blocking.")}\n\n${c.body}`;
+  return { record: { class: cls ?? "blocking", ...(asks ? { asks } : {}) }, text };
 };
 
 /** The ids of the issue's acceptance entries (acceptanceEntries) that a parsed answer (parseReview) does not judge. */
@@ -177,8 +169,8 @@ export function noReviewReason(recs, reviewOf) {
  * stage's trusted decisions: session.mjs objectiveDecisions, authors with write access; an exact lookup, so no text in
  * the answer, the PR or a comment can supply one), which the body lists as assigned by that decision, with its author
  * and link, and which stays not met; any other key is a plain not met. And an entry whose finding is already open on
- * the PR (`open`: Pendulum's own open findings there, session.mjs unaddressedReviewComments, each read by the entry
- * marker after its text, entryMarker), which the answer pass takes from that thread. An entry of the issue (acceptanceEntries) the reviewer
+ * the PR (`open`: Pendulum's own open findings there, session.mjs unaddressedReviewComments, each read by the `entry`
+ * of its record, logic.mjs findingMark), which the answer pass takes from that thread. An entry of the issue (acceptanceEntries) the reviewer
  * left unjudged is named in the body and returned in `unjudged`. With no comment at all, no line comment goes up (#708):
  * Pendulum's placeholder text ends the review body, the header says `no line findings`, and `placeholder` is true:
  * nothing to answer. The placeholder only ever stands for a
@@ -188,11 +180,13 @@ export function noReviewReason(recs, reviewOf) {
  * carries the foundation marker (reviewsCover). `review` null with `foundation`: the foundation pass alone, on a PR whose
  * first pass was posted before the Objective was labelled a foundation one; it judges no entry. `since`: the head
  * Pendulum's review covered when this pass read only the commits written after it (review.mjs, #350); the body says so.
- * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` each line comment starts with its class line
- * (findingClass reads it): the class and reason the reviewer gave it (`class`, `reason`), else `blocking`; the comment
+ * Each line comment Pendulum decides on later starts with its record (logic.mjs findingLine).
+ * `policy` (inputs.mjs reviewPolicySetting): under `safety-only` the record holds its class (and ask, which
+ * findingClass and findingAsks read) and the text starts with its class line: the class and reason the reviewer gave
+ * it (`class`, `reason`), else `blocking`; the comment
  * Pendulum adds for an entry judged not met is `blocking`, since an unmet acceptance entry holds the merge. A comment
- * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) ends with the decision
- * marker, `<!-- pendulum:<issue>:decision:line:<id> -->` (logic.mjs findingDecision, #780).
+ * whose `decision` is exactly the key of a writer's line comment among `decisions` (`line:<id>`) records it as its
+ * `decision` (logic.mjs findingDecision, #780); a first-pass comment naming an entry records it as its `entry`.
  */
 export function reviewPost({ issue, review, diff, entries = [], ok = true, deferred = [], foundation = null, since = null, decisions = [], open = [], policy = "all" }) {
   if (!ok) throw new Error("no review to post: the reviewer call failed");
@@ -208,9 +202,8 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // The trusted decision a not-met judgment names by its exact key, or null: only such a judgment is assigned elsewhere.
   const byKey = new Map((decisions || []).filter((d) => typeof d?.key === "string").map((d) => [d.key, d]));
   const assignedBy = (a) => (!a.met && typeof a.decision === "string" ? (byKey.get(a.decision) ?? null) : null);
-  // The entries Pendulum's open findings are about, by the entry marker it put after each one's text.
-  const openBodies = own(open).map((c) => (typeof c.body === "string" ? c.body : ""));
-  const openEntries = new Set(judged.map((a) => entryKey(a.entry)).filter((k) => k && openBodies.some((b) => b.includes(entryMarker(issue, k)))));
+  // The entries Pendulum's open findings are about, by the entry in each one's record (logic.mjs findingMark).
+  const openEntries = new Set(own(open).map((c) => findingMark(c)?.entry).filter((k) => typeof k === "string" && k));
   // An entry is deferred only when Pendulum deferred it (served only by plan items left after this part's claim:
   // ledger.mjs partBrief) and the reviewer judged it so.
   const later = new Set((deferred || []).map(entryKey));
@@ -219,24 +212,23 @@ export function reviewPost({ issue, review, diff, entries = [], ok = true, defer
   // for one a trusted decision assigns elsewhere, or for one whose finding is already open on the PR.
   const unmet = judged.filter((a) => !a.met && !isDeferred(a) && !assignedBy(a) && !commented.has(entryKey(a.entry)) && !openEntries.has(entryKey(a.entry))).map((a) => ({ path: a.path ?? undefined, line: a.line, class: "blocking", reason: "An acceptance entry is not met.", entry: a.entry, body: `acceptance ${a.entry.replace(/^\s*acceptance\s+/i, "")}: not met.${a.evidence ? ` ${a.evidence}` : ""}` }));
   // A comment on a writer's line comment the code does not carry out names that trusted decision's key (`line:<id>`) in
-  // `decision`: the marker after its text lets the finding check reply in the writer's own thread once it is answered
+  // `decision`: its record (findingLine `decision`) lets the finding check reply in the writer's own thread once it is answered
   // (finding-check.mjs, logic.mjs findingDecision, #780). Any other key, or one no trusted decision has, adds nothing.
-  const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? `\n\n${marker(issue, "decision", c.decision.trim())}` : "");
-  // A first-pass comment that names an entry, and each one Pendulum adds, ends with its entry marker (entryMarker), which
-  // the next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
+  const decidedBy = (c) => (typeof c.decision === "string" && /^line:\d+$/.test(c.decision.trim()) && byKey.has(c.decision.trim()) ? { decision: c.decision.trim() } : {});
+  // A first-pass comment that names an entry, and each one Pendulum adds, carries that entry in its record, which the
+  // next review's `open` reads. A foundation comment carries none: it covers no not-met judgment.
   const firstPass = new Set([...own(review?.comments), ...unmet]);
-  const entryOf = (c) => {
-    const m = firstPass.has(c) ? entryMarker(issue, c.entry) : "";
-    return m ? `\n\n${m}` : "";
+  // The finding's record (logic.mjs findingLine) is its first line, Pendulum's own and never sanitised: under
+  // safety-only its class and ask; on a first-pass finding naming an entry, that entry; on one carrying out a trusted
+  // writer decision, its key. A finding with nothing to record has no record line.
+  const posted = (c) => {
+    const cls = policy === SAFETY_ONLY ? classed(c) : null;
+    const entry = firstPass.has(c) ? entryKey(c.entry) : "";
+    const record = { ...(cls?.record ?? {}), ...(entry ? { entry } : {}), ...decidedBy(c) };
+    return `${Object.keys(record).length ? `${findingLine(record)}\n` : ""}${sanitize(cls ? cls.text : c.body)}`;
   };
-  // Pendulum's own markers end each body, after its sanitised text; `trail` records exactly them, so a comment set out in
-  // the review body keeps them as markers while its text is escaped (logic.mjs reviewBody).
   const comments = snapComments(
-    [...raw, ...unmet].map((c) => {
-      if (typeof c.body !== "string") return { path: c.path, line: c.line, body: c.body };
-      const trail = `${decidedBy(c)}${entryOf(c)}`;
-      return { path: c.path, line: c.line, body: `${sanitize(policy === SAFETY_ONLY ? classed(c) : c.body)}${trail}`, ...(trail ? { trail } : {}) };
-    }),
+    [...raw, ...unmet].map((c) => ({ path: c.path, line: c.line, body: typeof c.body === "string" ? posted(c) : c.body })),
     diff,
   );
   const unjudged = review ? unjudgedEntries(review, entries) : [];
