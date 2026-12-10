@@ -198,6 +198,13 @@ export function handoverText({ issue, named = [], from = "issue", pr = null, pat
 }
 
 /**
+ * The hand-over notice when Pendulum's own rebase of `branch` onto the default branch conflicts in protected `paths`
+ * (#928): no patch, since only a person resolves that conflict, and nothing to apply with `pendulum handover`.
+ */
+export const rebaseHandoverText = ({ issue, paths, defaultBranch = "main" }) =>
+  `Pendulum: rebasing \`pendulum/${issue}\` onto \`${defaultBranch}\` conflicts in ${list(paths)}, which both changed. ${why(paths)} Its agent never resolves a conflict there. To go on, a person rebases \`pendulum/${issue}\` onto \`origin/${defaultBranch}\`, resolves those files, pushes the branch and resumes the Objective. ${RISK}`;
+
+/**
  * The patch Pendulum's hand-over comment carries (its text after the marker line, as handoverText writes it), or null:
  * the first fenced `diff` block, read up to its own closing fence.
  */
