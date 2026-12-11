@@ -161,9 +161,11 @@ test("an item GitHub's open list still returns after it closed is not open: its 
   assert.deepEqual(await openNumbers("clockgrove/pendulum-scratch-2", read), { issues: [44], prs: [45] });
 });
 
-test("#1021: a stage over its GitHub calls bar is named from its own usage record, GraphQL apart, the bar per ten minutes it ran", async () => {
+test("#1021: a stage over its GitHub calls bar is named from its own usage record, GraphQL apart, the bar per ten minutes of its process", async () => {
   const { stageCallsOver } = await import("../lib/scenarios.mjs");
-  const rec = (artifact, counted, graphql, minutes) => ({ artifact, started: "2026-12-11T11:28:00Z", ended: new Date(Date.parse("2026-12-11T11:28:00Z") + minutes * 60_000).toISOString(), githubCalls: { counted, byPurpose: { graphql } } });
-  const records = [rec("pendulum-usage-7-review", 121, 22, 10), rec("pendulum-usage-7-review", 80, 22, 10), rec("pendulum-usage-7", 120, 10, 14), rec("pendulum-usage-7", 60, 0, 3), { artifact: "pendulum-usage-7" }];
-  assert.deepEqual(stageCallsOver(records), [{ stage: "review", core: 99, bar: 60 }]);
+  const rec = (artifact, counted, graphql, minutes) => ({ artifact, githubCalls: { counted, byPurpose: { graphql }, ms: minutes * 60_000 } });
+  const records = [rec("pendulum-usage-7-review", 121, 22, 10), rec("pendulum-usage-7-review", 80, 22, 10), rec("pendulum-usage-7", 120, 10, 14), rec("pendulum-usage-7", 60, 0, 3)];
+  assert.deepEqual(stageCallsOver(records), { over: [{ stage: "review", core: 99, bar: 60 }, { stage: "work", core: 110, bar: 98 }], unchecked: [] });
+  // Nothing checked is no pass: a record missing, or a stage with no calls recorded.
+  assert.deepEqual(stageCallsOver([rec("pendulum-usage-7", 60, 0, 3), { artifact: "pendulum-usage-7-review" }], { missing: ["pendulum-usage-7-review"] }).unchecked.length, 2);
 });

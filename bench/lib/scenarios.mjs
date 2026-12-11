@@ -397,22 +397,25 @@ const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "revi
 export const STAGE_CALLS = Object.freeze({ review: 60, work: 70 });
 
 /**
- * The stages whose usage records (result.json, each with its `artifact`) show more core calls than STAGE_CALLS allows
- * for each ten minutes they ran, at least one (their `started` to `ended`), as `{stage, core, bar}`. A record with no
- * `githubCalls` counts none.
+ * What the stages' usage records (result.json, each with its `artifact`) say against STAGE_CALLS: `over`, each stage
+ * with more core calls than its bar for the span its process made them in (`githubCalls.ms`), ten minutes at least, as
+ * `{stage, core, bar}`; `unchecked`, why the bar checked nothing: a record `missing` (awaitUsage), or no work record and
+ * no review record carrying its calls and their span.
  */
-export function stageCallsOver(records) {
+export function stageCallsOver(records, { missing = [] } = {}) {
   const over = [];
+  const seen = new Set();
   for (const r of records || []) {
     const calls = r?.githubCalls;
-    if (!calls || !Number.isFinite(calls.counted)) continue;
+    if (!calls || !Number.isFinite(calls.counted) || !Number.isFinite(calls.ms)) continue;
     const stage = stageOf(r);
+    seen.add(stage);
     const core = calls.counted - (calls.byPurpose?.graphql ?? 0);
-    const ms = Date.parse(r.ended) - Date.parse(r.started);
-    const bar = STAGE_CALLS[stage] * Math.max(1, Math.ceil((Number.isFinite(ms) ? ms : 0) / 600_000));
-    if (core > bar) over.push({ stage, core, bar });
+    const bar = STAGE_CALLS[stage] * Math.max(1, calls.ms / 600_000);
+    if (core > bar) over.push({ stage, core, bar: Math.floor(bar) });
   }
-  return over;
+  const unchecked = [...(missing || []), ...["work", "review"].filter((s) => !seen.has(s)).map((s) => `no ${s} record with its GitHub calls`)];
+  return { over, unchecked };
 }
 
 export const SCENARIOS = [
@@ -438,7 +441,8 @@ export const SCENARIOS = [
       const blocks = await c.blockMarks(f.number);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
       // Each stage's own GitHub calls line, as its usage record has it (#1021).
-      const over = stageCallsOver(await c.stageRecords(f.number));
+      const { over, unchecked } = stageCallsOver(...(await c.stageRecords(f.number)));
+      if (unchecked.length) return c.fail(`GitHub calls bar not checked: ${unchecked.join("; ")}`);
       if (over.length) return c.fail(`GitHub core calls over the bar: ${over.map((o) => `${o.stage} ${o.core} > ${o.bar}`).join(", ")}`);
       return c.pass("merged with no Block, each stage's GitHub calls within the bar");
     },
@@ -1908,9 +1912,13 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
   c.ranJobs = async (keep, { all = false } = {}) => (await c.jobs(keep)).filter((j) => (all ? j.started_at && j.conclusion !== "skipped" : ["success", "failure"].includes(j.conclusion)));
 
   /** The Objective's dollars from its finish card's summary (Pendulum's own comment), waited for up to five minutes. */
-  /** The usage records (result.json) of Objective `n`'s stages, each with its artifact's name, once every stage uploaded its own. */
+  /**
+   * The usage records (result.json) of Objective `n`'s stages, each with its artifact's name, once every stage uploaded
+   * its own, and `{missing}`: what never came or could not be read (awaitUsage).
+   */
   c.stageRecords = async (n) => {
     const records = [];
+    const unread = [];
     const fetch = async (issue, a) => {
       const dir = mkdtempSync(join(tmpdir(), "pendulum-scenario-usage-"));
       try {
@@ -1918,12 +1926,13 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
         const file = findFile(dir, "result.json");
         const rec = file ? parseUsageText(readFileSync(file, "utf8")) : null;
         if (rec) records.push({ ...rec, artifact: a.name });
+        else unread.push(`${a.name} (no result.json)`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     };
-    await awaitUsage(ghApi, repo, [n], { waitMs: Math.max(0, Math.min(10 * 60_000, c.deadline - Date.now())), sleep: c.sleep, fetch, log });
-    return records;
+    const { missing } = await awaitUsage(ghApi, repo, [n], { waitMs: Math.max(0, Math.min(10 * 60_000, c.deadline - Date.now())), sleep: c.sleep, fetch, log });
+    return [records, { missing: [...(missing[n] ?? []), ...unread] }];
   };
   c.finishUsd = async (n, { cleanup = false } = {}) => {
     const card = await c.waitFor(`#${n}'s finish card`, async () => (await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(finishMarker(n))), { every: 20_000, until: cleanup ? Date.now() + 5 * 60_000 : Math.min(Date.now() + 5 * 60_000, c.deadline), soft: true, cleanup });

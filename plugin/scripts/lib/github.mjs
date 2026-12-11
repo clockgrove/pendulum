@@ -111,7 +111,7 @@ async function call(url, { method = "GET", body, token, accept = "application/vn
  * and the last x-ratelimit-remaining seen for each quota (core, graphql, ...) of each token, as `core@<tag>` (tokenTag).
  * takeCalls reads them and starts again.
  */
-const CALLS = { by: new Map(), left: new Map(), all: new Map(), low: new Map(), since: Date.now() };
+const CALLS = { by: new Map(), left: new Map(), all: new Map(), low: new Map(), since: Date.now(), started: Date.now() };
 /** Path segments a name follows (`*`): one segment (a login, a file), or the rest of the path (a ref or branch, which may hold `/`). Branch names and logins never reach the log. */
 const NAME_NEXT = new Set(["collaborators", "workflows", "variables", "environments", "secrets", "tags", "users", "orgs"]);
 const NAME_REST = new Set(["ref", "refs", "matching-refs", "labels", "contents", "branches", "compare"]);
@@ -183,8 +183,8 @@ export function takeCalls(now = Date.now()) {
 
 /**
  * This process's GitHub calls since it started (#896), for its record (session.mjs writeResult's `githubCalls`):
- * `{counted, free, byPurpose: {purpose: counted}, lowestLeft: {"resource@token": n}}`, `free` the 304s GitHub's limit
- * does not count and `lowestLeft` the lowest x-ratelimit-remaining seen per quota. A stage is its own process on every
+ * `{counted, free, byPurpose: {purpose: counted}, lowestLeft: {"resource@token": n}, ms}`, `free` the 304s GitHub's limit
+ * does not count, `lowestLeft` the lowest x-ratelimit-remaining seen per quota and `ms` the process's age. A stage is its own process on every
  * route (local mode runs worker.mjs and review.mjs as children), so these are the stage's.
  */
 export function processCalls() {
@@ -194,6 +194,8 @@ export function processCalls() {
     free: all.reduce((s, [, c]) => s + c.free, 0),
     byPurpose: Object.fromEntries(all.sort((a, b) => b[1].n - a[1].n).map(([k, c]) => [k, c.n])),
     lowestLeft: Object.fromEntries(CALLS.low),
+    // The span they were made in: the process's life so far (#1021), which a bar per ten minutes divides by.
+    ms: Date.now() - CALLS.started,
   };
 }
 
@@ -456,6 +458,7 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     const wait = Math.min(jitter(base, asked), Math.max(base, end - RETRY.now()));
     const cause = e.transport ? `network${e.code ? ` (${e.code})` : ""}` : e.rateLimited ? `rate limited${e.status ? ` (HTTP ${e.status})` : ""}` : `HTTP ${e.status}`;
     log(`GitHub ${what}: ${cause}; try ${n + 1} of ${RETRY.tries} in ${Math.ceil(wait / 1000)} s`);
+    goingQuiet();
     await RETRY.sleep(wait);
     const go = await again(e);
     if (go && typeof go === "object") return { [LANDED]: go.value };
@@ -683,6 +686,27 @@ export function readGitHubClock(date) {
  * (no retry follows), and one not sent yet is not sent. `onLink(link)` is given each page's Link header (null without
  * one), for a caller that pages itself.
  */
+/** Each listener (onQuiet) on this process starting a wait. */
+const quietListeners = new Set();
+/**
+ * Call `fn()` each time this process starts a wait on GitHub (#1021): a pause of the checks wait, a wait for a PR's
+ * merge state, a retry's wait. A stage says nothing new meanwhile, so the progress card writes what it holds then.
+ * Returns the call that stops it.
+ */
+export function onQuiet(fn) {
+  quietListeners.add(fn);
+  return () => quietListeners.delete(fn);
+}
+/** A wait on GitHub starts (onQuiet); a listener's failure is its own. */
+export function goingQuiet() {
+  for (const fn of [...quietListeners]) {
+    try {
+      fn();
+    } catch {
+      // The wait goes on regardless.
+    }
+  }
+}
 /** Each listener (onCommentPosted) on a comment this process posts on an issue or PR, by `owner/name#n`, lower case. */
 const commentListeners = new Map();
 /**
@@ -780,10 +804,19 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     }
     const { r, text } = res;
     readGitHubClock(r.headers.get("date"));
-    if (kept && r.status === 304) return { r, text: kept.text, link: kept.link, unchanged: true };
+    if (kept && r.status === 304) {
+      // Kept again as the newest, so a page every stage reads is the last a full cache or file drops (keptPages).
+      reads.delete(key);
+      reads.set(key, kept);
+      reads.read?.add(key);
+      return { r, text: kept.text, link: kept.link, unchanged: true };
+    }
     if (r.ok) {
       const etag = key ? r.headers.get("etag") : null;
-      if (etag) reads.set(key, { etag, text, link: r.headers.get("link") });
+      if (etag) {
+        reads.set(key, { etag, text, link: r.headers.get("link") });
+        reads.read?.add(key);
+      }
       return { r, text, link: r.headers.get("link") };
     }
     if (goneOnRetry(method, r.status, n)) return { r, text: "" };
@@ -856,10 +889,16 @@ let STAGE_READS = null;
  * raw read under its Accept included (readKey); none for a write, or for a read cut to its tail (`maxBytes`, a job log).
  */
 export const readsFor = ({ method = "GET", cache = null, maxBytes = 0 }, stage = STAGE_READS) => (method === "GET" && !maxBytes ? (cache ?? stage ?? null) : null);
+/**
+ * Make `cache` the stage's (readsFor). With `file` (local mode, stageReadsFile), it starts from the pages the file
+ * holds, and as the process exits the pages it read itself (`cache.read`: each that answered 200 or 304) go back into
+ * it (saveReads).
+ */
 export function keepStageReads(cache, { file = null } = {}) {
   STAGE_READS = cache;
   if (!file) return cache;
   loadReads(file, cache);
+  cache.read = new Set();
   process.once("exit", () => saveReads(file, cache));
   return cache;
 }
@@ -891,24 +930,34 @@ export const READS_PAGE_BYTES = 512 * 1024;
 
 /**
  * The pages to keep in the file (saveReads): those already there (`before`), then the process's own (`own`), each key
- * once at its latest place, pages over READS_PAGE_BYTES left out, and the oldest dropped first while the whole passes
- * `maxBytes`.
+ * once at its latest place with the number of stages that read it (`stages`, one more for `own`), pages over
+ * READS_PAGE_BYTES left out. While the whole passes `maxBytes`, the pages the fewest stages read go first, the oldest of
+ * them first: one issue's or PR's pages before the repository's that every stage's start reads.
  */
 export function keptPages(before, own, { maxBytes = READS_FILE_BYTES, pageBytes = READS_PAGE_BYTES } = {}) {
   const all = new Map();
-  for (const [k, v] of [...before, ...own]) {
+  const add = ([k, v], more) => {
+    const stages = (all.get(k)?.stages ?? 0) + more;
     all.delete(k);
-    if (keptBytes(v) <= pageBytes) all.set(k, { etag: v.etag, text: v.text, link: v.link ?? null });
+    if (keptBytes(v) <= pageBytes) all.set(k, { etag: v.etag, text: v.text, link: v.link ?? null, stages: Math.max(stages, (Number(v.stages) || 0) + more) });
+  };
+  for (const e of before) add(e, 0);
+  for (const e of own) add(e, 1);
+  let bytes = [...all.values()].reduce((s, v) => s + keptBytes(v), 0);
+  const order = [...all].map(([k, v], at) => ({ k, v, at })).sort((a, b) => a.v.stages - b.v.stages || a.at - b.at);
+  for (const { k, v } of order) {
+    if (bytes <= maxBytes) break;
+    all.delete(k);
+    bytes -= keptBytes(v);
   }
-  const pages = [...all];
-  let bytes = pages.reduce((s, [, v]) => s + keptBytes(v), 0);
-  while (pages.length && bytes > maxBytes) bytes -= keptBytes(pages.shift()[1]);
-  return pages;
+  return [...all];
 }
 
 /**
- * Leave `cache`'s pages in `file` with those another stage left there meanwhile (keptPages), written whole and renamed
- * into place, owner-only, so a stage that reads it never sees half a file. A failure leaves the file as it was.
+ * Leave the pages this process read (`cache.read`; every page of `cache` without one) over the file's current pages
+ * (keptPages): a page another stage saved meanwhile stays, and one this process only loaded never overwrites it. Written
+ * whole and renamed into place, owner-only, so a stage that reads it never sees half a file. A failure leaves the file as
+ * it was.
  */
 export function saveReads(file, cache) {
   try {
@@ -920,7 +969,8 @@ export function saveReads(file, cache) {
     }
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ pages: keptPages(before, [...cache]) }), { mode: 0o600 });
+    const own = [...cache].filter(([k]) => !cache.read || cache.read.has(k));
+    writeFileSync(tmp, JSON.stringify({ pages: keptPages(before, own) }), { mode: 0o600 });
     renameSync(tmp, file);
   } catch {
     // kept reads are only a saving: the next stage reads GitHub in full
@@ -1318,6 +1368,7 @@ export async function getPr(repo, number, opts) {
 export async function getPrSettled(repo, number, opts, { tries = 6, waitMs = 2500 } = {}) {
   let pr = await getPr(repo, number, opts);
   for (let i = 1; i < tries && pr && !pr.merged && pr.state === "open" && (pr.mergeable === null || pr.mergeable_state === "unknown"); i += 1) {
+    goingQuiet();
     await new Promise((r) => setTimeout(r, waitMs));
     pr = await getPr(repo, number, opts);
   }
@@ -1798,6 +1849,7 @@ export const CHECKS_STEADY_POLL_MS = 60_000;
 const pause = (ms, signal = null) =>
   new Promise((r) => {
     if (signal?.aborted) return r();
+    goingQuiet();
     const t = setTimeout(done, ms);
     function done() {
       clearTimeout(t);
