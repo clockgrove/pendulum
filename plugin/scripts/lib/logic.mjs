@@ -1099,17 +1099,25 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
 const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
 
 /**
- * A work pass's own Block that names no cause Pendulum or a person could act on (#926): its exit record is `blocked`
- * with no questions, no denied host, no missing secret and no unproven entry, the pass committed nothing (`commits`,
- * the commits since it began) and wrote no note.md, the task card's file for a Block's cause (pendulum-implement-split's
- * max_parts stop writes one too). Such a pass stopped early; it gets one fresh pass before the stage Blocks. A cap, a
- * death or a refusal is the harness's, decided before (the attempt loop).
+ * A work pass's own Block with nothing done (#926, #1031): its exit record is `blocked`, the pass committed nothing
+ * (`commits`, the commits since it began), claimed no plan item (`delivers`) and asked no Question, and it names no
+ * setup cause a person must fix (a denied host, a missing secret, an entry unproven for the sandbox or a denied host).
+ * Such a pass gets one more pass from the same base before the stage Blocks. Decided on the record's fields and the
+ * branch alone, never on the pass's wording: a note or an `unproven` entry of `other` explaining that nothing was done
+ * is still nothing done. A cap, a death or a refusal is the harness's, decided before (the attempt loop).
  */
-export const causelessBlock = (record, { commits, note = "" }) =>
-  record?.exit === "blocked" && commits === 0 && !String(note || "").trim() && !record.questions?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.unproven?.length;
+export const causelessBlock = (record, { commits }) =>
+  record?.exit === "blocked" && commits === 0 && !record.questions?.length && !record.delivers?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.partsNeeded && !(record.unproven || []).some((u) => u.why !== "other" || u.hosts?.length);
 
-/** The reason a second causeless Block in a row adds (causelessBlock): both passes stopped with nothing to act on. */
-export const CAUSELESS_AGAIN = "a fresh pass after the first also stopped without a cause (no commit, question, host or note)";
+/** The reason a second Block with nothing done adds (causelessBlock): the pass before it stopped the same way, and why. */
+/** The note a Block posts after a retried pass that did nothing (#1031): its own, then the first pass's when it differs. */
+export const withFirstNote = (note, first) => {
+  const own = String(note || "").trim();
+  const before = String(first || "").trim();
+  if (!before || own.includes(before)) return own;
+  return `${own ? `${own}\n\n` : ""}The pass before this one did nothing and wrote:\n\n${before}`;
+};
+export const causelessAgain = (first) => `the pass before this one also stopped with nothing done (no commit, plan item or question): ${first || "no reason given"}`;
 
 /**
  * A host name as DNS spells it, in lower case: two or more labels of letters, digits and inner hyphens, at most 63
@@ -1669,7 +1677,9 @@ export function parseExitRecord(text) {
             const missingSecrets = v.exit === "blocked" ? missingSecretsOf(v.missingSecrets) : [];
             // The acceptance entries the worker could not prove through their stated path (unprovenOf: fails closed).
             const unproven = unprovenOf(v.unproven);
-            return { exit: v.exit, reason: typeof v.reason === "string" ? v.reason : "", questions, ...(delivers ? { delivers } : {}), ...(unfounded.length ? { unfounded } : {}), ...(deniedHosts.length ? { deniedHosts } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(unproven.length ? { unproven } : {}) };
+            // A Block's count of PRs the plan needs past max_parts (pendulum-implement-split): a stop by design, never retried.
+            const partsNeeded = v.exit === "blocked" && Number.isSafeInteger(v.partsNeeded) && v.partsNeeded > 0 ? v.partsNeeded : 0;
+            return { exit: v.exit, reason: typeof v.reason === "string" ? v.reason : "", questions, ...(delivers ? { delivers } : {}), ...(unfounded.length ? { unfounded } : {}), ...(deniedHosts.length ? { deniedHosts } : {}), ...(missingSecrets.length ? { missingSecrets } : {}), ...(unproven.length ? { unproven } : {}), ...(partsNeeded ? { partsNeeded } : {}) };
           }
           break;
         }
@@ -1694,7 +1704,7 @@ export const questionFounded = (q) =>
 const QUESTION_SHAPE = '{"question": "the question a human must answer, verbatim", "test": "contract" | "decision" | "access", "existing": "the existing contract it changes or removes, the recorded decision it contradicts, or the access it grants"}';
 
 /** What Pendulum asks a harness that left no exit record (resumed in its own session where it can). */
-export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does"}], "delivers": ["the id of each plan item (plan.json) this PR delivers"]}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run; "delivers" names only the items this PR's commits deliver, never one a merged PR delivered.`;
+export const EXIT_PROMPT = `Reply with only one JSON object and nothing else: {"exit": "delivered" | "question" | "blocked", "questions": [${QUESTION_SHAPE}], "reason": "why you are blocked, else empty", "deniedHosts": ["each host the sandbox denied that blocked you"], "missingSecrets": ["each environment variable your shell lacked that blocked you"], "unproven": [{"entry": "each acceptance entry you could not prove through its stated path", "command": "its proof command", "why": "denied-host" | "sandbox" | "other", "hosts": ["each host the sandbox denied"], "check": "the required check that runs its command, if one does"}], "delivers": ["the id of each plan item (plan.json) this PR delivers"], "partsNeeded": <the number of PRs the plan needs>}. "question" means an assumption in your plan still needs a human decision; "blocked" means you stopped short of the acceptance; otherwise "delivered". Leave out "deniedHosts" unless the sandbox denying a host is why you are blocked, "missingSecrets" unless a secret or API key missing from your shell is, "unproven" unless an acceptance entry's proof did not run, "partsNeeded" unless the plan needs more PRs than max_parts allows; "delivers" names only the items this PR's commits deliver, never one a merged PR delivered.`;
 
 /** The questions of a question exit that already name a test of the Question rule: they stand whatever the check says. */
 export const standingQuestions = (record) => (record?.questions || []).filter((q) => !(record.unfounded || []).includes(q));

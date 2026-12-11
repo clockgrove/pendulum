@@ -32,7 +32,7 @@ Commit as you go on `pendulum/<issue>`, each message naming its checklist item.
 
 If the checklist cannot finish within the task card's hour and dollar budget, or the integrated diff would exceed what a reviewer can read in one pass, split it: finish the first self-contained group of items, deliver it as this part's PR through pendulum-prove-acceptance and pendulum-deliver-pr, and claim those items' ids in your exit record's `delivers`. Its merge books them; while plan items stay open, Pendulum starts the next part from the default branch, with `$PENDULUM_IN/plan.md`, `plan.json` and the merged parts in `parts.md`; that part fixes each finding the design note records in its code and the merged parts'. Each PR stands alone: validation green, the acceptance entries it proves named in its body, nothing the next part needs left broken. The part whose claim leaves no item open closes the issue. Decide this early, from the plan.
 
-The task card caps the parts (`max_parts`). When the plan needs more parts than that, stop before building: a `blocked` exit whose reason and `note.md` name `max_parts` and the groups, so the owner raises the cap or narrows the issue.
+The task card caps the parts (`max_parts`). When the plan needs more parts than that, stop before building: a `blocked` exit with `"partsNeeded"`, the number of PRs the plan needs, and whose reason and `note.md` name `max_parts` and the groups, so the owner raises the cap or narrows the issue.
 
 ## Before leaving
 
