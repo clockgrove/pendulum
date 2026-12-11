@@ -19,7 +19,7 @@ import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, regenerationPaths, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
-import { addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
+import { ReadCache, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
@@ -359,7 +359,8 @@ async function main() {
   const { keeper } = access;
   checkout = access.checkout;
   // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
-  const token = { token: keeper.getter, notice: access.notice };
+  // Every read of the stage goes with its kept ETag (#1021): an unchanged answer is a 304, which the rate limit does not count.
+  const token = { token: keeper.getter, notice: access.notice, cache: new ReadCache() };
   await primeWriters(repo, token, { maintainers: inputs.maintainers });
   const app = keeper.app;
   progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
@@ -625,6 +626,9 @@ async function main() {
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
   // Read once a minute for the stage's life, so conditionally (#715): an unchanged issue answers 304, not counted.
+  // The issue's comments are read once and kept current from the stage's own writes; the watch's reads of the issue
+  // say when someone else changed it (github.mjs mirrorComments, #1021).
+  mirrorComments(repo, issue);
   const watchReads = { ...token, cache: new Map() };
   const readObjective = objectiveReader({ read: () => getIssue(repo, issue, watchReads), list: () => listComments(repo, issue, watchReads) });
   await readObjective.prime();

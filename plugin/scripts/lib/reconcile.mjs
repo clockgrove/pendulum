@@ -170,7 +170,8 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   }
   if (held?.live) return { ok: false, other: held };
   const mine = await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
-  const after = await listComments(repo, issue, opts);
+  // Read back from GitHub, never a kept copy (#1021): another holder's lease written meanwhile decides.
+  const after = await listComments(repo, issue, { ...opts, fresh: true });
   const lease = leaseOf(after, issue, now(), { writersKnown });
   const verdict = leaseVerdict(lease, who.holder);
   if (verdict === "other") {

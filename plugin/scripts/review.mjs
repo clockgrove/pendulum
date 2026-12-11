@@ -20,7 +20,7 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits, startFloorUsd } from "./lib/harness.mjs";
-import { addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
+import { ReadCache, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
@@ -1260,7 +1260,8 @@ async function main() {
     keeper = access.keeper;
     checkout = access.checkout;
     // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
-    token = { token: keeper.getter, notice: access.notice };
+    // Every read of the stage goes with its kept ETag (#1021): an unchanged answer is a 304, which the rate limit does not count.
+    token = { token: keeper.getter, notice: access.notice, cache: new ReadCache() };
     // No agent uid on this runner (no sudo, no systemd): the run Blocks before anything else.
     agentError = access.agentError || null;
     await primeWriters(repo, token, { maintainers: inputs.maintainers });
@@ -1554,6 +1555,9 @@ async function main() {
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
   // Read once a minute for the stage's life, so conditionally (#715): an unchanged issue answers 304, not counted.
+  // The issue's comments are read once and kept current from the stage's own writes; the watch's reads of the issue
+  // say when someone else changed it (github.mjs mirrorComments, #1021).
+  mirrorComments(repo, issue);
   const watchReads = { ...token, cache: new Map() };
   const readObjective = objectiveReader({ read: () => getIssue(repo, issue, watchReads), list: () => listComments(repo, issue, watchReads) });
   await readObjective.prime();
