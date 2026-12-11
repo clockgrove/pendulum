@@ -459,3 +459,16 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
   const read = (s) => closedHere(closed, s).map((i) => i.number);
   assert.deepEqual([read(full), read({ issues: [3] }), read({ issues: [9] })], [[8, 9, 10], [10], [9, 10]]);
 });
+
+test("#1021: a stage's start checks read each workflow path once per token, however many checks read it", async () => {
+  const { readOnce } = await import("../scripts/doctor.mjs");
+  const asked = [];
+  const read = async (path, opts) => (asked.push([path, opts.token]), path);
+  const memo = new Map();
+  const raw = { raw: "Accept: application/vnd.github.raw+json" };
+  for (let i = 0; i < 3; i += 1) await readOnce(memo, "repos/o/r/contents/.github/workflows/ci.yml", { token: "job", ...raw }, read);
+  await readOnce(memo, "repos/o/r/contents/.github/workflows/ci.yml", { token: "app", ...raw }, read);
+  await readOnce(null, "repos/o/r/actions/workflows", { token: "job" }, read);
+  await readOnce(null, "repos/o/r/actions/workflows", { token: "job" }, read);
+  assert.equal(asked.length, 4);
+});
