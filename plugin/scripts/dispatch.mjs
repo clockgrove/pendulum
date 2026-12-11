@@ -234,11 +234,12 @@ export function* answerSteps({ issue, state, held = false, sandbox = false, now 
  * and never counted as dollars, so the day can pass daily_usd by spend that was never reported. A failed read counts as
  * the cap reached (Infinity), so nothing starts on a sum Pendulum could not make.
  */
-export async function todaysSpend(repo, inputs, { token, now = new Date(), cache = null }) {
+export async function todaysSpend(repo, inputs, { token, authors = null, fallback = null, now = new Date(), cache = null }) {
   let usageError = null;
   let local = { usd: 0, unknown: 0 };
+  const dateIso = now.toISOString().slice(0, 10);
   try {
-    local = await localSpendToday(repo, { dateIso: now.toISOString().slice(0, 10), token, cache });
+    local = await localSpendToday(repo, { dateIso, token, cache, authors }).catch((e) => (fallback ? localSpendToday(repo, { dateIso, token: fallback.token, cache }) : Promise.reject(e)));
   } catch (e) {
     usageError = e.message.slice(0, 200);
     log(`today's spend could not be read (${e.message.slice(0, 120)}); treating daily_usd as reached`);
@@ -734,7 +735,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   }
 
   // Today's spend is read beside everything below: it decides only the picks at the end. It never rejects.
-  const spend = todaysSpend(repo, inputs, { token, now, cache: opts.cache });
+  // Read with the job token where there is one (#1023), authors checked with the App's.
+  const spend = todaysSpend(repo, inputs, { token: reads.token, authors: opts, fallback: reads === opts ? null : opts, now, cache: opts.cache });
 
   // Blocking: GitHub's count of open blockers in the listing when it carries one (logic.mjs openBlockersOf), which needs no
   // read (#895); else REST relations. Only GitHub's dependency data blocks, never the issue's text. Recorded per issue; a
@@ -1525,7 +1527,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const personHeld = new Set();
   // Each In-review Objective's open PR (null for none) as this pass read it.
   const prsSeen = {};
-  const queue = await hasMergeQueue(repo, opts).catch(() => true);
+  const queue = await hasMergeQueue(repo, reads)
+    .catch((e) => (reads === opts ? Promise.reject(e) : hasMergeQueue(repo, opts)))
+    .catch(() => true);
   // The open PRs of Objectives a send-back is compared with: one listing a tick, at most (overlap.mjs prFinder).
   let prOfTick = null;
   // The tick's trial merges of PR heads (overlap.mjs siblingTrials), in one scratch mirror made at the first one.
@@ -2136,7 +2140,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   let recent = [];
   if (!dryRun) {
     try {
-      recent = (await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => [])).filter(tends);
+      recent = closedHere((await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => [])).filter(tends), scope);
       // Every closed one's card in one read, not one read each.
       const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
       // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
@@ -2464,6 +2468,11 @@ export function tickScope(eventName, payload, { listed = [], routes = () => true
   return owed && running < maxConcurrent ? { full: true } : { issues: named };
 }
 
+/**
+ * The closed Objectives a tick's Done pass reads (#1023): every one on a full tick, else only those its event names.
+ * Each tick is a new process, so each one costs a comment read every tick; the scheduled tick still sweeps them all.
+ */
+export const closedHere = (recent, scope) => (scope.full ? recent : recent.filter((c) => scope.issues.includes(c.number)));
 /** The listed Objectives a tick reads (tickScope's `scope`): this route's only, never a local loop's, and of those the ones it names. */
 export const tickReads = (listed, scope, routes) => listed.filter((i) => routes(i) && (scope.full || scope.issues.includes(i.number)));
 

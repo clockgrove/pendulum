@@ -2328,11 +2328,11 @@ export const ownRunArtifact = (a) => Number.isSafeInteger(a?.workflow_run?.repos
  * counts on the day it names. Every stage writes its spend line here and marks its usage artifact `spendInProgress`, so
  * nothing here is counted twice with the artifacts.
  */
-export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token, cache = null } = {}) {
+export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token, cache = null, authors = null } = {}) {
   const since = new Date(Date.parse(`${dateIso}T00:00:00Z`) - 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
   // One paged read of the repository's comments updated since (issues and PRs alike), not one per Objective.
   // Only Pendulum's marked comments count, so only their authors' push access is verified.
-  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
+  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), authors ?? { token });
   return localSpendOf(comments, dateIso);
 }
 
