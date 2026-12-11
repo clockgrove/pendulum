@@ -70,6 +70,7 @@ import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
+import { RELAYED_NAMES } from "./gateway-relay.mjs";
 import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
@@ -949,7 +950,8 @@ export function shellSecretsNote(names = []) {
   if (!names.length) return state;
   const them = names.length === 1 ? "it" : "them";
   // A Vercel AI Gateway key is relayed (gateway-relay.mjs): the name holds the relay's token, the address is PENDULUM_GATEWAY_URL.
-  const relayed = names.includes("AI_GATEWAY_API_KEY") ? " `AI_GATEWAY_API_KEY` holds a relay token, not the key: Pendulum relays each call to the Vercel AI Gateway, counts it against the Objective's max_usd and refuses calls once it is reached (stop then, and say so). Point the gateway client at `$PENDULUM_GATEWAY_URL` (the AI SDK: `createGateway({ apiKey: process.env.AI_GATEWAY_API_KEY, baseURL: process.env.PENDULUM_GATEWAY_URL + \"/v4/ai\" })`); a client that ignores it reaches nothing." : "";
+  const relayedAs = RELAYED_NAMES.filter((n) => names.includes(n));
+  const relayed = relayedAs.length ? ` ${relayedAs.map((n) => `\`${n}\``).join(" and ")} ${relayedAs.length === 1 ? "holds" : "hold"} a relay token, not the key: Pendulum relays each call to the Vercel AI Gateway, counts it against the Objective's max_usd and refuses calls once it is reached (stop then, and say so). Point the gateway client at \`$PENDULUM_GATEWAY_URL\` (the AI SDK: \`createGateway({ apiKey: process.env.${relayedAs[0]}, baseURL: process.env.PENDULUM_GATEWAY_URL + "/v4/ai" })\`); a client that ignores it reaches nothing.` : "";
   return `${state}\n\nThe repository gave your shell ${names.map((n) => `\`${n}\``).join(", ")}, for what the Objective needs: every command you run can read and spend ${them}. Use ${them} only for the Objective's own steps, never print ${them}, and never write ${them} into a file or a commit.${relayed}`;
 }
 

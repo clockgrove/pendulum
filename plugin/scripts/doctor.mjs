@@ -26,7 +26,7 @@ import { APP_ID_VARIABLE, UNION_LOCAL_SETTINGS, unionList, valueProblem, appIdVa
 import { machineZone } from "./lib/clock.mjs";
 import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaintainer, protectedPaths, refusalReason, selfLogin, setupGuard, unprotectedFiles } from "./lib/logic.mjs";
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
-import { RELAYED_NAME } from "./lib/gateway-relay.mjs";
+import { RELAYED_LABEL, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
@@ -231,10 +231,12 @@ export function gatewayRelayChecks({ inputs, env = process.env, which = whichSyn
   const values = parseSecretValues(inputs.workerSecretValues);
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (src) => values.get(src) ?? (env.GITHUB_ACTIONS ? undefined : env[src]), pendulumKey: "" });
   const odd = unrelayedGatewayKeys(ws.env);
-  const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: a Vercel AI Gateway key under a name other than ${RELAYED_NAME}, so the worker never gets it (a gateway key is only ever relayed)`, `opt the key in as ${RELAYED_NAME}=SOURCE, the one name Pendulum relays`)] : [];
-  if (!parseWorkerSecrets(inputs.workerSecrets).entries.some((e) => e.name === RELAYED_NAME)) return out;
+  const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: a Vercel AI Gateway key under a name other than ${RELAYED_LABEL}, so the worker never gets it (a gateway key is only ever relayed)`, `opt the key in as ${RELAYED_NAMES[0]}=SOURCE (or ${RELAYED_NAMES.slice(1).join(", ")}), the names Pendulum relays`)] : [];
+  const relayed = parseWorkerSecrets(inputs.workerSecrets).entries.filter((e) => RELAYED_NAMES.includes(e.name)).map((e) => e.name);
+  if (!relayed.length) return out;
+  const relayedAs = relayed.join(" and ");
   const missing = ["bwrap", "socat"].filter((b) => !which(b, { PATH: SAFE_PATH }) && !(env.GITHUB_ACTIONS ? null : which(b, env)));
-  return [...out, missing.length ? WARN("gateway relay", `${RELAYED_NAME} is relayed through a forwarder in each command's sandbox, which needs ${missing.join(" and ")} here: every stage Blocks before its run`, `install ${missing.map((b) => (b === "bwrap" ? "bubblewrap" : b)).join(" ")} (the Action does on GitHub's hosted runners)`) : PASS("gateway relay", `${RELAYED_NAME} stays in Pendulum's process; the worker's shell gets a relay token and PENDULUM_GATEWAY_URL, and each call counts against max_usd`)];
+  return [...out, missing.length ? WARN("gateway relay", `${relayedAs} is relayed through a forwarder in each command's sandbox, which needs ${missing.join(" and ")} here: every stage Blocks before its run`, `install ${missing.map((b) => (b === "bwrap" ? "bubblewrap" : b)).join(" ")} (the Action does on GitHub's hosted runners)`) : PASS("gateway relay", `${relayedAs} stays in Pendulum's process; the worker's shell gets a relay token and PENDULUM_GATEWAY_URL, and each call counts against max_usd`)];
 }
 
 /**

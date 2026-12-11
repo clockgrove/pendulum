@@ -19,7 +19,7 @@ Nothing goes to the Vercel AI Gateway without a key. Each use has its own:
 
 - **Decision calls:** `vercel_ai_gateway_key` (locally, `~/.config/pendulum/vercel-ai-gateway-key`), held only by Pendulum's process.
 - **Codex's provider:** `codex_vercel_gateway_key`; Codex's whole conversation goes through it.
-- **Your code's calls:** an `AI_GATEWAY_API_KEY` opted in through `worker_secrets`, which Pendulum relays to the gateway alone.
+- **Your code's calls:** `VERCEL_AI_GATEWAY_API_KEY` (or `AI_GATEWAY_API_KEY`) in `worker_secrets`, relayed by Pendulum to the gateway alone.
 
 See [ADAPTERS.md](ADAPTERS.md) and [LOCAL.md](LOCAL.md#worker-secrets).
 

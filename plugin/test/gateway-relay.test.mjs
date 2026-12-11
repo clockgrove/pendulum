@@ -7,7 +7,9 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after as afterAll, test } from "node:test";
-import { CALL_LOG, boundOf, priceList, UNIX_SOCKET_PATH_MAX, EDITS_MAX_BYTES, UPSTREAM_KEEPALIVE_MS, upstreamRequest, RELAYED_NAME, RELAY_PING, addKeySpend, costOf, gatewayRefusalOf, keyCutter, modelOf, openRelay, routeOf, stageBlockReason, tokenMatches, withGatewayRefusal } from "../scripts/lib/gateway-relay.mjs";
+import { CALL_LOG, boundOf, priceList, UNIX_SOCKET_PATH_MAX, EDITS_MAX_BYTES, UPSTREAM_KEEPALIVE_MS, upstreamRequest, RELAYED_NAMES, RELAY_PING, addKeySpend, costOf, gatewayRefusalOf, keyCutter, modelOf, openRelay, routeOf, stageBlockReason, tokenMatches, withGatewayRefusal } from "../scripts/lib/gateway-relay.mjs";
+/** The relayed name the tests open the relay with: the new one (RELAYED_NAMES lists AI_GATEWAY_API_KEY after it). */
+const RELAYED_NAME = RELAYED_NAMES[0];
 import { relayProbeCommand, relayShimScript, writeRelayShim } from "../scripts/lib/relay-shim.mjs";
 import { RELAY_SOCKET_DIR_ENV, RELAY_SOCKET_ROOT, SOCKET_DIR_RECORD, checkSocketRoot, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, makeSocketDir, openWorkerRelay, readSocketDirRecord, relaySocketDir, unrelayedGatewayKeys } from "../scripts/lib/worker-relay.mjs";
 import { STAGE_RECORD, reapSocketDirs, relaysGatewayKey } from "../scripts/local.mjs";
@@ -375,15 +377,15 @@ test("the shim wraps only a command sandbox: --unshare-net before the separator,
   }
 });
 
-test("a gateway-shaped key under another name, or AI_GATEWAY_API_KEY in another case, is withheld; the key stays in the mask list", async () => {
-  assert.deepEqual(unrelayedGatewayKeys({ AI_GATEWAY_API_KEY: KEY, ai_gateway_api_key: "x", IMAGE_KEY: "VCK_abc", FAL_KEY: "fal-1" }), ["ai_gateway_api_key", "IMAGE_KEY"]);
+test("a gateway-shaped key under another name, or a relayed name in another case, is withheld; the key stays in the mask list", async () => {
+  assert.deepEqual(unrelayedGatewayKeys({ VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, vercel_ai_gateway_api_key: "y", ai_gateway_api_key: "x", IMAGE_KEY: "VCK_abc", FAL_KEY: "fal-1" }), ["vercel_ai_gateway_api_key", "ai_gateway_api_key", "IMAGE_KEY"]);
   const r = await openWorkerRelay({ inputs: { harness: "claude", maxUsd: 1 }, shell: { IMAGE_KEY: "vck_other_0123456789", FAL_KEY: "fal-1" }, usageDir: "/nope" });
   assert.deepEqual(r.shell, { FAL_KEY: "fal-1" });
   assert.deepEqual(r.masked, ["vck_other_0123456789"]);
   const { gatewayRelayChecks } = await import("../scripts/doctor.mjs");
   const warn = gatewayRelayChecks({ inputs: { workerSecrets: "IMAGE_KEY=S", workerSecretValues: "S=vck_other_0123456789", harness: "claude" }, env: { GITHUB_ACTIONS: "true" } });
   assert.deepEqual(warn.map((c) => c.status), ["WARN"]);
-  assert.match(warn[0].detail, /IMAGE_KEY: a Vercel AI Gateway key under a name other than AI_GATEWAY_API_KEY/);
+  assert.match(warn[0].detail, /IMAGE_KEY: a Vercel AI Gateway key under a name other than VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY/);
   assert.ok(!JSON.stringify(warn).includes("vck_other"));
 });
 
@@ -395,6 +397,9 @@ test("worker relay: a machine without socat Blocks with the key out of the shell
   assert.match(noSocat.blocked, /needs socat/);
   assert.ok(!(RELAYED_NAME in noSocat.shell));
   assert.deepEqual(noSocat.masked, [KEY], "the key stays in the stage's mask list");
+  // Either relayed name, or both: each is out of the shell, the one key masked.
+  const both = await openWorkerRelay({ inputs: { harness: "codex", maxUsd: 5 }, shell: { VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY }, usageDir: "/nope", env: { PENDULUM_LOCAL: "1", PATH: "/nope" }, which: (n) => (n === "bwrap" ? "/usr/bin/bwrap" : null) });
+  assert.deepEqual([both.shell, both.masked], [{}, [KEY]]);
 });
 
 test("local mode: the outer sandbox keeps the relay socket's directory reachable (never writable), and hides another stage's socket", { skip: process.platform !== "linux" && "reads /proc/net/unix" }, async () => {
@@ -473,7 +478,8 @@ test("a long checkout path: the relay starts, a call through Pendulum's forwarde
   // The checkout an adopter's run had, and longer: the old socket's path would have been over the limit.
   const usageDir = join(dir, "an-adopter-whose-checkout-path-is-long", ".pendulum", "81", "usage-review-2026-11-13T05-00-00-000Z");
   assert.ok(Buffer.byteLength(join(localRelayDir(usageDir), "relay-0123456789ab.sock")) > UNIX_SOCKET_PATH_MAX);
-  const shell = { [RELAYED_NAME]: KEY };
+  // Both relayed names mapped to the one key: both get the one relay's token.
+  const shell = { VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY };
   // The stand-in shares this machine's network, where the relay's pick for a namespace of the command's own could be a
   // port another process holds (the forwarder then cannot listen and the call fails): one no process is handed instead,
   // reserved against every other run of this test until it ends.
@@ -485,6 +491,7 @@ test("a long checkout path: the relay starts, a call through Pendulum's forwarde
     opened = await openWorkerRelay({ inputs: { harness: "codex", maxUsd: 5 }, shell, usageDir, env: { PENDULUM_LOCAL: "1", PATH: "/nope" }, which: (n) => (n === "bwrap" ? fake : "/usr/bin/socat"), open, socketRoot: root, socketRootUid: process.getuid() });
     assert.equal(opened.blocked, null, opened.blocked);
     const relay = opened.relay;
+    assert.deepEqual(opened.shell, { VERCEL_AI_GATEWAY_API_KEY: relay.token, AI_GATEWAY_API_KEY: relay.token });
     assert.equal(dirname(relay.socketPath), relaySocketDir(usageDir, { root }));
     assert.ok(Buffer.byteLength(relay.socketPath) <= UNIX_SOCKET_PATH_MAX);
     assert.equal(statSync(relay.socketPath).mode & 0o777, 0o600);
@@ -1523,6 +1530,7 @@ test("local mode hands a socket directory only to a stage that relays the gatewa
   assert.equal(relaysGatewayKey("worker.mjs", env("AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY")), true);
   assert.equal(relaysGatewayKey("review.mjs", env("FAL_KEY, AI_GATEWAY_API_KEY=W")), true);
   assert.equal(relaysGatewayKey("merge.mjs", env("AI_GATEWAY_API_KEY=W")), false);
+  assert.equal(relaysGatewayKey("worker.mjs", env("VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY")), true);
   assert.equal(relaysGatewayKey("worker.mjs", env("FAL_KEY")), false);
   assert.equal(relaysGatewayKey("worker.mjs", {}), false);
 });

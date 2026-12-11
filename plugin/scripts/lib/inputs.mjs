@@ -577,12 +577,13 @@ export function applyVariables(env = process.env, { say = log } = {}) {
  */
 export const PENDULUM_SECRET_KEYS = ["PENDULUM_VERCEL_AI_GATEWAY_KEY"];
 /**
- * The adopter's own Vercel AI Gateway key's name, the one Vercel's AI SDK reads (gateway-relay.mjs RELAYED_NAME): it
- * reaches a worker only through Pendulum's relay, so like Pendulum's own keys it is kept out of every child and every
- * harness shell (harness.mjs scrubbedEnv, hiddenFromShell) and a local stage's base env, except as an opted-in worker
- * secret, which holds the relay's token.
+ * The names of the adopter's own Vercel AI Gateway key (gateway-relay.mjs RELAYED_NAMES): it reaches a worker only
+ * through Pendulum's relay, so like Pendulum's own keys it is kept out of every child and every harness shell
+ * (harness.mjs scrubbedEnv, hiddenFromShell) and a local stage's base env, except as an opted-in worker secret, which
+ * holds the relay's token. VERCEL_AI_GATEWAY_API_KEY is the name adopters move to; AI_GATEWAY_API_KEY, the one Vercel's
+ * AI SDK reads by default, goes once Assetgrove, Clockgrove and raccoon-world have renamed.
  */
-export const RELAYED_SECRET_KEYS = ["AI_GATEWAY_API_KEY"];
+export const RELAYED_SECRET_KEYS = ["VERCEL_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY"];
 /**
  * The env name Codex reads its Vercel AI Gateway key from (its provider's `env_key`): the `codex_vercel_gateway_key`
  * input's own workflow-level name, and the repository secret's. Never Pendulum's own (PENDULUM_SECRET_KEYS).

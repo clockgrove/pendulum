@@ -11,8 +11,9 @@ const KEY = "vck_worker_0123456789abcdef";
 const PENDULUM_KEY = "vck_pendulum_0123456789abcdef";
 
 test("worker_secrets: NAME or NAME=SOURCE; never a credential, a token, a reserved or process name, or Pendulum's key as SOURCE", () => {
-  const { entries, refused } = parseWorkerSecrets("AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY, FAL_KEY\nREPLICATE_API_TOKEN");
+  const { entries, refused } = parseWorkerSecrets("VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY, FAL_KEY\nREPLICATE_API_TOKEN");
   assert.deepEqual(entries, [
+    { name: "VERCEL_AI_GATEWAY_API_KEY", source: "WORKER_VERCEL_AI_GATEWAY_API_KEY" },
     { name: "AI_GATEWAY_API_KEY", source: "WORKER_AI_GATEWAY_API_KEY" },
     { name: "FAL_KEY", source: "FAL_KEY" },
     { name: "REPLICATE_API_TOKEN", source: "REPLICATE_API_TOKEN" },
@@ -28,9 +29,9 @@ test("worker_secrets: NAME or NAME=SOURCE; never a credential, a token, a reserv
   // AI_GATEWAY_API_KEY, the name Vercel's SDK reads, is no longer Pendulum's, so it may be its own SOURCE.
   for (const k of PENDULUM_SECRET_KEYS) {
     assert.deepEqual(parseWorkerSecrets(k).refused, [{ entry: k, code: "pendulum-key" }]);
-    assert.equal(parseWorkerSecrets(`MY_KEY=${k}`).refused[0].code, "pendulum-key");
+    for (const name of ["MY_KEY", "VERCEL_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY"]) assert.equal(parseWorkerSecrets(`${name}=${k}`).refused[0].code, "pendulum-key");
   }
-  assert.deepEqual(parseWorkerSecrets("AI_GATEWAY_API_KEY").entries, [{ name: "AI_GATEWAY_API_KEY", source: "AI_GATEWAY_API_KEY" }]);
+  assert.deepEqual(parseWorkerSecrets("VERCEL_AI_GATEWAY_API_KEY AI_GATEWAY_API_KEY").entries.length, 2);
   const codes = (spec) => parseWorkerSecrets(spec).refused.map((r) => r.code);
   assert.deepEqual(codes("PENDULUM_READ_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_X OPENAI_BASE_URL GH_HOST"), ["reserved-name", "reserved-name", "reserved-name", "reserved-name", "reserved-name"]);
   assert.deepEqual(codes("PATH LD_PRELOAD NODE_OPTIONS GIT_DIR https_proxy"), ["process-setting", "process-setting", "process-setting", "process-setting", "process-setting"]);
@@ -72,6 +73,7 @@ test("the worker's harness alone gets them: scrubbedEnv drops the carrier, runHa
 test("opted-in names reach the model's commands on every harness; the model credential never does", () => {
   const opted = ["AI_GATEWAY_API_KEY", "FAL_KEY"];
   assert.deepEqual(hiddenFromShell(opted), SHELL_SECRET_KEYS.filter((k) => k !== "AI_GATEWAY_API_KEY"));
+  assert.deepEqual(hiddenFromShell(["VERCEL_AI_GATEWAY_API_KEY"]), SHELL_SECRET_KEYS.filter((k) => k !== "VERCEL_AI_GATEWAY_API_KEY"), "the new relayed name too");
   assert.deepEqual(hiddenFromShell(["ANTHROPIC_API_KEY", "CODEX_API_KEY", "PENDULUM_APP_TOKEN"]), SHELL_SECRET_KEYS, "a credential's name is never unhidden");
   const denied = (settings) => settings.sandbox.credentials.envVars.filter((v) => v.mode === "deny").map((v) => v.name);
   const runner = claudeRunner({ harness: "claude", agent: AGENT, clone: "/home/pendulum-agent/repo", env: {} });
@@ -120,8 +122,8 @@ test("validation's HEAD read: Pendulum's git gets neither the worker secrets' ca
 test("local mode: PENDULUM_LOCAL_ENV never hands a worker secret's NAME or SOURCE to every stage; doctor warns", async () => {
   const { localBaseEnv } = await import("../scripts/lib/local.mjs");
   const { localEnvWorkerNames } = await import("../scripts/doctor.mjs");
-  const shell = { PATH: "/bin", WORKER_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, DATABASE_URL: "postgres://x" };
-  const base = localBaseEnv(shell, ["WORKER_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY", "DATABASE_URL"], { workerSecrets: "AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY" });
+  const shell = { PATH: "/bin", WORKER_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, VERCEL_AI_GATEWAY_API_KEY: KEY, DATABASE_URL: "postgres://x" };
+  const base = localBaseEnv(shell, ["WORKER_AI_GATEWAY_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY", "DATABASE_URL"], { workerSecrets: "AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY" });
   assert.equal(base.DATABASE_URL, "postgres://x", "other names still pass");
   assert.ok(!Object.values(base).includes(KEY), "neither the SOURCE nor the NAME");
   assert.deepEqual(localEnvWorkerNames("AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY", "DATABASE_URL, WORKER_AI_GATEWAY_API_KEY"), ["WORKER_AI_GATEWAY_API_KEY"]);
@@ -346,7 +348,7 @@ test("runHarness: a pass gets the worker secrets on Claude Code, Codex and Copil
 const fs = require("node:fs");
 try { fs.readFileSync(0); } catch {}
 const vals = Object.values(process.env);
-fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ cli: ${JSON.stringify(cli)}, key: vals.includes(${JSON.stringify(KEY)}), named: process.env.FAL_KEY === ${JSON.stringify(KEY)}, gateway: "AI_GATEWAY_API_KEY" in process.env, carrier: ${JSON.stringify(SHELL_SECRETS_ENV)} in process.env }) + "\\n");
+fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ cli: ${JSON.stringify(cli)}, key: vals.includes(${JSON.stringify(KEY)}), named: process.env.FAL_KEY === ${JSON.stringify(KEY)}, gateway: "AI_GATEWAY_API_KEY" in process.env || "VERCEL_AI_GATEWAY_API_KEY" in process.env, carrier: ${JSON.stringify(SHELL_SECRETS_ENV)} in process.env }) + "\\n");
 `, { mode: 0o755 });
   }
   const saved = process.env.PATH;
@@ -355,7 +357,7 @@ fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ cli: ${JSON.stringif
   try {
     // FAL_KEY is handed over as it is; AI_GATEWAY_API_KEY only ever as a running relay's token (#97), so with no relay
     // running it reaches no harness at all.
-    const env = { PATH: process.env.PATH, HOME: bin, ...packShellSecrets({ FAL_KEY: KEY, AI_GATEWAY_API_KEY: "vck_not_relayed_0123456789" }) };
+    const env = { PATH: process.env.PATH, HOME: bin, ...packShellSecrets({ FAL_KEY: KEY, AI_GATEWAY_API_KEY: "vck_not_relayed_0123456789", VERCEL_AI_GATEWAY_API_KEY: "vck_not_relayed_0123456789" }) };
     for (const harness of ["claude", "codex", "copilot"]) {
       for (const reviewer of [false, true]) await runHarness({ harness, prompt: "p", maxUsd: 0, cwd: bin, env, timeoutMs: 30_000, label: reviewer ? "review" : "answer", reviewer, agent: reviewer && harness !== "codex" ? "reviewer" : undefined });
     }

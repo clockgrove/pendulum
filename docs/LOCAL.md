@@ -508,11 +508,11 @@ An account is bad when:
 
 ## Worker secrets
 
-A worker that must spend through the repository's own key gets it only when the repository opts in:
-- `PENDULUM_WORKER_SECRETS: AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
-- `export WORKER_AI_GATEWAY_API_KEY=...` in the shell that runs `pendulum serve`.
+A worker spends through the repository's own key only when the repository opts in:
+- `PENDULUM_WORKER_SECRETS: VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
+- `export WORKER_VERCEL_AI_GATEWAY_API_KEY=...` in the shell that runs `pendulum serve`.
 
-A Vercel AI Gateway key goes through Pendulum's relay, which keeps it outside the sandbox: the worker gets a relay token and `PENDULUM_GATEWAY_URL`.
+`VERCEL_AI_GATEWAY_API_KEY` (or `AI_GATEWAY_API_KEY`) goes through Pendulum's Vercel AI Gateway relay, which keeps it outside the sandbox: the worker gets a relay token under that name and `PENDULUM_GATEWAY_URL`.
 That needs `socat` and `bwrap`, but no `PENDULUM_LOCAL_DOMAINS` entry.
 Any other secret reaches the harness as it is; add its provider's host to `PENDULUM_LOCAL_DOMAINS`.
 

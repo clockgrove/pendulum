@@ -1,6 +1,7 @@
 // The metering relay for an opted-in Vercel AI Gateway key (#97). A repository that opts its own gateway key in to the worker's
-// shell (lib/worker-secrets.mjs, NAME AI_GATEWAY_API_KEY) no longer hands the key to the sandbox: Pendulum's stage process
-// holds it and runs this relay; the worker's shell gets a per-stage token in AI_GATEWAY_API_KEY and the relay's address
+// shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY, RELAYED_NAMES) no longer hands the
+// key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
+// under that name and the relay's address
 // in PENDULUM_GATEWAY_URL. Each call the relay forwards is priced and counted into the Objective's spend (the pass's usage
 // record: max_usd, daily_usd, `usd`, the progress line, the scorecard), and the relay refuses calls once the cap is
 // reached, so a pipeline's spend through the key is capped live by numbers the model cannot edit.
@@ -64,8 +65,14 @@ import { markUnknown } from "./usage.mjs";
 
 /** The one host the relay forwards to. */
 export const GATEWAY_ORIGIN = "https://ai-gateway.vercel.sh";
-/** The worker secret's NAME whose value is relayed, never handed over: the Vercel AI Gateway's own variable, AI_GATEWAY_API_KEY (inputs.mjs RELAYED_SECRET_KEYS). */
-export const RELAYED_NAME = RELAYED_SECRET_KEYS[0];
+/**
+ * The worker secret NAMEs whose value is relayed, never handed over, new name first (inputs.mjs RELAYED_SECRET_KEYS):
+ * the shell gets the relay's token under the name its `worker_secrets` entry uses. AI_GATEWAY_API_KEY goes once
+ * Assetgrove, Clockgrove and raccoon-world have renamed to VERCEL_AI_GATEWAY_API_KEY.
+ */
+export const RELAYED_NAMES = RELAYED_SECRET_KEYS;
+/** How a line names them: "VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY". */
+export const RELAYED_LABEL = RELAYED_NAMES.join(" or ");
 /** The relay's address in the worker's shell (`http://127.0.0.1:<port>`): the AI SDK's createGateway takes `${it}/v4/ai` as baseURL. */
 export const RELAY_URL_ENV = "PENDULUM_GATEWAY_URL";
 /** The worker's own state directory, outside the checkout, kept for the stage. */
@@ -1136,7 +1143,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     if (!tokenMatches(req.headers.authorization, token)) {
       s.refused.token += 1;
-      return refusal(res, 401, `the request lacks this run's relay token: send the value of ${RELAYED_NAME} as a Bearer token`);
+      return refusal(res, 401, `the request lacks this run's relay token: send the value of ${RELAYED_LABEL} as a Bearer token`);
     }
     const route = Object.keys(req.headers).some((h) => /^x-(http-)?method-override$/i.test(h)) ? null : routeOf(req.method, req.url);
     if (!route) {

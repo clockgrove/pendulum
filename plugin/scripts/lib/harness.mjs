@@ -21,7 +21,7 @@ import { backend } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
 import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
-import { RELAYED_NAME, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
+import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
@@ -68,7 +68,7 @@ export const SHELL_SECRET_KEYS = [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, .
 
 /**
  * SHELL_SECRET_KEYS less the worker secrets a repository opted in to its worker's shell (lib/worker-secrets.mjs): only the
- * relayed key's name (RELAYED_SECRET_KEYS, AI_GATEWAY_API_KEY, holding the relay's token for the adopter's own key) can
+ * relayed key's names (RELAYED_SECRET_KEYS, holding the relay's token for the adopter's own key) can
  * be one; a model, runner or GitHub credential's name, or Pendulum's own key's, never leaves the list, whatever
  * `shellSecrets` says.
  */
@@ -1492,8 +1492,9 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const { shell, env } = harnessShell(given, { reviewer });
   // The gateway relay (gateway-relay.mjs): a pass whose shell carries the stage relay's token is metered through it. The
   // relayed name with any other value (no relay is running) never reaches a command: the key is never handed over.
-  const relay = shell[RELAYED_NAME] && activeRelay()?.token === shell[RELAYED_NAME] ? activeRelay() : null;
-  if (shell[RELAYED_NAME] && !relay) delete shell[RELAYED_NAME];
+  const relayed = RELAYED_NAMES.filter((n) => shell[n]);
+  const relay = relayed.length && relayed.every((n) => activeRelay()?.token === shell[n]) ? activeRelay() : null;
+  if (!relay) for (const n of relayed) delete shell[n];
   const shellSecrets = Object.keys(shell);
   // On Actions the agent uid writes Copilot's usage file in its own temp directory; Pendulum reads it back as the agent.
   const agentUid = agentUser();

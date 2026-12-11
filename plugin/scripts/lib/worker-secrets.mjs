@@ -4,9 +4,9 @@
 // budget the gateway enforces.
 //
 // The opt-in is the `worker_secrets` input: names, each `NAME` (the shell gets the secret SOURCE=NAME) or `NAME=SOURCE`
-// (the shell gets SOURCE's value as NAME, so `AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY` hands the adopter's own key
-// to a pipeline that reads AI_GATEWAY_API_KEY, the name Vercel's AI SDK reads, which is the adopter's own and reaches the
-// shell only relayed, gateway-relay.mjs). The values:
+// (the shell gets SOURCE's value as NAME, so `VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY` hands the
+// adopter's own key to a pipeline that reads VERCEL_AI_GATEWAY_API_KEY, or AI_GATEWAY_API_KEY, Vercel's AI SDK default;
+// either is the adopter's own and reaches the shell only relayed, gateway-relay.mjs RELAYED_NAMES). The values:
 // on Actions and in a cloud sandbox the `worker_secret_values` input, `SOURCE=value` lines, which the workflow template
 // passes from the one secret PENDULUM_WORKER_SECRET_VALUES (so a re-render of the workflow keeps it); in local mode the
 // shell that runs `pendulum serve`, packed into the work stage's env the same way.
