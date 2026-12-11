@@ -426,7 +426,7 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
       scope("pull_request", { action: "dequeued", pull_request: pr("pendulum/3") }),
       scope("pull_request", { action: "dequeued", pull_request: pr("pendulum/3", "fork/r") }),
       scope("pull_request_review", { action: "submitted", pull_request: pr("pendulum/3") }),
-      scope("check_suite", { action: "completed", check_suite: { head_branch: "pendulum/3" } }),
+      scope("check_suite", { action: "completed", check_suite: { head_branch: "pendulum/3", head_repository: repository } }),
       scope("workflow_run", { action: "completed", workflow_run: { head_branch: "pendulum/3", head_repository: repository } }),
       scope("workflow_run", { action: "completed", workflow_run: { head_branch: "pendulum/3", head_repository: { full_name: "fork/r" } } }),
     ],
@@ -438,7 +438,7 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
     [
       scope("issues", { action: "closed", issue: { number: 2 } }),
       scope("pull_request", { action: "closed", pull_request: { ...pr("pendulum/3"), merged: true } }),
-      scope("check_suite", { action: "completed", check_suite: { head_branch: "main" } }),
+      scope("check_suite", { action: "completed", check_suite: { head_branch: "main", head_repository: repository } }),
       scope("schedule", {}),
       scope("workflow_dispatch", { inputs: { wake: "retry 2026-12-11T00:00:00Z" } }),
     ],
