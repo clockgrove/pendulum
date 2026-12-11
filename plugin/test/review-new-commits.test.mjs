@@ -14,7 +14,8 @@ import { openOutbox } from "../scripts/lib/outbox.mjs";
 import { findingsOf, runSteps } from "./fixtures/review-steps.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { coveredHead, mirrorDiff, reviewScope } from "../scripts/lib/session.mjs";
-import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
+import { protectedRebase } from "../scripts/lib/local.mjs";
+import { ANSWER_INPUT_BYTES, ANSWER_QUESTION, answerCovered, answerDecider, answerGate, answerGateLine, answerInput, answerList, answerRebase, coverAfter, coverExit, headMovedSteps, reviewRead, roundHere } from "../scripts/review.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const quiet = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
@@ -490,4 +491,18 @@ test("#911: a finding check that met the harness's usage limit ends the stage as
 
 test("#911: with third-party reviewers named, the next answer round is a new stage's, which runs their gate on the round's head", () => {
   assert.equal(roundHere({ conflict: false, cover: { review: false, block: false }, overBudget: false, thirdParty: true, leftMs: 900_000, roundMs: 600_000, leftUsd: Infinity, roundUsd: 2 }), false);
+});
+
+test("#1013 answerRebase: an answer pass whose default branch changed a path the agent's sandbox cannot write starts on Pendulum's rebase, and a conflict there is a person's", () => {
+  const protectedList = [".github/", ".agents/skills/"];
+  const skill = ".agents/skills/x/SKILL.md";
+  const readOnly = protectedRebase({ changed: [skill, "src/a.js"], protectedList }).rebase;
+  const handover = (conflicts) => protectedRebase({ conflicts, protectedList }).handover;
+  // Pendulum's mirror rebase is clean: it goes up, and the agent never rebases across the skill.
+  assert.equal(answerRebase({ readOnly, rebased: "a".repeat(40), handover: [] }), "rebased");
+  // It conflicts in the skill: Blocked with the hand-over; only in src/a.js: started in the checkout for the pass.
+  assert.equal(answerRebase({ readOnly, rebased: null, handover: handover([skill, "src/a.js"]) }), "handover");
+  assert.equal(answerRebase({ readOnly, rebased: null, handover: handover(["src/a.js"]) }), "started");
+  // Nothing read-only changed: the pass rebases itself, as ever.
+  assert.equal(answerRebase({ readOnly: protectedRebase({ changed: ["src/a.js"], protectedList }).rebase }), "none");
 });
