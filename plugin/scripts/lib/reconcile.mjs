@@ -901,13 +901,16 @@ function inReview(f, last) {
 
 /**
  * Draw `state` on the issue: exactly its state label (PROJECTION) and its card's column. The one writer of both. With
- * the issue's `labels` as just read (and its `card`, the column it shows), only what differs is written; without, the
- * label is set whatever is there. `board`: the repository's project (found here when undefined; null for none). A card
+ * the issue's `labels` as just read (and its `card`, the column it shows), only what differs is written; without, they
+ * are read first. `board`: the repository's project (found here when undefined; null for none). A card
  * that cannot be moved is logged by the caller's `note`, never thrown: the board is a view.
  */
 export async function project(repo, issue, state, opts, { labels = null, card = undefined, board = undefined, note = () => {} } = {}) {
   const want = PROJECTION[state];
   if (!want) throw new Error(`unknown state ${state}`);
+  // Without them the issue's labels are read once (a conditional read), not every state label removed blind: a DELETE
+  // costs a call even when it answers 404 (#1020). One that cannot be read removes them all, as before.
+  if (!labels) labels = (await getIssue(repo, issue, opts).catch(() => null))?.labels ?? null;
   const shown = labels ? labels.map((l) => (typeof l === "string" ? l : l?.name)) : null;
   for (const l of STATE_LABELS) if (l !== want.label && (!shown || shown.includes(l))) await removeLabel(repo, issue, l, opts);
   if (want.label && !shown?.includes(want.label)) await addLabels(repo, issue, [want.label], opts);

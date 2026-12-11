@@ -20,6 +20,7 @@
 // Blocks on it before triage (session.mjs validationLoop), quoting GitHub's annotation.
 // The question goes through the one decision interface (decider.mjs, docs/ADAPTERS.md): the AI Gateway's decision
 // model with a key, else the stage's own harness on its login. This runs in Pendulum's own process, never in a harness.
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { Evaluator, Lexer, Parser, data as exprData } from "../../vendor/@actions/expressions/dist/index.js";
 import { Binary, ContextAccess, Grouping, IndexAccess, Literal, Logical, Unary } from "../../vendor/@actions/expressions/dist/ast.js";
@@ -30,6 +31,7 @@ import { deciderKeyState, openDecider } from "./decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
 import { TRIAGE_MODEL_DEFAULT, log, redactSecrets } from "./inputs.mjs";
 import { isSelf } from "./logic.mjs";
+import { noReplace } from "./lfs.mjs";
 import { drive } from "./steps.mjs";
 import { parseYaml } from "./yaml.mjs";
 
@@ -1181,14 +1183,9 @@ export function filterSkips(filters, files) {
  * head runs `on: workflow_run`, or one could not be read, so a check may come after every run listed completed. `workflowRuns` null: they
  * could not be read (`readError`).
  */
-export async function checkSources({ repo, sha, names, checkRuns = [], token, actionsToken = token, history = async () => [], files = async () => null, cache = new Map() }) {
+export async function checkSources({ repo, sha, names, checkRuns = [], token, actionsToken = token, history = async () => [], files = async () => null, cache = new Map(), dir = null }) {
   const actions = { token: actionsToken };
-  // A workflow file at the head is read once per stage (`cache`, the caller's), however often the wait is classified.
-  const read = (path) => {
-    const key = `${sha}:${path}`;
-    if (!cache.has(key)) cache.set(key, rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, () => null));
-    return cache.get(key);
-  };
+  const read = workflowFileReader({ repo, sha, token, cache, dir });
   return drive(sourceSteps({ names, checkRuns }), async (s) => {
     if (s.read === "workflowRuns") return (await rest(`repos/${repo.full}/actions/runs?head_sha=${sha}&per_page=100`, actions))?.workflow_runs || [];
     if (s.read === "job") return rest(`repos/${repo.full}/actions/jobs/${s.id}`, actions);
@@ -1199,6 +1196,27 @@ export async function checkSources({ repo, sha, names, checkRuns = [], token, ac
     if (s.read === "olderRun") return (await rest(`repos/${repo.full}/commits/${s.sha}/check-runs?check_name=${encodeURIComponent(s.name)}&filter=all&per_page=5`, { token }))?.check_runs?.[0];
     if (s.read === "suiteRun") return (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${s.suite}&per_page=1`, actions))?.workflow_runs?.[0];
     return (await rest(`repos/${repo.full}/commits/${s.sha}/status`, { token }))?.statuses || [];
+  });
+}
+
+/**
+ * checkSources' read of a file at the head `sha`, once per stage (`cache`, the caller's) however often the wait is
+ * classified: from the stage's clone (`dir`) when it has that commit, which costs no call (#1020), else from GitHub.
+ */
+export function workflowFileReader({ repo, sha, token, cache = new Map(), dir = null }) {
+  const fromGitHub = (path) => rest(`repos/${repo.full}/contents/${path}?ref=${sha}`, { token, raw: "Accept: application/vnd.github.raw+json" }).then(String, () => null);
+  return (path) => {
+    const key = `${sha}:${path}`;
+    if (!cache.has(key)) cache.set(key, dir ? gitShow(dir, sha, path).then((text) => text ?? fromGitHub(path)) : fromGitHub(path));
+    return cache.get(key);
+  };
+}
+
+/** A file at a commit of the clone at `dir`, or null when the clone does not have that commit or that path. */
+function gitShow(dir, sha, path) {
+  return new Promise((done) => {
+    // The agent can write the clone's .git: no hook, fsmonitor or replaced object of its decides what is read (lfs.mjs noReplace).
+    execFile("git", ["-c", `safe.directory=${dir}`, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C", dir, "show", `${sha}:${path}`], { encoding: "utf8", maxBuffer: 8 << 20, timeout: 10_000, env: { ...noReplace(process.env), GIT_TERMINAL_PROMPT: "0" } }, (e, out) => done(e ? null : out));
   });
 }
 

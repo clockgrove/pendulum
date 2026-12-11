@@ -2432,7 +2432,7 @@ export const LOCAL_TOKEN_PERMISSIONS = "Contents, Issues and Pull requests read 
  * What local mode says when its token cannot list the repository's variables (HTTP `status`, 403 or 404): the variable
  * layer of its settings (inputs.mjs settingLayers) is off on this machine and the workflow's values stand.
  */
-export const variablesRefusedLine = (status) => `the local token cannot read this repository's variables (HTTP ${status}), so its PENDULUM_* repository variables do not apply on this machine and the workflow's values stand; give the token Variables: read (docs/LOCAL.md, Set it up)`;
+export const variablesRefusedLine = (status) => `the local token cannot read this repository's variables (HTTP ${status}), so its PENDULUM_* repository variables do not apply on this machine and the workflow's values stand; give the token Variables: read (docs/LOCAL.md, Set it up); serve asks again within the hour, at once after a restart or with a new token`;
 
 const workflowWarned = new Set();
 /**
