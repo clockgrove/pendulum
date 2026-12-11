@@ -66,7 +66,7 @@ test("each account's secrets carry its own suffix, the account named after its h
   assert.equal(routeSecretSuffix("work-a-1", "codex"), "_WORK_A_1");
   const declared = routeAccounts(ACCOUNTS);
   assert.equal(routeCredentialRef("anthropic_api_key", declared), "${{ (steps.account.outputs.account == 'claude' && secrets.ANTHROPIC_API_KEY) || (steps.account.outputs.account == 'claude-2' && secrets.ANTHROPIC_API_KEY_CLAUDE_2) || '' }}");
-  assert.equal(routeCredentialRef("codex_gateway_key", declared), "${{ (steps.account.outputs.account == 'codex-2' && secrets.PENDULUM_CODEX_GATEWAY_KEY_CODEX_2) || '' }}");
+  assert.equal(routeCredentialRef("codex_vercel_gateway_key", declared), "${{ (steps.account.outputs.account == 'codex-2' && secrets.PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2) || '' }}");
   assert.equal(routeCredentialRef("copilot_github_token", declared), "${{ (steps.account.outputs.account == 'copilot' && secrets.COPILOT_GITHUB_TOKEN) || '' }}", "a harness with none declared: its one account");
   assert.ok(!validAccountName(NO_ACCOUNT), "the step's no-account output is no account's name");
   assert.equal(routeAccountsText(ACCOUNTS), '{"claude":["claude","claude-2"],"codex":["codex-2"]}');
@@ -139,10 +139,10 @@ function actionInputEnv() {
   return out;
 }
 
-const CREDENTIALS = ["anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_gateway_key", "copilot_github_token"];
+const CREDENTIALS = ["anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_gateway_key", "copilot_github_token"];
 const ALL_ACCOUNTS = JSON.stringify({ claude: ["claude", "claude-2"], codex: ["codex", "codex-2"], copilot: ["copilot-2"] });
 // v0.9.32's rendered workflow (the last before #267): the secrets each job names, on each route.
-const V0932_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
+const V0932_RUNNER = { dispatch: ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], "queue-watch": ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY"], work: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_WORKER_SECRET_VALUES"] };
 V0932_RUNNER.review = V0932_RUNNER.work;
 const VERCEL = ["VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "VERCEL_TOKEN"];
 const V0932_SANDBOX = { dispatch: V0932_RUNNER.dispatch, "queue-watch": V0932_RUNNER.dispatch, launch: [...V0932_RUNNER.work, ...VERCEL].sort(), "launch-gate": V0932_RUNNER.dispatch, "launch-event": [...V0932_RUNNER.work, ...VERCEL].sort(), image: [...V0932_RUNNER.dispatch, ...VERCEL].sort(), sweep: [...V0932_RUNNER.dispatch, ...VERCEL].sort() };
@@ -172,14 +172,14 @@ test("with no accounts declared, the rendered workflow names exactly v0.9.32's s
         .filter(([, l]) => l.length),
     );
     assert.deepEqual(named, sandbox ? V0932_SANDBOX : V0932_RUNNER);
-    const usual = { anthropic_api_key: "ANTHROPIC_API_KEY", claude_code_oauth_token: "CLAUDE_CODE_OAUTH_TOKEN", codex_api_key: "CODEX_API_KEY", codex_gateway_key: "PENDULUM_CODEX_GATEWAY_KEY", copilot_github_token: "COPILOT_GITHUB_TOKEN" };
+    const usual = { anthropic_api_key: "ANTHROPIC_API_KEY", claude_code_oauth_token: "CLAUDE_CODE_OAUTH_TOKEN", codex_api_key: "CODEX_API_KEY", codex_vercel_gateway_key: "PENDULUM_CODEX_VERCEL_GATEWAY_KEY", copilot_github_token: "COPILOT_GITHUB_TOKEN" };
     for (const [name, , step] of stageJobs(text)) for (const k of CREDENTIALS) assert.equal(step.with[k], `\${{ secrets.${usual[k]} }}`, `${name} ${k}`);
   }
 });
 
 test("with accounts declared, each stage job picks its account first and its step's environment holds that account's credential alone (#267, #351)", async () => {
   // Every secret of every account, fake values.
-  const secrets = { ANTHROPIC_API_KEY: "fake-claude-default", CLAUDE_CODE_OAUTH_TOKEN: "fake-claude-plan", ANTHROPIC_API_KEY_CLAUDE_2: "fake-claude-2", CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2: "fake-claude-2-plan", CODEX_API_KEY: "fake-codex-default", CODEX_API_KEY_CODEX_2: "fake-codex-2", PENDULUM_CODEX_GATEWAY_KEY_CODEX_2: "fake-codex-2-gw", COPILOT_GITHUB_TOKEN: "fake-copilot" };
+  const secrets = { ANTHROPIC_API_KEY: "fake-claude-default", CLAUDE_CODE_OAUTH_TOKEN: "fake-claude-plan", ANTHROPIC_API_KEY_CLAUDE_2: "fake-claude-2", CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2: "fake-claude-2-plan", CODEX_API_KEY: "fake-codex-default", CODEX_API_KEY_CODEX_2: "fake-codex-2", PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2: "fake-codex-2-gw", COPILOT_GITHUB_TOKEN: "fake-copilot" };
   // The account step's outputs (its picks: a pin, a label it cannot act on, a harness label).
   const pinned = { account: "claude-2" };
   const none = { account: NO_ACCOUNT };
@@ -303,7 +303,7 @@ test("the launcher checks the account before any sandbox spend, names that accou
   const miss = missingCredential({ harness: "claude" }, "claude-2");
   assert.match(miss.reason, /no claude credential of account `claude-2` reached the launch job/);
   assert.match(miss.fix, /ANTHROPIC_API_KEY_CLAUDE_2 \(CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2 with credential: plan\)/);
-  assert.match(missingCredential({ harness: "codex" }, "codex").fix, /PENDULUM_CODEX_GATEWAY_KEY or CODEX_API_KEY \(gh/, "the account named after its harness: today's names");
+  assert.match(missingCredential({ harness: "codex" }, "codex").fix, /PENDULUM_CODEX_VERCEL_GATEWAY_KEY or CODEX_API_KEY \(gh/, "the account named after its harness: today's names");
   const env = stageEnvironment({ inputs: { harness: "claude", claudeCodeOauthToken: "fake-claude-2-plan" }, env: { PENDULUM_ACCOUNTS: ACCOUNTS, PENDULUM_STAGE_ACCOUNT: "claude-2", PENDULUM_INPUT_ACCOUNT: "claude-2" }, stage: "work", issue: 8, claim: "c1", tokens: { write: "ghs_w" } });
   assert.equal(env.PENDULUM_STAGE_ACCOUNT, "claude-2");
   assert.equal(env.PENDULUM_ACCOUNTS, ACCOUNTS);
@@ -322,7 +322,7 @@ test("a ChatGPT-login Codex credential is refused on GitHub Actions and the clou
   const actions = { GITHUB_ACTIONS: "true" };
   for (const v of [jwt, authJson]) {
     await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: { codexApiKey: v }, env: actions }), /ChatGPT login/);
-    await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: { codexGatewayKey: v }, env: actions }), /ChatGPT login/);
+    await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: { codexVercelGatewayKey: v }, env: actions }), /ChatGPT login/);
     const checks = await credentialChecks({ inputs: { harness: "codex", model: "gpt-6.1-sol", codexApiKey: v }, env: actions, local: false });
     assert.ok(checks.some((c) => c.status === "FAIL" && /ChatGPT login/.test(c.detail) && !c.detail.includes(v)), "doctor fails it, never printing it");
   }
@@ -334,7 +334,7 @@ test("a ChatGPT-login Codex credential is refused on GitHub Actions and the clou
 test("doctor checks each declared account's secret by name, and the declaration itself (#267)", async () => {
   const inputs = { harness: "claude", credential: "plan" };
   assert.deepEqual(neededSecrets(inputs), ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], "none declared: today's");
-  assert.deepEqual(neededSecrets(inputs, ACCOUNTS), ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2", ["PENDULUM_CODEX_GATEWAY_KEY_CODEX_2", "CODEX_API_KEY_CODEX_2"]]);
+  assert.deepEqual(neededSecrets(inputs, ACCOUNTS), ["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2", ["PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2", "CODEX_API_KEY_CODEX_2"]]);
   const [fail] = secretsVerdict(new Set(["PENDULUM_APP_ID", "PENDULUM_APP_PRIVATE_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY_CODEX_2"]), inputs, ACCOUNTS);
   assert.equal(fail.status, "FAIL");
   assert.match(fail.detail, /^missing CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2 /);
@@ -383,15 +383,15 @@ test("on an account, a missing or unusable credential is named as that account's
   const dflt = { ANTHROPIC_API_KEY: "fake-default", CLAUDE_CODE_OAUTH_TOKEN: "fake-default-plan", CODEX_API_KEY: "sk-fake-default", COPILOT_GITHUB_TOKEN: "github_pat_default", ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.test" };
   await assert.rejects(credentialEnv({ harness: "claude", credential: "api", inputs: { anthropicOidcExchangeUrl: "https://x.test" }, env: { ...on("claude-2"), ...dflt } }), /set ANTHROPIC_API_KEY_CLAUDE_2 \(or CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2 with credential: plan\)$/);
   await assert.rejects(credentialEnv({ harness: "claude", credential: "plan", inputs: {}, env: { ...on("claude-2"), ...dflt } }), /CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2/);
-  await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: {}, env: { ...on("codex-2"), ...dflt } }), /CODEX_API_KEY_CODEX_2 \(or PENDULUM_CODEX_GATEWAY_KEY_CODEX_2\)/);
+  await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: {}, env: { ...on("codex-2"), ...dflt } }), /CODEX_API_KEY_CODEX_2 \(or PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2\)/);
   await assert.rejects(credentialEnv({ harness: "copilot", credential: "api", inputs: {}, env: { ...on("copilot-2"), ...dflt } }), /COPILOT_GITHUB_TOKEN_COPILOT_2/);
   assert.deepEqual((await credentialEnv({ harness: "claude", credential: "plan", inputs: { claudeCodeOauthToken: "fake-claude-2-plan" }, env: { ...on("claude-2"), ...dflt, PENDULUM_INPUT_CLAUDE_CODE_OAUTH_TOKEN: "fake-claude-2-plan" } })).env, { CLAUDE_CODE_OAUTH_TOKEN: "fake-claude-2-plan" });
   // The env block's PENDULUM_<NAME> (a job-level variable resolveInputs falls back to) never stands in for the step's input.
   const { resolveInputs } = await import("../scripts/lib/inputs.mjs");
   const { routeInputs } = await import("../scripts/lib/accounts.mjs");
-  const gw = { ...on("codex-2"), PENDULUM_CODEX_GATEWAY_KEY: "vck_fake_default_gateway", PENDULUM_INPUT_CODEX_API_KEY: "sk-fake-codex-2", PENDULUM_HARNESS: "codex" };
+  const gw = { ...on("codex-2"), PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "vck_fake_default_gateway", PENDULUM_INPUT_CODEX_API_KEY: "sk-fake-codex-2", PENDULUM_HARNESS: "codex" };
   const gwInputs = routeInputs(resolveInputs({ args: {}, env: gw }), gw);
-  assert.equal(gwInputs.codexGatewayKey, "", "a job-level gateway key does not beat the account's own key");
+  assert.equal(gwInputs.codexVercelGatewayKey, "", "a job-level gateway key does not beat the account's own key");
   assert.deepEqual((await credentialEnv({ harness: "codex", credential: "api", inputs: resolveInputs({ args: {}, env: gw }), env: gw })).env, { CODEX_API_KEY: "sk-fake-codex-2" });
   const dfltKey = { ...on("claude-2"), PENDULUM_ANTHROPIC_API_KEY: "fake-default-in-env-block" };
   assert.equal(resolveInputs({ args: {}, env: dfltKey }).anthropicApiKey, "fake-default-in-env-block", "resolveInputs alone would take it");
@@ -400,10 +400,10 @@ test("on an account, a missing or unusable credential is named as that account's
   assert.match(blocked[0].fix, /ANTHROPIC_API_KEY_CLAUDE_2/);
   // Doctor still names a job-level gateway key on an account, and its PASS row says what is there, unrenamed.
   const gwChecks = await credentialChecks({ inputs: { ...resolveInputs({ args: {}, env: gw }), model: "gpt-6.1-sol" }, env: gw, local: false });
-  assert.ok(gwChecks.some((c) => c.status === "WARN" && /PENDULUM_CODEX_GATEWAY_KEY is a job-level variable, which a stage on account `codex-2` never uses/.test(c.detail)));
+  assert.ok(gwChecks.some((c) => c.status === "WARN" && /PENDULUM_CODEX_VERCEL_GATEWAY_KEY is a job-level variable, which a stage on account `codex-2` never uses/.test(c.detail)));
   assert.ok(gwChecks.some((c) => c.status === "PASS" && c.detail === "CODEX_API_KEY present, step-scoped"), "a PASS row is not renamed");
   // The account named after its harness: today's names, still its own input alone.
-  await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: {}, env: { ...on("codex"), ...dflt } }), /set CODEX_API_KEY \(or PENDULUM_CODEX_GATEWAY_KEY\)/);
+  await assert.rejects(credentialEnv({ harness: "codex", credential: "api", inputs: {}, env: { ...on("codex"), ...dflt } }), /set CODEX_API_KEY \(or PENDULUM_CODEX_VERCEL_GATEWAY_KEY\)/);
   // No accounts declared: today's fallbacks.
   assert.deepEqual((await credentialEnv({ harness: "claude", credential: "api", inputs: {}, env: { GITHUB_ACTIONS: "true", ANTHROPIC_API_KEY: "fake-default" } })).env, { ANTHROPIC_API_KEY: "fake-default" });
   // Doctor's lines (the job checks, the review stage's credential check) name the account's secret too.
@@ -415,7 +415,7 @@ test("on an account, a missing or unusable credential is named as that account's
   assert.match(api.fix, /gh secret set ANTHROPIC_API_KEY_CLAUDE_2/);
   assert.doesNotMatch(api.fix, /id-token/, "an account takes no federation");
   const [codex] = await fails("codex", "api", "codex-2");
-  assert.match(codex.fix, /PENDULUM_CODEX_GATEWAY_KEY_CODEX_2 .* or CODEX_API_KEY_CODEX_2/);
+  assert.match(codex.fix, /PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2 .* or CODEX_API_KEY_CODEX_2/);
   const [copilot] = await fails("copilot", "api", "copilot-2");
   assert.match(copilot.fix, /gh secret set COPILOT_GITHUB_TOKEN_COPILOT_2/);
 });
@@ -424,7 +424,7 @@ test("the launcher refuses a ChatGPT-login Codex credential before any sandbox i
   const { refusedCredential } = await import("../scripts/launch.mjs");
   const jwt = `${Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url")}.${Buffer.from("{}").toString("base64url")}.c2ln`;
   assert.match(refusedCredential({ harness: "codex", codexApiKey: jwt }).reason, /ChatGPT login/);
-  assert.match(refusedCredential({ harness: "codex", codexGatewayKey: '{"tokens":{}}' }).reason, /ChatGPT login/);
+  assert.match(refusedCredential({ harness: "codex", codexVercelGatewayKey: '{"tokens":{}}' }).reason, /ChatGPT login/);
   assert.equal(refusedCredential({ harness: "codex", codexApiKey: "sk-proj-fake" }), null);
   assert.equal(refusedCredential({ harness: "claude", claudeCodeOauthToken: jwt }), null, "only Codex logins are refused");
   // Checked beside the missing credential, before the claim and any sandbox call.

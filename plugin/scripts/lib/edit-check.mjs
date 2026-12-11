@@ -9,6 +9,7 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 import { redactSecrets } from "./inputs.mjs";
 import { TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
@@ -50,7 +51,7 @@ export function editInput(before, after, tag = randomBytes(8).toString("hex")) {
 
 /**
  * The edit check: `{model, off, elsewhere, judge, asked}`, asked through the one decision interface (decider.mjs
- * openDecider): the AI Gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off`
+ * openDecider): the gateway's `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off`
  * is why (the key's code, or `route-off`) and there is no `judge`; `elsewhere` then says whether another process may
  * still judge the edit: a stage's harness on the `auto` route, or on Actions on the `gateway` route a stage job, which
  * may hold the key this job does not (a local process reads the one key file every stage reads). `judge(before, after)`
@@ -73,8 +74,8 @@ export function openEditCheck({ inputs = {}, env = process.env, home = homedir()
   return { model, off: null, elsewhere: false, judge, asked: () => ask.asked() };
 }
 
-/** Who answered, as a line names it: the AI Gateway's model, or the stage's harness and model. */
-const deciderName = (asked) => (asked?.name === "ai-gateway" ? `the AI Gateway (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
+/** Who answered, as a line names it: the gateway's model (adapters/decider.mjs GATEWAY), or the stage's harness and model. */
+const deciderName = (asked) => (asked?.name === GATEWAY.kind ? `the ${GATEWAY.label} (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
 
 /** The progress line a kept edit leaves: the verdict, who judged it and the confidence it gave. */
 export const keptLine = ({ asked, confidence }) => `edit judged wording-only by ${deciderName(asked)}${typeof confidence === "number" ? ` (${confidence.toFixed(2)})` : ""}; plan kept`;

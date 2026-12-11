@@ -69,6 +69,8 @@ import { endCard } from "./finish-card.mjs";
 import { lineClock, logTime, timeZone, whenText } from "./clock.mjs";
 import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
+import { RELAYED_NAMES } from "./gateway-relay.mjs";
 import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
@@ -947,8 +949,9 @@ export function shellSecretsNote(names = []) {
   const state = "\n\nKeep your own state between commands (a run ledger, caches) in `$PENDULUM_STATE_DIR`: outside the checkout, kept for this stage. A ledger there is advisory; Pendulum's own count caps spend.";
   if (!names.length) return state;
   const them = names.length === 1 ? "it" : "them";
-  // An AI Gateway key is relayed (gateway-relay.mjs): the name holds the relay's token, the address is PENDULUM_GATEWAY_URL.
-  const relayed = names.includes("AI_GATEWAY_API_KEY") ? " `AI_GATEWAY_API_KEY` holds a relay token, not the key: Pendulum relays each call to the AI Gateway, counts it against the Objective's max_usd and refuses calls once it is reached (stop then, and say so). Point the gateway client at `$PENDULUM_GATEWAY_URL` (the AI SDK: `createGateway({ apiKey: process.env.AI_GATEWAY_API_KEY, baseURL: process.env.PENDULUM_GATEWAY_URL + \"/v4/ai\" })`); a client that ignores it reaches nothing." : "";
+  // A Vercel AI Gateway key is relayed (gateway-relay.mjs): the name holds the relay's token, the address is PENDULUM_GATEWAY_URL.
+  const relayedAs = RELAYED_NAMES.filter((n) => names.includes(n));
+  const relayed = relayedAs.length ? ` ${relayedAs.map((n) => `\`${n}\``).join(" and ")} ${relayedAs.length === 1 ? "holds" : "hold"} a relay token, not the key: Pendulum relays each call to the Vercel AI Gateway, counts it against the Objective's max_usd and refuses calls once it is reached (stop then, and say so). Point the gateway client at \`$PENDULUM_GATEWAY_URL\` (the AI SDK: \`createGateway({ apiKey: process.env.${relayedAs[0]}, baseURL: process.env.PENDULUM_GATEWAY_URL + "/v4/ai" })\`); a client that ignores it reaches nothing.` : "";
   return `${state}\n\nThe repository gave your shell ${names.map((n) => `\`${n}\``).join(", ")}, for what the Objective needs: every command you run can read and spend ${them}. Use ${them} only for the Objective's own steps, never print ${them}, and never write ${them} into a file or a commit.${relayed}`;
 }
 
@@ -2808,8 +2811,8 @@ export function stageQuota(records = []) {
 
 /** Write usage/result.json and return the merged record. */
 /**
- * The usage record's worker-key fields: `workerKeyUsd` (the stage's spend through a relayed AI Gateway key, already in
- * `usd`), `harnessUsd` (the rest) and `workerKey` (the relay's own counts: calls, refusals, the AI Gateway's own budget or credits refusal as `gatewayRefused`, the calls of unknown cost as `unknown`, and its per-call log as `callLog`).
+ * The usage record's worker-key fields: `workerKeyUsd` (the stage's spend through a relayed Vercel AI Gateway key, already in
+ * `usd`), `harnessUsd` (the rest) and `workerKey` (the relay's own counts: calls, refusals, the Vercel AI Gateway's own budget or credits refusal as `gatewayRefused`, the calls of unknown cost as `unknown`, and its per-call log as `callLog`).
  * Empty when no relay ran.
  */
 export function keyBreakdown(records, workerKey = null) {
@@ -2831,9 +2834,9 @@ export function keyBreakdown(records, workerKey = null) {
   };
 }
 
-/** `{gatewayDecisionUsd, gatewayDecisionCalls}` from the stage's AI Gateway decision records, or {} with none. */
+/** `{gatewayDecisionUsd, gatewayDecisionCalls}` from the stage's gateway decision records (adapters/decider.mjs GATEWAY), or {} with none. */
 export function gatewayDecisionFields(records) {
-  const recs = (records || []).filter((r) => r?.decision && r.decider === "ai-gateway");
+  const recs = (records || []).filter((r) => r?.decision && r.decider === GATEWAY.kind);
   if (!recs.length) return {};
   const priced = recs.filter((r) => typeof r.usd === "number" && Number.isFinite(r.usd));
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };
@@ -2956,9 +2959,9 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     sessionTotal: lineageTotal(session?.id, records),
     // Counted by the dispatcher from the progress comment's spend line, not from this record (dispatch.mjs todaysSpend).
     ...(inProgress ? { spendInProgress: true } : {}),
-    // The spend through a relayed AI Gateway key (gateway-relay.mjs), already in `usd`: broken out beside the harness's own.
+    // The spend through a relayed Vercel AI Gateway key (gateway-relay.mjs), already in `usd`: broken out beside the harness's own.
     ...kb.fields,
-    // The known dollars of the stage's AI Gateway decision calls (decider.mjs gatewayDecisionRecord), already in `usd`:
+    // The known dollars of the stage's Vercel AI Gateway decision calls (decider.mjs gatewayDecisionRecord), already in `usd`:
     // broken out, so the bench adds them to a Codex stage's tokens it prices again from its own table.
     ...gatewayDecisionFields(records),
     // The stage process's GitHub calls up to this record (github.mjs processCalls, #896): by purpose, the 304s apart, and
@@ -4600,7 +4603,7 @@ export function* queueRedSteps({ issue, head, progressCheck = null, diffStat = n
   const over = p && (!p.progress || unknown) ? `fix pass, which ${p.undecided || unknown ? "could not be judged for progress" : "made no progress"}: ${p.why}` : idle ? (Array.isArray(pending.ends) ? "fix pass that ran and committed nothing for it" : `${pending.tries} fix passes that committed nothing for it`) : "";
   if (unknown) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };
-    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set ai_gateway_api_key, or decision_route to auto, or fix it on the branch, then resume through Draft` };
+    return { state: "blocked", cause: "pendulum", line: `merge queue run red${where}: ${q.reason}; again, after Pendulum's ${over}`, red: q.red, reason: `the merge queue's run on its commit ${q.sha.slice(0, 7)} failed (${q.reason}) again after Pendulum's ${over}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch, then resume through Draft` };
   }
   if (over) {
     yield { write: "queue-red", rec: { ...pending, state: "blocked", kind: "own", sigs: q.sigs, jobs: q.jobs, lead: q.red.lead, ...(q.unsure ? { unsure: q.unsure } : {}) } };

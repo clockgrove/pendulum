@@ -105,7 +105,7 @@ export function hostsOf(names = []) {
  * providerRefusal); for a sub-agent's, the sub-agent's refusal, at which the stage stops the run and Blocks naming the
  * label (usage.mjs subAgentRefusal). Codex runs a model Pendulum
  * prices (codex-prices.json): with no price row max_usd could not stop its runs; a provider prefix (`openai/`) is the
- * AI Gateway's form only. Copilot takes its own catalog's names,
+ * Vercel AI Gateway's form only. Copilot takes its own catalog's names,
  * which vary by account and which Pendulum cannot read before a run: only the form is checked here (no provider prefix or spaces).
  */
 export function modelProblem(harness, model, { gateway = false } = {}) {
@@ -113,7 +113,7 @@ export function modelProblem(harness, model, { gateway = false } = {}) {
   const other = (h) => HARNESSES.filter((x) => x !== h).map((x) => tick(`pendulum:harness:${x}`)).join(" or ");
   if (harness === "claude") return null;
   if (harness === "codex") {
-    if (m.includes("/") && !gateway) return { reason: `${tick(m)} has a provider prefix, which only the AI Gateway takes, and this repository runs Codex on CODEX_API_KEY`, fix: `Name the model without its prefix (${tick(bareModel(m))}).` };
+    if (m.includes("/") && !gateway) return { reason: `${tick(m)} has a provider prefix, which only the Vercel AI Gateway takes, and this repository runs Codex on CODEX_API_KEY`, fix: `Name the model without its prefix (${tick(bareModel(m))}).` };
     const row = codexRow(CODEX_PRICES, m);
     if (row.rate) return null;
     const some = Object.keys(CODEX_PRICES.perMillion).slice(0, 3).map(tick).join(", ");
@@ -140,7 +140,7 @@ const FIELD = { model: "model", subagent_model: "subagentModel", reviewer_model:
  * takes that harness's own defaults for the models and efforts no label names, whatever a flag, `with:` or the env block
  * set for the run's; one naming the workflow's own harness (PENDULUM_HARNESS) keeps the env block's. Returns {ok, inputs} (the CHOSEN_FIELDS only), or {ok: false, reason, fix} naming the label,
  * or the harness label whose defaults these are, when the harness cannot run a model (modelProblem). `gateway`: whether
- * Codex has the AI Gateway key, when `env` no longer holds it (the launcher).
+ * Codex has the Vercel AI Gateway key, when `env` no longer holds it (the launcher).
  */
 export function chosenInputs({ args = {}, env = process.env, choice = {}, gateway } = {}) {
   const base = resolveInputs({ args, env });
@@ -152,7 +152,7 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const bound = (name) => switched && HARNESS_BOUND.some((n) => name === n || name === `PENDULUM_INPUT_${n.toUpperCase()}` || (!keepWorkflow && name === `PENDULUM_${n.toUpperCase()}`));
   const keep = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !bound(k)));
   const r = resolveInputs({ args: { ...keep(args), ...choice }, env: keep(env) });
-  const viaGateway = gateway ?? !!r.codexGatewayKey;
+  const viaGateway = gateway ?? !!r.codexVercelGatewayKey;
   for (const kind of Object.keys(FIELD)) {
     const m = choice[kind] || (switched ? r[FIELD[kind]] : "");
     if (!m) continue;

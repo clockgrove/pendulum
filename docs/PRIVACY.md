@@ -11,15 +11,15 @@ The coding agent (Claude Code, Codex or Copilot CLI) sends its conversation to i
 - review comments to answer, and the failing lines of red checks' logs;
 - for the reviewer, the PR body and diff.
 
-**Decision calls** (`decision_route` in [`action.yml`](../action.yml)) carry only what each question needs, such as a failing job's log window. They go to the AI Gateway with a key, else to the stage's own harness, and nowhere with `decision_route: off`. The `ai_gateway_api_key` input lists each call's contents.
+**Decision calls** (`decision_route` in [`action.yml`](../action.yml)) carry only what each question needs, such as a failing job's log window. They go to the Vercel AI Gateway with a key, else to the stage's own harness, and nowhere with `decision_route: off`. The `vercel_ai_gateway_key` input lists each call's contents.
 
-## The AI Gateway (optional)
+## The Vercel AI Gateway (optional)
 
-Nothing goes to the AI Gateway without a key. Each use has its own:
+Nothing goes to the Vercel AI Gateway without a key. Each use has its own:
 
-- **Decision calls:** `ai_gateway_api_key` (locally, `~/.config/pendulum/ai-gateway-key`), held only by Pendulum's process.
-- **Codex's provider:** `codex_gateway_key`; Codex's whole conversation goes through the gateway.
-- **Your code's calls:** an `AI_GATEWAY_API_KEY` opted in through `worker_secrets`, which Pendulum relays to the gateway alone.
+- **Decision calls:** `vercel_ai_gateway_key` (locally, `~/.config/pendulum/vercel-ai-gateway-key`), held only by Pendulum's process.
+- **Codex's provider:** `codex_vercel_gateway_key`; Codex's whole conversation goes through it.
+- **Your code's calls:** `VERCEL_AI_GATEWAY_API_KEY` (or `AI_GATEWAY_API_KEY`) in `worker_secrets`, relayed by Pendulum to the gateway alone.
 
 See [ADAPTERS.md](ADAPTERS.md) and [LOCAL.md](LOCAL.md#worker-secrets).
 

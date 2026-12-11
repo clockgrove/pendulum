@@ -104,7 +104,7 @@ jobs:
           codex_api_key: ${{ secrets.CODEX_API_KEY }}
           copilot_github_token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }} # credential: plan only; your own repository only
-          ai_gateway_api_key: ${{ secrets.AI_GATEWAY_API_KEY }}
+          vercel_ai_gateway_key: ${{ secrets.PENDULUM_VERCEL_AI_GATEWAY_KEY }}
       - uses: actions/upload-artifact@v7
         if: always() && steps.f.outputs.usage_dir != ''
         with: { name: "${{ steps.f.outputs.usage_name }}", path: "${{ steps.f.outputs.usage_dir }}", retention-days: 90, overwrite: true } # an earlier stage's usage whose end was never answered
@@ -158,7 +158,7 @@ jobs:
           codex_api_key: ${{ secrets.CODEX_API_KEY }}
           copilot_github_token: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }} # credential: plan only; your own repository only
-          ai_gateway_api_key: ${{ secrets.AI_GATEWAY_API_KEY }}
+          vercel_ai_gateway_key: ${{ secrets.PENDULUM_VERCEL_AI_GATEWAY_KEY }}
       - uses: actions/upload-artifact@v7
         if: always() && steps.f.outputs.usage_dir != ''
         with: { name: "${{ steps.f.outputs.usage_name }}", path: "${{ steps.f.outputs.usage_dir }}", retention-days: 90, overwrite: true } # the ended stage's usage, as the work and review jobs upload theirs

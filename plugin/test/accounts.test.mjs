@@ -115,11 +115,11 @@ async function withHome(h, env, fn) {
 test("#263: a Copilot token file may not be one of Pendulum's own secrets; a blank one is empty and an unreadable one refused", () => {
   const h = fakeHome();
   const keys = join(h, ".config", "pendulum");
-  const own = "its token file is one of Pendulum's own secrets (the accounts file, the AI Gateway key, a GitHub token or the App's key)";
+  const own = "its token file is one of Pendulum's own secrets (the accounts file, the Vercel AI Gateway key, a GitHub token or the App's key)";
   const one = (token_file, env = {}) => problems(h, { copilot: [{ name: "gh", token_file }] }, { env });
   assert.deepEqual(one(accountsFile(h)), [["gh", own]], "the accounts file itself");
   writeFileSync(gatewayKeyFile(h), "vck_dummy\n", { mode: 0o600 });
-  assert.deepEqual(one(gatewayKeyFile(h)), [["gh", own]], "the AI Gateway key");
+  assert.deepEqual(one(gatewayKeyFile(h)), [["gh", own]], "the Vercel AI Gateway key");
   mkdirSync(join(keys, "tokens", "acme"), { recursive: true, mode: 0o700 });
   writeFileSync(join(keys, "tokens", "acme", "app"), "github_pat_dummy\n", { mode: 0o600 });
   assert.deepEqual(one(join(keys, "tokens", "acme", "app")), [["gh", own]], "a repository's GitHub token");
@@ -183,13 +183,13 @@ test("#263, the real path: Pendulum's git on the clone before a stage gets no se
 test("#305: Pendulum's own secrets are recognised by the file itself, however its name is spelled", () => {
   const h = fakeHome();
   const keys = join(h, ".config", "pendulum");
-  const own = "its token file is one of Pendulum's own secrets (the accounts file, the AI Gateway key, a GitHub token or the App's key)";
+  const own = "its token file is one of Pendulum's own secrets (the accounts file, the Vercel AI Gateway key, a GitHub token or the App's key)";
   const one = (token_file) => problems(h, { copilot: [{ name: "gh", token_file }] });
-  // On a case-insensitive file system (macOS) `AI-Gateway-Key` is the key itself. Linux's are case-sensitive: a second
+  // On a case-insensitive file system (macOS) `Vercel-AI-Gateway-Key` is the key itself. Linux's are case-sensitive: a second
   // name for the same file stands in for that other spelling.
   writeFileSync(gatewayKeyFile(h), "vck_dummy\n", { mode: 0o600 });
-  linkSync(gatewayKeyFile(h), join(keys, "AI-Gateway-Key"));
-  assert.deepEqual(one(join(keys, "AI-Gateway-Key")), [["gh", own]], "the AI Gateway key");
+  linkSync(gatewayKeyFile(h), join(keys, "Vercel-AI-Gateway-Key"));
+  assert.deepEqual(one(join(keys, "Vercel-AI-Gateway-Key")), [["gh", own]], "the Vercel AI Gateway key");
   mkdirSync(join(keys, "tokens", "acme"), { recursive: true, mode: 0o700 });
   writeFileSync(join(keys, "tokens", "acme", "app"), "github_pat_dummy\n", { mode: 0o600 });
   linkSync(join(keys, "tokens", "acme", "app"), join(keys, "TOKENS-acme-app"));
@@ -208,7 +208,7 @@ test("#318: a token Pendulum reads through a folder link under tokens/ is still 
   // And two links back up the tree, which a walk that follows links enters once.
   symlinkSync(".", join(keys, "tokens", "loop-a"));
   symlinkSync(keys, join(keys, "store", "acme", "up"));
-  assert.deepEqual(problems(h, { copilot: [{ name: "gh", token_file: join(keys, "store", "acme", "app") }] }), [["gh", "its token file is one of Pendulum's own secrets (the accounts file, the AI Gateway key, a GitHub token or the App's key)"]]);
+  assert.deepEqual(problems(h, { copilot: [{ name: "gh", token_file: join(keys, "store", "acme", "app") }] }), [["gh", "its token file is one of Pendulum's own secrets (the accounts file, the Vercel AI Gateway key, a GitHub token or the App's key)"]]);
 });
 
 test("#318: a clone that cannot be prepared Blocks with git's cause, never a path outside the home; the log has the path", { skip: process.platform === "win32" }, async () => {

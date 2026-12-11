@@ -1,23 +1,22 @@
 // The one decision interface (docs/ADAPTERS.md, Decision model). Every typed question Pendulum asks a model (red-check
-// triage, the drift advisory, and each judgement built on them) opens its decider here: with an AI Gateway key, the
-// gateway's decision model answers (adapters/decider-ai-gateway.mjs); without one, the stage's own harness on the login
-// the stage runs on (adapters/decider-harness.mjs). Both answer `decide(input, question)` the same way, so a caller
-// never knows which. This runs in Pendulum's own process, never in a harness: the key stays here, and scrubbedEnv
-// (harness.mjs) keeps it out of every child.
+// triage, the drift advisory, and each judgement built on them) opens its decider here: with Pendulum's key for the
+// gateway adapter (adapters/decider.mjs GATEWAY), the gateway's decision model answers; without one, the stage's own
+// harness on the login the stage runs on (adapters/decider-harness.mjs). Both answer `decide(input, question)` the same
+// way, so a caller never knows which, and nothing here names a vendor. This runs in Pendulum's own process, never in a
+// harness: the key stays here, and scrubbedEnv (harness.mjs) keeps it out of every child.
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { roundCallUsd } from "./adapters/decider-ai-gateway.mjs";
-import { openVendor } from "./adapters/decider.mjs";
+import { GATEWAY, openVendor, roundCallUsd } from "./adapters/decider.mjs";
 import { bookDecisionSpend } from "./decision-spend.mjs";
 import { log, mask } from "./inputs.mjs";
 import { gatewayKeyFile, keyDirExposedBy } from "./local.mjs";
 
 /**
- * The AI Gateway key, or why there is none (a code). On Actions the `ai_gateway_api_key` input only; off Actions the file
- * ~/.config/pendulum/ai-gateway-key only, which Pendulum's own process reads and no sandbox can (the sandboxes deny that
- * literal path), so the key is in no process's environment. The file is held to local mode's rules for key files
+ * Pendulum's key for the gateway, or why there is none (a code). On Actions its input only (GATEWAY.keyInput); off Actions
+ * its file in ~/.config/pendulum only (GATEWAY.keyFile, local.mjs gatewayKeyFile), which Pendulum's own process reads and
+ * no sandbox can (the sandboxes deny that literal path), so the key is in no process's environment. The file is held to local mode's rules for key files
  * (lib/local.mjs localApp): ~/.config/pendulum a real directory, the key a regular file (no symlink) with one link and
  * no group or world bits, and no home of the harness (`inputs.harness`, which the outer sandbox leaves readable) equals
  * or holds ~/.config/pendulum. Codes: no-key, key-dir-exposed, key-dir-symlink, key-file-not-regular, key-file-links,
@@ -26,7 +25,7 @@ import { gatewayKeyFile, keyDirExposedBy } from "./local.mjs";
 export function deciderKeyState({ inputs = {}, env = process.env, home = homedir() } = {}) {
   const none = (code) => ({ key: "", code });
   if (env.GITHUB_ACTIONS) {
-    const key = String(inputs.aiGatewayApiKey || "").trim();
+    const key = String(inputs[GATEWAY.keyInput] || "").trim();
     return key ? { key, code: null } : none("no-key");
   }
   const file = gatewayKeyFile(home);
@@ -56,7 +55,7 @@ export function deciderKeyState({ inputs = {}, env = process.env, home = homedir
 }
 
 /**
- * Which decider a repository's stages use, for doctor and the logs (openDecider's choice): `ai-gateway` with a usable
+ * Which decider a repository's stages use, for doctor and the logs (openDecider's choice): the gateway (GATEWAY.kind) with a usable
  * key, else `harness` (the stage's own harness on its login) on the `auto` route, else `off`; `code` is why there is no
  * key (deciderKeyState), `route` the decision route.
  */
@@ -64,7 +63,7 @@ export function deciderKind({ inputs = {}, env = process.env, home = homedir() }
   const route = DECISION_ROUTES.includes(inputs?.decisionRoute) ? inputs.decisionRoute : "auto";
   if (route === "off") return { name: "off", code: "route-off", route };
   const { key, code } = deciderKeyState({ inputs, env, home });
-  return { name: key ? "ai-gateway" : route === "auto" ? "harness" : "off", code: key ? null : code, route };
+  return { name: key ? GATEWAY.kind : route === "auto" ? "harness" : "off", code: key ? null : code, route };
 }
 
 /** The decision routes (the `decision_route` setting): `auto` (the gateway with a key, else the stage's harness), `gateway` (the gateway only) and `off`. */
@@ -94,14 +93,14 @@ const harnessOf = (stage) => {
 
 /**
  * The stage's one record of its gateway decision calls, as the stage's usage keeps it, as a harness decision call's is
- * (harness.mjs keepDecision): labelled `decision`, `decider` "ai-gateway", billed `api` (to the gateway key), no tokens (the gateway's model is no
+ * (harness.mjs keepDecision): labelled `decision`, `decider` the gateway's kind, billed `api` (to the gateway key), no tokens (the gateway's model is no
  * harness's), `calls` the tries that reached the gateway, `usd` the known dollars and `usdUnknown` the calls of unknown
  * cost (usage.mjs UNKNOWN_WHY, each call's reason). Its counts live beside it (GATEWAY_COUNTS), so nothing but usage fields is on
  * it.
  */
 const GATEWAY_COUNTS = new WeakMap();
-const gatewayRecord = (model) => {
-  const rec = { harness: null, decider: "ai-gateway", billing: "api", model: model ?? null, label: "decision", usd: null, tokens: { input: null, output: null, cached: null, written: null }, turns: null, basis: "the AI Gateway's cost of each decision call (the cost its answer reports, else its generation's total_cost)", started: new Date().toISOString(), ended: null, ok: true, decision: true, calls: 0 };
+const gatewayRecord = (vendor) => {
+  const rec = { harness: null, decider: vendor.name, billing: "api", model: vendor.model ?? null, label: "decision", usd: null, tokens: { input: null, output: null, cached: null, written: null }, turns: null, basis: vendor.basis ?? null, started: new Date().toISOString(), ended: null, ok: true, decision: true, calls: 0 };
   GATEWAY_COUNTS.set(rec, { known: null, unknown: 0, settling: 0, why: new Set() });
   return rec;
 };
@@ -139,7 +138,7 @@ export async function settleDecisionCosts({ timeoutMs = 120_000 } = {}) {
 
 /**
  * One gateway decision call, its answer returned as soon as the gateway gives it and its cost booked where its spend is
- * counted once its price settles (adapters/decider-ai-gateway.mjs `spend.settled`). In a stage (`stage`): counted as
+ * counted once its price settles (the adapter's `spend.settled`). In a stage (`stage`): counted as
  * running (harness.mjs meterPass, so the spend line shows it as of unknown cost) from the call until its price comes,
  * then in the stage's spend so far (max_usd, decisionSpend, the drift reserve for `reserve`) and in the stage's one
  * gateway decision record, given to `stage.record` at its first call and kept with the stage's passes. Outside one: booked for the Objective and repository `opts.issue` and `opts.repo`
@@ -162,7 +161,7 @@ async function gatewayCall(vendor, input, question, opts, stage, reserve = false
     else {
       const s = shared(stage);
       if (!s.gatewayRecord) {
-        s.gatewayRecord = gatewayRecord(vendor.model);
+        s.gatewayRecord = gatewayRecord(vendor);
         h.keepDecisionPass(s.gatewayRecord);
         stage.record?.(s.gatewayRecord);
       }
@@ -173,7 +172,7 @@ async function gatewayCall(vendor, input, question, opts, stage, reserve = false
       refresh(rec);
       let booked = false;
       // `price` null: none came (settleDecisionCosts' bound passed): every try of the call is of unknown cost, as
-      // `decision-unsettled`; a price whose figure is unknown says why (adapters/decider-ai-gateway.mjs DECISION_UNKNOWN).
+      // `decision-unsettled`; a price whose figure is unknown says why (the adapter's usage.mjs UNKNOWN_WHY code).
       const book = (price, why = "decision") => {
         if (booked) return;
         booked = true;
@@ -207,10 +206,10 @@ const answerOf = (a) => {
 /**
  * The decider for one kind of decision call: `{name, model, off, asked(), limited(), decide(input, question, {signal})}`,
  * decide as in adapters/decider.mjs (never throws; no answer is `error` with no verdict). `asked()`: who answers now,
- * {name, model} (`ai-gateway`, or `harness` once the gateway refused); `limited()`: the stage harness's refusal that
+ * {name, model} (the gateway's kind, or `harness` once the gateway refused); `limited()`: the stage harness's refusal that
  * stopped its decision calls (a usage limit or quota), else null.
  * The route is `inputs.decisionRoute` (DECISION_ROUTES, `auto` by default):
- * - With an AI Gateway key (deciderKeyState), on `auto` or `gateway`: the gateway, asked `model` (the caller's own
+ * - With Pendulum's gateway key (deciderKeyState), on `auto` or `gateway`: the gateway, asked `model` (the caller's own
  *   model setting). On `auto` with a stage, a gateway that refuses the key or its credits (GATEWAY_REFUSED) hands this
  *   question and every later one of the stage to the stage's harness, said once in the log.
  * - Without one, on `auto` with `stage` ({harness, model, env, record}: the stage's harness and model, its harness env or
@@ -233,7 +232,7 @@ export function openDecider(options = {}) {
 
 /**
  * The answer codes asked once more (#866): `no_answer` only, an answer the vendor gave that names none of the question's
- * choices or is not one readable object (adapters/decider-ai-gateway.mjs parseDecision; decider-harness.mjs parseAnswer,
+ * choices or is not one readable object (each adapter's parse: the gateway's parseDecision, decider-harness.mjs parseAnswer,
  * an empty reply included). Never asked again: `budget` (the reserve said no), `rate_limited` (a usage limit or a 429,
  * which the gateway already tried twice), `auth` and `billing` (a refused key or credits: on `auto` the stage's harness
  * already took the question, GATEWAY_REFUSED), `unavailable` and `vendor` (an outage, a failed run or a body that did
@@ -290,21 +289,21 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
     mask(key);
     // One vendor per decider, opened at the first question: concurrent first questions share it.
     let opened = null;
-    const gateway = async (input, question, opts) => ((await overReserve()) ? budget : gatewayCall(await (opened ??= openVendor({ vendor: "ai-gateway", key, model })), input, question, opts, stage, !essential));
-    if (!withHarness) return { name: "ai-gateway", model, off: null, asked: fixed("ai-gateway", model), limited: () => null, decide: gateway };
+    const gateway = async (input, question, opts) => ((await overReserve()) ? budget : gatewayCall(await (opened ??= openVendor({ vendor: GATEWAY.kind, key, model })), input, question, opts, stage, !essential));
+    if (!withHarness) return { name: GATEWAY.kind, model, off: null, asked: fixed(GATEWAY.kind, model), limited: () => null, decide: gateway };
     const state = shared(stage);
     return {
-      name: "ai-gateway",
+      name: GATEWAY.kind,
       model,
       off: null,
       // Who answers now: the gateway, or after it refused Pendulum's key or credits, the stage's harness.
-      asked: () => (state.gatewayRefused ? { name: "harness", model: harnessLabel } : { name: "ai-gateway", model }),
+      asked: () => (state.gatewayRefused ? { name: "harness", model: harnessLabel } : { name: GATEWAY.kind, model }),
       limited,
       decide: async (input, question, opts) => {
         if (state.gatewayRefused) return harnessDecide(input, question, opts);
         const a = await gateway(input, question, opts);
         if (!GATEWAY_REFUSED.has(a.error)) return a;
-        if (!state.gatewayRefused) log(`decision calls: the AI Gateway refused Pendulum's key (${a.error}); the stage's own harness (${stage.harness}) answers them for the rest of this stage`);
+        if (!state.gatewayRefused) log(`decision calls: the ${GATEWAY.label} refused Pendulum's key (${a.error}); the stage's own harness (${stage.harness}) answers them for the rest of this stage`);
         state.gatewayRefused = a.error;
         return harnessDecide(input, question, opts);
       },
@@ -313,7 +312,7 @@ function routedDecider({ inputs = {}, env = process.env, home = homedir(), model
   if (!withHarness) return none(code);
   if (!harnessSaid) {
     harnessSaid = true;
-    log(`decision calls: no AI Gateway key (${code}); the stage's own harness (${stage.harness}) answers them on its login`);
+    log(`decision calls: no ${GATEWAY.label} key (${code}); the stage's own harness (${stage.harness}) answers them on its login`);
   }
   return { name: "harness", model: harnessLabel, off: null, keyCode: code, asked: fixed("harness", harnessLabel), limited, decide: harnessDecide };
 }

@@ -24,8 +24,8 @@ function render(explicit, text = null) {
 }
 
 /** The account secrets (any name with an account suffix, or a harness credential's usual name) the rendered jobs name. */
-const accountSecrets = (text) => [...secretReferences(text).names].filter((n) => /^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|PENDULUM_CODEX_GATEWAY_KEY|COPILOT_GITHUB_TOKEN)/.test(n)).sort();
-const USUAL = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_CODEX_GATEWAY_KEY"];
+const accountSecrets = (text) => [...secretReferences(text).names].filter((n) => /^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|PENDULUM_CODEX_VERCEL_GATEWAY_KEY|COPILOT_GITHUB_TOKEN)/.test(n)).sort();
+const USUAL = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "COPILOT_GITHUB_TOKEN", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY"];
 
 test("setup refuses an account set the jobs would refuse, with routeAccounts's own line", () => {
   for (const bad of ["{not json", '["claude"]', '{"gemini": ["g"]}', '{"claude": "claude-2"}', '{"claude": ["Claude_2"]}', '{"claude": ["c"], "codex": ["c"]}', '{"claude": ["codex"]}']) {

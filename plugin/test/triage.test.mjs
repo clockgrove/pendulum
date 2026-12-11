@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { scrubbedEnv } from "../scripts/lib/harness.mjs";
 import { SECRET_INPUTS, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { localBaseEnv } from "../scripts/lib/local.mjs";
-import { parseDecision } from "../scripts/lib/adapters/decider-ai-gateway.mjs";
+import { parseDecision } from "../scripts/lib/adapters/decider-vercel-ai-gateway.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
@@ -139,20 +139,20 @@ test("the key: the Action's input on Actions, only the key file elsewhere; none 
   const home = mkdtempSync(join(tmpdir(), "pendulum-triage-"));
   const actions = { GITHUB_ACTIONS: "true" };
   try {
-    assert.equal(triageKey({ inputs: { aiGatewayApiKey: "k-input" }, env: { ...actions, AI_GATEWAY_API_KEY: "k-env" }, home }), "k-input");
-    assert.equal(triageKey({ inputs: {}, env: { ...actions, AI_GATEWAY_API_KEY: "k-env" }, home }), "", "no env route on a runner");
-    assert.equal(triageKey({ inputs: { aiGatewayApiKey: "k-input" }, env: { AI_GATEWAY_API_KEY: "k-env" }, home }), "", "locally neither the env nor an input");
+    assert.equal(triageKey({ inputs: { vercelAiGatewayKey: "k-input" }, env: { ...actions, PENDULUM_VERCEL_AI_GATEWAY_KEY: "k-env" }, home }), "k-input");
+    assert.equal(triageKey({ inputs: {}, env: { ...actions, PENDULUM_VERCEL_AI_GATEWAY_KEY: "k-env" }, home }), "", "no env route on a runner");
+    assert.equal(triageKey({ inputs: { vercelAiGatewayKey: "k-input" }, env: { PENDULUM_VERCEL_AI_GATEWAY_KEY: "k-env" }, home }), "", "locally neither the env nor an input");
     mkdirSync(join(home, ".config", "pendulum"), { recursive: true });
-    writeFileSync(join(home, ".config", "pendulum", "ai-gateway-key"), "k-file\n", { mode: 0o600 });
+    writeFileSync(join(home, ".config", "pendulum", "vercel-ai-gateway-key"), "k-file\n", { mode: 0o600 });
     assert.equal(triageKey({ inputs: {}, env: {}, home }), "k-file");
     assert.equal(triageKey({ inputs: {}, env: actions, home }), "", "a runner reads no key file");
     assert.equal(openTriage({ inputs: {}, env: actions, repo: { full: "o/r" }, issue: 1, prNumber: 2 }).off, "no-key");
-    assert.equal(openTriage({ inputs: { aiGatewayApiKey: "k", triageModel: "x/y" }, env: actions, repo: { full: "o/r" }, issue: 1, prNumber: 2 }).model, "x/y");
+    assert.equal(openTriage({ inputs: { vercelAiGatewayKey: "k", triageModel: "x/y" }, env: actions, repo: { full: "o/r" }, issue: 1, prNumber: 2 }).model, "x/y");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-  const inputs = resolveInputs({ env: { PENDULUM_INPUT_AI_GATEWAY_API_KEY: "k", PENDULUM_TRIAGE_MODEL: "m/n" } });
-  assert.equal(inputs.aiGatewayApiKey, "k");
+  const inputs = resolveInputs({ env: { PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY: "k", PENDULUM_TRIAGE_MODEL: "m/n" } });
+  assert.equal(inputs.vercelAiGatewayKey, "k");
   assert.equal(inputs.triageModel, "m/n");
 });
 
@@ -172,15 +172,15 @@ test("local triage: on with the key file, the key in no stage env; off says so o
     assert.deepEqual(lines, ["triage: off (no-key); fix pass"], "once per stage, a code and no text from anywhere else");
     // The key file in place: triage is on, read by this process alone.
     mkdirSync(join(home, ".config", "pendulum"), { recursive: true });
-    writeFileSync(join(home, ".config", "pendulum", "ai-gateway-key"), "k-file\n", { mode: 0o600 });
+    writeFileSync(join(home, ".config", "pendulum", "vercel-ai-gateway-key"), "k-file\n", { mode: 0o600 });
     const env = { PATH: "/usr/bin", HOME: home };
     const on = openTriage({ inputs: {}, env, home, repo, issue: 1, prNumber: 2 });
     assert.equal(on.off, undefined);
     assert.equal(typeof on.red, "function");
     assert.deepEqual(env, { PATH: "/usr/bin", HOME: home }, "reading the key puts nothing in the environment");
     // A stage's env starts from localBaseEnv: the developer's shell and the workflow's PENDULUM_LOCAL_ENV cannot carry it.
-    const shell = { PATH: "/usr/bin", HOME: home, AI_GATEWAY_API_KEY: "k-env", PENDULUM_AI_GATEWAY_API_KEY: "k-env", PENDULUM_INPUT_AI_GATEWAY_API_KEY: "k-env", DATABASE_URL: "postgres://x" };
-    const stage = localBaseEnv(shell, ["AI_GATEWAY_API_KEY", "PENDULUM_AI_GATEWAY_API_KEY", "PENDULUM_INPUT_AI_GATEWAY_API_KEY", "DATABASE_URL"]);
+    const shell = { PATH: "/usr/bin", HOME: home, AI_GATEWAY_API_KEY: "k-env", PENDULUM_VERCEL_AI_GATEWAY_KEY: "k-env", PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY: "k-env", DATABASE_URL: "postgres://x" };
+    const stage = localBaseEnv(shell, ["AI_GATEWAY_API_KEY", "PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY", "DATABASE_URL"]);
     assert.equal(stage.DATABASE_URL, "postgres://x");
     for (const [k, v] of Object.entries(stage)) assert.ok(!/AI_GATEWAY/.test(k) && v !== "k-env" && v !== "k-file", `${k} carries the key`);
     // And a child of the stage (the harness, a command) never gets it under any name.
@@ -199,7 +199,7 @@ test("no secret input reaches a child under either name input() reads it by", ()
     assert.deepEqual(left, {}, `${name} under PENDULUM_INPUT_ and PENDULUM_`);
     assert.equal(resolveInputs({ env: { [`PENDULUM_${upper}`]: "s2" } })[name.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] !== undefined, true);
   }
-  assert.ok(SECRET_INPUTS.has("ai_gateway_api_key") && SECRET_INPUTS.has("codex_api_key") && SECRET_INPUTS.has("anthropic_api_key") && SECRET_INPUTS.has("copilot_github_token"));
+  assert.ok(SECRET_INPUTS.has("vercel_ai_gateway_key") && SECRET_INPUTS.has("codex_api_key") && SECRET_INPUTS.has("anthropic_api_key") && SECRET_INPUTS.has("copilot_github_token"));
 });
 
 test("#420 logWindow: the failed step, cut at its ##[group] boundaries: no other step's output, its command kept when it is long", async () => {
@@ -627,7 +627,7 @@ test("#964 otherFailure: structure says only another failure (another job, faile
 test("#413: a flaky verdict acts only at the floor set beside the model (triage_min_confidence) while the gateway's model answers; the line records the verdict, its confidence and the floor", async () => {
   const floor = { PENDULUM_TRIAGE_MIN_CONFIDENCE: "0.9" };
   // The stage's harness answering is another model: the setting is not its floor.
-  for (const [env, who, rerun, floorText] of [[{}, "ai-gateway", true, "default floor 0\\.7"], [floor, "ai-gateway", false, "floor 0\\.9"], [floor, "harness", true, "default floor 0\\.7"]]) {
+  for (const [env, who, rerun, floorText] of [[{}, "vercel-ai-gateway", true, "default floor 0\\.7"], [floor, "vercel-ai-gateway", false, "floor 0\\.9"], [floor, "harness", true, "default floor 0\\.7"]]) {
     const decider = { ...asking(flaky(0.8)), name: who };
     const lines = [];
     const go = onHead(github({ jobs: { 41: testFailed }, logs: { 41: failingLog } }));

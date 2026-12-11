@@ -19,9 +19,9 @@ import { NetworkDown, OUTAGE, SRT_WAIT, givenUp, minutesText, networkBack, noteB
 import { MAX_ROLLOUT_BYTES, codexRolloutFiles, codexSessionRoot, codexThreads, localRollouts, plainThread, withSubAgents } from "./codex-threads.mjs";
 import { backend } from "./backend.mjs";
 import { accountSecretText, chatgptLogin, routeCredentialEnv, routeInputs, routeStageAccount } from "./accounts.mjs";
-import { CODEX_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
+import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS, SECRET_INPUTS, input, localLimits, log, maskable } from "./inputs.mjs";
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
-import { RELAYED_NAME, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
+import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
@@ -52,10 +52,11 @@ export const VENDOR_TELEMETRY_OFF = {
 
 /**
  * The credential lists (inputs.mjs, where local.mjs and worker-secrets.mjs read them too): the model's
- * (MODEL_SECRET_KEYS), the runner's (RUNNER_SECRET_KEYS), GitHub's (GITHUB_TOKEN_KEYS) and Pendulum's own service keys
- * (PENDULUM_SECRET_KEYS), which are for Pendulum's process only, never any child's.
+ * (MODEL_SECRET_KEYS), the runner's (RUNNER_SECRET_KEYS), GitHub's (GITHUB_TOKEN_KEYS), Pendulum's own service keys
+ * (PENDULUM_SECRET_KEYS), which are for Pendulum's process only, never any child's, and the relayed key's name
+ * (RELAYED_SECRET_KEYS), which a child gets only as an opted-in worker secret holding the relay's token.
  */
-export { PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS };
+export { PENDULUM_SECRET_KEYS, RELAYED_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECRET_KEYS };
 
 /**
  * The credentials the harness must keep out of the commands its model runs, on every route: its own model credential
@@ -63,14 +64,15 @@ export { PENDULUM_SECRET_KEYS, GITHUB_TOKEN_KEYS, MODEL_SECRET_KEYS, RUNNER_SECR
  * environment policy, Copilot by --secret-env-vars. Not GitHub's names: the agent's read-only `gh` login is meant for its
  * commands.
  */
-export const SHELL_SECRET_KEYS = [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...PENDULUM_SECRET_KEYS];
+export const SHELL_SECRET_KEYS = [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...PENDULUM_SECRET_KEYS, ...RELAYED_SECRET_KEYS];
 
 /**
- * SHELL_SECRET_KEYS less the worker secrets a repository opted in to its worker's shell (lib/worker-secrets.mjs): only a
- * Pendulum service key's name (AI_GATEWAY_API_KEY, holding the adopter's own key) can be one; a model, runner or GitHub
- * credential's name never leaves the list, whatever `shellSecrets` says.
+ * SHELL_SECRET_KEYS less the worker secrets a repository opted in to its worker's shell (lib/worker-secrets.mjs): only the
+ * relayed key's names (RELAYED_SECRET_KEYS, holding the relay's token for the adopter's own key) can
+ * be one; a model, runner or GitHub credential's name, or Pendulum's own key's, never leaves the list, whatever
+ * `shellSecrets` says.
  */
-export const hiddenFromShell = (shellSecrets = []) => SHELL_SECRET_KEYS.filter((k) => !(PENDULUM_SECRET_KEYS.includes(k) && shellSecrets.includes(k)));
+export const hiddenFromShell = (shellSecrets = []) => SHELL_SECRET_KEYS.filter((k) => !(RELAYED_SECRET_KEYS.includes(k) && shellSecrets.includes(k)));
 
 /** inputs.mjs PENDULUM_CONTROL_KEYS, which scrubbedEnv removes from every child. */
 export { PENDULUM_CONTROL_KEYS };
@@ -98,9 +100,9 @@ export function scrubbedEnv(base = process.env, extra = {}) {
   delete e[SHELL_SECRETS_ENV];
   // PENDULUM_CONTROL_KEYS include the relay's address and the worker's state directory: Pendulum sets those for a
   // harness itself, after this (runHarness), so one from anywhere else never reaches a child.
-  for (const k of [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...GITHUB_TOKEN_KEYS, ...PENDULUM_SECRET_KEYS, ...PENDULUM_CONTROL_KEYS]) delete e[k];
+  for (const k of [...MODEL_SECRET_KEYS, ...RUNNER_SECRET_KEYS, ...GITHUB_TOKEN_KEYS, ...PENDULUM_SECRET_KEYS, ...RELAYED_SECRET_KEYS, ...PENDULUM_CONTROL_KEYS]) delete e[k];
   for (const k of Object.keys(e)) if (e[k] === undefined || e[k] === null) delete e[k];
-  for (const k of Object.keys(e)) if (/^PENDULUM_INPUT_(APP_ID|APP_PRIVATE_KEY|APP_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|CODEX_GATEWAY_KEY|COPILOT_GITHUB_TOKEN|AI_GATEWAY_API_KEY|GITHUB_TOKEN|ANTHROPIC_OIDC_EXCHANGE_URL|VERCEL_TOKEN|VERCEL_TEAM_ID|VERCEL_PROJECT_ID)$/.test(k)) delete e[k];
+  for (const k of Object.keys(e)) if (/^PENDULUM_INPUT_(APP_ID|APP_PRIVATE_KEY|APP_TOKEN|ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|CODEX_API_KEY|CODEX_VERCEL_GATEWAY_KEY|COPILOT_GITHUB_TOKEN|VERCEL_AI_GATEWAY_KEY|GITHUB_TOKEN|ANTHROPIC_OIDC_EXCHANGE_URL|VERCEL_TOKEN|VERCEL_TEAM_ID|VERCEL_PROJECT_ID)$/.test(k)) delete e[k];
   // Every secret input under both names inputs.mjs input() reads it by: PENDULUM_INPUT_<NAME> and PENDULUM_<NAME>.
   for (const name of SECRET_INPUTS) {
     delete e[`PENDULUM_INPUT_${name.toUpperCase()}`];
@@ -117,7 +119,7 @@ export function scrubbedEnv(base = process.env, extra = {}) {
  * dollars are, usage.mjs BILLING) or throws when the configured credential is absent.
  *   claude  api : ANTHROPIC_API_KEY, or a federated short-lived token (see federate())
  *           plan: CLAUDE_CODE_OAUTH_TOKEN (a developer's own repository only)
- *   codex   api : PENDULUM_CODEX_GATEWAY_KEY (the codex_gateway_key input) when set: Codex through the Vercel AI
+ *   codex   api : PENDULUM_CODEX_VERCEL_GATEWAY_KEY (the codex_vercel_gateway_key input) when set: Codex through the Vercel AI
  *                 Gateway (codexGatewayArgs), with PENDULUM_GATEWAY_SESSION, the stint's session id (gatewaySession);
  *                 else CODEX_API_KEY. Either is set on this child only; with both set the gateway key wins and
  *                 CODEX_API_KEY stays out of the child.
@@ -130,7 +132,7 @@ export function scrubbedEnv(base = process.env, extra = {}) {
  */
 export function hasApiCredential({ harness, inputs, env = process.env }) {
   if (harness === "claude") return !!(inputs.anthropicApiKey || env.ANTHROPIC_API_KEY || (env.ACTIONS_ID_TOKEN_REQUEST_URL && inputs.anthropicOidcExchangeUrl));
-  if (harness === "codex") return !!(inputs.codexGatewayKey || inputs.codexApiKey || env.CODEX_API_KEY);
+  if (harness === "codex") return !!(inputs.codexVercelGatewayKey || inputs.codexApiKey || env.CODEX_API_KEY);
   if (harness === "copilot") return !!(inputs.copilotGithubToken || env.COPILOT_GITHUB_TOKEN);
   return false;
 }
@@ -171,7 +173,7 @@ export function codexKeyBilling(value) {
  *   (a bearer token to a gateway or proxy) or an `ANTHROPIC_API_KEY` is `api`; an `ANTHROPIC_BASE_URL` other than
  *   Anthropic's with neither is `unknown`; a `CLAUDE_CODE_OAUTH_TOKEN` is `subscription`; nothing of these (the CLI's own
  *   stored login) is `unknown`, and each pass decides by what Claude Code reports (passBilling).
- * - Codex: the AI Gateway key is `api`; `CODEX_API_KEY` or `OPENAI_API_KEY` by codexKeyBilling; none (the CLI's own
+ * - Codex: the Vercel AI Gateway key is `api`; `CODEX_API_KEY` or `OPENAI_API_KEY` by codexKeyBilling; none (the CLI's own
  *   stored login) is `unknown`, each pass deciding by its rollout (passBilling).
  */
 export function childBilling(harness, env = {}) {
@@ -185,7 +187,7 @@ export function childBilling(harness, env = {}) {
     return env.CLAUDE_CODE_OAUTH_TOKEN ? "subscription" : "unknown";
   }
   if (harness === "codex") {
-    if (env[CODEX_GATEWAY_ENV]) return "api";
+    if (env[CODEX_VERCEL_GATEWAY_ENV]) return "api";
     const key = env.CODEX_API_KEY || env.OPENAI_API_KEY;
     return key ? codexKeyBilling(key) : "unknown";
   }
@@ -212,7 +214,7 @@ async function credentialOf({ harness, credential, inputs: asked, env: given = p
     if (!local) throw new Error("credential: login is for a developer's machine; unattended runs use api (or plan on your own repository)");
     // Whatever the developer's shell already carries for the CLI's own sign-in; not the gateway key, which would turn
     // the run onto the gateway (codexGatewayOf).
-    for (const k of MODEL_SECRET_KEYS) if (env[k] && k !== CODEX_GATEWAY_ENV) out[k] = env[k];
+    for (const k of MODEL_SECRET_KEYS) if (env[k] && k !== CODEX_VERCEL_GATEWAY_ENV) out[k] = env[k];
     return { env: out, basis: `${harness} CLI login on this machine${credential === "api" ? " (no API credential present; local fallback)" : ""}` };
   }
   if (harness === "claude") {
@@ -236,15 +238,15 @@ async function credentialOf({ harness, credential, inputs: asked, env: given = p
   }
   if (harness === "codex") {
     // A ChatGPT login (accounts.mjs chatgptLogin) never runs unattended: OpenAI advises an API key for CI (#267).
-    if (!local && [inputs.codexGatewayKey, inputs.codexApiKey || env.CODEX_API_KEY].some(chatgptLogin)) throw new Error(CODEX_LOGIN_REFUSED);
+    if (!local && [inputs.codexVercelGatewayKey, inputs.codexApiKey || env.CODEX_API_KEY].some(chatgptLogin)) throw new Error(CODEX_LOGIN_REFUSED);
     // The gateway key wins when both are set: one credential per child, and the rule needs no setting.
-    if (inputs.codexGatewayKey) {
-      out[CODEX_GATEWAY_ENV] = inputs.codexGatewayKey;
+    if (inputs.codexVercelGatewayKey) {
+      out[CODEX_VERCEL_GATEWAY_ENV] = inputs.codexVercelGatewayKey;
       out.PENDULUM_GATEWAY_SESSION = session || gatewaySession({});
-      return { env: out, basis: `${CODEX_GATEWAY_ENV} (Vercel AI Gateway, step-scoped)` };
+      return { env: out, basis: `${CODEX_VERCEL_GATEWAY_ENV} (Vercel AI Gateway, step-scoped)` };
     }
     const key = inputs.codexApiKey || env.CODEX_API_KEY;
-    if (!key) throw new Error(named("no Codex credential: set CODEX_API_KEY (or PENDULUM_CODEX_GATEWAY_KEY) on the worker step"));
+    if (!key) throw new Error(named("no Codex credential: set CODEX_API_KEY (or PENDULUM_CODEX_VERCEL_GATEWAY_KEY) on the worker step"));
     out.CODEX_API_KEY = key;
     return { env: out, basis: "CODEX_API_KEY (step-scoped)" };
   }
@@ -259,10 +261,10 @@ async function credentialOf({ harness, credential, inputs: asked, env: given = p
 }
 
 /** Why a Codex credential that is a ChatGPT login is refused on GitHub Actions and the cloud sandbox. */
-export const CODEX_LOGIN_REFUSED = "the Codex credential is a ChatGPT login (an auth.json or its access token), which Pendulum never runs on GitHub Actions or the cloud sandbox: OpenAI advises an API key for CI and no ChatGPT login in a public repository's Actions; use CODEX_API_KEY or PENDULUM_CODEX_GATEWAY_KEY (an API key), or run that account in local mode";
+export const CODEX_LOGIN_REFUSED = "the Codex credential is a ChatGPT login (an auth.json or its access token), which Pendulum never runs on GitHub Actions or the cloud sandbox: OpenAI advises an API key for CI and no ChatGPT login in a public repository's Actions; use CODEX_API_KEY or PENDULUM_CODEX_VERCEL_GATEWAY_KEY (an API key), or run that account in local mode";
 
 /** The Vercel AI Gateway's Codex endpoint (its `/codex/v1/models` answers in the shape Codex reads at start). */
-export const GATEWAY_CODEX_URL = "https://ai-gateway.vercel.sh/codex/v1";
+export const VERCEL_GATEWAY_CODEX_URL = "https://ai-gateway.vercel.sh/codex/v1";
 
 /**
  * The gateway session id for one Objective's run of stages (`since`: when it began, reconcile.mjs epochOf), so every
@@ -277,7 +279,7 @@ export function gatewaySession({ repo = null, issue = null, since = null }) {
 }
 
 /** The gateway route of a Codex child whose env carries the gateway key ({session}), else null. */
-export const codexGatewayOf = (harness, env = {}) => (harness === "codex" && env[CODEX_GATEWAY_ENV] ? { session: env.PENDULUM_GATEWAY_SESSION || null } : null);
+export const codexGatewayOf = (harness, env = {}) => (harness === "codex" && env[CODEX_VERCEL_GATEWAY_ENV] ? { session: env.PENDULUM_GATEWAY_SESSION || null } : null);
 
 /** A model id as the gateway names it: `openai/<id>`, unless it already has a provider prefix. */
 export const gatewayModel = (model) => (String(model).includes("/") ? String(model) : `openai/${model}`);
@@ -285,7 +287,7 @@ export const gatewayModel = (model) => (String(model).includes("/") ? String(mod
 /**
  * Codex's flags for the Vercel AI Gateway (vercel.com/docs/ai-gateway/coding-agents/openai-codex; keys checked against
  * the Codex config reference and codex-cli 0.167.0): a `vercel` provider on the gateway's Codex endpoint, its key from
- * PENDULUM_CODEX_GATEWAY_KEY, the Responses wire API, and the stint's session id as `x-session-id` from
+ * PENDULUM_CODEX_VERCEL_GATEWAY_KEY, the Responses wire API, and the stint's session id as `x-session-id` from
  * PENDULUM_GATEWAY_SESSION (session affinity: the pin names the provider credential, so a resume's encrypted reasoning
  * goes back to the account that wrote it).
  */
@@ -294,8 +296,8 @@ export function codexGatewayArgs({ session = null } = {}) {
   return [
     'model_provider="vercel"',
     `${p}.name="Vercel AI Gateway"`,
-    `${p}.base_url=${JSON.stringify(GATEWAY_CODEX_URL)}`,
-    `${p}.env_key=${JSON.stringify(CODEX_GATEWAY_ENV)}`,
+    `${p}.base_url=${JSON.stringify(VERCEL_GATEWAY_CODEX_URL)}`,
+    `${p}.env_key=${JSON.stringify(CODEX_VERCEL_GATEWAY_ENV)}`,
     `${p}.wire_api="responses"`,
     ...(session ? [`${p}.env_http_headers={ "x-session-id" = "PENDULUM_GATEWAY_SESSION" }`] : []),
   ].flatMap((c) => ["-c", c]);
@@ -368,7 +370,7 @@ export function claudeRunner({ harness, agent, clone, env = process.env, claudeH
 }
 
 /** The Vercel AI Gateway's host, which a runner's Codex commands may reach when the gateway is Codex's provider. */
-export const GATEWAY_HOST = new URL(GATEWAY_CODEX_URL).hostname;
+export const GATEWAY_HOST = new URL(VERCEL_GATEWAY_CODEX_URL).hostname;
 
 /**
  * A runner's Codex run (Actions, a cloud sandbox VM): the agent's checkout (`clone`), the runner layout
@@ -378,7 +380,7 @@ export const GATEWAY_HOST = new URL(GATEWAY_CODEX_URL).hostname;
  */
 export function codexRunner({ harness, agent, clone, env = process.env, codexHome }) {
   if (harness !== "codex" || !agent || !clone || backend(env).name === "local") return null;
-  const gateway = env[CODEX_GATEWAY_ENV] ? [GATEWAY_HOST] : [];
+  const gateway = env[CODEX_VERCEL_GATEWAY_ENV] ? [GATEWAY_HOST] : [];
   return { clone, ...codexRunnerLayout(agent, codexHome), domains: [...new Set([...runnerDomains(input("allowed_domains", { env }), openedStageHosts()), ...gateway])], present: null };
 }
 
@@ -997,7 +999,7 @@ export const passesRunning = () => RUNNING;
 
 /**
  * Run the harness once; see runOnce. A resume the provider refused for the session alone (runResumable: a Codex thread
- * written through another credential, usage.mjs rotatedPin, as an AI Gateway pin that moved between passes; or a 400,
+ * written through another credential, usage.mjs rotatedPin, as a Vercel AI Gateway pin that moved between passes; or a 400,
  * 413 or 422 with no auth, permission, quota or billing kind, usage.mjs requestRefused) runs once more as a fresh
  * session with the caller's `freshPrompt` (the full prompt a fresh run needs) and a log line: once for each resumed
  * run, so a pass rerun from its session after a wait (a busy provider, a cut-off, a usage limit) may get its own fresh
@@ -1334,7 +1336,7 @@ async function runCutOff(opts) {
 export const LOST_PASS_PROMPT = "Your previous run lost its network connection before it finished. Continue the same task from where it stopped; do not redo finished steps.";
 
 /**
- * The model provider's origin a harness calls, for the probe after a failed pass: the AI Gateway for Codex through it,
+ * The model provider's origin a harness calls, for the probe after a failed pass: the Vercel AI Gateway for Codex through it,
  * else the provider's own API (a base URL the environment sets wins).
  */
 export function providerOrigin(harness, env = {}) {
@@ -1347,7 +1349,7 @@ export function providerOrigin(harness, env = {}) {
     }
   }
   if (harness === "claude") return "https://api.anthropic.com";
-  if (harness === "codex") return codexGatewayOf(harness, env) ? new URL(GATEWAY_CODEX_URL).origin : env.CODEX_API_KEY || env.OPENAI_API_KEY ? "https://api.openai.com" : "https://chatgpt.com";
+  if (harness === "codex") return codexGatewayOf(harness, env) ? new URL(VERCEL_GATEWAY_CODEX_URL).origin : env.CODEX_API_KEY || env.OPENAI_API_KEY ? "https://api.openai.com" : "https://chatgpt.com";
   if (harness === "copilot") return "https://api.githubcopilot.com";
   return null;
 }
@@ -1490,8 +1492,9 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   const { shell, env } = harnessShell(given, { reviewer });
   // The gateway relay (gateway-relay.mjs): a pass whose shell carries the stage relay's token is metered through it. The
   // relayed name with any other value (no relay is running) never reaches a command: the key is never handed over.
-  const relay = shell[RELAYED_NAME] && activeRelay()?.token === shell[RELAYED_NAME] ? activeRelay() : null;
-  if (shell[RELAYED_NAME] && !relay) delete shell[RELAYED_NAME];
+  const relayed = RELAYED_NAMES.filter((n) => shell[n]);
+  const relay = relayed.length && relayed.every((n) => activeRelay()?.token === shell[n]) ? activeRelay() : null;
+  if (!relay) for (const n of relayed) delete shell[n];
   const shellSecrets = Object.keys(shell);
   // On Actions the agent uid writes Copilot's usage file in its own temp directory; Pendulum reads it back as the agent.
   const agentUid = agentUser();
@@ -1982,7 +1985,7 @@ const COPILOT_TOOLS = ["bash", "shell", "powershell", "view", "read", "grep", "g
  * nothing of the user's or the repository's configuration loaded, and `effort` (low; null leaves the model's default).
  * Claude Code: no tools (`--tools ""`), no setting source, MCP server, slash command or CLAUDE.md, and no session file.
  * Codex: a read-only sandbox with its shell tool and sub-agents off, no web search, no user config, rules or AGENTS.md,
- * and the AI Gateway provider when the stage's Codex runs through it; its thread is ephemeral only where `ephemeral` (a
+ * and the Vercel AI Gateway provider when the stage's Codex runs through it; its thread is ephemeral only where `ephemeral` (a
  * runner, where Codex runs on an API key: no subscription limit to read from the rollout). Copilot: no tool available,
  * each built-in tool excluded, shell, write and URL permissions denied, no temp directory, no built-in MCP server, no
  * custom instructions and no question form.

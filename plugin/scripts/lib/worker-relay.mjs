@@ -1,5 +1,5 @@
-// The gateway relay for a stage (#97): opened when the worker secrets carry the AI Gateway key (lib/gateway-relay.mjs
-// RELAYED_NAME), wherever the stage runs. The key stays in this process; the worker's shell gets the relay's token in its
+// The gateway relay for a stage (#97): opened when the worker secrets carry the Vercel AI Gateway key (lib/gateway-relay.mjs
+// RELAYED_NAMES), wherever the stage runs. The key stays in this process; the worker's shell gets the relay's token in its
 // place and the relay's address in PENDULUM_GATEWAY_URL (harness.mjs). Never falls back to handing the key over: where the
 // relay cannot reach the harness's commands, the stage Blocks before the run.
 import { createHash, randomBytes } from "node:crypto";
@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { dirname, join, resolve } from "node:path";
 import { backend } from "./backend.mjs";
 import { preparePendulumHome } from "./claude-runner.mjs";
-import { CALL_LOG, GATEWAY_KEY_SHAPE, RELAYED_NAME, openRelay, setActiveRelay } from "./gateway-relay.mjs";
+import { CALL_LOG, GATEWAY_KEY_SHAPE, RELAYED_LABEL, RELAYED_NAMES, openRelay, setActiveRelay } from "./gateway-relay.mjs";
 import { nameLabel } from "./worker-secrets.mjs";
 import { holdSecrets, log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, exec, processRecord, whichSync } from "./proc.mjs";
@@ -222,15 +222,17 @@ export function dropSocketDir(usageDir, { uid = process.getuid?.() ?? 0, root = 
 }
 
 /**
- * The worker secrets an AI Gateway key must not reach as they are: any but RELAYED_NAME itself whose NAME is it in
- * another case, or whose value has a gateway key's shape (GATEWAY_KEY_SHAPE), whatever its NAME. Such a key is only ever
- * relayed, under RELAYED_NAME; under another name it is withheld. Names only.
+ * The worker secrets a Vercel AI Gateway key must not reach as they are: any but RELAYED_NAMES themselves whose NAME is
+ * one of them in another case, or whose value has a gateway key's shape (GATEWAY_KEY_SHAPE), whatever its NAME. Such a
+ * key is only ever relayed, under one of RELAYED_NAMES; under another name it is withheld. Names only.
  */
-export const unrelayedGatewayKeys = (shell = {}) => Object.entries(shell).filter(([n, v]) => n !== RELAYED_NAME && (n.toUpperCase() === RELAYED_NAME || GATEWAY_KEY_SHAPE.test(String(v)))).map(([n]) => n);
+export const unrelayedGatewayKeys = (shell = {}) => Object.entries(shell).filter(([n, v]) => !RELAYED_NAMES.includes(n) && (RELAYED_NAMES.includes(n.toUpperCase()) || GATEWAY_KEY_SHAPE.test(String(v)))).map(([n]) => n);
 
 
 /**
- * Open the stage's relay when `shell` (the worker's shell secrets, worker-secrets.mjs) carries RELAYED_NAME. Returns
+ * Open the stage's relay when `shell` (the worker's shell secrets, worker-secrets.mjs) carries one of RELAYED_NAMES; the
+ * token goes under each such name that holds the relayed key (the first, new name first), and one relay holds one key,
+ * so such a name holding another value is withheld. Returns
  * {shell, relay, blocked, masked}: `shell` with the token in the key's place and any other gateway-shaped key withheld
  * (unrelayedGatewayKeys); `blocked` a reason when the key cannot be relayed here (the key is then out of `shell`, and the
  * caller Blocks before any run); `masked` the values the stage masks in what it saves (the key, which `shell` no longer
@@ -241,13 +243,18 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   if (inputs.harness === "copilot" && agentUser() && backend(env).name !== "local") dropSharedCopilotRelay(runnerDir);
   const withheld = unrelayedGatewayKeys(shell || {});
   const masked = withheld.map((n) => shell[n]);
-  if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: an AI Gateway key reaches the worker only relayed, as ${RELAYED_NAME}`);
+  if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: a Vercel AI Gateway key reaches the worker only relayed, as ${RELAYED_LABEL}`);
   const kept = Object.fromEntries(Object.entries(shell || {}).filter(([n]) => !withheld.includes(n)));
-  if (!kept[RELAYED_NAME]) return { shell: kept, relay: null, blocked: null, masked };
-  const key = kept[RELAYED_NAME];
-  masked.push(key);
+  const named = RELAYED_NAMES.filter((n) => kept[n]);
+  if (!named.length) return { shell: kept, relay: null, blocked: null, masked };
+  const key = kept[named[0]];
+  const as = named.filter((n) => kept[n] === key);
+  const other = named.filter((n) => kept[n] !== key);
+  if (other.length) log(`gateway relay: ${other.join(", ")} withheld: it holds another key than ${as.join(" and ")}, and one relay holds one key`);
+  masked.push(key, ...other.map((n) => kept[n]));
   const rest = { ...kept };
-  delete rest[RELAYED_NAME];
+  for (const n of named) delete rest[n];
+  const relayedAs = as.join(" and ");
   const out = (o) => ({ masked, ...o });
   const local = backend(env).name === "local";
   const agent = agentUser();
@@ -255,7 +262,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   const sandboxed = local || !!agent;
   const bwrap = sandboxed ? which("bwrap", { PATH: SAFE_PATH }) || (local ? which("bwrap", env) : null) : null;
   const socat = sandboxed ? which("socat", { PATH: SAFE_PATH }) || (local ? which("socat", env) : null) : null;
-  if (sandboxed && (!bwrap || !socat)) return out({ shell: rest, relay: null, blocked: `the gateway relay for ${RELAYED_NAME} needs ${[!bwrap && "bwrap", !socat && "socat"].filter(Boolean).join(" and ")} on this machine (it starts a forwarder in each command's sandbox); install it (sudo apt-get install -y bubblewrap socat), then resume through Draft` });
+  if (sandboxed && (!bwrap || !socat)) return out({ shell: rest, relay: null, blocked: `the gateway relay for ${relayedAs} needs ${[!bwrap && "bwrap", !socat && "socat"].filter(Boolean).join(" and ")} on this machine (it starts a forwarder in each command's sandbox); install it (sudo apt-get install -y bubblewrap socat), then resume through Draft` });
   let dir;
   let group = null;
   let chgrp = null;
@@ -265,7 +272,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
     try {
       if (!existsSync(runnerDir)) await preparePendulumHome(runnerDir, "The gateway relay");
     } catch (e) {
-      return out({ shell: rest, relay: null, blocked: `the gateway relay for ${RELAYED_NAME} could not start: ${String(e?.message || e).slice(0, 200)}` });
+      return out({ shell: rest, relay: null, blocked: `the gateway relay for ${relayedAs} could not start: ${String(e?.message || e).slice(0, 200)}` });
     }
     dir = join(runnerDir, `stage-${randomBytes(6).toString("hex")}`);
     group = agent.user;
@@ -282,7 +289,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   // The directory this process made, which it removes when the relay does not start (the loop removes the one it made).
   let made = null;
   const dirOpts = { root: socketRoot, rootUid: socketRootUid };
-  const dirBlocked = (e) => out({ shell: rest, relay: null, blocked: `the gateway relay for ${RELAYED_NAME} could not start: its socket's directory: ${String(e?.message || e).slice(0, 200)}` });
+  const dirBlocked = (e) => out({ shell: rest, relay: null, blocked: `the gateway relay for ${relayedAs} could not start: its socket's directory: ${String(e?.message || e).slice(0, 200)}` });
   if (!(agent && !local)) {
     try {
       const handed = local ? env[RELAY_SOCKET_DIR_ENV] || "" : "";
@@ -305,7 +312,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
     relay = await open({ key, dir, socketDir, group, chgrp, tcp: !sandboxed, maxUsd: inputs.maxUsd, callLog: join(usageDir, CALL_LOG), log });
   } catch (e) {
     if (socketDir) rmSync(socketDir, { recursive: true, force: true });
-    return out({ shell: rest, relay: null, blocked: `the gateway relay for ${RELAYED_NAME} could not start: ${String(e?.message || e).slice(0, 240)}` });
+    return out({ shell: rest, relay: null, blocked: `the gateway relay for ${relayedAs} could not start: ${String(e?.message || e).slice(0, 240)}` });
   }
   if (checked) {
     try {
@@ -331,8 +338,8 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   else if (sandboxed) relay.shimDir = writeRelayShim(join(dir, "bin"), { bwrap, socat, socket: relay.socketPath, port: relay.port });
   holdSecrets([relay.token]);
   setActiveRelay(relay);
-  log(`gateway relay: ${RELAYED_NAME} stays in Pendulum's process; the worker's shell gets a relay token in its place and the relay's address in PENDULUM_GATEWAY_URL, and each call counts against max_usd`);
-  return out({ shell: { ...rest, [RELAYED_NAME]: relay.token }, relay, blocked: null });
+  log(`gateway relay: ${relayedAs} stays in Pendulum's process; the worker's shell gets a relay token in its place and the relay's address in PENDULUM_GATEWAY_URL, and each call counts against max_usd`);
+  return out({ shell: { ...rest, ...Object.fromEntries(as.map((n) => [n, relay.token])) }, relay, blocked: null });
 }
 
 /** Close the stage's relay, when there is one: its socket, shim and directories removed. */

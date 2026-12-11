@@ -140,7 +140,7 @@ export function stageOf(rec) {
 function partBilling(rec, part) {
   const map = billingRead(rec.usdByBilling);
   if (rec.harness !== "codex" || rec.source === "spend" || !Object.keys(map).length) return map;
-  // The relayed key's dollars and the AI Gateway decision calls' (`gatewayDecisionUsd`) are billed to a gateway key: `api`.
+  // The relayed key's dollars and the Vercel AI Gateway decision calls' (`gatewayDecisionUsd`) are billed to a gateway key: `api`.
   const key = (num(rec.workerKeyUsd) ?? 0) + (num(rec.gatewayDecisionUsd) ?? 0);
   const harnessUsd = part.usd === null ? 0 : Math.max(0, part.usd - key);
   return addBilling({ [billingCode(rec.billing) ?? "unknown"]: harnessUsd }, key > 0 ? { api: key } : {});
@@ -188,7 +188,7 @@ export function costOf(records, prices, { harness: declared = null } = {}) {
     } else if (rec.harness === "codex") {
       // The bench's table replaces whatever the worker priced with: one price basis per scorecard.
       // Its sub-agent threads (the record's `subAgents`) each at their own model, the rest at the stage's. The spend
-      // through a relayed gateway key and the AI Gateway's decision calls (`gatewayDecisionUsd`) are no harness spend:
+      // through a relayed gateway key and the Vercel AI Gateway's decision calls (`gatewayDecisionUsd`) are no harness spend:
       // kept as the gateway reported them.
       // A promotional rate prices only spend before its end (usage.mjs codexRow): the record's end dates it (a stage's
       // record ends with its latest pass or call, usage.mjs mergeUsage), and a record with none is of unknown cost there.
@@ -225,7 +225,7 @@ export function costOf(records, prices, { harness: declared = null } = {}) {
     // What the part's dollars are (usage.mjs BILLING), as the worker recorded them from its credential.
     const billed = partBilling(rec, part);
     if (Object.keys(billed).length) part.usdByBilling = billed;
-    // The spend through a relayed AI Gateway key (#97), already in the part's dollars: broken out on the row.
+    // The spend through a relayed Vercel AI Gateway key (#97), already in the part's dollars: broken out on the row.
     const key = num(rec.workerKeyUsd);
     if (key !== null) {
       part.workerKeyUsd = key;
@@ -292,7 +292,7 @@ export function costOf(records, prices, { harness: declared = null } = {}) {
   }
   if (outside.length) {
     const usd = outside.reduce((s, r) => s + (num(r.usd) ?? 0), 0);
-    out.basis += `; includes ${round4(usd)} USD of decision calls outside a stage (the AI Gateway's cost, ${outside.length} comment(s))`;
+    out.basis += `; includes ${round4(usd)} USD of decision calls outside a stage (the Vercel AI Gateway's cost, ${outside.length} comment(s))`;
   }
   out.basis += unknownNote;
   out.basis += billingNote(byBilling);
@@ -513,7 +513,7 @@ export function decisionSpendRecords(n, comments = [], { keep = () => true } = {
       const days = decisionSpendEntries(c.body).filter(keep);
       const unknown = days.reduce((s, d) => s + (d.usdUnknown ?? 0), 0);
       const usd = Math.round(days.reduce((s, d) => s + d.usd, 0) * 1e6) / 1e6;
-      // The AI Gateway's calls, billed to its key: `api` (usage.mjs BILLING).
-      return { source: "decisions", harness: null, model: null, billing: "api", usdByBilling: { api: usd }, usd, ...(unknown ? { usdUnknown: unknown, usdUnknownWhy: [...new Set(days.flatMap((d) => (d.usdUnknown ? d.usdUnknownWhy : [])))] } : {}), tokens: { input: null, output: null, cached: null, written: null }, basis: "pendulum:decision-spend lines of decision calls outside a stage (the AI Gateway's cost)" };
+      // The Vercel AI Gateway's calls, billed to its key: `api` (usage.mjs BILLING).
+      return { source: "decisions", harness: null, model: null, billing: "api", usdByBilling: { api: usd }, usd, ...(unknown ? { usdUnknown: unknown, usdUnknownWhy: [...new Set(days.flatMap((d) => (d.usdUnknown ? d.usdUnknownWhy : [])))] } : {}), tokens: { input: null, output: null, cached: null, written: null }, basis: "pendulum:decision-spend lines of decision calls outside a stage (the Vercel AI Gateway's cost)" };
     });
 }

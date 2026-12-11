@@ -65,6 +65,7 @@ import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { keepSeed, seedOf, seedable } from "./lib/seed.mjs";
+import { GATEWAY } from "./lib/adapters/decider.mjs";
 
 /**
  * The conflict pass: the task card, then the rebase to make. `cause` says why the branch fell behind: a sibling
@@ -319,7 +320,7 @@ async function main() {
   let decisionCred = {};
   // The worker secrets' values (lib/worker-secrets.mjs), masked in the uploaded stream like every other secret.
   let shellSecretValues = [];
-  // The gateway relay for an opted-in AI Gateway key (lib/worker-relay.mjs), closed and booked when the stage ends.
+  // The gateway relay for an opted-in Vercel AI Gateway key (lib/worker-relay.mjs), closed and booked when the stage ends.
   let relay = null;
   // The stage's progress comment (its key names the usage record), set once the App's token is read.
   let progress = null;
@@ -712,7 +713,7 @@ async function main() {
     return;
   }
 
-  // The decision calls (lib/decider.mjs): with an AI Gateway key the gateway answers them, without one this stage's
+  // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
   // harness on its login; either way each call's spend is in the stage's usage, and the drift advisory spends only its
   // own reserve of max_usd: one decision stage for all of them. Their env is the harness's own once the stage
   // builds it (step 5); before that, for the edit check and the answer check at the stage's start, the env every child
@@ -740,7 +741,7 @@ async function main() {
     try {
       await readyDecisionEnv();
     } catch (e) {
-      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only the AI Gateway can answer it`);
+      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only the ${GATEWAY.label} can answer it`);
       return openEditCheck({ inputs });
     }
     return openEditCheck({ inputs, stage: decisionStage });
@@ -1049,8 +1050,8 @@ async function main() {
   }
 
   // 5. The prompt, the hand-off and the harness.
-  // Codex through the AI Gateway: one session id for the Objective's run of stages, so its resumes keep their credential.
-  const gatewayId = inputs.harness === "codex" && inputs.codexGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
+  // Codex through the Vercel AI Gateway: one session id for the Objective's run of stages, so its resumes keep their credential.
+  const gatewayId = inputs.harness === "codex" && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await runGuards().then((g) => g.running, () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBasis = cred.basis;
   credentialBilling = cred.billing;
@@ -1059,7 +1060,7 @@ async function main() {
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   handoff = io;
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): carried to the harness alone.
-  // An opted-in AI Gateway key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
+  // An opted-in Vercel AI Gateway key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });
   relay = opened.relay;
   const shellSecrets = opened.shell;
@@ -1135,7 +1136,7 @@ async function main() {
         : { resumed: false, from: null, reason: inputs.resumePolicy !== "fix-passes" ? "resume policy is fresh" : rebaseMode ? "a clean rebase runs no session" : "a new run" };
   const entered = continued ? `continued the paused work pass from ${reentry.from} on its kept checkout, ${reentry.resumed ? `resumed session ${restored.id.slice(0, 8)}` : `fresh session (${reentry.reason})`}` : reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
   await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
-  const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexGatewayKey });
+  const unpriced = unpricedCodex(inputs.harness, inputs.model, { gateway: !!inputs.codexVercelGatewayKey });
   if (unpriced) {
     log(`warning: ${unpriced}`);
     await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
@@ -1641,7 +1642,7 @@ async function main() {
       await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
     }
   }
-  // The AI Gateway refused a relayed call for its own budget or credits: a Block names it first.
+  // The Vercel AI Gateway refused a relayed call for its own budget or credits: a Block names it first.
   if (decision.exit === "blocked" && relay) {
     decision.reason = stageBlockReason(decision.reason, relay.totals());
     decision.cause = stageBlockCause(decision.cause, relay.totals());

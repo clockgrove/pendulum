@@ -1,5 +1,5 @@
 {
-  "_note": "What the AI SDK (ai@7.0.165, @ai-sdk/gateway 4.0.138) sends the AI Gateway for each call kind, recorded offline by a local stand-in (createGateway({ baseURL }) at it, no real key). Authorization, host and length are left out; the relay sets its own.",
+  "_note": "What the AI SDK (ai@7.0.165, @ai-sdk/gateway 4.0.138) sends the Vercel AI Gateway for each call kind, recorded offline by a local stand-in (createGateway({ baseURL }) at it, no real key). Authorization, host and length are left out; the relay sets its own.",
   "requests": {
     "generateText": {
       "method": "POST",

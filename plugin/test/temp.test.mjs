@@ -22,7 +22,7 @@ test("#305: the test files run on a home of their own in that root, with no harn
 });
 
 test("#318: no credential, SSH agent or local-mode setting of the shell reaches a test file", () => {
-  const shell = { VERCEL_TOKEN: "v", PENDULUM_APP_TOKEN: "a", PENDULUM_READ_TOKEN: "r", PENDULUM_CODEX_GATEWAY_KEY: "g", PENDULUM_INPUT_CODEX_API_KEY: "k", PENDULUM_INPUT_CODEX_GATEWAY_KEY: "i", SSH_AUTH_SOCK: "/s", PENDULUM_LOCAL: "1", PENDULUM_LOCAL_TOKEN: "t", PENDULUM_LOCAL_SANDBOX: "{}", PENDULUM_LOCAL_MAX_CONCURRENT: "9" };
+  const shell = { VERCEL_TOKEN: "v", PENDULUM_APP_TOKEN: "a", PENDULUM_READ_TOKEN: "r", PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "g", PENDULUM_INPUT_CODEX_API_KEY: "k", PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY: "i", SSH_AUTH_SOCK: "/s", PENDULUM_LOCAL: "1", PENDULUM_LOCAL_TOKEN: "t", PENDULUM_LOCAL_SANDBOX: "{}", PENDULUM_LOCAL_MAX_CONCURRENT: "9" };
   const code = `await import(${JSON.stringify(join(import.meta.dirname, "temp.mjs"))}); process.stdout.write(JSON.stringify(${JSON.stringify(Object.keys(shell))}.filter((k) => k in process.env)));`;
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code], { env: { ...process.env, ...shell }, encoding: "utf8" });
   assert.deepEqual(JSON.parse(r.stdout || "null"), [], r.stderr);

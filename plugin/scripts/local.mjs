@@ -55,7 +55,7 @@ import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSe
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
-import { GATEWAY_ORIGIN, RELAYED_NAME } from "./lib/gateway-relay.mjs";
+import { GATEWAY_ORIGIN, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
@@ -95,6 +95,7 @@ import { inheritSourceAttempt, lastStage } from "./lib/continue.mjs";
 import { PROBE_EVERY_MS, accountHolds, holdsDir, windowOf } from "./lib/holds.mjs";
 import { personHolds, releaseRouteHold } from "./lib/route-holds.mjs";
 import { WAIT_KINDS, WAIT_POLL_MS, WAIT_TIMEOUT_EXIT, jsonLine, parseCursor, parseKinds, waitQueue } from "./lib/wait.mjs";
+import { GATEWAY } from "./lib/adapters/decider.mjs";
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts }).trim();
 const onPath = (bin) => whichSync(bin) !== null;
@@ -469,7 +470,7 @@ export const lapseResumes = ({ verdict, count, max }) => (verdict === "same_agai
 /** What ended a stage that lapsed (Local.lapse): its exit code or signal, Pendulum's set-up of it failing, or the loop itself throwing (`error`). */
 export const lapseSaid = ({ stage, result, failure }, error) => (!failure ? `the ${stage} stage ended with no exit record (${result?.signal ? `signal ${result.signal}` : `exit code ${result?.code ?? "none"}`})` : failure.stageSetup ? `Pendulum's set-up of the ${stage} stage failed (${error})` : `Pendulum's local loop threw (${error})`);
 /** The lapse check's verdict as a lapse's line names it, after the model it asked; "" with no verdict. */
-export const lapseJudged = (verdict, model) => (verdict ? `; the lapse check (${model ?? "the AI Gateway"}) judged it ${verdict === "same_again" ? "likely to end the same way again" : "transient"}` : "");
+export const lapseJudged = (verdict, model) => (verdict ? `; the lapse check (${model ?? `the ${GATEWAY.label}`}) judged it ${verdict === "same_again" ? "likely to end the same way again" : "transient"}` : "");
 /** A lapse's Block (Local.lapse): what ended the stage (postedError's), the lapses in a row, the verdict (`judged`) and its log on this machine, with the home folder as ~. */
 export function lapseReason({ stage, result, failure, count, judged }) {
   const times = count === 1 ? "" : count === 2 ? " twice in a row" : ` ${count} times in a row`;
@@ -1096,7 +1097,7 @@ export function reapLeftRuns(ws) {
 export const STAGE_RECORD = "stage-process.json";
 
 /** Whether a stage running `script` with this env relays the gateway key: the work and review stages that opt it in. */
-export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || script === "review.mjs") && parseWorkerSecrets(input("worker_secrets", { env })).entries.some((e) => e.name === RELAYED_NAME);
+export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || script === "review.mjs") && parseWorkerSecrets(input("worker_secrets", { env })).entries.some((e) => RELAYED_NAMES.includes(e.name));
 
 /**
  * Remove the gateway relay socket directories dead stages of this Objective left (lib/worker-relay.mjs handSocketDir's
@@ -2681,7 +2682,7 @@ export class Local {
    * A stage that ended with no exit record under this loop (`result` its stage's end, or `failure` what threw): the lease
    * stays and pausedHere resumes it, or it Blocks here (cause `pendulum`), naming the stage, its exit code or signal and
    * its log on this machine, so the cause reaches GitHub and nothing retries forever. Whether to start it again is the
-   * lapse check's (lib/lapse-check.mjs, a decision call on the AI Gateway): given this end and the one before it, would
+   * lapse check's (lib/lapse-check.mjs, a decision call on the gateway): given this end and the one before it, would
    * the same stage started again end the same way? `same_again` Blocks at once; `transient` resumes it, and the
    * PENDULUM_LOCAL_LAPSE_MAX-th lapse in a row (3 by default) Blocks. With no verdict (no key, no answer, a lower confidence) it is resumed
    * once and a second lapse in a row Blocks. A throw names what threw: Pendulum's set-up of a stage (`stageSetup`, stage()), or else
@@ -4644,7 +4645,7 @@ export class Local {
       const values = localSecretValues(input("worker_secrets", { env }), process.env);
       holdSecrets([...parseSecretValues(values).values()]);
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env });
-      // An opted-in AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
+      // An opted-in Vercel AI Gateway key stays in this process behind the relay, opened with the stage's cap; the shell gets
       // its token (lib/worker-relay.mjs). A relay that cannot start is this machine's, never the repository's gap.
       const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passMaxUsd(inputs.maxUsd) }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir, env });
       relay = opened.relay;
@@ -5223,7 +5224,7 @@ async function issueForSession(issue, flags) {
   const ledgerFile = flags.out ? null : join(dirname(file), PLAN_FILE);
   if (planFile) rmSync(planFile, { force: true });
   if (ledgerFile) rmSync(ledgerFile, { force: true });
-  // An edit since the plan is judged by the edit check on the AI Gateway alone (a session has no stage harness here).
+  // An edit since the plan is judged by the edit check on the gateway alone (a session has no stage harness here).
   const { posted, state } = planFile ? await planStateNow(clone.repo, issue, t, clone.opts, {}, () => openEditCheck({ inputs })) : {};
   // The edit check's call, outside any stage: the CLI's decisions comment (decision-spend.mjs).
   await flushDecisionSpend(clone.repo, clone.opts, { role: "cli" });
@@ -5425,7 +5426,7 @@ async function deliver(issue, flags) {
   }
   const askedAt = planAskedOf(await listComments(repo, issue, opts).catch(() => []), { issue, self: selfLogin() });
   // Whether the comments since the ask answer it is the plan-answer check's to judge, as in the worker; no verdict keeps it open.
-  // With no decider (decision_route off, or no AI Gateway key here) no reply can answer it: the Question says so (planNeeds `off`).
+  // With no decider (decision_route off, or no gateway key here) no reply can answer it: the Question says so (planNeeds `off`).
   const planCheck = openPlanAnswerCheck({ inputs });
   const answered = await judgedAnswers(askedAt, await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []), { source: repo, label: inputs.objectiveLabel, check: planCheck, issue });
   await flushDecisionSpend(repo, opts, { role: "cli" });
@@ -5981,7 +5982,7 @@ async function postFindings(prNumber, file, flags) {
   const data = await getIssue(repo, issue, opts);
   const { trusted } = await sessionGates("post-review", { repo, issue, label: inputs.objectiveLabel, opts, data, what: "nothing posted" });
   // The review job's second check: a review of code made from earlier text than the Objective's now is not posted. An
-  // edit since the plan is judged by the edit check on the AI Gateway alone (a session has no stage harness here).
+  // edit since the plan is judged by the edit check on the gateway alone (a session has no stage harness here).
   const textState = (await planStateNow(repo, issue, trusted, opts, {}, () => openEditCheck({ inputs }))).state;
   await flushDecisionSpend(repo, opts, { role: "cli" });
   if (textState === "changed") throw new Error(`nothing posted: ${EDITED_REASON}`);

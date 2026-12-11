@@ -42,7 +42,7 @@ test("a stage's spend record carries its dollars by pass kind, from the pass lab
     { harness: "claude", model: "m", label: "validation-fix-1", usd: 0.5, billing: "subscription", tokens: {}, ok: true },
     { harness: "claude", model: "m", label: "validation-fix-2", usd: null, usdUnknown: 1, usdUnknownWhy: ["unreported"], billing: "subscription", tokens: {}, ok: false },
     { harness: "claude", model: "m", label: "decision", decision: true, usd: 0.1, billing: "subscription", tokens: {}, ok: true },
-    { harness: null, decider: "ai-gateway", model: "baseten/elephant-1", label: "decision", decision: true, calls: 3, usd: 0.002, usdUnknown: 1, usdUnknownWhy: ["decision-no-cost"], billing: "api", tokens: {}, ok: true },
+    { harness: null, decider: "vercel-ai-gateway", model: "baseten/elephant-1", label: "decision", decision: true, calls: 3, usd: 0.002, usdUnknown: 1, usdUnknownWhy: ["decision-no-cost"], billing: "api", tokens: {}, ok: true },
     { harness: "claude", model: "m", label: "exit", usd: 0.05, billing: "subscription", tokens: {}, ok: true },
     { harness: "claude", model: "m", label: "work-2", noRun: true, usd: null, tokens: {}, ok: true },
   ];
@@ -301,7 +301,7 @@ test("#565 W5: a stage that ran no pass of a kind records it, in result.json and
   assert.equal(idle.noPass, true);
   assert.deepEqual(line(idle), { usd: 0, modelUsd: null, vendorUsd: null, noPass: true, exit: "delivered" });
   // Only decision calls (a finding check) and a pass that never ran: no round either.
-  const judged = write([{ harness: null, decider: "ai-gateway", model: "perplexity/pplx-decider-v1.2", label: "decision", decision: true, calls: 2, usd: 0.0001, billing: "api", tokens: {}, ok: true }, { harness: "claude", model: "m", label: "review", noRun: true, usd: null, tokens: {}, ok: true }]);
+  const judged = write([{ harness: null, decider: "vercel-ai-gateway", model: "perplexity/pplx-decider-v1.2", label: "decision", decision: true, calls: 2, usd: 0.0001, billing: "api", tokens: {}, ok: true }, { harness: "claude", model: "m", label: "review", noRun: true, usd: null, tokens: {}, ok: true }]);
   assert.equal(judged.noPass, true);
   assert.equal(line(judged).noPass, true);
   const reviewed = write([{ harness: "claude", model: "m", label: "review", usd: 0.4, billing: "subscription", tokens: {}, ok: true }]);

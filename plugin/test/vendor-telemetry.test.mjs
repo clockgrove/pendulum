@@ -47,7 +47,7 @@ test("#489: every harness's pass carries its vendor's telemetry switches on the 
       }
     }
   }
-  // Codex through the AI Gateway too.
+  // Codex through the Vercel AI Gateway too.
   assert.ok(codexOff(harnessCommand({ harness: "codex", model: "m", prompt: "p", local, gateway: { session: "s" } }).args));
 });
 

@@ -19,7 +19,7 @@
       }
     },
     "pendulum-doctor": {
-      "sha256": "f0056aca24a5109aa992c42b76a701a4b4abf337d583d49533ab34f4a0bce2c8",
+      "sha256": "88dc0510a8db1ad666f09b4ef997b77861da851e141e56e7d103c8bbe9cfdb99",
       "lines": 43,
       "words": 696,
       "files": {
@@ -164,9 +164,9 @@
       "words": 668,
       "files": {
         "reference.md": {
-          "sha256": "10e414bde3022c9d1dda3f902c3fe1935c32e1b061cb01b9200b472b3594656c",
+          "sha256": "b788948609009d2b5566733421177c029377921d7caa1d4248a2a316cc2bc2b4",
           "lines": 82,
-          "words": 2308
+          "words": 2310
         }
       }
     },
@@ -188,12 +188,12 @@
       "words": 700,
       "files": {
         "local.md": {
-          "sha256": "fec26376536b619b5d0532ca8a55cf33b0eda5c6e2af526b7cc838f7c53f9308",
+          "sha256": "af5f726a1f502bc2538032ce2736057543d88019c2b54aa1351959aeac517402",
           "lines": 36,
-          "words": 672
+          "words": 668
         },
         "reference.md": {
-          "sha256": "8d97889a221b32fb03841ea4db5e0edc191a1f91a930a761d67bb10c0745216d",
+          "sha256": "c7a3890ac4a7413703ac5bfd70ed4c4d502950a44879014646e6dc0cbfa63392",
           "lines": 110,
           "words": 2205
         }
@@ -205,9 +205,9 @@
       "words": 654,
       "files": {
         "reference.md": {
-          "sha256": "309a02b47751f6e47a7d40047049d118cac77d8a59f801b02077eb4dd30365a3",
+          "sha256": "4d52ea0a1825e47260a23108c9617b38a247ad1a54652fb40c0dad16985998ac",
           "lines": 85,
-          "words": 1708
+          "words": 1709
         }
       }
     },

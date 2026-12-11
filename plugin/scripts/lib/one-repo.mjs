@@ -3,6 +3,7 @@
 // pendulum-objective-plan skill), is a Question at plan time: the owner splits the Objective into one Objective per repository
 // and re-applies the label, or, for a plan's need, answers how to do the work in this repository alone. The body line
 // is checked before any harness runs; the plan's line when the harness writes its plan, which stops it there.
+import { GATEWAY } from "./adapters/decider.mjs";
 
 /** The issue-body line that names a repository for the Objective to change. */
 export const DECLARE_KEY = "Pendulum-Repository";
@@ -121,8 +122,8 @@ export function planNeeds(plan, { source, answered = new Set(), off = null }) {
   if (!missing.length) return {};
   const head = `the plan needs a change in ${missing.join(", ")}, and ${ONE_REPO}`;
   if (off) {
-    const why = off === "route-off" ? "decision_route is off" : `Pendulum has no AI Gateway key (${off})`;
-    return { repos: missing, reason: `${head}; no decision model can judge a reply to this Question (${why}), so a comment cannot answer it: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume through Draft; or give Pendulum a decision model (the workflow's ai_gateway_api_key input, or ~/.config/pendulum/ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
+    const why = off === "route-off" ? "decision_route is off" : `Pendulum has no ${GATEWAY.label} key (${off})`;
+    return { repos: missing, reason: `${head}; no decision model can judge a reply to this Question (${why}), so a comment cannot answer it: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume through Draft; or give Pendulum a decision model (the workflow's vercel_ai_gateway_key input, or ~/.config/pendulum/vercel-ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
   }
   return { repos: missing, reason: `${head}; split it into one Objective per repository and resume through Draft, or answer in a comment how to do the work in ${source.full} alone` };
 }

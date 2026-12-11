@@ -36,7 +36,7 @@ Raising the first-run preset later: `gh variable set PENDULUM_MAX_USD --body 25`
 
 ## Model credentials
 
-The user saves one with `gh secret set <name>`, pasting at the prompt (never `--body`, which leaves it in shell history): Claude `ANTHROPIC_API_KEY` (`CLAUDE_CODE_OAUTH_TOKEN` with `--credential plan`; none with workload identity federation); Codex `PENDULUM_CODEX_GATEWAY_KEY` (a Vercel AI Gateway key) or `CODEX_API_KEY`; Copilot `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission (doctor fails without it).
+The user saves one with `gh secret set <name>`, pasting at the prompt (never `--body`, which leaves it in shell history): Claude `ANTHROPIC_API_KEY` (`CLAUDE_CODE_OAUTH_TOKEN` with `--credential plan`; none with workload identity federation); Codex `PENDULUM_CODEX_VERCEL_GATEWAY_KEY` (a Vercel AI Gateway key) or `CODEX_API_KEY`; Copilot `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission (doctor fails without it).
 
 ## The App
 
@@ -87,7 +87,7 @@ Several subscriptions or keys of one harness can share the work as accounts. Eac
 
 1. Ask together: its name (lowercase letters, digits and hyphens, such as `claude-2`; another harness's as `codex:codex-2`), and whether to turn on automatic choice.
 2. Preview `--apply workflow --add-account <name>`, with `--auto-account on` on a yes to automatic choice. Show its note: the accounts, each one's default, and each new secret to save. On a yes, write it with `--yes` and land it through a pull request as on first setup (After).
-3. Name the secret the note gives: the harness's usual secret name, then `_` and the account's name upper-cased, each hyphen an underscore. For `claude-2` that is `ANTHROPIC_API_KEY_CLAUDE_2`, or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2` with `--credential plan`. For `codex-2` it is `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_GATEWAY_KEY_CODEX_2`, and for Copilot `COPILOT_GITHUB_TOKEN_<NAME>`. The user runs `gh secret set <NAME>` and pastes the value at its prompt, which does not echo it; never `--body`, which leaves it in shell history. Never ask for or read the value.
+3. Name the secret the note gives: the harness's usual secret name, then `_` and the account's name upper-cased, each hyphen an underscore. For `claude-2` that is `ANTHROPIC_API_KEY_CLAUDE_2`, or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2` with `--credential plan`. For `codex-2` it is `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2`, and for Copilot `COPILOT_GITHUB_TOKEN_<NAME>`. The user runs `gh secret set <NAME>` and pastes the value at its prompt, which does not echo it; never `--body`, which leaves it in shell history. Never ask for or read the value.
 4. Once the pull request is merged, run the pendulum-doctor skill: it checks the declaration, that the workflow names each account's secret, and each secret by name.
 
 To remove one, use `--remove-account <name>`; its note names the secrets the jobs no longer name, which the user may delete with `gh secret delete`. A stage on an account Blocks until its secret is saved. `--auto-account off` turns automatic choice off, and `--accounts '<JSON>'` sets the whole list. A re-render without these options keeps the file's accounts. Setup refuses a set the jobs would refuse, with the reason. What holds:

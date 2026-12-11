@@ -365,7 +365,7 @@ export async function mergeEditState({ repo, issue, node, posted, editedAt = nul
 /**
  * Whether the Objective's text changed since its plan was made (the merge's check, session.mjs mergeReadyOne): its
  * title, body and harness and model labels now against the plan comment, as mergeEditState decides for a review, an edit
- * judged by `check` (judgedEdit: the merge pass's process has no stage harness, so the AI Gateway's model when this
+ * judged by `check` (judgedEdit: the merge pass's process has no stage harness, so the gateway's model when this
  * process holds the key and the route allows), its verdict written on the plan comment and a kept edit's line through
  * `progress`. "same" (no plan comment, the same text, or an edit judged wording only), "changed", or "unjudged": an edit
  * no decider here can judge and another process may (the caller hands it to a review stage, whose start judges it).
@@ -440,7 +440,7 @@ export async function foundationTrusted(repo, issue, names, opts, gh = {}) {
 
 /**
  * The inputs an Objective runs on before any stage starts (the launcher, the local loop): its labels read now,
- * choiceTrusted, then choice.mjs chosenInputs over `args` and `env` (`gateway`: whether Codex has the AI Gateway key, when
+ * choiceTrusted, then choice.mjs chosenInputs over `args` and `env` (`gateway`: whether Codex has the Vercel AI Gateway key, when
  * `env` no longer holds it). {ok, inputs, labels, hosts, names} or {ok: false, reason, fix}: `hosts` those its approved
  * host labels open (local mode's loop sets the stage's sandboxes up with them), `names` every label the read found.
  * `gh` (issue, labelers, permission) is a test's own.

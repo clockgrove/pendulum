@@ -1,4 +1,4 @@
-// #379: every decision call goes through one interface (lib/decider.mjs). With an AI Gateway key the gateway's decision
+// #379: every decision call goes through one interface (lib/decider.mjs). With a Vercel AI Gateway key the gateway's decision
 // model answers; without one, the stage's own harness on its login, as one short call with no tools, its answer checked
 // against the question's choices. Real code throughout: the harness is a fake CLI on PATH that logs what it was given.
 import "./temp.mjs";
@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openDecider, settleDecisionCosts } from "../scripts/lib/decider.mjs";
-import { DECIDE_RETRY, NEVER_SENT, answerCost, gatewayDecider } from "../scripts/lib/adapters/decider-ai-gateway.mjs";
+import { DECIDE_RETRY, NEVER_SENT, answerCost, gatewayDecider } from "../scripts/lib/adapters/decider-vercel-ai-gateway.mjs";
 import { decisionPrompt, parseAnswer } from "../scripts/lib/adapters/decider-harness.mjs";
 import { DECISION_RUN, DECISION_SH, carveDriftReserve, decisionLaunch, decisionSpend, driftReserve, passMaxUsd, runDecision, stagePasses, stageSpendNow } from "../scripts/lib/harness.mjs";
 import { cacheSummary } from "../scripts/lib/usage.mjs";
@@ -82,7 +82,7 @@ const stageOf = (bin, harness, extra = {}) => {
 
 const INPUT = "Failing CI job: test\nLog of the failing job (key lines):\nError: connect ECONNRESET";
 
-test("#379: with no AI Gateway key the stage's Claude Code answers the typed question in one call with no tools, and its spend joins the stage's usage", async () => {
+test("#379: with no Vercel AI Gateway key the stage's Claude Code answers the typed question in one call with no tools, and its spend joins the stage's usage", async () => {
   const { bin, calls } = fakeHarness("claude", claudeSays('{"choice":"flaky_or_infra","confidence":0.82}'));
   const { stage, kept } = stageOf(bin, "claude", { PENDULUM_SHELL_SECRETS: "dummy-packed" });
   const d = openDecider({ inputs: {}, env: {}, model: "perplexity/pplx-decider-v1.2", stage });
@@ -293,7 +293,7 @@ test("#482: a Codex decision call past the long-context threshold is priced from
 });
 
 /**
- * A fake AI Gateway on fetch (#479), never the real one: `/v1/decisions` answers `choice`, naming generation `id` in its
+ * A fake Vercel AI Gateway on fetch (#479), never the real one: `/v1/decisions` answers `choice`, naming generation `id` in its
  * x-generation-id header when given and its own reported cost `reported` when given (`status` other than 200: an error
  * answer, `type` its error type); `/v1/generation` gives that generation's `total_cost` (`cost`), or 404 with none,
  * once `hold` (a promise) settles. Any other host fails the test.
@@ -319,7 +319,7 @@ function fakeGateway({ choice = "kept", confidence = 0.9, id = null, cost = null
   };
   return { fetch, seen };
 }
-const KEY_INPUTS = { aiGatewayApiKey: "vck_dummy_key_123" };
+const KEY_INPUTS = { vercelAiGatewayKey: "vck_dummy_key_123" };
 const ON_ACTIONS = { GITHUB_ACTIONS: "true" };
 const HUNK = { path: "src/a.ts", hunks: [{ at: 1, text: "@@ -1 +1,2 @@\n-x\n+a" }], file: "a\nb\n" };
 const GEN = "gen_PRICED0000000000000000A1";

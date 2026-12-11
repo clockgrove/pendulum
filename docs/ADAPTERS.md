@@ -6,7 +6,7 @@ Every third-party service Pendulum uses sits behind an adapter contract: one mod
 
 Contract: `plugin/scripts/lib/adapters/sandbox.mjs`. Vendors: `vercel` (`sandbox-vercel.mjs`, on `@vercel/sandbox`, pinned in `adapters/vercel/package-lock.json`). Proof: `bench/sandbox-conformance.mjs` against the real vendor; there is no fake vendor.
 
-A stage runs in one sandbox session of `timeout_minutes` plus about 16 minutes, up to the plan's session cap (Fresh session per stage, below). Each harness runs there on an API credential: Claude Code on `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, Codex on `PENDULUM_CODEX_GATEWAY_KEY` or `CODEX_API_KEY`, Copilot on `COPILOT_GITHUB_TOKEN`. A Codex ChatGPT login is refused before any sandbox starts.
+A stage runs in one sandbox session of `timeout_minutes` plus about 16 minutes, up to the plan's session cap (Fresh session per stage, below). Each harness runs there on an API credential: Claude Code on `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, Codex on `PENDULUM_CODEX_VERCEL_GATEWAY_KEY` or `CODEX_API_KEY`, Copilot on `COPILOT_GITHUB_TOKEN`. A Codex ChatGPT login is refused before any sandbox starts.
 
 | Operation | Does |
 | --- | --- |
@@ -43,7 +43,7 @@ Proof: `node bench/sandbox-conformance.mjs --vendor vercel`, with the credential
 
 ## Decision model
 
-Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapters/decider.mjs`. Vendors: `ai-gateway` (`decider-ai-gateway.mjs`, Vercel AI Gateway's `/v1/decisions`, plain `fetch`) and `harness` (`decider-harness.mjs`, the stage's own harness on its login).
+Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapters/decider.mjs`. Vendors: `vercel-ai-gateway` (`decider-vercel-ai-gateway.mjs`, the Vercel AI Gateway's `/v1/decisions`, plain `fetch`) and `harness` (`decider-harness.mjs`, the stage's own harness on its login). The contract's `GATEWAY` names the gateway adapter: its kind, label, key input and file, and default models (`vercel-ai-gateway.mjs`). Callers name no vendor; a second gateway is a new adapter and registry entry.
 
 | Call | Module | Asks | With `decision_route: off` |
 | --- | --- | --- | --- |
@@ -64,7 +64,7 @@ Triage and drift have their own gateway model settings; every other call uses tr
 
 | Operation | Does |
 | --- | --- |
-| `openDecider({inputs, env, model, stage, essential})` → `{name, model, off, decide}` | Picks by `decision_route`. `auto` (default): `ai-gateway` with an AI Gateway key, asked `model`; else `harness` when `stage` (`{harness, model, env, record}`) is given. `gateway`: `ai-gateway` only. `off`: none, with `off` saying why (`route-off`, `no-key`, a key-file code). `essential: false` marks the drift advisory. |
+| `openDecider({inputs, env, model, stage, essential})` → `{name, model, off, decide}` | Picks by `decision_route`. `auto` (default): the gateway adapter with its key, asked `model`; else `harness` when `stage` (`{harness, model, env, record}`) is given. `gateway`: the gateway adapter only. `off`: none, with `off` saying why (`route-off`, `no-key`, a key-file code). `essential: false` marks the drift advisory. |
 | `decide(input, question, {signal, issue, repo})` → `{verdict, confidence, error?}` | One `choice` question. `verdict` is a choice or null. Never throws. `signal` ends it early. `issue` and `repo` name the Objective a call outside a stage books to. |
 | `asked()`, `limited()` | Who answers now (`{name, model}`), and the harness refusal that stopped the stage's calls, or null. |
 
@@ -76,16 +76,16 @@ To add a decision call: define the question (`type: "choice"`, `name`, `instruct
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
 - **A worker key** (`worker_secrets`) never answers decision calls.
-- **On Copilot each harness call is a premium request.** Doctor warns; the fix is an AI Gateway key (`ai_gateway_api_key` on Actions, `~/.config/pendulum/ai-gateway-key` locally) or `decision_route: off`.
+- **On Copilot each harness call is a premium request.** Doctor warns; the fix is a Vercel AI Gateway key (`vercel_ai_gateway_key` on Actions, `~/.config/pendulum/vercel-ai-gateway-key` locally) or `decision_route: off`.
 
-### The `ai-gateway` vendor
+### The `vercel-ai-gateway` vendor
 
 - **Cost per call,** in order:
   - The answer's own cost (`provider_metadata.gateway.cost`, else `providerMetadata.gateway`), to ten decimal places. A $0 on an answer that counts tokens is no figure (BYOK may report 0).
   - Else the named generation's `total_cost` from `/v1/generation` (`gateway-relay.mjs` `generationCost`, within two minutes).
   - A call the gateway refused before any model ran costs $0 (a redirect, an auth, size, rate or budget refusal, or a pre-model error type).
   - Anything else is of unknown cost, with an `UNKNOWN_WHY` code: `decision-no-cost`, `decision-lookup`, `decision`, or `decision-unsettled` (the stage wrote its usage first).
-- **In a stage** (`decider.mjs` `gatewayCall`): a call counts as running, of unknown cost, until priced. It then counts in the stage's spend, `max_usd` and the validation budget, in one usage record labelled `decision` (`decider: ai-gateway`, `calls`). The stage's end waits two minutes at most for prices (`settleDecisionCosts`). `result.json` has them in `usd` and as `gatewayDecisionUsd` and `gatewayDecisionCalls`.
+- **In a stage** (`decider.mjs` `gatewayCall`): a call counts as running, of unknown cost, until priced. It then counts in the stage's spend, `max_usd` and the validation budget, in one usage record labelled `decision` (`decider: vercel-ai-gateway`, `calls`). The stage's end waits two minutes at most for prices (`settleDecisionCosts`). `result.json` has them in `usd` and as `gatewayDecisionUsd` and `gatewayDecisionCalls`.
 - **Outside a stage** (`lib/decision-spend.mjs`): one line per UTC day, `<!-- pendulum:decision-spend {...} -->`, on the Objective's issue. It goes in a record the check writes anyway, else in the role's comment `<!-- pendulum:<n>:decisions:<role> -->` (`dispatcher`, `launcher`, `serve`, `cli`, `worker`, `review`). `daily_usd` and the scorecard count only lines in Pendulum's comments (`daily_usd` also a pusher's).
 - **No per-call cap.** The gateway key's own budget bounds this route; the drift reserve bounds the advisory.
 
@@ -134,18 +134,18 @@ Rules:
 
 ## Codex model provider
 
-Contract: Codex's own model-provider configuration, set by flags (`lib/harness.mjs` `codexGatewayArgs`). Vendors: the OpenAI API (`CODEX_API_KEY`) and the Vercel AI Gateway (`PENDULUM_CODEX_GATEWAY_KEY`, the `codex_gateway_key` input), which wins when both are set.
+Contract: Codex's own model-provider configuration, set by flags (`lib/harness.mjs` `codexGatewayArgs`). Vendors: the OpenAI API (`CODEX_API_KEY`) and the Vercel AI Gateway (`PENDULUM_CODEX_VERCEL_GATEWAY_KEY`, the `codex_vercel_gateway_key` input), which wins when both are set.
 
 | Part | The gateway's |
 | --- | --- |
-| Endpoint | `-c model_provider="vercel"` with `model_providers.vercel.{name, base_url="https://ai-gateway.vercel.sh/codex/v1", env_key="PENDULUM_CODEX_GATEWAY_KEY", wire_api="responses"}` ([Vercel's Codex guide](https://vercel.com/docs/ai-gateway/coding-agents/openai-codex)). |
+| Endpoint | `-c model_provider="vercel"` with `model_providers.vercel.{name, base_url="https://ai-gateway.vercel.sh/codex/v1", env_key="PENDULUM_CODEX_VERCEL_GATEWAY_KEY", wire_api="responses"}` ([Vercel's Codex guide](https://vercel.com/docs/ai-gateway/coding-agents/openai-codex)). |
 | Model ids | `openai/<id>` unless the setting has a provider prefix, on resumes too. Prices strip the prefix (`usage.mjs` `codexRate`). |
 | Session affinity | `env_http_headers={ "x-session-id" = "PENDULUM_GATEWAY_SESSION" }`, one id per Objective per run of stages, so a resume reaches the credential that wrote its encrypted reasoning. A resume refused anyway (`invalid_encrypted_content`, `organization_mismatch`) runs fresh once; the exit-record ask Blocks instead. |
 | Usage | `turn.completed.usage` with `cache_write_input_tokens`, priced from `codex-prices.json` at OpenAI's Standard rates, writes at the 30-minute rate. Requests over 272K input tokens are at long-context rates, read from the rollout (`usage.mjs` `rolloutLong`). |
 | Refusals | `quota_for_entity_exceeded` and `insufficient_funds` (402) and `customer_verification_required` (403) Block; `rate_limit_exceeded` (429) does not (`usage.mjs` `providerRefusal`). |
 | Doctor | `--probe` asks `/codex/v1/models`, free; 401 or 403 fails. |
 
-The key reaches the Codex child only (`MODEL_SECRET_KEYS`, so `scrubbedEnv` and the worker-secret refusals cover it). It is never `AI_GATEWAY_API_KEY`, the decision-model key.
+The key reaches the Codex child only (`MODEL_SECRET_KEYS`, so `scrubbedEnv` and the worker-secret refusals cover it). It is never `PENDULUM_VERCEL_AI_GATEWAY_KEY`, the decision-model key.
 
 ## Launcher (`mode: launch`)
 
@@ -187,7 +187,7 @@ Rules:
 
 The launcher starts the stage detached as the sandbox's default user, and exits. The stage runs the same `worker.mjs` or `review.mjs` as on Actions.
 
-- **Who holds what.** Pendulum's process keeps the App's write token and a read-only token in memory, never in a file; fresh ones come over a 600 socket. The harness runs as `pendulum-agent` with the read-only token. Only the stage harness's credential, `ai_gateway_api_key` and opted-in worker secrets enter the sandbox.
+- **Who holds what.** Pendulum's process keeps the App's write token and a read-only token in memory, never in a file; fresh ones come over a 600 socket. The harness runs as `pendulum-agent` with the read-only token. Only the stage harness's credential, `vercel_ai_gateway_key` and opted-in worker secrets enter the sandbox.
 - **The harness's own sandbox.** Each harness runs its commands in bubblewrap inside the agent's confinement, with local mode's lists and `allowed_domains` as the network allow list. The start command installs bubblewrap and socat for every harness, ripgrep for Claude Code, and slirp4netns, iptables and iproute2 for Copilot. Package steps run with only `HOME` and `PATH`.
 - **Confinement without systemd** (`proc.mjs` `NAMESPACE_WRAP`): `unshare`, `setpriv` and a cgroup v2 group. Every mount is read-only, nosuid and nodev (`/dev`: read-only and nosuid) except `/proc`, `/dev/pts`, the agent's home and its private temp and lock directories. The agent has its own PID namespace, no capabilities and umask 077. Proof: `PENDULUM_CHECK_AGENT=1 node bench/sandbox-check.mjs --agent` in a throwaway VM.
 - **Open to every uid:** user namespaces, and no netfilter, so no per-uid network rule. Something outside the guest answers HTTP on TCP port 23456; Pendulum does not block it.

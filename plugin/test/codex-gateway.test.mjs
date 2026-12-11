@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { CODEX_PRICES, codexRate, parseCodex, priceCodex, sinceSession } from "../scripts/lib/usage.mjs";
 import { SHELL_SECRET_KEYS, credentialEnv, gatewaySession, harnessCommand, hiddenFromShell, scrubbedEnv } from "../scripts/lib/harness.mjs";
-import { CODEX_GATEWAY_ENV, PENDULUM_SECRET_KEYS, MODEL_SECRET_KEYS, resolveInputs } from "../scripts/lib/inputs.mjs";
+import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_SECRET_KEYS, MODEL_SECRET_KEYS, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { parseWorkerSecrets } from "../scripts/lib/worker-secrets.mjs";
 import { isSecretEnv, stageEnvironment } from "../scripts/launch.mjs";
 import { loadPrices, priceTokens } from "../../bench/lib/cost.mjs";
@@ -102,18 +102,18 @@ test("Codex through the gateway: cache writes parsed, priced at the write rate, 
 
 test("the gateway credential: preferred over CODEX_API_KEY, alone in the child, a stint's session id, never on a login run", async () => {
   const env = { GITHUB_ACTIONS: "true" };
-  const both = await credentialEnv({ harness: "codex", credential: "api", inputs: { codexGatewayKey: "vck_g", codexApiKey: "sk-c" }, env, session: "pendulum-s" });
-  assert.deepEqual(both.env, { PENDULUM_CODEX_GATEWAY_KEY: "vck_g", PENDULUM_GATEWAY_SESSION: "pendulum-s" });
-  assert.equal(both.basis, "PENDULUM_CODEX_GATEWAY_KEY (Vercel AI Gateway, step-scoped)");
+  const both = await credentialEnv({ harness: "codex", credential: "api", inputs: { codexVercelGatewayKey: "vck_g", codexApiKey: "sk-c" }, env, session: "pendulum-s" });
+  assert.deepEqual(both.env, { PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "vck_g", PENDULUM_GATEWAY_SESSION: "pendulum-s" });
+  assert.equal(both.basis, "PENDULUM_CODEX_VERCEL_GATEWAY_KEY (Vercel AI Gateway, step-scoped)");
   const direct = await credentialEnv({ harness: "codex", credential: "api", inputs: { codexApiKey: "sk-c" }, env });
   assert.deepEqual(direct.env, { CODEX_API_KEY: "sk-c" });
-  const noSession = await credentialEnv({ harness: "codex", credential: "api", inputs: { codexGatewayKey: "vck_g" }, env });
+  const noSession = await credentialEnv({ harness: "codex", credential: "api", inputs: { codexVercelGatewayKey: "vck_g" }, env });
   assert.match(noSession.env.PENDULUM_GATEWAY_SESSION, /^pendulum-[0-9a-f]{32}$/, "a stage that cannot read its stint gets its own");
-  const login = await credentialEnv({ harness: "codex", credential: "login", inputs: {}, env: { CODEX_API_KEY: "sk-c", PENDULUM_CODEX_GATEWAY_KEY: "vck_g" } });
+  const login = await credentialEnv({ harness: "codex", credential: "login", inputs: {}, env: { CODEX_API_KEY: "sk-c", PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "vck_g" } });
   assert.deepEqual(login.env, { CODEX_API_KEY: "sk-c" }, "a CLI-login run stays on the CLI's own provider");
   // The input reads the secret's own name, under the action's and the workflow's names.
-  assert.equal(resolveInputs({ env: { PENDULUM_INPUT_CODEX_GATEWAY_KEY: "a" } }).codexGatewayKey, "a");
-  assert.equal(resolveInputs({ env: { PENDULUM_CODEX_GATEWAY_KEY: "b" } }).codexGatewayKey, "b");
+  assert.equal(resolveInputs({ env: { PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY: "a" } }).codexVercelGatewayKey, "a");
+  assert.equal(resolveInputs({ env: { PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "b" } }).codexVercelGatewayKey, "b");
   // One stint, one id; another stint or Objective, another. Opaque: no repository name in it.
   const a = gatewaySession({ repo: "o/r", issue: 7, since: "2026-11-11T10:00:00Z" });
   assert.equal(a, gatewaySession({ repo: "o/r", issue: 7, since: "2026-11-11T10:00:00Z" }));
@@ -122,28 +122,28 @@ test("the gateway credential: preferred over CODEX_API_KEY, alone in the child, 
   assert.ok(!a.includes("o/r") && a.length <= 256);
 });
 
-test("the gateway key reaches the Codex child only: out of every shell, every other child and the worker's secrets; never AI_GATEWAY_API_KEY", () => {
-  assert.equal(CODEX_GATEWAY_ENV, "PENDULUM_CODEX_GATEWAY_KEY");
-  assert.ok(MODEL_SECRET_KEYS.includes(CODEX_GATEWAY_ENV) && !PENDULUM_SECRET_KEYS.includes(CODEX_GATEWAY_ENV) && PENDULUM_SECRET_KEYS.includes("AI_GATEWAY_API_KEY"));
-  assert.ok(SHELL_SECRET_KEYS.includes(CODEX_GATEWAY_ENV) && hiddenFromShell([CODEX_GATEWAY_ENV]).includes(CODEX_GATEWAY_ENV), "no opt-in unhides it");
+test("the gateway key reaches the Codex child only: out of every shell, every other child and the worker's secrets; never Pendulum's own key", () => {
+  assert.equal(CODEX_VERCEL_GATEWAY_ENV, "PENDULUM_CODEX_VERCEL_GATEWAY_KEY");
+  assert.ok(MODEL_SECRET_KEYS.includes(CODEX_VERCEL_GATEWAY_ENV) && !PENDULUM_SECRET_KEYS.includes(CODEX_VERCEL_GATEWAY_ENV) && PENDULUM_SECRET_KEYS.includes("PENDULUM_VERCEL_AI_GATEWAY_KEY"));
+  assert.ok(SHELL_SECRET_KEYS.includes(CODEX_VERCEL_GATEWAY_ENV) && hiddenFromShell([CODEX_VERCEL_GATEWAY_ENV]).includes(CODEX_VERCEL_GATEWAY_ENV), "no opt-in unhides it");
   for (const local of [null, { addDirs: ["/u"], domains: ["github.com"], clone: "/c", readOnly: [] }]) {
     const x = harnessCommand({ harness: "codex", prompt: "P", local, gateway: { session: "s" } });
-    assert.match(x.args.find((a) => a.startsWith("shell_environment_policy.exclude=")), /"PENDULUM_CODEX_GATEWAY_KEY"/);
+    assert.match(x.args.find((a) => a.startsWith("shell_environment_policy.exclude=")), /"PENDULUM_CODEX_VERCEL_GATEWAY_KEY"/);
     const p = harnessCommand({ harness: "copilot", prompt: "P", local });
-    assert.ok(p.args.find((a) => a.startsWith("--secret-env-vars=")).split(/[=,]/).includes(CODEX_GATEWAY_ENV));
+    assert.ok(p.args.find((a) => a.startsWith("--secret-env-vars=")).split(/[=,]/).includes(CODEX_VERCEL_GATEWAY_ENV));
   }
-  const e = scrubbedEnv({ PATH: "/bin", PENDULUM_CODEX_GATEWAY_KEY: "k", PENDULUM_INPUT_CODEX_GATEWAY_KEY: "k" });
+  const e = scrubbedEnv({ PATH: "/bin", PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "k", PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY: "k" });
   assert.deepEqual(e, { PATH: "/bin" });
-  const ws = parseWorkerSecrets("PENDULUM_CODEX_GATEWAY_KEY X=PENDULUM_CODEX_GATEWAY_KEY");
+  const ws = parseWorkerSecrets("PENDULUM_CODEX_VERCEL_GATEWAY_KEY X=PENDULUM_CODEX_VERCEL_GATEWAY_KEY");
   assert.deepEqual(ws.entries, []);
   assert.equal(ws.refused.length, 2, "refused as a NAME and as a SOURCE");
   // The cloud sandbox: only the key the stage's Codex runs on goes into the VM.
-  assert.equal(isSecretEnv("PENDULUM_INPUT_CODEX_GATEWAY_KEY") && isSecretEnv("PENDULUM_CODEX_GATEWAY_KEY"), true);
-  const inputs = { harness: "codex", model: "gpt-6.1-sol", codexApiKey: "sk-c", codexGatewayKey: "vck_g", aiGatewayApiKey: "" };
-  const out = stageEnvironment({ inputs, env: { PENDULUM_CODEX_GATEWAY_KEY: "vck_g" }, stage: "work", issue: 7, claim: "c", tokens: { write: "w" } });
-  assert.equal(out.PENDULUM_INPUT_CODEX_GATEWAY_KEY, "vck_g");
-  assert.ok(!("PENDULUM_INPUT_CODEX_API_KEY" in out) && !("PENDULUM_CODEX_GATEWAY_KEY" in out));
-  assert.equal(stageEnvironment({ inputs: { ...inputs, codexGatewayKey: "" }, env: {}, stage: "work", issue: 7, claim: "c", tokens: { write: "w" } }).PENDULUM_INPUT_CODEX_API_KEY, "sk-c");
+  assert.equal(isSecretEnv("PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY") && isSecretEnv("PENDULUM_CODEX_VERCEL_GATEWAY_KEY"), true);
+  const inputs = { harness: "codex", model: "gpt-6.1-sol", codexApiKey: "sk-c", codexVercelGatewayKey: "vck_g", vercelAiGatewayKey: "" };
+  const out = stageEnvironment({ inputs, env: { PENDULUM_CODEX_VERCEL_GATEWAY_KEY: "vck_g" }, stage: "work", issue: 7, claim: "c", tokens: { write: "w" } });
+  assert.equal(out.PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY, "vck_g");
+  assert.ok(!("PENDULUM_INPUT_CODEX_API_KEY" in out) && !("PENDULUM_CODEX_VERCEL_GATEWAY_KEY" in out));
+  assert.equal(stageEnvironment({ inputs: { ...inputs, codexVercelGatewayKey: "" }, env: {}, stage: "work", issue: 7, claim: "c", tokens: { write: "w" } }).PENDULUM_INPUT_CODEX_API_KEY, "sk-c");
 });
 
 // A fake codex in its own directory: a resume (`exec resume <id>`) is refused for a rotated pin, a fresh exec completes;
@@ -172,12 +172,12 @@ test("doctor --probe runs the harness on a scrubbed env plus its one credential:
   const saved = process.env.PATH;
   process.env.PATH = `${bin}:${saved}`;
   try {
-    const env = { PATH: process.env.PATH, HOME: bin, AI_GATEWAY_API_KEY: "vck_pendulum", CODEX_API_KEY: "sk-unused", PENDULUM_INPUT_AI_GATEWAY_API_KEY: "vck_pendulum", GH_TOKEN: "ghs_x" };
-    const out = await probeHarness({ inputs: { harness: "codex", credential: "api", model: "gpt-6.1-sol", codexGatewayKey: "vck_g" }, env });
+    const env = { PATH: process.env.PATH, HOME: bin, PENDULUM_VERCEL_AI_GATEWAY_KEY: "vck_pendulum", CODEX_API_KEY: "sk-unused", PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY: "vck_pendulum", GH_TOKEN: "ghs_x" };
+    const out = await probeHarness({ inputs: { harness: "codex", credential: "api", model: "gpt-6.1-sol", codexVercelGatewayKey: "vck_g" }, env });
     assert.equal(out.status, "PASS", out.detail);
     const [call] = calls();
-    for (const k of ["AI_GATEWAY_API_KEY", "PENDULUM_INPUT_AI_GATEWAY_API_KEY", "CODEX_API_KEY", "GH_TOKEN"]) assert.ok(!call.env.includes(k), `${k} kept out`);
-    for (const k of ["PENDULUM_CODEX_GATEWAY_KEY", "PENDULUM_GATEWAY_SESSION", "PATH"]) assert.ok(call.env.includes(k), `${k} given`);
+    for (const k of ["PENDULUM_VERCEL_AI_GATEWAY_KEY", "PENDULUM_INPUT_VERCEL_AI_GATEWAY_KEY", "CODEX_API_KEY", "GH_TOKEN"]) assert.ok(!call.env.includes(k), `${k} kept out`);
+    for (const k of ["PENDULUM_CODEX_VERCEL_GATEWAY_KEY", "PENDULUM_GATEWAY_SESSION", "PATH"]) assert.ok(call.env.includes(k), `${k} given`);
   } finally {
     process.env.PATH = saved;
   }

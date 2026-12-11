@@ -1,6 +1,7 @@
-// The metering relay for an opted-in AI Gateway key (#97). A repository that opts its own gateway key in to the worker's
-// shell (lib/worker-secrets.mjs, NAME AI_GATEWAY_API_KEY) no longer hands the key to the sandbox: Pendulum's stage process
-// holds it and runs this relay; the worker's shell gets a per-stage token in AI_GATEWAY_API_KEY and the relay's address
+// The metering relay for an opted-in Vercel AI Gateway key (#97). A repository that opts its own gateway key in to the worker's
+// shell (lib/worker-secrets.mjs, NAME VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY, RELAYED_NAMES) no longer hands the
+// key to the sandbox: Pendulum's stage process holds it and runs this relay; the worker's shell gets a per-stage token
+// under that name and the relay's address
 // in PENDULUM_GATEWAY_URL. Each call the relay forwards is priced and counted into the Objective's spend (the pass's usage
 // record: max_usd, daily_usd, `usd`, the progress line, the scorecard), and the relay refuses calls once the cap is
 // reached, so a pipeline's spend through the key is capped live by numbers the model cannot edit.
@@ -59,20 +60,26 @@ import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
 import { dirname, join } from "node:path";
-import { secretForms } from "./inputs.mjs";
+import { RELAYED_SECRET_KEYS, secretForms } from "./inputs.mjs";
 import { markUnknown } from "./usage.mjs";
 
 /** The one host the relay forwards to. */
 export const GATEWAY_ORIGIN = "https://ai-gateway.vercel.sh";
-/** The worker secret's NAME whose value is relayed, never handed over: the Vercel AI Gateway's own variable. */
-export const RELAYED_NAME = "AI_GATEWAY_API_KEY";
+/**
+ * The worker secret NAMEs whose value is relayed, never handed over, new name first (inputs.mjs RELAYED_SECRET_KEYS):
+ * the shell gets the relay's token under the name its `worker_secrets` entry uses. AI_GATEWAY_API_KEY goes once
+ * Assetgrove, Clockgrove and raccoon-world have renamed to VERCEL_AI_GATEWAY_API_KEY.
+ */
+export const RELAYED_NAMES = RELAYED_SECRET_KEYS;
+/** How a line names them: "VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY". */
+export const RELAYED_LABEL = RELAYED_NAMES.join(" or ");
 /** The relay's address in the worker's shell (`http://127.0.0.1:<port>`): the AI SDK's createGateway takes `${it}/v4/ai` as baseURL. */
 export const RELAY_URL_ENV = "PENDULUM_GATEWAY_URL";
 /** The worker's own state directory, outside the checkout, kept for the stage. */
 export const STATE_DIR_ENV = "PENDULUM_STATE_DIR";
 /** A path the relay answers without the token, with its probe id: Pendulum's probes check a command reaches this relay. */
 export const RELAY_PING = "/.pendulum-relay/ping";
-/** A value with an AI Gateway key's shape (worker-relay.mjs relays it, or withholds it under any other name). */
+/** A value with a Vercel AI Gateway key's shape (worker-relay.mjs relays it, or withholds it under any other name). */
 export const GATEWAY_KEY_SHAPE = /^vck_/i;
 /** The most of one JSON answer the relay keeps to price it (a stream keeps only its first and last events). */
 export const MAX_PRICED_BYTES = 128 * 1024 * 1024;
@@ -160,7 +167,7 @@ export const GEN_ID = /^gen_[A-Za-z0-9]{6,64}$/;
 export const UNBILLED = new Set([400, 401, 403, 404, 413, 422, 429]);
 /**
  * The gateway's own 402 refusals, by their error type: a team, project, key or user budget spent
- * (`quota_for_entity_exceeded`), or no AI Gateway Credits left (`insufficient_funds`). Refused before any model ran, so
+ * (`quota_for_entity_exceeded`), or no Vercel AI Gateway Credits left (`insufficient_funds`). Refused before any model ran, so
  * $0; any other 402 is a failed call of unknown cost.
  */
 export const GATEWAY_REFUSALS = new Set(["quota_for_entity_exceeded", "insufficient_funds"]);
@@ -211,7 +218,7 @@ export function errorTypeOf(doc, { topLevel = false } = {}) {
  * One try at a generation's record (`/v1/generation?id=`, its `total_cost`) with `key`, ended by `signal`: {usd}, {none}
  * (the gateway answered 404: no record), or {failed} (anything else: a 5xx, a 429, a redirect, a network error, a record
  * with no cost yet), with the wait its Retry-After asks for (`retryAfterMs`). The relay's lookups and the gateway
- * decider's (adapters/decider-ai-gateway.mjs) both price a call by it.
+ * decider's (adapters/decider-vercel-ai-gateway.mjs) both price a call by it.
  */
 export async function generationCost(id, { key, origin = GATEWAY_ORIGIN, fetchImpl = globalThis.fetch, signal = null }) {
   try {
@@ -273,8 +280,8 @@ export function gatewayRefusalOf(doc, cut = (t) => t) {
   return { type: e.type, message: one.length > 160 ? `${one.slice(0, 159).trimEnd()}…` : one };
 }
 
-/** How a Block reason or a log line names the gateway's refusal: `AI Gateway refused: <type> (<message>)`. */
-export const gatewayRefusalText = (r) => `AI Gateway refused: ${r.type}${r.message ? ` (${r.message})` : ""}`;
+/** How a Block reason or a log line names the gateway's refusal: `Vercel AI Gateway refused: <type> (<message>)`. */
+export const gatewayRefusalText = (r) => `Vercel AI Gateway refused: ${r.type}${r.message ? ` (${r.message})` : ""}`;
 
 /** A Blocked stage's reason with the gateway's refusal in this stage named first (the worker may have stopped on it). */
 export function withGatewayRefusal(reason, refused) {
@@ -298,7 +305,7 @@ export function stageBlockCause(cause, totals) {
   return cause;
 }
 /** What a call after the gateway's budget or credits refusal is told, after the refusal itself. */
-const GATEWAY_REFUSED_MORE = "Pendulum's gateway relay refuses further calls in this stage: this is the AI Gateway's own budget or credits, not Pendulum's max_usd. Stop and report it";
+const GATEWAY_REFUSED_MORE = "Pendulum's gateway relay refuses further calls in this stage: this is the Vercel AI Gateway's own budget or credits, not Pendulum's max_usd. Stop and report it";
 /** A video job's status answers that say it ended (@ai-sdk/gateway's gatewayVideoStatusResponseSchema): its cost is booked then. */
 export const JOB_ENDS = new Set(["completed", "error", "cancelled"]);
 /** How often the relay polls an unbooked video job's status at a pass's end: the AI SDK's own interval (generateVideo's poll intervalMs default). */
@@ -645,13 +652,13 @@ export function tokenMatches(header, token) {
 
 /**
  * The relay's own refusal: `pendulum_relay`, or `pendulum_max_usd` for Pendulum's dollar cap. `gateway`: an earlier answer's
- * gateway refusal repeated (its type and message, `source: "ai-gateway"`), so a client tells the two 402s apart.
+ * gateway refusal repeated (its type and message, `source: "vercel-ai-gateway"`), so a client tells the two 402s apart.
  */
 const refusal = (res, status, message, { type = "pendulum_relay", gateway = null, retryAfter = null } = {}) => {
   if (res.headersSent) return res.destroy();
   // What the client still sends is read and dropped, so the refusal reaches it.
   res.req?.resume?.();
-  const error = gateway ? { message: `${gatewayRefusalText(gateway)}. ${message}`, type: gateway.type, source: "ai-gateway" } : { message: `Pendulum's gateway relay: ${message}`, type };
+  const error = gateway ? { message: `${gatewayRefusalText(gateway)}. ${message}`, type: gateway.type, source: "vercel-ai-gateway" } : { message: `Pendulum's gateway relay: ${message}`, type };
   const body = JSON.stringify({ error });
   res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(body), ...(retryAfter ? { "retry-after": String(retryAfter) } : {}) });
   res.end(body);
@@ -1136,13 +1143,13 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     }
     if (!tokenMatches(req.headers.authorization, token)) {
       s.refused.token += 1;
-      return refusal(res, 401, `the request lacks this run's relay token: send the value of ${RELAYED_NAME} as a Bearer token`);
+      return refusal(res, 401, `the request lacks this run's relay token: send the value of ${RELAYED_LABEL} as a Bearer token`);
     }
     const route = Object.keys(req.headers).some((h) => /^x-(http-)?method-override$/i.test(h)) ? null : routeOf(req.method, req.url);
     if (!route) {
       s.refused.route += 1;
       record({ status: 403, refused: "route" });
-      return refusal(res, 403, `${String(req.method).slice(0, 10)} ${String(req.url).split("?")[0].slice(0, 80)} is not relayed: only the AI Gateway's generation calls (POST) and its model list (GET)`);
+      return refusal(res, 403, `${String(req.method).slice(0, 10)} ${String(req.url).split("?")[0].slice(0, 80)} is not relayed: only the Vercel AI Gateway's generation calls (POST) and its model list (GET)`);
     }
     // Every call, the model list included, only while a pass runs.
     if (!s.pass || s.pass.ended) {
@@ -1268,7 +1275,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
           p.capped = true;
           record({ method: req.method, path: req.url, model, status: 402, refused: "max_usd" });
           once("cap", `gateway relay: max_usd reached ($${p.usd.toFixed(4)} through the key this pass, $${p.budget.toFixed(4)} was left); further calls are refused`);
-          return refusal(res, 402, `Pendulum's dollar cap is reached: the Objective's max_usd ($${p.usd.toFixed(2)} spent through the key in this pass, of the $${p.budget.toFixed(2)} left); no further call is relayed. Stop and report it: the cap is Pendulum's, for this Objective, not the AI Gateway's budget`, { type: "pendulum_max_usd" });
+          return refusal(res, 402, `Pendulum's dollar cap is reached: the Objective's max_usd ($${p.usd.toFixed(2)} spent through the key in this pass, of the $${p.budget.toFixed(2)} left); no further call is relayed. Stop and report it: the cap is Pendulum's, for this Objective, not the Vercel AI Gateway's budget`, { type: "pendulum_max_usd" });
         }
         s.refused.pass += 1;
         record({ method: req.method, path: req.url, model, status: 403, refused: "pass" });
@@ -1309,7 +1316,7 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
         // `relayTimeout` and `unsent` are upstreamRequest's own facts about the call, not read from the error's text.
         const code = String(e?.relayTimeout ? "timeout" : e?.code || e?.cause?.code || e?.name || "error").slice(0, 40);
         const unsent = e?.unsent === true;
-        if (!res.headersSent && !res.destroyed) refusal(res, 502, unsent ? `the AI Gateway could not be reached (${code}): the call never left this machine, so nothing was billed, and it can be tried again` : `the AI Gateway call failed (${code})`);
+        if (!res.headersSent && !res.destroyed) refusal(res, 502, unsent ? `the Vercel AI Gateway could not be reached (${code}): the call never left this machine, so nothing was billed, and it can be tried again` : `the Vercel AI Gateway call failed (${code})`);
         return { sentError: true, error: code, unsent };
       }
       const outHeaders = {};

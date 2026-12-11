@@ -91,13 +91,13 @@ export function billingWords(usd, byBilling) {
 
 /**
  * What a figure's dollars are, said after it where the reader may not know the run's billing (the progress comment's
- * headline, progress-card.mjs): "on your subscription (API-equivalent)", "billed to your API or AI Gateway key", "in
+ * headline, progress-card.mjs): "on your subscription (API-equivalent)", "billed to your API or Vercel AI Gateway key", "in
  * Copilot AI credits", a mix as billingWords says it, "" when nothing names a billing.
  */
 export function billingBasis(usd, byBilling) {
   const kinds = kindsOf(usd, byBilling);
   if (kinds.length === 1 && kinds[0] === "subscription") return `on your subscription (${SHORT.subscription})`;
-  if (kinds.length === 1 && kinds[0] === "api") return "billed to your API or AI Gateway key";
+  if (kinds.length === 1 && kinds[0] === "api") return "billed to your API or Vercel AI Gateway key";
   return billingWords(usd, byBilling).trim();
 }
 
@@ -206,14 +206,14 @@ export function basisText(usd, byBilling) {
 /** The sentence that says what an API-equivalent figure is, for Run details. */
 export const BASIS_NOTE = Object.freeze({
   subscription: "API-equivalent is what this usage would cost at API list prices; you are on a subscription, so it is not billed.",
-  api: "These dollars are billed to your API key or AI Gateway key.",
+  api: "These dollars are billed to your API key or Vercel AI Gateway key.",
   credits: "Copilot AI credits are billed to your Copilot seat.",
   unknown: "Pendulum did not record how these dollars were billed.",
 });
 
 /** The causes of unknown cost (usage.mjs UNKNOWN_WHY codes) in plain words: [codes, short, sentence (by count)]. */
 const CAUSES = [
-  [["decision", "decision-no-cost", "decision-lookup", "decision-unsettled", "relay"], "AI judge calls", (n) => `${many(n, "AI judge call")} went through the AI Gateway, which did not report ${n === 1 ? "its" : "their"} cost.`],
+  [["decision", "decision-no-cost", "decision-lookup", "decision-unsettled", "relay"], "AI judge calls", (n) => `${many(n, "AI judge call")} went through the Vercel AI Gateway, which did not report ${n === 1 ? "its" : "their"} cost.`],
   [["unreported", "running", "stopped"], "ended before it reported", (n) => `${many(n, "AI run")} ended (or ${n === 1 ? "was" : "were"} still running) before ${n === 1 ? "it" : "they"} reported ${n === 1 ? "its" : "their"} cost.`],
   [["zeroed", "resumed-total"], "untrusted total", (n) => `${many(n, "AI run")} reported a total that could not be trusted.`],
   [["no-price", "price-ended", "long-context"], "no list price", (n) => `${many(n, "AI run")} had no usable list price for ${n === 1 ? "its" : "their"} model.`],
@@ -227,7 +227,7 @@ const causeOf = (code) => CAUSES.find(([codes]) => codes.includes(code)) ?? OTHE
 export const causesShort = (codes = []) => [...new Set(codes.map((c) => causeOf(c)[1]))].join(", ");
 /**
  * One sentence per cause of unknown cost, with its count (`counts`: [code, runs] pairs): "7 AI judge calls went through
- * the AI Gateway, which did not report their cost. They are counted as unknown, never as $0."
+ * the Vercel AI Gateway, which did not report their cost. They are counted as unknown, never as $0."
  */
 export function causeSentences(counts = []) {
   const by = new Map();

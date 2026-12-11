@@ -18,7 +18,7 @@
 // no decider it is left unjudged. The log's text is input for the decision model, never a verdict.
 // A required job GitHub never started (neverStarted: no step, no runner) is no question at all: the validation loop
 // Blocks on it before triage (session.mjs validationLoop), quoting GitHub's annotation.
-// The question goes through the one decision interface (decider.mjs, docs/ADAPTERS.md): the AI Gateway's decision
+// The question goes through the one decision interface (decider.mjs, docs/ADAPTERS.md): the gateway's decision
 // model with a key, else the stage's own harness on its login. This runs in Pendulum's own process, never in a harness.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -28,8 +28,9 @@ import { falsy } from "../../vendor/@actions/expressions/dist/result.js";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { deciderKeyState, openDecider } from "./decider.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
-import { TRIAGE_MODEL_DEFAULT, log, redactSecrets } from "./inputs.mjs";
+import { log, redactSecrets } from "./inputs.mjs";
 import { isSelf } from "./logic.mjs";
 import { noReplace } from "./lfs.mjs";
 import { drive } from "./steps.mjs";
@@ -37,8 +38,8 @@ import { parseYaml } from "./yaml.mjs";
 
 export { failedStep, failingStep };
 
-/** The default decision model: 23/23 single-job reds and every flaky one caught in Pendulum's offline replay (#2504). */
-export const TRIAGE_MODEL = TRIAGE_MODEL_DEFAULT;
+/** The default decision model: the gateway's (adapters/decider.mjs GATEWAY.models, where its replay is cited). */
+export const TRIAGE_MODEL = GATEWAY.models.triage;
 /**
  * The default confidence floor, measured on TRIAGE_MODEL: on the replay set its hard change-caused reds scored 0.51 to
  * 0.58. Another model's floor is `triage_min_confidence` (confidenceFloor).
@@ -50,13 +51,13 @@ export const MIN_CONFIDENCE = 0.7;
  * the answer gate, the answer check, the rebase check, the progress check, the edit check, the fence check, the plan-answer
  * check, the lapse check): `triage_min_confidence`
  * (inputs.mjs triageFloorSetting: a number from 0 to 1, which goes with the `triage_model` it was set beside) while the
- * AI Gateway's `triage_model` answers (`ask`, the decider: decider.mjs openDecider `asked()`), else MIN_CONFIDENCE: the
+ * gateway's `triage_model` answers (`ask`, the decider: decider.mjs openDecider `asked()`), else MIN_CONFIDENCE: the
  * stage's harness, also after the gateway refused, is another model the setting was not set for. Read when a verdict is
  * read, as who answers can change within a stage. `{min, set, text}`: `text` is how a progress line names it.
  */
 export function confidenceFloor(inputs, ask = null) {
   const value = typeof inputs?.triageMinConfidence === "number" && inputs.triageMinConfidence >= 0 && inputs.triageMinConfidence <= 1;
-  const set = value && (ask?.asked?.()?.name ?? ask?.name) === "ai-gateway";
+  const set = value && (ask?.asked?.()?.name ?? ask?.name) === GATEWAY.kind;
   const min = set ? inputs.triageMinConfidence : MIN_CONFIDENCE;
   return { min, set, text: `${set ? "" : "default "}floor ${min}` };
 }
@@ -79,10 +80,10 @@ export const TRIAGE_QUESTION = {
   ],
 };
 
-/** The AI Gateway key, or why there is none (decider.mjs deciderKeyState). */
+/** Pendulum's gateway key, or why there is none (decider.mjs deciderKeyState). */
 export const triageKeyState = deciderKeyState;
 
-/** The key alone ("": no AI Gateway key, so the stage's own harness answers, decider.mjs). */
+/** The key alone ("": no gateway key, so the stage's own harness answers, decider.mjs). */
 export const triageKey = (opts) => triageKeyState(opts).key;
 
 /** Whether this process has said triage is off: once per stage (one stage is one process). */
@@ -1452,7 +1453,7 @@ export function triageLine({ sha, model, jobs, outcome, floor = confidenceFloor(
  * (workflow-template.yml gives the work and review jobs actions: write), locally the repository token (Actions: read
  * and write). `progress` is the run's progressReporter. `red({sha, failedRuns, required, until})` returns {rerun,
  * ignoreIds, jobs}; `until` (ms) bounds its wait for a workflow run still in progress, which must complete before its
- * failed jobs can be rerun. The model is the decider's (decider.mjs openDecider): the AI Gateway's `triage_model` with a
+ * failed jobs can be rerun. The model is the decider's (decider.mjs openDecider): the gateway's `triage_model` with a
  * key, else the stage's own harness (`stage`: its harness, model, env and usage record) on its login. With neither
  * (`off` is the key's code why) every red goes to the fix pass, and the first says so, once per stage.
  * `again({sha, failedRuns, until})`, with or without a key: the failed jobs rerun once on a head a fix pass left

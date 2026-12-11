@@ -7,7 +7,9 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after as afterAll, test } from "node:test";
-import { CALL_LOG, boundOf, priceList, UNIX_SOCKET_PATH_MAX, EDITS_MAX_BYTES, UPSTREAM_KEEPALIVE_MS, upstreamRequest, RELAYED_NAME, RELAY_PING, addKeySpend, costOf, gatewayRefusalOf, keyCutter, modelOf, openRelay, routeOf, stageBlockReason, tokenMatches, withGatewayRefusal } from "../scripts/lib/gateway-relay.mjs";
+import { CALL_LOG, boundOf, priceList, UNIX_SOCKET_PATH_MAX, EDITS_MAX_BYTES, UPSTREAM_KEEPALIVE_MS, upstreamRequest, RELAYED_NAMES, RELAY_PING, addKeySpend, costOf, gatewayRefusalOf, keyCutter, modelOf, openRelay, routeOf, stageBlockReason, tokenMatches, withGatewayRefusal } from "../scripts/lib/gateway-relay.mjs";
+/** The relayed name the tests open the relay with: the new one (RELAYED_NAMES lists AI_GATEWAY_API_KEY after it). */
+const RELAYED_NAME = RELAYED_NAMES[0];
 import { relayProbeCommand, relayShimScript, writeRelayShim } from "../scripts/lib/relay-shim.mjs";
 import { RELAY_SOCKET_DIR_ENV, RELAY_SOCKET_ROOT, SOCKET_DIR_RECORD, checkSocketRoot, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, makeSocketDir, openWorkerRelay, readSocketDirRecord, relaySocketDir, unrelayedGatewayKeys } from "../scripts/lib/worker-relay.mjs";
 import { STAGE_RECORD, reapSocketDirs, relaysGatewayKey } from "../scripts/local.mjs";
@@ -36,7 +38,7 @@ afterAll(() => {
 });
 
 /**
- * A stand-in AI Gateway on this machine's loopback: each path answers as `routes` says (a function gets the request's
+ * A stand-in Vercel AI Gateway on this machine's loopback: each path answers as `routes` says (a function gets the request's
  * body and may wait); every request is recorded.
  */
 async function fakeGateway(routes) {
@@ -375,15 +377,15 @@ test("the shim wraps only a command sandbox: --unshare-net before the separator,
   }
 });
 
-test("a gateway-shaped key under another name, or AI_GATEWAY_API_KEY in another case, is withheld; the key stays in the mask list", async () => {
-  assert.deepEqual(unrelayedGatewayKeys({ AI_GATEWAY_API_KEY: KEY, ai_gateway_api_key: "x", IMAGE_KEY: "VCK_abc", FAL_KEY: "fal-1" }), ["ai_gateway_api_key", "IMAGE_KEY"]);
+test("a gateway-shaped key under another name, or a relayed name in another case, is withheld; the key stays in the mask list", async () => {
+  assert.deepEqual(unrelayedGatewayKeys({ VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY, vercel_ai_gateway_api_key: "y", ai_gateway_api_key: "x", IMAGE_KEY: "VCK_abc", FAL_KEY: "fal-1" }), ["vercel_ai_gateway_api_key", "ai_gateway_api_key", "IMAGE_KEY"]);
   const r = await openWorkerRelay({ inputs: { harness: "claude", maxUsd: 1 }, shell: { IMAGE_KEY: "vck_other_0123456789", FAL_KEY: "fal-1" }, usageDir: "/nope" });
   assert.deepEqual(r.shell, { FAL_KEY: "fal-1" });
   assert.deepEqual(r.masked, ["vck_other_0123456789"]);
   const { gatewayRelayChecks } = await import("../scripts/doctor.mjs");
   const warn = gatewayRelayChecks({ inputs: { workerSecrets: "IMAGE_KEY=S", workerSecretValues: "S=vck_other_0123456789", harness: "claude" }, env: { GITHUB_ACTIONS: "true" } });
   assert.deepEqual(warn.map((c) => c.status), ["WARN"]);
-  assert.match(warn[0].detail, /IMAGE_KEY: an AI Gateway key under a name other than AI_GATEWAY_API_KEY/);
+  assert.match(warn[0].detail, /IMAGE_KEY: a Vercel AI Gateway key under a name other than VERCEL_AI_GATEWAY_API_KEY or AI_GATEWAY_API_KEY/);
   assert.ok(!JSON.stringify(warn).includes("vck_other"));
 });
 
@@ -395,6 +397,9 @@ test("worker relay: a machine without socat Blocks with the key out of the shell
   assert.match(noSocat.blocked, /needs socat/);
   assert.ok(!(RELAYED_NAME in noSocat.shell));
   assert.deepEqual(noSocat.masked, [KEY], "the key stays in the stage's mask list");
+  // Either relayed name, or both: each is out of the shell, the one key masked.
+  const both = await openWorkerRelay({ inputs: { harness: "codex", maxUsd: 5 }, shell: { VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY }, usageDir: "/nope", env: { PENDULUM_LOCAL: "1", PATH: "/nope" }, which: (n) => (n === "bwrap" ? "/usr/bin/bwrap" : null) });
+  assert.deepEqual([both.shell, both.masked], [{}, [KEY]]);
 });
 
 test("local mode: the outer sandbox keeps the relay socket's directory reachable (never writable), and hides another stage's socket", { skip: process.platform !== "linux" && "reads /proc/net/unix" }, async () => {
@@ -473,7 +478,8 @@ test("a long checkout path: the relay starts, a call through Pendulum's forwarde
   // The checkout an adopter's run had, and longer: the old socket's path would have been over the limit.
   const usageDir = join(dir, "an-adopter-whose-checkout-path-is-long", ".pendulum", "81", "usage-review-2026-11-13T05-00-00-000Z");
   assert.ok(Buffer.byteLength(join(localRelayDir(usageDir), "relay-0123456789ab.sock")) > UNIX_SOCKET_PATH_MAX);
-  const shell = { [RELAYED_NAME]: KEY };
+  // Both relayed names mapped to the one key: both get the one relay's token.
+  const shell = { VERCEL_AI_GATEWAY_API_KEY: KEY, AI_GATEWAY_API_KEY: KEY };
   // The stand-in shares this machine's network, where the relay's pick for a namespace of the command's own could be a
   // port another process holds (the forwarder then cannot listen and the call fails): one no process is handed instead,
   // reserved against every other run of this test until it ends.
@@ -485,6 +491,7 @@ test("a long checkout path: the relay starts, a call through Pendulum's forwarde
     opened = await openWorkerRelay({ inputs: { harness: "codex", maxUsd: 5 }, shell, usageDir, env: { PENDULUM_LOCAL: "1", PATH: "/nope" }, which: (n) => (n === "bwrap" ? fake : "/usr/bin/socat"), open, socketRoot: root, socketRootUid: process.getuid() });
     assert.equal(opened.blocked, null, opened.blocked);
     const relay = opened.relay;
+    assert.deepEqual(opened.shell, { VERCEL_AI_GATEWAY_API_KEY: relay.token, AI_GATEWAY_API_KEY: relay.token });
     assert.equal(dirname(relay.socketPath), relaySocketDir(usageDir, { root }));
     assert.ok(Buffer.byteLength(relay.socketPath) <= UNIX_SOCKET_PATH_MAX);
     assert.equal(statSync(relay.socketPath).mode & 0o777, 0o600);
@@ -832,7 +839,7 @@ test("image edits (#132): a real turnaround's size, 38.5 MiB, is under the cap a
   }
 });
 
-test("the AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs $0, is named, and refuses later calls apart from Pendulum's own cap 402 (#134)", async () => {
+test("the Vercel AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs $0, is named, and refuses later calls apart from Pendulum's own cap 402 (#134)", async () => {
   // The body the gateway answered an adopter's run with (v0.9.16), its key in the message to show it is cut.
   const MESSAGE = `Team budget exceeded. Current spend: $50.06, limit: $50.00. Team owners can edit this budget in AI Gateway Budgets & Spend (https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fbudgets&title=AI+Gateway+Budgets+%26+Spend).`;
   const real = { type: "quota_for_entity_exceeded", message: MESSAGE };
@@ -868,8 +875,8 @@ test("the AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs 
     const later = await call(relay.socketPath, { token: relay.token, path: "/v4/ai/embedding-model" });
     assert.equal(later.status, 402);
     const e = JSON.parse(later.text).error;
-    assert.deepEqual([e.type, e.source], ["quota_for_entity_exceeded", "ai-gateway"]);
-    assert.match(e.message, /^AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06/);
+    assert.deepEqual([e.type, e.source], ["quota_for_entity_exceeded", "vercel-ai-gateway"]);
+    assert.match(e.message, /^Vercel AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06/);
     assert.match(e.message, /not Pendulum's max_usd/);
     assert.equal(modelCalls(), sent, "not sent");
     assert.equal((await call(relay.socketPath, { token: relay.token, method: "GET", path: "/v1/models" })).status, 200, "the model list costs nothing and still passes");
@@ -885,7 +892,7 @@ test("the AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs 
     // result.json's workerKey records it.
     assert.equal(keyBreakdown([rec], totals).fields.workerKey.gatewayRefused.type, "quota_for_entity_exceeded");
     // The Block reason and the progress line name it first.
-    assert.match(withGatewayRefusal("the lookdev call failed", totals.gatewayRefused), /^AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06, limit: \$50\.00\..*\); the lookdev call failed$/);
+    assert.match(withGatewayRefusal("the lookdev call failed", totals.gatewayRefused), /^Vercel AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06, limit: \$50\.00\..*\); the lookdev call failed$/);
     assert.equal(withGatewayRefusal("time cap reached", null), "time cap reached");
 
     // Pendulum's own cap: a 402 of its own type, saying it is Pendulum's cap.
@@ -1296,7 +1303,7 @@ test("a call that never left this machine costs $0 and is no unknown cost, by th
     const c = await open("c", `http://127.0.0.1:${peer.port}`);
     const failed = await call(c.socketPath, { token: c.token });
     assert.equal(failed.status, 502);
-    assert.match(JSON.parse(failed.text).error.message, /the AI Gateway call failed \(ECONNRESET\)$/);
+    assert.match(JSON.parse(failed.text).error.message, /the Vercel AI Gateway call failed \(ECONNRESET\)$/);
     const pc = await c.endPass();
     assert.deepEqual([pc.usd, pc.unknown], [0, 1], "never $0 and never an estimate: unknown");
     assert.equal(logLines(join(dir, "c", "usage", CALL_LOG))[0].unpriced, "the call failed after it was sent: ECONNRESET; no generation id");
@@ -1523,6 +1530,7 @@ test("local mode hands a socket directory only to a stage that relays the gatewa
   assert.equal(relaysGatewayKey("worker.mjs", env("AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY")), true);
   assert.equal(relaysGatewayKey("review.mjs", env("FAL_KEY, AI_GATEWAY_API_KEY=W")), true);
   assert.equal(relaysGatewayKey("merge.mjs", env("AI_GATEWAY_API_KEY=W")), false);
+  assert.equal(relaysGatewayKey("worker.mjs", env("VERCEL_AI_GATEWAY_API_KEY=WORKER_VERCEL_AI_GATEWAY_API_KEY")), true);
   assert.equal(relaysGatewayKey("worker.mjs", env("FAL_KEY")), false);
   assert.equal(relaysGatewayKey("worker.mjs", {}), false);
 });

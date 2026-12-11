@@ -203,7 +203,7 @@ test("secrets: every name a secret input can have leaves the launcher's environm
   }
   for (const k of ["GITHUB_TOKEN", "VERCEL_TOKEN", "VERCEL_OIDC_TOKEN", "CODEX_API_KEY"]) assert.equal(isSecretEnv(k), true, k);
   assert.equal(isSecretEnv("PENDULUM_HARNESS"), false);
-  const inputs = { harness: "codex", model: "gpt-6.1-sol", reviewerEffort: "high", codexApiKey: "cx", claudeCodeOauthToken: "cl", copilotGithubToken: "cp", anthropicApiKey: "an", aiGatewayApiKey: "" };
+  const inputs = { harness: "codex", model: "gpt-6.1-sol", reviewerEffort: "high", codexApiKey: "cx", claudeCodeOauthToken: "cl", copilotGithubToken: "cp", anthropicApiKey: "an", vercelAiGatewayKey: "" };
   const env = { PENDULUM_HARNESS: "codex", PENDULUM_MAX_USD: "20", PENDULUM_APP_PRIVATE_KEY: "pem", PENDULUM_INPUT_CODEX_API_KEY: "cx", GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "1", RUNNER_TEMP: "/r" };
   const out = stageEnvironment({ inputs, env, stage: "work", issue: 9, claim: "abc", tokens: { write: "w", read: "r" }, appSlug: "pendulum-app" });
   assert.equal(out.PENDULUM_INPUT_CODEX_API_KEY, "cx");
