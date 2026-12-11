@@ -70,7 +70,7 @@ import { carryDecisionSpend } from "./decision-spend.mjs";
 import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
-import { OUTAGE, givenUp, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
+import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
@@ -1101,6 +1101,9 @@ export function stoppedRebase(progress, conflict, recs = []) {
  */
 export const LIVE_EVERY_MS = 5 * 60_000;
 
+/** How long a progress write may take to land before the card says GitHub held it (#1019). */
+export const HELD_MS = 60_000;
+
 /** How long a stage stopped by a signal waits on its last spend line (progressReporter `soFarNow`) before it exits. */
 export const STOP_WRITE_MS = 5_000;
 /**
@@ -1222,6 +1225,11 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let moved = false;
   let moveDue = false;
   const stale = new Set();
+  // The spans GitHub held this card's writes (#1019): a write that landed HELD_MS or more after the first one that did
+  // not, or after an outage or a spent quota began holding it (network.mjs heldDuring, which also says what held it),
+  // which the card names at once.
+  const held = [];
+  let heldSince = null;
   // The stage's checkout (progress.commits), whose latest commit since the stage began the card names (#1018): read at
   // most every half minute, and never while the stage stops (its write has STOP_WRITE_MS).
   let commitsIn = null;
@@ -1284,7 +1292,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
     const commit = commitNow();
-    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, commit, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
+    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, commit, held, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
     const size = (b) => key.length + 1 + b.length;
     // Near GitHub's limit (past PROGRESS_LEDGER_ROOM), in order: no timeline chart, shorter Step cells, no explanatory
     // sentences, then the ledger line's cut form (logic.mjs ledgerCut: the final spend line is never lost to it), and
@@ -1345,8 +1353,19 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     lastWrite = Date.now();
     // The comment's id once known: PATCHed by it (#911), with no listing; one gone since (a 404) is found or made again.
     const send = () => (moving !== null ? out.post(body) : commentId !== null && out.patch ? out.patch(commentId, body).catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body));
+    const sentAt = Date.now();
     const wrote = await (body === landed && commentId !== null && moving === null ? Promise.resolve(commentId) : send()).then(
       (got) => {
+        const from = heldSince ?? sentAt;
+        const failed = heldSince !== null;
+        heldSince = null;
+        // Held: an earlier write failed, or an outage or a spent quota this process met spans the wait; a slow answer is no hold.
+        const h = Date.now() - from >= HELD_MS ? heldDuring(from, Date.now()) : null;
+        if (Date.now() - from >= HELD_MS && (failed || h)) {
+          held.push({ from, to: Date.now(), why: h?.code === RATE_LIMIT_SPENT ? `${h.quota === "core" ? "REST" : h.quota} quota spent` : h ? "GitHub unreachable" : null });
+          // The card says so at once, not at the next step.
+          queued();
+        }
         const id = got && typeof got === "object" ? got.id : got;
         if (moving !== null && Number.isInteger(id) && id !== moving) stale.add(moving);
         if (Number.isInteger(id)) commentId = id;
@@ -1361,6 +1380,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
         log(`progress: ${e.message.slice(0, 120)}`);
         // A move that did not land is asked again at the next write.
         if (moving !== null) moveDue = true;
+        heldSince ??= sentAt;
         return false;
       },
     );

@@ -5,11 +5,13 @@ import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, latestCommit, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
-import { commentPosted, repoOf } from "../scripts/lib/github.mjs";
+import { commentEditRoute, commentPosted, editedComment, repoOf } from "../scripts/lib/github.mjs";
+import { processRecord } from "../scripts/lib/proc.mjs";
+import { STAGE_RECORD, localStageStatus } from "../scripts/local.mjs";
 import { commandWords } from "../scripts/lib/shell.mjs";
 import { decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
@@ -637,4 +639,53 @@ test("#1018: the running card is posted again below each newer comment of Pendul
   commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:note -->\nafter the end" });
   await p.settled();
   assert.deepEqual(ops, ["write", "post", "remove 101"]);
+});
+
+test("#1019: with the core REST quota spent, comment edits go through GraphQL, a held card says so at once, and a local stage reads from its own files", async (t) => {
+  // A card's or a lease's edit while the core quota is spent goes through GraphQL, once its node id is known.
+  assert.equal(editedComment("PATCH", "repos/acme/app/issues/comments/42"), 42);
+  assert.equal(editedComment("PATCH", "repos/acme/app/issues/7"), null);
+  assert.equal(editedComment("GET", "repos/acme/app/issues/comments/42"), null);
+  assert.equal(commentEditRoute({ id: 42, spent: true, node: "IC_kwDO" }), "graphql");
+  assert.equal(commentEditRoute({ id: 42, spent: false, node: "IC_kwDO" }), "rest");
+  assert.equal(commentEditRoute({ id: 42, spent: true, node: undefined }), "rest");
+
+  // `pendulum status <issue>`: the stage's step, last activity and latest commit from its own files, no GitHub call.
+  const checkout = mkdtempSync(join(tmpdir(), "status-"));
+  const usage = join(checkout, ".pendulum", "77", "usage-work-2026-12-11T05-30-00-000Z");
+  mkdirSync(usage, { recursive: true });
+  writeFileSync(join(usage, STAGE_RECORD), JSON.stringify(processRecord()));
+  const command = "pnpm -s test test/release/concurrent.test.ts > $PENDULUM_STATE_DIR/c.log 2>&1";
+  const stream = [
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command, run_in_background: true } }] }, written_at: "2026-12-11T05:31:00.000Z" },
+    { type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: command, task_type: "local_bash", written_at: "2026-12-11T05:31:00.000Z" },
+    { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: command }], written_at: "2026-12-11T05:31:01.000Z" },
+    { type: "result", subtype: "success", total_cost_usd: 1, written_at: "2026-12-11T05:32:00.000Z" },
+  ];
+  writeFileSync(join(usage, "events.jsonl"), `${stream.map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const repo = join(checkout, ".pendulum", "77", "repo");
+  const git = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_COMMITTER_DATE: "2026-12-11T05:40:00Z", GIT_AUTHOR_DATE: "2026-12-11T05:40:00Z" } }).trim();
+  mkdirSync(repo);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "i5: done");
+  const v = localStageStatus(checkout, 77, { now: Date.parse("2026-12-11T05:54:00Z") });
+  assert.deepEqual(v, { issue: 77, stage: "work", running: true, pid: process.pid, started: Date.parse("2026-12-11T05:30:00Z"), now: "waiting on running tests: concurrent.test.ts · 23 min", lastActivity: Date.parse("2026-12-11T05:32:00Z"), commit: { sha: git("rev-parse", "--short", "HEAD"), at: Date.parse("2026-12-11T05:40:00Z"), subject: "i5: done" } });
+
+  // Card writes GitHub held 11 minutes (one refused): the card is written again as soon as one lands, naming the span.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-11T05:30:00Z") });
+  const bodies = [];
+  let refuse = true;
+  const writer = { write: async (b) => (bodies.push(b), { id: 1, created_at: "2026-12-11T05:30:00Z" }), patch: async (id, b) => (refuse ? Promise.reject(new Error("API rate limit exceeded")) : (bodies.push(b), id)), writeNow: () => ({ ok: true }) };
+  const p = progressReporter(repoOf("acme/app"), 1019, { token: () => "t" }, { stage: "work", runId: "1", soFar: null, env: {}, writer });
+  await p("harness claude (claude-opus-5-5) attempt 1", { step: "work", model: "claude-opus-5-5", attempt: 1 });
+  await p.settled();
+  await p("implement-split: i2 finished", { step: "note" });
+  await p.settled();
+  t.mock.timers.tick(11 * 60_000);
+  refuse = false;
+  await p("implement-split: i3 finished", { step: "note" });
+  await p.settled();
+  await p.settled();
+  assert.equal(bodies.length, 3, "the first write, the one that landed after the hold, then one at once that names it");
+  assert.notEqual(bodies[2], bodies[1]);
 });

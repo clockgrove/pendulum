@@ -79,7 +79,7 @@ pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-re
 pendulum handover <issue> [--push] [--app ID]     # apply a hand-over of protected paths (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
-pendulum status [--json] [--max-calls N] [--app ID]   # open issues, each Objective's now line, read-only (/pendulum:pendulum-status)
+pendulum status [<issue>] [--json] [--max-calls N]   # open issues; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
 pendulum file-plan <plan.json> [--release]      # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)

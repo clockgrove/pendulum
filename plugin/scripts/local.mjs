@@ -24,7 +24,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir, hostname, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -51,7 +51,7 @@ import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
-import { logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
+import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
 import { GATEWAY_ORIGIN, RELAYED_NAME } from "./lib/gateway-relay.mjs";
@@ -59,10 +59,10 @@ import { passMaxUsd } from "./lib/harness.mjs";
 import { localCopilotRelayShim } from "./lib/relay-shim.mjs";
 import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, sameProcess, whichSync } from "./lib/proc.mjs";
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
-import { JOB_TOKEN_LOGIN, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
+import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
 import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
-import { applyExit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
+import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
@@ -640,8 +640,9 @@ export const COMMANDS = {
   },
   status: {
     args: [],
+    more: "issue",
     flags: { ...WHERE, json: "bool", "max-calls": { value: "N", number: true }, app: { value: "ID", number: true } },
-    about: `the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
+    about: `with <issue>: that Objective's stage on this machine, from its own files and no GitHub call (its step now, its last activity, its latest commit); else the repository's open issues, read-only: those that need an owner (no assignee) with the evidence, the assigned ones with their linked PRs, the Objectives by state, and each parent's sub-issues with the blocked ones and their recorded reason, anything unread as unknown; writes nothing and starts nothing; --json for the schema; at most --max-calls GitHub calls (${STATUS_MAX_CALLS}), exits ${STOPPED_EXIT} when they stopped it`,
   },
   zone: { args: [], flags: {}, about: "this machine's time zone as the hidden line an Objective's body starts with (<!-- pendulum:tz NAME -->), so the times its stages write read in its filer's zone; pendulum-file adds it" },
   hold: {
@@ -1147,6 +1148,71 @@ export function liveStage(ws) {
     rmSync(file, { force: true });
   }
   return null;
+}
+
+/**
+ * Objective `issue`'s latest stage on this machine, read from its own files in `checkout`'s `.pendulum/<issue>/` with no
+ * GitHub call (#1019), so an owner can tell a live stage from a stalled card while GitHub holds its writes: {issue, stage
+ * (work, review, null for none here), running (its process lives: liveStage), pid, started (ms), now (what it is doing,
+ * from its harness's own stream: progress-card's words), lastActivity (ms: the stream's last line), commit (its latest
+ * commit since it began: session.mjs latestCommit)}.
+ */
+export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
+  const ws = join(checkout, ".pendulum", String(issue));
+  const live = liveStage(ws);
+  let dirs = [];
+  try {
+    // Oldest first by start time, whatever the stage: usage-<stage>-<time>.
+    const startOf = (d) => d.split("-").slice(2).join("-");
+    dirs = readdirSync(ws).filter((d) => d.startsWith("usage-")).sort((a, b) => (startOf(a) < startOf(b) ? -1 : startOf(a) > startOf(b) ? 1 : 0));
+  } catch {
+    dirs = [];
+  }
+  const dir = live ? basename(dirname(live.file)) : dirs.at(-1);
+  if (!dir) return { issue, stage: null, running: false, pid: null, started: null, now: null, lastActivity: null, commit: null };
+  // usage-<stage>-<ISO time with : and . as ->, as startStage names it.
+  const [, stage, y, mo, dT, mi, se, msZ] = dir.split("-");
+  const started = Date.parse(`${y}-${mo}-${dT}:${mi}:${se}.${msZ}`);
+  // The harness's stream, replayed on its own times: what it last did, and when.
+  let at = 0;
+  let last = null;
+  const tracker = harnessActivity(() => at);
+  let text = "";
+  try {
+    text = readFileSync(join(ws, dir, "events.jsonl"), "utf8");
+  } catch {
+    text = "";
+  }
+  for (const line of text.split("\n")) {
+    let t = NaN;
+    try {
+      t = Date.parse(JSON.parse(line)?.written_at);
+    } catch {
+      continue;
+    }
+    if (Number.isFinite(t)) at = last = t;
+    tracker.feed(line);
+  }
+  // A stream whose lines carry no time of their own (Codex's): the file's last write.
+  if (last === null && text) last = statSync(join(ws, dir, "events.jsonl")).mtimeMs;
+  at = now;
+  const snap = tracker.snapshot();
+  const doing = !snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working";
+  return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
+}
+
+/** localStageStatus's view as text, times in this machine's zone. */
+export function localStageText(v, { now = Date.now() } = {}) {
+  if (!v.stage) return `#${v.issue}: no stage of this Objective has run on this machine\n`;
+  // A time of another day names its date.
+  const when = (t) => clockText(t, { date: now - t >= 12 * 3600_000 });
+  const ago = (t) => `${when(t)} (${minutesText(Math.max(0, now - t))} ago)`;
+  return [
+    `#${v.issue}: ${v.stage} stage on this machine, ${v.running ? `running (pid ${v.pid})` : "not running"}${v.started ? `, started ${when(v.started)}` : ""}`,
+    `  now: ${v.now}`,
+    `  last activity: ${v.lastActivity ? ago(v.lastActivity) : "none recorded"}`,
+    `  latest commit: ${v.commit ? `${v.commit.sha} at ${when(v.commit.at)}: ${v.commit.subject}` : "none since it started"}`,
+  ].join("\n") + "\n";
 }
 
 /** What a start says when it finds a stage of the Objective running here (liveStage), and how to clear it. */
@@ -5972,6 +6038,14 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
     checkout = cloneTop(here, "--repo OWNER/NAME");
   } catch (e) {
     if (!flags.repo) throw e;
+  }
+  // `pendulum status <issue>`: the Objective's stage on this machine, from its own files alone (#1019).
+  const issues = flags._.slice(1).map(Number);
+  if (issues.length) {
+    if (!checkout) throw new Error("pendulum status <issue> reads this machine's stages: run it in the clone, or name it with --checkout");
+    const views = issues.map((n) => localStageStatus(checkout, n));
+    out(flags.json ? `${JSON.stringify(views.length === 1 ? views[0] : views, null, 2)}\n` : views.map((v) => localStageText(v)).join(""));
+    return 0;
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);

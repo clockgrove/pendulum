@@ -418,7 +418,8 @@ export async function withRetry(what, attempt, again, { deadlineAt = Infinity, n
     if (spent) throw spent;
     try {
       const answer = await attempt(n);
-      if (quota) clearSpent(quota);
+      // An answer from elsewhere (an edit through GraphQL, #1019) leaves the quota spent.
+      if (quota && answer?.spentStill !== true) clearSpent(quota);
       return answer;
     } catch (err) {
       e = err;
@@ -705,7 +706,38 @@ export function commentPosted(path, comment) {
   }
 }
 
+// Each issue comment's GraphQL node id, by its REST id, from every answer of GitHub's that carried one (#1019): an
+// edit of it can go through GraphQL while the core REST quota is spent (commentEditRoute).
+const commentNodes = new Map();
+const noteCommentNodes = (data) => {
+  for (const c of Array.isArray(data) ? data : [data]) if (c && Number.isInteger(c.id) && typeof c.node_id === "string" && typeof c.issue_url === "string") commentNodes.set(c.id, c.node_id);
+};
+/** The REST id of the issue comment a `method` on `path` edits (PATCH repos/O/N/issues/comments/ID), else null. */
+export function editedComment(method, path) {
+  if (method !== "PATCH") return null;
+  const [repos, , , issues, comments, id, ...more] = String(path).split("?")[0].replace(/^\/+/, "").split("/");
+  return repos === "repos" && issues === "issues" && comments === "comments" && !more.length && Number.isSafeInteger(Number(id)) ? Number(id) : null;
+}
+/**
+ * How an edit of issue comment `id` goes (#1019): "graphql" (updateIssueComment, on the GraphQL quota) while its core
+ * REST quota is spent (`spent`: rest's spentUntil, or an answer that said so) and its node id is known (`node`); else
+ * "rest". A progress card's edits and a lease's renewals so keep landing until the core quota resets.
+ */
+export const commentEditRoute = ({ id, spent, node }) => (id !== null && spent && typeof node === "string" ? "graphql" : "rest");
+/** Edit issue comment `id` to `body` through GraphQL, as REST would answer it: {id, node_id, body, updated_at}; null when it did not land. */
+async function editByGraphql(id, body, token) {
+  const node = commentNodes.get(id);
+  const d = await graphql("mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { issueComment { databaseId body updatedAt } } }", { id: node, body }, { token, noRateWait: true }).catch((e) => {
+    log(`GitHub PATCH issues/comments/${id} through GraphQL, the core REST quota spent: ${String(e?.message || e).slice(0, 120)}`);
+    return null;
+  });
+  const c = d?.updateIssueComment?.issueComment;
+  return c ? { id: c.databaseId ?? id, node_id: node, body: c.body, updated_at: c.updatedAt } : null;
+}
+
 export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null } = {}) {
+  const edited = editedComment(method, path);
+  const viaGraphql = (spent) => (commentEditRoute({ id: edited, spent, node: commentNodes.get(edited) }) === "graphql" && typeof body?.body === "string" ? editByGraphql(edited, body.body, token) : Promise.resolve(null));
   const ends = [signal, stopSignal].filter(Boolean);
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
   let url = /^https?:/.test(path) ? path : `${API()}/${path.replace(/^\//, "")}`;
@@ -713,6 +745,11 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const again = againFor(method, path, url, body, landed, { token, signal, deadlineAt });
   const quota = quotaKey(url, tokenOf(token));
   const conditional = cache && method === "GET" && !raw;
+  // An edit of a comment while this quota is spent: through GraphQL, not after the reset (#1019).
+  if (edited !== null) {
+    const done = await viaGraphql(spentUntil(quota) !== null);
+    if (done) return done;
+  }
   // The token each try carried and when it went: the getter is read per try, so a refresh between tries is the next try's.
   let sent = { token: null, at: 0 };
   const one = async (n) => {
@@ -736,6 +773,9 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     if (goneOnRetry(method, r.status, n)) return { r, text: "" };
     const err = answerError(`${method} ${path}`, r.status, r.headers, text);
     await markSpent(err, quota, url, sent.token, r.headers, signal);
+    // The answer that finds the quota spent: the edit goes through GraphQL now (#1019).
+    const done = edited !== null && err.code === RATE_LIMIT_SPENT ? await viaGraphql(true) : null;
+    if (done) return { r, text: JSON.stringify(done), link: null, spentStill: true };
     throw err;
   };
   const pages = [];
@@ -751,6 +791,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     onLink?.(link ?? null);
     if (raw) return text;
     const data = text.trim() ? JSON.parse(text) : null;
+    noteCommentNodes(data);
     if (method === "POST") commentPosted(path, data);
     if (!paginate) return data;
     pages.push(data);
