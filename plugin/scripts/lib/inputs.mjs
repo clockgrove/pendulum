@@ -13,6 +13,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { HOLD_MAX_MS } from "./holds.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 
 /**
  * Per-harness model defaults (Kirk, Nov 3: Opus high worker, Sonnet implementers, Fable reviewer; Opus xhigh when Fable's
@@ -103,15 +104,15 @@ export const DEFAULTS = {
   anthropic_oidc_exchange_url: "",
   claude_code_oauth_token: "",
   codex_api_key: "",
-  codex_gateway_key: "", // Codex through the Vercel AI Gateway (harness.mjs credentialEnv); wins over codex_api_key when set
+  codex_vercel_gateway_key: "", // Codex through the Vercel AI Gateway (harness.mjs credentialEnv); wins over codex_api_key when set
   copilot_github_token: "",
-  ai_gateway_api_key: "", // the decision calls' AI Gateway models (decider.mjs); empty: the stage's own harness answers them
+  vercel_ai_gateway_key: "", // the decision calls' Vercel AI Gateway models (decider.mjs); empty: the stage's own harness answers them
   decision_route: "auto", // auto | gateway | off: who answers the decision calls (decider.mjs DECISION_ROUTES)
   worker_secrets: "", // the secrets the worker's shell gets, `NAME` or `NAME=SOURCE` each (lib/worker-secrets.mjs); empty: none
   worker_secret_values: "", // their values on Actions and in a cloud sandbox, `SOURCE=value` lines (a secret input)
-  triage_model: "", // empty: TRIAGE_MODEL_DEFAULT (triage.mjs TRIAGE_MODEL)
+  triage_model: "", // empty: the gateway's default (triage.mjs TRIAGE_MODEL)
   triage_min_confidence: "", // empty: triage.mjs MIN_CONFIDENCE, measured on TRIAGE_MODEL; goes with triage_model (settingLayers, resolveInputs)
-  drift_model: "", // empty: drift.mjs DRIFT_MODEL (the drift advisory, on with ai_gateway_api_key)
+  drift_model: "", // empty: drift.mjs DRIFT_MODEL (the drift advisory, on with vercel_ai_gateway_key)
   github_token: "",
   app_token: "",
   sandbox: "", // empty: the runner is the sandbox (work and review jobs); `vercel`: launcher jobs start a cloud sandbox
@@ -136,7 +137,7 @@ export const DEFAULTS = {
   time_zone: "", // the IANA zone visible times are written in (lib/clock.mjs); empty: the machine's own in local mode, UTC on Actions and in the cloud sandbox
 };
 
-export const SECRET_INPUTS = new Set(["app_private_key", "anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_gateway_key", "copilot_github_token", "ai_gateway_api_key", "worker_secret_values", "github_token", "app_token", "vercel_token"]);
+export const SECRET_INPUTS = new Set(["app_private_key", "anthropic_api_key", "claude_code_oauth_token", "codex_api_key", "codex_vercel_gateway_key", "copilot_github_token", "vercel_ai_gateway_key", "worker_secret_values", "github_token", "app_token", "vercel_token"]);
 /**
  * Local mode's own settings a repository's workflow env block may set (docs/LOCAL.md, Configuration); the developer's
  * shell wins over each.
@@ -449,8 +450,6 @@ export const UNION_LOCAL_SETTINGS = ["PENDULUM_LOCAL_DOMAINS"];
 /** Lists split on commas and white space, joined in first-seen order without repeats; "" for none. */
 export const unionList = (...values) => [...new Set(values.flatMap((v) => String(v ?? "").split(/[\s,]+/).filter(Boolean)))].join(" ");
 
-/** The default decision model of red-check triage and the calls on its decider (triage.mjs TRIAGE_MODEL). */
-export const TRIAGE_MODEL_DEFAULT = "perplexity/pplx-decider-v1.2";
 /** The triage model's confidence floor (`triage_min_confidence`), which goes with `triage_model`. */
 const TRIAGE_FLOOR_OF = "PENDULUM_TRIAGE_MIN_CONFIDENCE";
 
@@ -571,20 +570,30 @@ export function applyVariables(env = process.env, { say = log } = {}) {
   for (const line of ignoredLines(layers)) say(line);
   return layers;
 }
-/** Pendulum's own service keys (red-check triage's decision model): for Pendulum's process only, never any child's. */
-export const PENDULUM_SECRET_KEYS = ["AI_GATEWAY_API_KEY"];
 /**
- * The env name Codex reads its AI Gateway key from (its provider's `env_key`): the `codex_gateway_key` input's own
- * workflow-level name, and the repository secret's. Never AI_GATEWAY_API_KEY, which is Pendulum's own (PENDULUM_SECRET_KEYS).
+ * Pendulum's own service keys: its Vercel AI Gateway key for the decision calls, the `vercel_ai_gateway_key` input's
+ * workflow-level name and the repository secret's. For Pendulum's process only, never any child's, and never a worker
+ * secret's SOURCE (lib/worker-secrets.mjs).
  */
-export const CODEX_GATEWAY_ENV = "PENDULUM_CODEX_GATEWAY_KEY";
+export const PENDULUM_SECRET_KEYS = ["PENDULUM_VERCEL_AI_GATEWAY_KEY"];
+/**
+ * The adopter's own Vercel AI Gateway key's name, the one Vercel's AI SDK reads (gateway-relay.mjs RELAYED_NAME): it
+ * reaches a worker only through Pendulum's relay, so like Pendulum's own keys it is kept out of every child and every
+ * harness shell (harness.mjs scrubbedEnv, hiddenFromShell) and a local stage's base env, except as an opted-in worker
+ * secret, which holds the relay's token.
+ */
+export const RELAYED_SECRET_KEYS = ["AI_GATEWAY_API_KEY"];
+/**
+ * The env name Codex reads its Vercel AI Gateway key from (its provider's `env_key`): the `codex_vercel_gateway_key`
+ * input's own workflow-level name, and the repository secret's. Never Pendulum's own (PENDULUM_SECRET_KEYS).
+ */
+export const CODEX_VERCEL_GATEWAY_ENV = "PENDULUM_CODEX_VERCEL_GATEWAY_KEY";
 /** Keys that must never reach a child that is not the harness (validation commands, git hooks). */
-export const MODEL_SECRET_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", CODEX_GATEWAY_ENV, "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"];
+export const MODEL_SECRET_KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", CODEX_VERCEL_GATEWAY_ENV, "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"];
 /** Runner credentials a child could turn into a model or App credential; the harness gets its own credential instead. */
 export const RUNNER_SECRET_KEYS = ["ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RUNTIME_TOKEN", "PENDULUM_APP_TOKEN", "PENDULUM_APP_PRIVATE_KEY", "PENDULUM_APP_ID", "VERCEL_TOKEN", "VERCEL_OIDC_TOKEN"];
 /** GitHub tokens a child must never get from the job: the job's own, gh's, and Pendulum's write token. */
 export const GITHUB_TOKEN_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "PENDULUM_GIT_TOKEN", "PENDULUM_LOCAL_TOKEN", "PENDULUM_SECOND_TOKEN", "GH_CONFIG_DIR"];
-/** A name that carries one of Pendulum's own service keys: the bare name, or the input under PENDULUM_ or PENDULUM_INPUT_. */
 /**
  * Pendulum's own control variables (#119): a stage's identity and launcher plumbing (launch.mjs, stage.mjs), the bot it
  * acts as, its progress comment's key, its read token, the key of the usage artifacts' seal (seal.mjs), local mode's
@@ -594,7 +603,8 @@ export const GITHUB_TOKEN_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOK
  */
 export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD"];
 
-export const isPendulumSecret = (k) => PENDULUM_SECRET_KEYS.some((n) => k === n || k === `PENDULUM_${n}` || k === `PENDULUM_INPUT_${n}`);
+/** A name that carries one of Pendulum's own service keys: its workflow-level name, or the input's PENDULUM_INPUT_ one. */
+export const isPendulumSecret = (k) => PENDULUM_SECRET_KEYS.some((n) => k === n || k === n.replace(/^PENDULUM_/, "PENDULUM_INPUT_"));
 
 /** Other names a command-line flag answers to: `--dir` is `--checkout`, the clone's flag on every command that takes one. */
 export const FLAG_ALIASES = { dir: "checkout" };
@@ -776,9 +786,9 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     anthropicOidcExchangeUrl: get("anthropic_oidc_exchange_url"),
     claudeCodeOauthToken: get("claude_code_oauth_token"),
     codexApiKey: get("codex_api_key"),
-    codexGatewayKey: get("codex_gateway_key"),
+    codexVercelGatewayKey: get("codex_vercel_gateway_key"),
     copilotGithubToken: get("copilot_github_token"),
-    aiGatewayApiKey: get("ai_gateway_api_key"),
+    vercelAiGatewayKey: get("vercel_ai_gateway_key"),
     // The secrets the worker's shell gets (lib/worker-secrets.mjs): the opt-in, and their values where a runner has them.
     workerSecrets: get("worker_secrets"),
     workerSecretValues: get("worker_secret_values"),
@@ -819,8 +829,8 @@ const inputTier = (name, ctx) => {
   const i = inputTiers(name, ctx).findIndex(isSet);
   return i < 0 ? 3 : i;
 };
-/** The triage model a value names, the default resolved: an empty one is TRIAGE_MODEL_DEFAULT. */
-export const triageModelOf = (v) => String(v ?? "").trim() || TRIAGE_MODEL_DEFAULT;
+/** The triage model a value names, the default resolved: an empty one is the gateway's default (triage.mjs TRIAGE_MODEL). */
+export const triageModelOf = (v) => String(v ?? "").trim() || GATEWAY.models.triage;
 
 /**
  * `triage_min_confidence` as a number from 0 to 1, or null for triage.mjs's default floor. A floor belongs to the model

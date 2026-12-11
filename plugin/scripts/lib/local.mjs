@@ -11,7 +11,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { addLabels, listComments, primeSelf, prComment, rest } from "./github.mjs";
 import { isSelf, marker, protectedTouched, selfLogin } from "./logic.mjs";
-import { PENDULUM_CONTROL_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
+import { PENDULUM_CONTROL_KEYS, RELAYED_SECRET_KEYS, commandFailed, isPendulumSecret, log } from "./inputs.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 import { parseWorkerSecrets } from "./worker-secrets.mjs";
 import { SKIP_SMUDGE_ENV } from "./lfs.mjs";
 import { exec } from "./proc.mjs";
@@ -121,7 +122,7 @@ export const PREVIOUS_NAME = "factory";
 
 /**
  * Why local mode cannot start, or null: the key folder under the previous name, ~/.config/<previous>, is still there.
- * No sandbox denies it, so the App key, the AI Gateway key and the tokens a copy left in it are readable by every stage.
+ * No sandbox denies it, so the App key, the Vercel AI Gateway key and the tokens a copy left in it are readable by every stage.
  * serve, run and doctor refuse until it is moved to ~/.config/pendulum (moved, not copied). lstat: a link counts.
  */
 export function previousKeyDirProblem(home = homedir()) {
@@ -130,13 +131,13 @@ export function previousKeyDirProblem(home = homedir()) {
   return `${old} exists and no sandbox denies it, so any key or token in it is readable by every stage; move it, never copy it: mv ${old} ${pendulumKeyDir(home)} (with ${pendulumKeyDir(home)} already there, move each file across, then remove ${old})`;
 }
 
-/** The AI Gateway key's file in local mode (the decision calls, decider.mjs deciderKeyState). */
-export const gatewayKeyFile = (home = homedir()) => join(pendulumKeyDir(home), "ai-gateway-key");
+/** Pendulum's key file for the decision calls' gateway in local mode (adapters/decider.mjs GATEWAY.keyFile, ~/.config/pendulum/vercel-ai-gateway-key; decider.mjs deciderKeyState). */
+export const gatewayKeyFile = (home = homedir()) => join(pendulumKeyDir(home), GATEWAY.keyFile);
 
 /**
  * The `harness` home, or any harness login folder on the machine (harnessLogins: a stage may run on any of them), that
  * equals or holds ~/.config/pendulum, or null. The outer sandbox leaves the harness's own homes readable (#2551), so such
- * a home would expose every key file there: the App's key (localApp) and the AI Gateway key (decider.mjs
+ * a home would expose every key file there: the App's key (localApp) and the Vercel AI Gateway key (decider.mjs
  * deciderKeyState, and serve's start).
  */
 export function keyDirExposedBy(harness, env = process.env, home = homedir()) {
@@ -154,7 +155,7 @@ export function keyDirExposedBy(harness, env = process.env, home = homedir()) {
 }
 
 /**
- * Why serve cannot start with the AI Gateway key file in place, or null: a `harness` home that holds ~/.config/pendulum
+ * Why serve cannot start with the Vercel AI Gateway key file in place, or null: a `harness` home that holds ~/.config/pendulum
  * would leave the file readable in the outer sandbox, as localApp refuses for the App's key. The file's existence is
  * enough (lstat: a symlink counts); its text is never read here.
  */
@@ -2280,8 +2281,8 @@ export function localSandbox(env = {}) {
 /**
  * The env a local child starts from: an allow-list, not the developer's whole shell, so AWS_*, NPM_TOKEN
  * and the like never reach the harness. `extra` names more variables the adopter's commands need
- * (PENDULUM_LOCAL_ENV, such as DATABASE_URL); Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS) are never
- * among them, since the workflow file that can name them is repository content, nor any of its control variables
+ * (PENDULUM_LOCAL_ENV, such as DATABASE_URL); Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS) and the
+ * relayed key's name (RELAYED_SECRET_KEYS) are never among them, since the workflow file that can name them is repository content, nor any of its control variables
  * (inputs.mjs PENDULUM_CONTROL_KEYS: a stage's own, which serve alone sets). Nor is a worker secret's NAME or SOURCE
  * (`workerSecrets`, the worker_secrets setting): that reaches the work lineage's harness alone (lib/worker-secrets.mjs),
  * never every stage's every command; doctor warns when PENDULUM_LOCAL_ENV names one.
@@ -2289,7 +2290,7 @@ export function localSandbox(env = {}) {
 export function localBaseEnv(env = process.env, extra = [], { workerSecrets = "" } = {}) {
   const keep = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TERM|COLORTERM|TMPDIR|TZ|XDG_[A-Z_]+|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|MISE_[A-Z_]+|NVM_DIR|VOLTA_HOME|PNPM_HOME|COREPACK_HOME|BUN_INSTALL|CARGO_HOME|RUSTUP_HOME|GOPATH|GOROOT|JAVA_HOME|CLAUDE_CONFIG_DIR|CODEX_HOME)$/;
   const worker = new Set(parseWorkerSecrets(workerSecrets).entries.flatMap((e) => [e.name, e.source]));
-  const wanted = new Set(extra.filter((k) => !isPendulumSecret(k) && !PENDULUM_CONTROL_KEYS.includes(k) && !worker.has(k)));
+  const wanted = new Set(extra.filter((k) => !isPendulumSecret(k) && !RELAYED_SECRET_KEYS.includes(k) && !PENDULUM_CONTROL_KEYS.includes(k) && !worker.has(k)));
   const out = {};
   for (const [k, v] of Object.entries(env)) if (keep.test(k) || wanted.has(k)) out[k] = v;
   // Tool telemetry would only hit the sandbox's network allow-list (a Codex sandbox reports each refusal as an error).

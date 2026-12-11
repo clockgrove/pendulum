@@ -1,4 +1,4 @@
-// The stage's own harness behind the decider contract (decider.mjs): with no AI Gateway key, a typed question goes to the
+// The stage's own harness behind the decider contract (decider.mjs): with no gateway key, a typed question goes to the
 // harness the stage runs, on the login it runs on (a subscription, or the key it already has), as one short, read-only,
 // non-interactive call (harness.mjs runDecision: no tool, no file write, no session, a turn, dollar and time cap). The
 // question and its choices go in the prompt with a strict JSON Schema; the material to judge goes inside a fence whose

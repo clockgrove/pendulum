@@ -45,7 +45,7 @@ pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 
 ## Rules
 
-- **Dollars** are vendor-reported (Claude Code's `total_cost_usd`, Copilot's AI credits, the AI Gateway's cost, the sandbox vendor's usage at list rates), or API-reported tokens at the published rate (the Codex price table), or unknown. Nothing is estimated. The report and the scorer share one cost join (`plugin/scripts/lib/cost-join.mjs`), counting each stage once.
+- **Dollars** are vendor-reported (Claude Code's `total_cost_usd`, Copilot's AI credits, the Vercel AI Gateway's cost, the sandbox vendor's usage at list rates), or API-reported tokens at the published rate (the Codex price table), or unknown. Nothing is estimated. The report and the scorer share one cost join (`plugin/scripts/lib/cost-join.mjs`), counting each stage once.
 - **Totals stay split by billing kind** and are never added together: `api` (billed per use on a key), `subscription` (API-equivalent, on a subscription), `credits` (Copilot AI credits, billed to the seat), `unknown` (billing not recorded) and `sandbox` (the cloud sandbox vendor).
 - **Unreported spend** is a count of runs of unknown cost with reasons, never $0.
 - **Runs still in flight** read `running` while the Objective carries `pendulum:running` and the spend line is on its newest stage comment; afterwards, `unreported`.

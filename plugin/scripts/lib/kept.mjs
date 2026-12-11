@@ -195,14 +195,14 @@ export function keptInput({ path, moved = null, renames = [], hunks = [], of = h
 }
 
 /**
- * The judge rebaseLeft asks, or null when there is no decider (decider.mjs openDecider: no AI Gateway key and no
+ * The judge rebaseLeft asks, or null when there is no decider (decider.mjs openDecider: no gateway key and no
  * `stage`, or `decision_route` off; rebaseLeft then matches commits instead). judge(item) resolves {kept, why} for a
  * path's hunks, all or one (keptInput's fields), `lost` for a `lost` at the floor or more, and `unsure` for a `kept` or
  * `lost` under it: `why` says, when not kept, what the model answered; it never throws. An item with `main` asks MOOT_QUESTION about its one hunk instead and
  * resolves {moot, why}: `moot` only for a `moot` at the floor or more.
  */
 export function openKeptCheck({ inputs, env = process.env, stage = null, decider = null, min = null }) {
-  // The one decision interface (decider.mjs): the AI Gateway's `triage_model` with a key, else the stage's own harness.
+  // The one decision interface (decider.mjs): the gateway's `triage_model` with a key, else the stage's own harness.
   const ask = openDecider({ inputs, env, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
   if (ask.off) return null;
   const { model } = ask;

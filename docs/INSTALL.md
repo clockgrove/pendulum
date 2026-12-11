@@ -27,7 +27,7 @@ The rest of this page is the Actions route.
 | --- | --- |
 | `.github/workflows/pendulum.yml` | Rendered by setup from `plugin/workflow-template.yml`. It runs on a `*/10` cron backstop, manual dispatch, issue, comment, PR and review events, and CI finishing. Jobs that end a stage tick the dispatcher. It never runs from a fork. |
 | A Pendulum GitHub App | Secrets `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`, and the variable `PENDULUM_APP_ID`, which `pendulum report` reads ([REPORT.md](REPORT.md)). Permissions: contents, pull requests, issues, projects: write; checks, commit statuses: read; actions: read, optional (cloud-sandbox logs and session restore); nothing else, never workflows. Every write uses its short-lived installation token for this one repository. |
-| A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
+| A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
 | An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry) the work job's install fetched, keyed by your lockfiles' hash. The next stage's install still runs, with nothing new to fetch. Delete it in the repository's Actions caches at any time. |
 | `merge_group:` in your CI workflow | Add it under `on:` if missing. |
@@ -157,7 +157,7 @@ A repository variable may set every input in this section except those marked "F
 
 Each figure also names its billing (`billing` and `usdByBilling` in `result.json`):
 
-- **Shown bare (billed per use):** Anthropic API keys and Console logins, federation, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex, Codex API keys, and AI Gateway keys.
+- **Shown bare (billed per use):** Anthropic API keys and Console logins, federation, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex, Codex API keys, and Vercel AI Gateway keys.
 - **"API-equivalent at list prices, on the subscription":** Claude Code on `credential: plan` or a subscription login; Codex on a ChatGPT login.
 - **"Copilot AI credits, billed to the seat":** Copilot credits at `copilot_credit_usd`.
 - **"billing not recorded":** anything else, such as your own `ANTHROPIC_BASE_URL` with no key, or a Claude pass on paid extra usage.
@@ -170,7 +170,7 @@ The caps count every figure whatever its billing.
 | `reviewer_effort` | The reviewer's effort. Codex defaults to `high`; Claude Code and Copilot to the CLI's default. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. |
 | `sibling_hold` | `on`: a reviewed PR waits to enter the merge queue while a sibling's PR in it conflicts with it ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: the queue takes it out on conflict. |
-| `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the AI Gateway with `ai_gateway_api_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses the fixed rule [ADAPTERS.md](ADAPTERS.md#decision-model) lists: a fix pass's toolchain change outside its plan's `Files:` lines is refused, and a plan-time Question about another repository is answered by no comment (it says so and names the split). A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
+| `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses the fixed rule [ADAPTERS.md](ADAPTERS.md#decision-model) lists: a fix pass's toolchain change outside its plan's `Files:` lines is refused, and a plan-time Question about another repository is answered by no comment (it says so and names the split). A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when the plan's `Files:` lines or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. |
 | `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |
@@ -281,7 +281,7 @@ To add one:
 
 Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accounts JSON` (`--accounts=` clears) and `--auto-account on|off`. Any change to accounts needs a re-render and merge; until then each stage Blocks asking for it.
 
-**Secrets:** the harness's usual secret name, `_`, then the account name upper-cased with hyphens as underscores. `claude-2` uses `ANTHROPIC_API_KEY_CLAUDE_2` or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2`; `codex-2` uses `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_GATEWAY_KEY_CODEX_2`; Copilot uses `COPILOT_GITHUB_TOKEN_<NAME>`. An account named after its harness uses the usual secrets.
+**Secrets:** the harness's usual secret name, `_`, then the account name upper-cased with hyphens as underscores. `claude-2` uses `ANTHROPIC_API_KEY_CLAUDE_2` or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2`; `codex-2` uses `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2`; Copilot uses `COPILOT_GITHUB_TOKEN_<NAME>`. An account named after its harness uses the usual secrets.
 
 - `credential` applies to every Claude account, so plan tokens and API keys cannot be mixed.
 - A ChatGPT login for Codex is refused here; use it in local mode.

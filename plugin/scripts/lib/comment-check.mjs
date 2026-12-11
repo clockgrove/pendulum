@@ -10,11 +10,12 @@
 // confidence, no answer, no decider, a comment too long to show whole) holds the merge as an unread comment always has:
 // the review label goes back on and the review stage's answer pass applies them.
 // Where it runs: the merge pass (session.mjs mergeReadyOne). The dispatcher's and a local loop's have no stage harness,
-// so only the AI Gateway answers there; the review stage's own merge pass asks on the stage's decider. This runs in
+// so only the gateway answers there; the review stage's own merge pass asks on the stage's decider. This runs in
 // Pendulum's own process, never in a harness: the texts are data between random-tag markers, never instructions.
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { openDecider } from "./decider.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 import { MIN_CONFIDENCE, TRIAGE_MODEL, confidenceFloor } from "./triage.mjs";
 
@@ -89,7 +90,7 @@ export function commentInput({ repo, issue, title, body, pr, questionOpen, comme
 
 /**
  * The comment check's decider (decider.mjs openDecider, triage's `triage_model`): `{model, off, floor(), judge(input),
- * asked(), limited()}`, `floor` the confidence floor its verdicts are read at (triage.mjs confidenceFloor). Without a `stage` only the AI Gateway answers; with one, the stage's own harness answers when there is no
+ * asked(), limited()}`, `floor` the confidence floor its verdicts are read at (triage.mjs confidenceFloor). Without a `stage` only the gateway answers; with one, the stage's own harness answers when there is no
  * key (`auto`). With neither, `off` is why (the key's code, or `route-off`) and there is no `judge`. `judge` never throws:
  * a failed call is no verdict with its code. `decider` stands in for the vendor (tests).
  */
@@ -106,8 +107,8 @@ export function openCommentCheck({ inputs = {}, env = process.env, home = homedi
   return { model: ask.model, off: null, floor, judge, asked: () => ask.asked(), limited };
 }
 
-/** Who answered, as a line names it: the AI Gateway's model, or the stage's harness and model. */
-const deciderName = (asked) => (asked?.name === "ai-gateway" ? `the AI Gateway (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
+/** Who answered, as a line names it: the gateway's model (adapters/decider.mjs GATEWAY), or the stage's harness and model. */
+const deciderName = (asked) => (asked?.name === GATEWAY.kind ? `the ${GATEWAY.label} (${asked.model})` : asked?.name === "harness" ? `the stage's harness (${asked.model})` : `${asked?.name || "the decider"}${asked?.model ? ` (${asked.model})` : ""}`);
 const said = (v) => (v.verdict ? `${v.verdict}${typeof v.confidence === "number" ? ` ${v.confidence.toFixed(2)}` : ""}` : `no verdict (${v.error || "no_answer"})`);
 
 /**

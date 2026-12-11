@@ -985,7 +985,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Question names it asked on the issue (logic.mjs questionFormOf; the plan-time Question). A Question its PR asks
   // waits for the PR's ready mark (review.mjs readyMark): a comment there starts no work beside that mark's review.
   // Only a Question's issue is read here, with conditional reads (`readCache`; GitHub counts no 304).
-  // Whether the answer gives a decision is the answer check's (lib/answer-check.mjs): with an AI Gateway key it is
+  // Whether the answer gives a decision is the answer check's (lib/answer-check.mjs): with a gateway key it is
   // judged here: a confident no decision keeps the Question open with one notice, and a decision is recorded for the
   // work stage. This process has no stage harness: without a key the work stage the answer resumes judges it first
   // thing, on its own decider. No version of a comment is judged twice; one judged no decision never resumes it.

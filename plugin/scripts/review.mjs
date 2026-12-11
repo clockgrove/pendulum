@@ -132,6 +132,7 @@ import { plannedFiles } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
+import { GATEWAY } from "./lib/adapters/decider.mjs";
 
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
@@ -744,7 +745,7 @@ export function answerInput({ comments = [], checks = [], diff, part = false, re
 const BINARY_DIFF = /^(?:Binary files .* differ|GIT binary patch)$/m;
 
 /**
- * The decision model the answer gate asks: red-check triage's `triage_model` with an AI Gateway key, else the stage's
+ * The decision model the answer gate asks: red-check triage's `triage_model` with a gateway key, else the stage's
  * own harness (`stage`), through the one decision interface (decider.mjs openDecider), opened at the first question.
  * `off`: why there is none (the key's code, or `route-off`), and then no decider. `decider` stands in for the vendor (tests).
  */
@@ -1633,7 +1634,7 @@ async function main() {
     await finish("blocked", capped.reason);
     return;
   }
-  // The decision calls (lib/decider.mjs): with an AI Gateway key the gateway answers them, without one this stage's
+  // The decision calls (lib/decider.mjs): with a gateway key the gateway answers them, without one this stage's
   // harness on its login, on the reviewer's model (the independent one); either way each call's spend is in the stage's
   // usage, and the drift advisory spends only its own reserve of max_usd. Their env is the harness env (no
   // worker secret) once the hand-off is open; before it, for the edit check alone, the env every child starts from with
@@ -1655,7 +1656,7 @@ async function main() {
         decisionEnv = { ...scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent }), ...decisionCred };
       }
     } catch (e) {
-      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only the AI Gateway can answer it`);
+      log(`edit check: ${inputs.harness}'s credential could not be read (${String(e?.message || e).slice(0, 160)}); only the ${GATEWAY.label} can answer it`);
       return openEditCheck({ inputs });
     }
     return openEditCheck({ inputs, stage: decisionStage });
@@ -1788,8 +1789,8 @@ async function main() {
     await finish(applied?.exit ?? "question", applied?.reason ?? reason);
     return;
   }
-  // Codex through the AI Gateway: the stint's session id, the one the worker's passes sent (harness.mjs gatewaySession).
-  const gatewayId = inputs.harness === "codex" && inputs.codexGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
+  // Codex through the Vercel AI Gateway: the stint's session id, the one the worker's passes sent (harness.mjs gatewaySession).
+  const gatewayId = inputs.harness === "codex" && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBilling = cred.billing;
   progress.billing(credentialBilling);
@@ -1811,7 +1812,7 @@ async function main() {
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): the fix and answer passes
   // continue the worker's session, so they get them as the work stage's passes do (passEnv). The reviewer never does: it
   // runs on harnessEnv, and its calls are marked `reviewer` (runHarness strips them there too).
-  // An opted-in AI Gateway key stays in this process behind the relay; the passes get its token (lib/worker-relay.mjs).
+  // An opted-in Vercel AI Gateway key stays in this process behind the relay; the passes get its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });
   relay = opened.relay;
   const shellSecrets = opened.shell;
@@ -1883,7 +1884,7 @@ async function main() {
   const entered = reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
   await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
   for (const m of new Set([inputs.reviewerModel, inputs.model].filter(Boolean))) {
-    const unpriced = unpricedCodex(inputs.harness, m, { gateway: !!inputs.codexGatewayKey });
+    const unpriced = unpricedCodex(inputs.harness, m, { gateway: !!inputs.codexVercelGatewayKey });
     if (unpriced) {
       log(`warning: ${unpriced}`);
       await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
@@ -2906,7 +2907,7 @@ async function main() {
       if (!asked) throw e;
       log(`after the Question: ${String(e?.message || e).slice(0, 160)}`);
     }
-    // The AI Gateway refused a relayed call for its own budget or credits: a Block names it first, not a cap of Pendulum's.
+    // The Vercel AI Gateway refused a relayed call for its own budget or credits: a Block names it first, not a cap of Pendulum's.
     if (decision.exit === "blocked") {
       decision.reason = relayReason(decision.reason);
       decision.cause = relayCause(decision.cause);

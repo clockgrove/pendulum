@@ -752,7 +752,7 @@ export function subline(d) {
   const basis = t.usd > 0 ? basisText(t.usd, t.byBilling) || BASIS.unknown : "";
   if (basis) parts.push(basis);
   // What part of the key's dollars the worker's own commands spent (a pipeline its tests call), not the harness.
-  if (t.keyUsd >= 0.005) parts.push(`${dollars(t.keyUsd)} of it the worker's own AI Gateway calls, on your worker key`);
+  if (t.keyUsd >= 0.005) parts.push(`${dollars(t.keyUsd)} of it the worker's own Vercel AI Gateway calls, on your worker key`);
   if (t.unknown) parts.push(`plus ${many(t.unknown, "AI run")} of unknown cost`);
   if (t.wall === null) {
     const why = d.clockRenamed ? RENAMED_CLOCK_WHY : UNRECORDED_ACTIVATION_WHY;

@@ -1,4 +1,4 @@
-// The gateway relay for a stage (#97): opened when the worker secrets carry the AI Gateway key (lib/gateway-relay.mjs
+// The gateway relay for a stage (#97): opened when the worker secrets carry the Vercel AI Gateway key (lib/gateway-relay.mjs
 // RELAYED_NAME), wherever the stage runs. The key stays in this process; the worker's shell gets the relay's token in its
 // place and the relay's address in PENDULUM_GATEWAY_URL (harness.mjs). Never falls back to handing the key over: where the
 // relay cannot reach the harness's commands, the stage Blocks before the run.
@@ -222,7 +222,7 @@ export function dropSocketDir(usageDir, { uid = process.getuid?.() ?? 0, root = 
 }
 
 /**
- * The worker secrets an AI Gateway key must not reach as they are: any but RELAYED_NAME itself whose NAME is it in
+ * The worker secrets a Vercel AI Gateway key must not reach as they are: any but RELAYED_NAME itself whose NAME is it in
  * another case, or whose value has a gateway key's shape (GATEWAY_KEY_SHAPE), whatever its NAME. Such a key is only ever
  * relayed, under RELAYED_NAME; under another name it is withheld. Names only.
  */
@@ -241,7 +241,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
   if (inputs.harness === "copilot" && agentUser() && backend(env).name !== "local") dropSharedCopilotRelay(runnerDir);
   const withheld = unrelayedGatewayKeys(shell || {});
   const masked = withheld.map((n) => shell[n]);
-  if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: an AI Gateway key reaches the worker only relayed, as ${RELAYED_NAME}`);
+  if (withheld.length) log(`gateway relay: ${withheld.map(nameLabel).join(", ")} withheld: a Vercel AI Gateway key reaches the worker only relayed, as ${RELAYED_NAME}`);
   const kept = Object.fromEntries(Object.entries(shell || {}).filter(([n]) => !withheld.includes(n)));
   if (!kept[RELAYED_NAME]) return { shell: kept, relay: null, blocked: null, masked };
   const key = kept[RELAYED_NAME];

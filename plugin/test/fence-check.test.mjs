@@ -126,13 +126,13 @@ test("#414: the question's input is fenced; a missing failure or comment says so
   // The floor is triage_min_confidence while the gateway's triage_model answers (triage.mjs confidenceFloor), else 0.7.
   const item = { path: ".nvmrc", diff: "@@ -1 +1 @@\n-22\n+18" };
   const at = (name) => ({ name, decide: async () => ({ verdict: "fix", confidence: 0.9 }) });
-  assert.equal((await openFenceCheck({ decider: at("ai-gateway") }).judge(item)).allow, true);
-  const strict = await openFenceCheck({ inputs: { triageMinConfidence: 0.95 }, decider: at("ai-gateway") }).judge(item);
+  assert.equal((await openFenceCheck({ decider: at("vercel-ai-gateway") }).judge(item)).allow, true);
+  const strict = await openFenceCheck({ inputs: { triageMinConfidence: 0.95 }, decider: at("vercel-ai-gateway") }).judge(item);
   assert.equal(strict.allow, false);
   assert.match(strict.why, /under 0\.95/);
   assert.equal((await openFenceCheck({ inputs: { triageMinConfidence: 0.95 }, decider: at("harness") }).judge(item)).allow, true, "another model than the setting's: the default floor");
   // A lower setting cannot weaken this gate: never under 0.7.
-  const low = { name: "ai-gateway", decide: async () => ({ verdict: "fix", confidence: 0.6 }) };
+  const low = { name: "vercel-ai-gateway", decide: async () => ({ verdict: "fix", confidence: 0.6 }) };
   const lowered = await openFenceCheck({ inputs: { triageMinConfidence: 0.5 }, decider: low }).judge(item);
   assert.equal(lowered.allow, false);
   assert.match(lowered.why, /under 0\.7/);

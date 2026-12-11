@@ -9,7 +9,7 @@
 // decision` as a notice that is itself a Question notice (questionFormOf reads it) and points at the Question's first
 // notice, whose text the next judgement is given. An edited comment is a new version, judged once more.
 // Where it runs: the dispatcher and the launcher, which see the answer, have no stage harness, so they ask only with an
-// AI Gateway key (screenAnswer), to start no stage for a comment that does not answer; the work stage the answer resumes
+// gateway key (screenAnswer), to start no stage for a comment that does not answer; the work stage the answer resumes
 // asks first thing, once its decider exists, before it sets anything up (answerAtStart). This runs in Pendulum's own
 // process, never in a harness: the notice and the comments are data between random-tag markers, never instructions.
 import { exitsOf, project } from "./reconcile.mjs";
@@ -149,7 +149,7 @@ export function answerInput({ repo, issue, question, comments }, tag = randomByt
 
 /**
  * The answer check's decider (decider.mjs openDecider, triage's `triage_model`): `{model, off, judge(input), asked()}`.
- * Without a `stage` only the AI Gateway answers; with one, the stage's own harness answers when there is no key
+ * Without a `stage` only the gateway answers; with one, the stage's own harness answers when there is no key
  * (`auto`). With neither, `off` is why (the key's code, or `route-off`) and there is no `judge`. `judge` never throws: a
  * failed call is no verdict with its code. `decider` stands in for the vendor (tests).
  */
@@ -238,7 +238,7 @@ const unwritten = (what, issue) => (e) => log(`#${issue}: the ${what} was not wr
 
 /**
  * The dispatcher's or the launcher's screen of an answer it found (dispatch.mjs, launch.mjs): `check` is
- * openAnswerCheck with no stage, so it judges only on the AI Gateway. Returns `{requeue, why, judged?}`: false for a
+ * openAnswerCheck with no stage, so it judges only on the gateway. Returns `{requeue, why, judged?}`: false for a
  * version judged no decision before (`judged`) or one the check reads as no decision now (its notice posted, unless
  * `dryRun`); true otherwise. A decision it reads is recorded, so the work stage does not judge it again. The call ran
  * outside any stage: its cost goes in the notice or the record it writes (decision-spend.mjs carryDecisionSpend), else

@@ -136,7 +136,7 @@ function deciding(verdicts) {
   return { calls, check };
 }
 
-test("dispatcher with an AI Gateway key: a comment that gives no decision keeps the Question open, said once; a decision requeues it and is recorded", async () => {
+test("dispatcher with a Vercel AI Gateway key: a comment that gives no decision keeps the Question open, said once; a decision requeues it and is recorded", async () => {
   repo();
   setSelf(BOT.login);
   try {

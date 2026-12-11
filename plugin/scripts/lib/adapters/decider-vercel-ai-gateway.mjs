@@ -1,11 +1,15 @@
-// Vercel AI Gateway's decisions endpoint behind the decider contract (decider.mjs). Plain fetch, no SDK. The key is held
-// in this closure only; an error names a code, never the request or the key. Each call is priced as the gateway relay
-// prices one (gateway-relay.mjs): the cost the answer reports, else the generation it names looked up
-// (`/v1/generation`, its `total_cost`); a call the gateway refused before any model ran is $0; any other call with no
-// figure is of unknown cost (usage.mjs UNKNOWN_WHY, DECISION_UNKNOWN below), never $0 or an estimate. The verdict comes back at once;
-// the price settles beside it (`spend.settled`), for the caller to book (lib/decider.mjs).
+// The Vercel AI Gateway's decisions endpoint behind the decider contract (decider.mjs), the decision route's gateway
+// adapter (decider.mjs GATEWAY; vercel-ai-gateway.mjs names it and its default models). Plain fetch, no SDK. Everything
+// Vercel's lives here or in the gateway relay it shares its pricing with: the endpoint, the answer's shape, the cost
+// fields and the refusal types. The key is held in this closure only; an error names a code, never the request or the
+// key. Each call is priced as the gateway relay prices one (gateway-relay.mjs): the cost the answer reports, else the
+// generation it names looked up (`/v1/generation`, its `total_cost`); a call the gateway refused before any model ran is
+// $0; any other call with no figure is of unknown cost (usage.mjs UNKNOWN_WHY, DECISION_UNKNOWN below), never $0 or an
+// estimate. The verdict comes back at once; the price settles beside it (`spend.settled`), for the caller to book
+// (lib/decider.mjs).
 import { setTimeout as sleep } from "node:timers/promises";
-import { DECIDER_ERRORS, errorOf } from "./decider.mjs";
+import { DECIDER_ERRORS, errorOf, roundCallUsd } from "./decider.mjs";
+import { VERCEL_AI_GATEWAY } from "./vercel-ai-gateway.mjs";
 import { GATEWAY_ORIGIN, GEN_ID, LOOKUP_DELAYS_MS, LOOKUP_MAX_MS, PRE_MODEL_ERRORS, UNAVAILABLE_ERRORS, UNBILLED, costOf, errorGenerationId, errorTypeOf, gatewayRefusalOf, generationCost } from "../gateway-relay.mjs";
 
 export const GATEWAY_DECISIONS = `${GATEWAY_ORIGIN}/v1/decisions`;
@@ -109,9 +113,8 @@ async function lookedUp(id, { key, origin, fetchImpl, delaysMs, maxMs }) {
  */
 export const DECISION_UNKNOWN = Object.freeze({ noCost: "decision-no-cost", lookup: "decision-lookup", failed: "decision" });
 
-// A decision call can cost under a millionth of a dollar ($0.0000096): its dollars are kept to 1e-10, not rounded to
-// the micro-dollar per call, so a sum of many is not inflated (#565).
-export const roundCallUsd = (n) => Math.round(n * 1e10) / 1e10;
+/** How a decision record says its dollars were found (lib/decider.mjs gatewayRecord). */
+export const BASIS = "the Vercel AI Gateway's cost of each decision call (the cost its answer reports, else its generation's total_cost)";
 
 /** The pause before the one retry, 2 s; `sleep` is its clock, which tests replace. */
 export const DECIDE_RETRY = { ms: 2_000, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) };
@@ -134,8 +137,9 @@ export function gatewayDecider({ key, model, endpoint = GATEWAY_DECISIONS, origi
     return typeof looked.usd === "number" ? Math.max(looked.usd, cost.usd ?? 0) : unknown(looked);
   };
   return {
-    name: "ai-gateway",
+    name: VERCEL_AI_GATEWAY.kind,
     model,
+    basis: BASIS,
     async decide(input, question, { signal = null } = {}) {
       const body = JSON.stringify({ model, input, questions: [question] });
       const started = new Date().toISOString();

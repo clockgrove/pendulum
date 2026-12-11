@@ -5,13 +5,14 @@
 //
 // The opt-in is the `worker_secrets` input: names, each `NAME` (the shell gets the secret SOURCE=NAME) or `NAME=SOURCE`
 // (the shell gets SOURCE's value as NAME, so `AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY` hands the adopter's own key
-// to a pipeline that reads AI_GATEWAY_API_KEY, while Pendulum's drift key keeps its name and stays Pendulum's). The values:
+// to a pipeline that reads AI_GATEWAY_API_KEY, the name Vercel's AI SDK reads, which is the adopter's own and reaches the
+// shell only relayed, gateway-relay.mjs). The values:
 // on Actions and in a cloud sandbox the `worker_secret_values` input, `SOURCE=value` lines, which the workflow template
 // passes from the one secret PENDULUM_WORKER_SECRET_VALUES (so a re-render of the workflow keeps it); in local mode the
 // shell that runs `pendulum serve`, packed into the work stage's env the same way.
 //
 // Never the model's credential, Pendulum's or the runner's tokens, a name the harness or the runner reads, or a name
-// that changes how commands run: such an entry is refused. Pendulum's own AI_GATEWAY_API_KEY is refused as a SOURCE, and
+// that changes how commands run: such an entry is refused. Pendulum's own PENDULUM_VERCEL_AI_GATEWAY_KEY is refused as a SOURCE, and
 // a value that equals Pendulum's key is withheld (compared in constant time, in this process, never printed).
 //
 // Only the work lineage's harness gets them: the work stage's passes, and the fix and answer passes that continue the
@@ -67,10 +68,15 @@ export function shellNameRefusal(name) {
   return null;
 }
 
-/** Why `name` may not be a SOURCE (where a value comes from), or null: shellNameRefusal, and Pendulum's own service keys. */
+/**
+ * Why `name` may not be a SOURCE (where a value comes from), or null: Pendulum's own service keys by name first (they
+ * would also read as a reserved name), then shellNameRefusal.
+ */
 export function sourceRefusal(name) {
-  return shellNameRefusal(name) || (PENDULUM_SECRET_KEYS.includes(String(name).toUpperCase()) ? "pendulum-key" : null);
+  return pendulumKeyRefusal(name) || shellNameRefusal(name);
 }
+/** "pendulum-key" when `name` is one of Pendulum's own service keys (inputs.mjs PENDULUM_SECRET_KEYS), else null. */
+const pendulumKeyRefusal = (name) => (PENDULUM_SECRET_KEYS.includes(String(name ?? "").toUpperCase()) ? "pendulum-key" : null);
 
 /** What each refusal code means, for the log and doctor. */
 export const REFUSAL_TEXT = {
@@ -80,7 +86,7 @@ export const REFUSAL_TEXT = {
   "pendulum-token": "one of Pendulum's or the runner's tokens",
   "reserved-name": "a name Pendulum, the runner or a harness reads its own settings from",
   "process-setting": "a name that changes how commands run",
-  "pendulum-key": "Pendulum's own AI Gateway key; pass a dedicated key under another secret name (NAME=SOURCE)",
+  "pendulum-key": "Pendulum's own Vercel AI Gateway key; pass a dedicated key under another secret name (NAME=SOURCE)",
   duplicate: "named twice",
   "too-many": `more than ${WORKER_SECRETS_MAX} worker secrets`,
 };
@@ -96,7 +102,7 @@ export function parseWorkerSecrets(spec) {
     const parts = raw.split("=");
     const name = parts[0];
     const source = parts.length === 2 && parts[1] ? parts[1] : name;
-    const code = parts.length > 2 || (parts.length === 2 && !parts[1]) ? "not-a-name" : shellNameRefusal(name) || sourceRefusal(source) || (entries.some((e) => e.name === name) ? "duplicate" : null) || (entries.length >= WORKER_SECRETS_MAX ? "too-many" : null);
+    const code = parts.length > 2 || (parts.length === 2 && !parts[1]) ? "not-a-name" : pendulumKeyRefusal(source) || shellNameRefusal(name) || sourceRefusal(source) || (entries.some((e) => e.name === name) ? "duplicate" : null) || (entries.length >= WORKER_SECRETS_MAX ? "too-many" : null);
     // What the log and doctor may quote: a showable NAME, and a SOURCE only when it is refused as a well-known name. Never
     // an entry that is no name, is long or has a key's shape, which could be a key pasted into the wrong setting.
     const wellKnown = (n) => !["not-a-name", "looks-like-key", null].includes(sourceRefusal(n));
@@ -142,7 +148,7 @@ export function sameSecret(a, b) {
 /**
  * The worker's shell secrets: {env: {NAME: value}, entries, refused, missing: [NAME whose SOURCE has no value],
  * pendulumKey: [NAME whose value is Pendulum's own key, withheld]}. `lookup(source)` gives a value; `pendulumKey` is
- * Pendulum's own AI Gateway key ("" when none).
+ * Pendulum's own Vercel AI Gateway key ("" when none).
  */
 export function workerSecrets({ spec, lookup, pendulumKey = "" }) {
   const { entries, refused } = parseWorkerSecrets(spec);
@@ -220,7 +226,7 @@ export function harnessShell(given = {}, { reviewer = false } = {}) {
  * harness's shell, each value masked in the job log and held (never posted, stored, sent to the gateway or pushed). The
  * log names what reaches the shell and what was refused, never a value. Values come from `worker_secret_values` (on
  * Actions and in a cloud sandbox the workflow's, in local mode the one `serve` packed from its shell); one equal to
- * Pendulum's own AI Gateway key (`pendulumKey()`) is withheld.
+ * Pendulum's own Vercel AI Gateway key (`pendulumKey()`) is withheld.
  */
 export function openWorkerSecrets(inputs, { pendulumKey }) {
   if (!String(inputs.workerSecrets || "").trim()) return {};
@@ -232,7 +238,7 @@ export function openWorkerSecrets(inputs, { pendulumKey }) {
   for (const v of opted) mask(v);
   for (const r of ws.refused) log(`worker secrets: refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`);
   for (const n of ws.missing) log(`worker secrets: no value for ${nameLabel(n)}; the worker's shell runs without it`);
-  for (const n of ws.pendulumKey) log(`worker secrets: ${nameLabel(n)} withheld: its value is Pendulum's own AI Gateway key (pass a dedicated key with a budget of its own)`);
+  for (const n of ws.pendulumKey) log(`worker secrets: ${nameLabel(n)} withheld: its value is Pendulum's own Vercel AI Gateway key (pass a dedicated key with a budget of its own)`);
   const given = ws.entries.filter((e) => ws.env[e.name] !== undefined);
   if (given.length) log(`worker secrets: ${given.map(secretLabel).join(", ")} reach the worker's shell; any command it runs can read and spend them`);
   return ws.env;
@@ -263,6 +269,6 @@ export function missingSecretsFix(names, spec = "", route = "runner") {
   const parts = [];
   const fresh = left.filter((n) => !opted.includes(n));
   if (fresh.length) parts.push(`The worker's shell lacked ${named(fresh)}. If the Objective needs ${fresh.length === 1 ? "it" : "them"}, opt ${fresh.length === 1 ? "it" : "them"} in with the \`worker_secrets\` input (\`PENDULUM_WORKER_SECRETS\` in the workflow's env block) as \`NAME=SOURCE\`, with SOURCE's value ${where}.`);
-  if (opted.length) parts.push(`${named(opted)} ${opted.length === 1 ? "is" : "are"} opted in with \`worker_secrets\` but had no value: set ${opted.length === 1 ? "its" : "their"} SOURCE ${where}, as a key of its own (never Pendulum's \`AI_GATEWAY_API_KEY\`).`);
+  if (opted.length) parts.push(`${named(opted)} ${opted.length === 1 ? "is" : "are"} opted in with \`worker_secrets\` but had no value: set ${opted.length === 1 ? "its" : "their"} SOURCE ${where}, as a key of its own (never Pendulum's \`PENDULUM_VERCEL_AI_GATEWAY_KEY\`).`);
   return `${parts.join(" ")} Any code the worker runs can read and spend such a key: use a dedicated key with a budget the provider enforces. Then resume through Draft.`;
 }

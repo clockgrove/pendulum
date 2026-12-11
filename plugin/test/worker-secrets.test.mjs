@@ -24,12 +24,13 @@ test("worker_secrets: NAME or NAME=SOURCE; never a credential, a token, a reserv
     assert.equal(parseWorkerSecrets(`X_KEY=${k}`).entries.length, 0, `${k} refused as a source`);
     assert.equal(parseWorkerSecrets(`${k}=X_KEY`).entries.length, 0, `${k} refused as a name`);
   }
-  // Pendulum's own key: never a SOURCE (so bare AI_GATEWAY_API_KEY is refused), but the adopter's key may take its name.
+  // Pendulum's own key: never a SOURCE (so bare PENDULUM_VERCEL_AI_GATEWAY_KEY is refused); the adopter's own
+  // AI_GATEWAY_API_KEY, the name Vercel's SDK reads, is no longer Pendulum's, so it may be its own SOURCE.
   for (const k of PENDULUM_SECRET_KEYS) {
     assert.deepEqual(parseWorkerSecrets(k).refused, [{ entry: k, code: "pendulum-key" }]);
     assert.equal(parseWorkerSecrets(`MY_KEY=${k}`).refused[0].code, "pendulum-key");
-    assert.equal(parseWorkerSecrets(`${k}=WORKER_${k}`).entries.length, 1);
   }
+  assert.deepEqual(parseWorkerSecrets("AI_GATEWAY_API_KEY").entries, [{ name: "AI_GATEWAY_API_KEY", source: "AI_GATEWAY_API_KEY" }]);
   const codes = (spec) => parseWorkerSecrets(spec).refused.map((r) => r.code);
   assert.deepEqual(codes("PENDULUM_READ_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_X OPENAI_BASE_URL GH_HOST"), ["reserved-name", "reserved-name", "reserved-name", "reserved-name", "reserved-name"]);
   assert.deepEqual(codes("PATH LD_PRELOAD NODE_OPTIONS GIT_DIR https_proxy"), ["process-setting", "process-setting", "process-setting", "process-setting", "process-setting"]);

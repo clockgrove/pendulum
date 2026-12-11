@@ -2,15 +2,16 @@
 // agent is on task, drifting into scope creep, or looping, from the plan's items, its recent activity and the files it
 // has touched. `scope_creep` or `looping` at MIN_CONFIDENCE or more writes one line on the progress comment and in the
 // job log, at most once per harness run. It is advice only: it never stops, pauses, blocks or redirects a run.
-// The question goes through the one decision interface (decider.mjs, docs/ADAPTERS.md): with an AI Gateway key, the
+// The question goes through the one decision interface (decider.mjs, docs/ADAPTERS.md): with a gateway key, the
 // gateway's decision model on its own model setting; without one, the stage's own harness on its login. This runs in
 // Pendulum's own process, never in a harness. Only the typed label and its confidence reach code; the activity is read
 // from the harness's own event stream (Claude stream-json, Codex JSONL, Copilot JSON) by structure.
 import { openDecider } from "./decider.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 import { log, redactSecrets } from "./inputs.mjs";
 
-/** The default model: no false flag on 367 on-task checkpoints and 7 of 9 drift checkpoints caught at 0.7 (#2564). */
-export const DRIFT_MODEL = "baseten/elephant-1";
+/** The default model: the gateway's (adapters/decider.mjs GATEWAY.models, where its replay is cited). */
+export const DRIFT_MODEL = GATEWAY.models.drift;
 /** A drift label below this is not reported: at 0.8 the replay caught 2 of 9, at 0.6 it still had no false flag. */
 export const MIN_CONFIDENCE = 0.7;
 /** A checkpoint at most this often: no more often than the progress comment's activity line (session.mjs progress.live). */
@@ -207,7 +208,7 @@ export const driftLine = ({ stage, model, verdict, confidence, entries }) =>
   `drift advisory (${model}): ${verdict} ${confidence.toFixed(2)} in ${stage} after ${entries} activity entries; advice only, the run goes on`;
 
 /**
- * The drift advisory, or null when there is no decider (decider.mjs openDecider: no AI Gateway key and no `stage`, the
+ * The drift advisory, or null when there is no decider (decider.mjs openDecider: no gateway key and no `stage`, the
  * stage's harness, model, env and usage record). `progress` is the run's progressReporter.
  * watch({stage, goal, root, plan}) per harness run returns {feed(line), stop()}: feed each stdout line; `plan()` is the
  * plan's text as it stands (read at each checkpoint). `now` and `everyMs` set the checkpoint clock.

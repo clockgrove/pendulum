@@ -66,7 +66,7 @@ export function fenceInput({ path, diff, lead = "", comments = [], decisions = [
 }
 
 /**
- * The fence check: `{model, off, judge}`, through the one decision interface (decider.mjs openDecider): the AI Gateway's
+ * The fence check: `{model, off, judge}`, through the one decision interface (decider.mjs openDecider): the gateway's
  * `triage_model` with a key, else the stage's own harness (`stage`). With neither, `off` is why (the key's code, or
  * `route-off`), and judge lets nothing go. judge({path, diff, lead, comments, decisions, plan}) resolves {allow, why, told} and
  * never throws: `fix` at the floor (`min`, else confidenceFloor, at least MIN_CONFIDENCE) or more allows; `weakens`,

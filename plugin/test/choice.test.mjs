@@ -97,7 +97,7 @@ test("the launcher hands the stage the chosen harness's credential alone and nam
   assert.equal(missingCredential(inputs), null);
   const none = missingCredential({ harness: "codex", anthropicApiKey: "an" });
   assert.match(none.reason, /no codex credential reached the launch job/);
-  assert.match(none.fix, /PENDULUM_CODEX_GATEWAY_KEY or CODEX_API_KEY/);
+  assert.match(none.fix, /PENDULUM_CODEX_VERCEL_GATEWAY_KEY or CODEX_API_KEY/);
 });
 
 test("the usage record names the models the stage ran on and the labels that chose them", async () => {

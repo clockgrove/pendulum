@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { GATEWAY } from "./adapters/decider.mjs";
 
 /**
  * Codex prices, USD per million tokens: the one table (codex-prices.json beside this file), which the bench reads too.
@@ -20,7 +21,7 @@ export const CODEX_PRICES = JSON.parse(readFileSync(join(dirname(fileURLToPath(i
 
 /**
  * Unknown spend (#478, #483). Every dollar figure Pendulum records, caps on or reports is real: a figure the harness or
- * vendor reports (Claude Code's total_cost_usd, Copilot's AI credits, the AI Gateway's cost), or API-reported token
+ * vendor reports (Claude Code's total_cost_usd, Copilot's AI credits, the Vercel AI Gateway's cost), or API-reported token
  * counts at the vendor's published per-token rate (the Codex price table). Spend with no such figure is unknown: never
  * $0, never a guess, never a bound. One shape carries it, on a pass's record and on every total made from records:
  * - `usd`: the known dollars (the sum of what was reported), or null when nothing was;
@@ -54,19 +55,19 @@ export const UNKNOWN_WHY = {
   "sub-agent": "a Codex sub-agent thread could not be read or priced",
   // Copilot reported no AI credits, or reported them partial, pending, unavailable, negative, or zero for a run that used tokens.
   credits: "Copilot did not report the run's AI credits in full",
-  // Calls through the relayed AI Gateway key whose cost the gateway never reported (gateway-relay.mjs).
+  // Calls through the relayed Vercel AI Gateway key whose cost the gateway never reported (gateway-relay.mjs).
   relay: "calls through the relayed gateway key whose cost the gateway did not report",
   // A cloud sandbox's usage the vendor did not report (adapters/sandbox.mjs stageVendorCost).
   sandbox: "the sandbox vendor did not report the stage's usage",
-  // Decision calls through the AI Gateway (adapters/decider-ai-gateway.mjs DECISION_UNKNOWN), by what came back: a call
+  // Decision calls through the Vercel AI Gateway (adapters/decider-vercel-ai-gateway.mjs DECISION_UNKNOWN), by what came back: a call
   // that failed after it was sent, with no figure and no record to price it;
-  decision: "decision calls through the AI Gateway that failed after they were sent, with no cost reported",
+  decision: "decision calls through the Vercel AI Gateway that failed after they were sent, with no cost reported",
   // the gateway answered and gave no cost: none in its answer, and no generation named or no record of it;
-  "decision-no-cost": "decision calls the AI Gateway answered without a cost: none in the answer and no generation record",
+  "decision-no-cost": "decision calls the Vercel AI Gateway answered without a cost: none in the answer and no generation record",
   // the generation the call named was looked up and every lookup failed, or the lookup's bound passed;
-  "decision-lookup": "decision calls through the AI Gateway whose generation lookup failed before it gave a cost",
+  "decision-lookup": "decision calls through the Vercel AI Gateway whose generation lookup failed before it gave a cost",
   // the stage wrote its usage before the call's price came (decider.mjs settleDecisionCosts' bound).
-  "decision-unsettled": "decision calls through the AI Gateway whose price had not come when the stage wrote its usage",
+  "decision-unsettled": "decision calls through the Vercel AI Gateway whose price had not come when the stage wrote its usage",
   // The scorer's: a usage record from before records named their progress comment, beside a comment of its stage with
   // dollars that no record names; it may be that comment's stage, so its figure is not added to the comment's
   // (cost-join.mjs withLines).
@@ -124,7 +125,7 @@ export const unknownText = (n) => (Number.isInteger(n) && n > 0 ? ` plus ${n} ru
  * pass (passBilling), never from prose and never assumed:
  * - `api`: billed per use on a known key: an Anthropic API key (`ANTHROPIC_API_KEY`, an `apiKeyHelper`, a Console
  *   `/login managed key`), a bearer token to a gateway or proxy (`ANTHROPIC_AUTH_TOKEN`), Bedrock or Vertex, a Codex API
- *   key or one of its API auth modes, the AI Gateway key, a relayed worker key's calls;
+ *   key or one of its API auth modes, the Vercel AI Gateway key, a relayed worker key's calls;
  * - `subscription`: Claude Code's total_cost_usd on a Claude OAuth login (a `CLAUDE_CODE_OAUTH_TOKEN`, or a pass whose
  *   Claude Code reported a subscription's rate-limit windows), or Codex tokens priced from the API table on a ChatGPT
  *   auth mode: what the run would cost at API list prices, on the subscription;
@@ -185,11 +186,11 @@ export function passBilling(billing, rec) {
 
 /**
  * The kind the stage's harness passes share (BILLING): one kind, or `unknown` when they differ, name none or none ran. An
- * AI Gateway decision record (`decider` `ai-gateway`, billed `api` to the gateway key) runs no harness: it is in
+ * gateway decision record (`decider` the gateway's kind, adapters/decider.mjs GATEWAY, billed `api` to the gateway key) runs no harness: it is in
  * usdByBilling's `api` part, not in this kind.
  */
 export function stageBilling(records, billing) {
-  const kinds = new Set((records || []).filter((r) => r && !r.noRun && r.decider !== "ai-gateway").map((r) => (isKind(r.billing) || isKind(billing) ? passBilling(billing, r) : "unknown")));
+  const kinds = new Set((records || []).filter((r) => r && !r.noRun && r.decider !== GATEWAY.kind).map((r) => (isKind(r.billing) || isKind(billing) ? passBilling(billing, r) : "unknown")));
   return kinds.size === 1 ? [...kinds][0] : "unknown";
 }
 
@@ -387,7 +388,7 @@ export function billingText(usd, byBilling, { fmt = (n) => `$${n.toFixed(2)}`, u
   return `: ${parts.map(([k, n]) => `${fmt(n)}${k ? ` ${BILLING_WORDS[k]}` : ""}`).join(" + ")}`;
 }
 
-/** A model id without its provider prefix: `openai/gpt-6.1-sol` (the AI Gateway's form) is `gpt-6.1-sol`. */
+/** A model id without its provider prefix: `openai/gpt-6.1-sol` (the Vercel AI Gateway's form) is `gpt-6.1-sol`. */
 export const bareModel = (model) => String(model ?? "").replace(/^[A-Za-z0-9._-]+\//, "");
 
 const isRate = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
@@ -596,7 +597,7 @@ export function unpricedCodex(harness, model, { gateway = false, at } = {}) {
   const { rate, id, why } = codexRow(CODEX_PRICES, model, { at });
   if (rate) return null;
   const what = why === "price-ended" ? `${bareModel(model)}'s rate in the Codex price table (dated ${CODEX_PRICES.date}) is OpenAI's promotional rate for ${id}, which ended ${CODEX_PRICES.perMillion[id].until}` : `${bareModel(model)} has no row in the Codex price table (dated ${CODEX_PRICES.date})`;
-  return `${what}: its runs are of unknown cost, so neither max_usd nor daily_usd counts them; only ${gateway ? "the AI Gateway key's budget" : "the provider key's own limit"} bounds them`;
+  return `${what}: its runs are of unknown cost, so neither max_usd nor daily_usd counts them; only ${gateway ? "the Vercel AI Gateway key's budget" : "the provider key's own limit"} bounds them`;
 }
 
 /** Doctor warns about a promotional rate this many days before it ends. */
@@ -704,7 +705,7 @@ const PROVIDER_QUOTA_KINDS = new Set(["usage_limit_reached", "insufficient_quota
 const GATEWAY_BUDGET_KINDS = new Set(["quota_for_entity_exceeded", "insufficient_funds"]);
 
 /**
- * A provider refusal's cause (providerRefusal): the AI Gateway's budget or credits, the provider's quota or
+ * A provider refusal's cause (providerRefusal): the Vercel AI Gateway's budget or credits, the provider's quota or
  * billing (those kinds, or HTTP 402), else a setup gap (a key, an authorization, a payment method, a request the
  * settings make).
  */
@@ -726,7 +727,7 @@ export const noResetLimit = (r) => !!r && refusalCause(r) === "provider-quota" &
 const epochMs = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? (v < 1e12 ? v * 1000 : v) : null);
 
 /**
- * The AI Gateway's error types for a 5xx it sends as a bare body with no status (gateway-relay.mjs UNAVAILABLE_ERRORS
+ * The Vercel AI Gateway's error types for a 5xx it sends as a bare body with no status (gateway-relay.mjs UNAVAILABLE_ERRORS
  * and `internal_server_error`, lib/decider.mjs): the provider busy, as a 5xx with its status is (providerBusy),
  * and the outage code of a pause on one (busyCode, network.mjs serverDown).
  */
@@ -784,7 +785,7 @@ const CODEX_WORKSPACE_LIMITS = new Set(["workspace_owner_credits_depleted", "wor
  * The reset is the latest `resets_at` (epoch seconds) of the full windows, or of any window when a type is named and no
  * window is full; a workspace's credits or spend cap (CODEX_WORKSPACE_LIMITS) has none. `type` is the backend's error type, `usage_limit_reached` (the only refusal that
  * records a snapshot at the failure); `code` the snapshot's `rate_limit_reached_type`. A limit Codex meets in a
- * compaction records no snapshot, and an API key or the AI Gateway gets no ChatGPT rate-limit headers: those failures
+ * compaction records no snapshot, and an API key or the Vercel AI Gateway gets no ChatGPT rate-limit headers: those failures
  * stay what the stream says.
  */
 function codexLimit(events, rollout, since) {
@@ -815,7 +816,7 @@ function codexLimit(events, rollout, since) {
 
 /**
  * The error codes of a resumed Codex thread whose encrypted reasoning the provider cannot read: the thread was written
- * through another provider credential (an AI Gateway session pin that moved to another account between passes, or an
+ * through another provider credential (a Vercel AI Gateway session pin that moved to another account between passes, or an
  * OpenAI key from another organization). A fresh thread passes; a retry of the resume never does.
  */
 export const ROTATED_PIN_CODES = new Set(["invalid_encrypted_content", "organization_mismatch"]);
@@ -838,7 +839,7 @@ export function rotatedPin(harness, events) {
  * before its refusal stands (harness.mjs runHarness). The parsers ask only for a run that failed. Each harness's structure:
  *   claude  : the result line with is_error and `api_error_status`; the type is the API error message's `error`
  *   codex   : the last `turn.failed` (else `error`) event, whose `error.message` is the provider's JSON error body
- *             ({status, error: {type, code, message}}), or the AI Gateway's bare body ({error: {type, message}}, no
+ *             ({status, error: {type, code, message}}), or the Vercel AI Gateway's bare body ({error: {type, message}}, no
  *             status: decided by its type); a message that is not a JSON object is prose: null
  *   copilot : the main agent's last `session.error` event's data {statusCode, errorType, errorCode, message}
  * A usage limit (usageLimited) carries `resetAt` (ms) when the harness reported the reset as structure:
@@ -894,7 +895,7 @@ export function subAgentRefusal(events) {
 /**
  * The provider saying it is busy, from its error (providerError) on a failed run: {harness, status, type, code, message,
  * retryAt?}, else null. Busy is the status's own HTTP meaning: 408, 425 or 429 (BUSY_4XX), or any 5xx (529 included);
- * with no status, the AI Gateway's bare 5xx types (BARE_BUSY_TYPES: `service_unavailable_error`,
+ * with no status, the Vercel AI Gateway's bare 5xx types (BARE_BUSY_TYPES: `service_unavailable_error`,
  * `overloaded_error`, `internal_server_error`). A refusal type or code (REFUSED_KINDS: auth, permission, quota or
  * billing; a 429 `insufficient_quota`, `usage_limit_reached`, or Copilot's weekly or global rate limit) is a refusal
  * instead, whatever the status: providerRefusal reads a 5xx with one as a refusal too, so no such error falls between.
@@ -1002,7 +1003,7 @@ const QUOTA_WINDOWS_MAX = 8;
 
 /**
  * Whether a Codex run's rollout (from `since`) carried a ChatGPT plan's rate limits: a `token_count` whose `rate_limits`
- * names a `plan_type`, which Codex records on a ChatGPT login only (an API key or the AI Gateway gets no such headers).
+ * names a `plan_type`, which Codex records on a ChatGPT login only (an API key or the Vercel AI Gateway gets no such headers).
  * The positive sign of a subscription for a Codex login of unknown auth mode (passBilling).
  */
 export function codexPlanLimits(rollout, since = null) {
@@ -1345,7 +1346,7 @@ export function parseCodex(stdout, model, { rollout = null, since = null, reques
       // An item error the turn completed after was a warning.
       itemError = null;
       const u = e.usage || {};
-      // Codex reports usage per turn, not per request; cache writes where the provider bills them (the AI Gateway does).
+      // Codex reports usage per turn, not per request; cache writes where the provider bills them (the Vercel AI Gateway does).
       if (!first) first = { unit: "turn", input: num(u.input_tokens), cached: num(u.cached_input_tokens), written: num(u.cache_write_input_tokens) };
       // Each turn.completed carries the thread's running total, not the turn's share: the last one is the process's. A
       // count it does not report keeps its value before it.

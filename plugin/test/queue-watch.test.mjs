@@ -270,7 +270,7 @@ test("queue red: the PR's own change gets one fix pass; red again the same way a
   const unjudged = await reviewReads([fixed, handedAt(at2)], ownRed(1, { sha: "d".repeat(40) }));
   assert.deepEqual([unjudged.value.state, unjudged.value.cause, unjudged.records.map((r) => r.state)], ["blocked", "pendulum", ["blocked"]]);
   const why = "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on";
-  assert.equal(unjudged.value.reason, `the merge queue's run on its commit ddddddd failed (Quality (required check): failure 1) again after Pendulum's fix pass, which could not be judged for progress: ${why}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set ai_gateway_api_key, or decision_route to auto, or fix it on the branch, then resume through Draft`);
+  assert.equal(unjudged.value.reason, `the merge queue's run on its commit ddddddd failed (Quality (required check): failure 1) again after Pendulum's fix pass, which could not be judged for progress: ${why}; without a decision model Pendulum cannot tell whether its fix passes are getting closer, so it stops: set vercel_ai_gateway_key, or decision_route to auto, or fix it on the branch, then resume through Draft`);
   // Another failure on a later drop, judged closer: its fix pass.
   assert.equal((await reviewReads([fixed, handedAt(at2)], ownRed(2), { progressCheck: closer() })).value.state, "fixing");
   // Not the PR's own change: enqueued again as any drop, recorded with its kind; a head moved on is not read.

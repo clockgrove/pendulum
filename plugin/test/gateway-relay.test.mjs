@@ -36,7 +36,7 @@ afterAll(() => {
 });
 
 /**
- * A stand-in AI Gateway on this machine's loopback: each path answers as `routes` says (a function gets the request's
+ * A stand-in Vercel AI Gateway on this machine's loopback: each path answers as `routes` says (a function gets the request's
  * body and may wait); every request is recorded.
  */
 async function fakeGateway(routes) {
@@ -383,7 +383,7 @@ test("a gateway-shaped key under another name, or AI_GATEWAY_API_KEY in another 
   const { gatewayRelayChecks } = await import("../scripts/doctor.mjs");
   const warn = gatewayRelayChecks({ inputs: { workerSecrets: "IMAGE_KEY=S", workerSecretValues: "S=vck_other_0123456789", harness: "claude" }, env: { GITHUB_ACTIONS: "true" } });
   assert.deepEqual(warn.map((c) => c.status), ["WARN"]);
-  assert.match(warn[0].detail, /IMAGE_KEY: an AI Gateway key under a name other than AI_GATEWAY_API_KEY/);
+  assert.match(warn[0].detail, /IMAGE_KEY: a Vercel AI Gateway key under a name other than AI_GATEWAY_API_KEY/);
   assert.ok(!JSON.stringify(warn).includes("vck_other"));
 });
 
@@ -832,7 +832,7 @@ test("image edits (#132): a real turnaround's size, 38.5 MiB, is under the cap a
   }
 });
 
-test("the AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs $0, is named, and refuses later calls apart from Pendulum's own cap 402 (#134)", async () => {
+test("the Vercel AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs $0, is named, and refuses later calls apart from Pendulum's own cap 402 (#134)", async () => {
   // The body the gateway answered an adopter's run with (v0.9.16), its key in the message to show it is cut.
   const MESSAGE = `Team budget exceeded. Current spend: $50.06, limit: $50.00. Team owners can edit this budget in AI Gateway Budgets & Spend (https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fbudgets&title=AI+Gateway+Budgets+%26+Spend).`;
   const real = { type: "quota_for_entity_exceeded", message: MESSAGE };
@@ -868,8 +868,8 @@ test("the AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs 
     const later = await call(relay.socketPath, { token: relay.token, path: "/v4/ai/embedding-model" });
     assert.equal(later.status, 402);
     const e = JSON.parse(later.text).error;
-    assert.deepEqual([e.type, e.source], ["quota_for_entity_exceeded", "ai-gateway"]);
-    assert.match(e.message, /^AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06/);
+    assert.deepEqual([e.type, e.source], ["quota_for_entity_exceeded", "vercel-ai-gateway"]);
+    assert.match(e.message, /^Vercel AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06/);
     assert.match(e.message, /not Pendulum's max_usd/);
     assert.equal(modelCalls(), sent, "not sent");
     assert.equal((await call(relay.socketPath, { token: relay.token, method: "GET", path: "/v1/models" })).status, 200, "the model list costs nothing and still passes");
@@ -885,7 +885,7 @@ test("the AI Gateway's own budget refusal (402 quota_for_entity_exceeded) costs 
     // result.json's workerKey records it.
     assert.equal(keyBreakdown([rec], totals).fields.workerKey.gatewayRefused.type, "quota_for_entity_exceeded");
     // The Block reason and the progress line name it first.
-    assert.match(withGatewayRefusal("the lookdev call failed", totals.gatewayRefused), /^AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06, limit: \$50\.00\..*\); the lookdev call failed$/);
+    assert.match(withGatewayRefusal("the lookdev call failed", totals.gatewayRefused), /^Vercel AI Gateway refused: quota_for_entity_exceeded \(Team budget exceeded\. Current spend: \$50\.06, limit: \$50\.00\..*\); the lookdev call failed$/);
     assert.equal(withGatewayRefusal("time cap reached", null), "time cap reached");
 
     // Pendulum's own cap: a 402 of its own type, saying it is Pendulum's cap.
@@ -1296,7 +1296,7 @@ test("a call that never left this machine costs $0 and is no unknown cost, by th
     const c = await open("c", `http://127.0.0.1:${peer.port}`);
     const failed = await call(c.socketPath, { token: c.token });
     assert.equal(failed.status, 502);
-    assert.match(JSON.parse(failed.text).error.message, /the AI Gateway call failed \(ECONNRESET\)$/);
+    assert.match(JSON.parse(failed.text).error.message, /the Vercel AI Gateway call failed \(ECONNRESET\)$/);
     const pc = await c.endPass();
     assert.deepEqual([pc.usd, pc.unknown], [0, 1], "never $0 and never an estimate: unknown");
     assert.equal(logLines(join(dir, "c", "usage", CALL_LOG))[0].unpriced, "the call failed after it was sent: ECONNRESET; no generation id");

@@ -143,7 +143,7 @@ test("the credential's billing comes from the environment the child gets, on a p
   // Codex by its key, or a ChatGPT login's auth mode.
   const auth = (mode) => JSON.stringify({ ...(mode ? { auth_mode: mode } : {}), tokens: { access_token: "x" } });
   assert.equal(await kind("codex", "api", { codexApiKey: "sk-proj-dummy" }), "api");
-  assert.equal(await kind("codex", "api", { codexGatewayKey: "vck_dummy" }), "api");
+  assert.equal(await kind("codex", "api", { codexVercelGatewayKey: "vck_dummy" }), "api");
   assert.equal(await kind("codex", "login"), "unknown");
   assert.deepEqual(["chatgpt", "chatgptAuthTokens", "apikey", "personalAccessToken", "bedrockAccessKeys", "agentIdentity", null].map((m) => codexKeyBilling(auth(m))), ["subscription", "subscription", "api", "api", "api", "unknown", "unknown"]);
   assert.equal(codexKeyBilling("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln"), "subscription", "a ChatGPT access token");
@@ -226,7 +226,7 @@ test("a Codex pass end to end: an API key is billed per use, a ChatGPT auth mode
   assert.deepEqual(cost.parts[0].usdByBilling, { subscription: Math.round((cost.usd - 0.5) * 1e6) / 1e6, api: 0.5 });
 });
 
-test("a stage mixing the subscription's figure and a relayed AI Gateway key's billed calls shows both parts everywhere", async () => {
+test("a stage mixing the subscription's figure and a relayed Vercel AI Gateway key's billed calls shows both parts everywhere", async () => {
   const cred = await credOf("claude", "plan", { claudeCodeOauthToken: "sk-ant-oat01-dummy" });
   const { usage, stored, body } = await stage({
     harness: "claude",

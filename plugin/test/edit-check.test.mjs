@@ -216,7 +216,7 @@ test("edit check: the merge pass judges on the gateway, hands an edit it cannot 
   const merge = trust.slice(trust.indexOf("export async function editedSincePlan("));
   assert.match(merge, /if \(m\.record && posted\.text !== null\) await stampPlan\(repo, issue, posted, m\.record, opts\);\n  if \(m\.said && progress\) await progress\(m\.said, \{ step: "edit", kept: m\.kept === true \}\);\n  return m\.state;/, "the verdict written on the plan comment, the kept edit said");
   assert.equal((await merged(record, { check: fakeDecider("requirement").check })).state, "changed");
-  // No AI Gateway key in this process (the dispatcher's job on Actions): a review stage judges it at its start.
+  // No Vercel AI Gateway key in this process (the dispatcher's job on Actions): a review stage judges it at its start.
   assert.equal((await merged(record, { check: openEditCheck({ inputs: {}, env: { GITHUB_ACTIONS: "true" } }) })).state, "unjudged");
   assert.equal((await merged(record, { check: openEditCheck({ inputs: { decisionRoute: "off" } }) })).state, "changed", "decision_route off: as before");
   // decision_route gateway: on Actions a stage job may hold the key this one lacks; locally every process reads one key file, so none can judge it.

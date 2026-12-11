@@ -15,7 +15,7 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
 import { PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
-import { CLI, GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv } from "./lib/harness.mjs";
+import { CLI, VERCEL_GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv } from "./lib/harness.mjs";
 import { TOOLCHAIN_RULE, claudeEnvText, localPackageManager, localToolchain, localTools, packageManagerOf, pinnedVersion, prepareCopilotHome, repositoryTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
 import { preparePendulumHome, realRoots, runnerLaunch } from "./lib/claude-runner.mjs";
@@ -42,6 +42,7 @@ import { drive } from "./lib/steps.mjs";
 import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
 import { deciderKind } from "./lib/decider.mjs";
+import { GATEWAY } from "./lib/adapters/decider.mjs";
 import { GENERATED_ATTR, MERGE_BASE_GIT, gitAtLeast, gitVersion } from "./lib/outbox.mjs";
 import { HOLDS_LABEL, HOLDS_TITLE } from "./lib/route-holds.mjs";
 import { publishOn, sealKey, sealKeyProblem, transcriptPolicy } from "./lib/seal.mjs";
@@ -140,21 +141,21 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
     for (const m of new Set([inputs.model, inputs.reviewerModel, inputs.subagentModel].filter(Boolean))) {
       // A promotional rate: WARN in the week before it ends, FAIL once it has (its runs are then of unknown cost).
       const promo = promoCodex("codex", m, { at: now });
-      const unpriced = unpricedCodex("codex", m, { gateway: !!inputs.codexGatewayKey, at: now });
+      const unpriced = unpricedCodex("codex", m, { gateway: !!inputs.codexVercelGatewayKey, at: now });
       if (promo) out.push(check("codex model", promo.status, promo.detail, "upgrade Pendulum to a release whose plugin/scripts/lib/codex-prices.json has OpenAI's current rate for it, or use another model with a row there"));
       else if (unpriced) out.push(WARN("codex model", unpriced, "use a model with a row in plugin/scripts/lib/codex-prices.json, or set a budget on the provider key"));
     }
     const key = inputs.codexApiKey || env.CODEX_API_KEY;
-    const gateway = inputs.codexGatewayKey;
+    const gateway = inputs.codexVercelGatewayKey;
     // A ChatGPT login never runs on GitHub Actions or the cloud sandbox (harness.mjs CODEX_LOGIN_REFUSED, #267).
-    if (env.GITHUB_ACTIONS && [gateway, key].some(chatgptLogin)) out.push(credential("codex", "FAIL", "the Codex credential is a ChatGPT login (an auth.json or its access token), not an API key", "OpenAI advises an API key for CI: set CODEX_API_KEY or PENDULUM_CODEX_GATEWAY_KEY to one, or run that account in local mode"));
+    if (env.GITHUB_ACTIONS && [gateway, key].some(chatgptLogin)) out.push(credential("codex", "FAIL", "the Codex credential is a ChatGPT login (an auth.json or its access token), not an API key", "OpenAI advises an API key for CI: set CODEX_API_KEY or PENDULUM_CODEX_VERCEL_GATEWAY_KEY to one, or run that account in local mode"));
     else if (gateway) {
-      if (env.PENDULUM_CODEX_GATEWAY_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_GATEWAY_KEY) out.push(credential("codex", "WARN", "PENDULUM_CODEX_GATEWAY_KEY is a job-level variable", "pass it as the codex_gateway_key input so only the harness child sees it"));
-      else out.push(credential("codex", "PASS", `PENDULUM_CODEX_GATEWAY_KEY present, step-scoped: Codex runs through the Vercel AI Gateway${key ? "; CODEX_API_KEY is set too and goes unused (the gateway key wins)" : ""}`));
+      if (env.PENDULUM_CODEX_VERCEL_GATEWAY_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_VERCEL_GATEWAY_KEY) out.push(credential("codex", "WARN", "PENDULUM_CODEX_VERCEL_GATEWAY_KEY is a job-level variable", "pass it as the codex_vercel_gateway_key input so only the harness child sees it"));
+      else out.push(credential("codex", "PASS", `PENDULUM_CODEX_VERCEL_GATEWAY_KEY present, step-scoped: Codex runs through the Vercel AI Gateway${key ? "; CODEX_API_KEY is set too and goes unused (the gateway key wins)" : ""}`));
       // Unused, but a job-level CODEX_API_KEY is still in the job's environment for every step.
       if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(credential("codex", "WARN", "CODEX_API_KEY is a job-level variable (unused: the gateway key wins)", "remove it from the job's env, or pass it as the codex_api_key input"));
       if (probe) out.push(await gatewayKeyProbe(gateway));
-    } else if (!key) out.push(credential("codex", "FAIL", "no Codex credential: PENDULUM_CODEX_GATEWAY_KEY and CODEX_API_KEY absent", "gh secret set PENDULUM_CODEX_GATEWAY_KEY (a Vercel AI Gateway key with a budget) or CODEX_API_KEY; the action passes it to the harness step only"));
+    } else if (!key) out.push(credential("codex", "FAIL", "no Codex credential: PENDULUM_CODEX_VERCEL_GATEWAY_KEY and CODEX_API_KEY absent", "gh secret set PENDULUM_CODEX_VERCEL_GATEWAY_KEY (a Vercel AI Gateway key with a budget) or CODEX_API_KEY; the action passes it to the harness step only"));
     else if (env.CODEX_API_KEY && env.GITHUB_ACTIONS && !env.PENDULUM_INPUT_CODEX_API_KEY) out.push(credential("codex", "WARN", "CODEX_API_KEY is a job-level variable", "pass it as the codex_api_key input so only the harness child sees it"));
     else out.push(credential("codex", "PASS", "CODEX_API_KEY present, step-scoped"));
     // Codex reports no service tier, and an OpenAI project can make Fast its default for every request that names none
@@ -222,15 +223,15 @@ export function ownerLimitChecks({ inputs, local = false, stage = {} }) {
 }
 
 /**
- * The gateway relay (lib/gateway-relay.mjs), when the worker secrets carry the AI Gateway key: it is relayed, never handed
+ * The gateway relay (lib/gateway-relay.mjs), when the worker secrets carry the Vercel AI Gateway key: it is relayed, never handed
  * over, so a harness the relay does not reach yet, or a machine without its forwarder's tools, Blocks every stage.
  */
 export function gatewayRelayChecks({ inputs, env = process.env, which = whichSync }) {
-  // An AI Gateway key under any other name (another case, or a gateway key's value): withheld from the worker.
+  // A Vercel AI Gateway key under any other name (another case, or a gateway key's value): withheld from the worker.
   const values = parseSecretValues(inputs.workerSecretValues);
   const ws = workerSecrets({ spec: inputs.workerSecrets, lookup: (src) => values.get(src) ?? (env.GITHUB_ACTIONS ? undefined : env[src]), pendulumKey: "" });
   const odd = unrelayedGatewayKeys(ws.env);
-  const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: an AI Gateway key under a name other than ${RELAYED_NAME}, so the worker never gets it (a gateway key is only ever relayed)`, `opt the key in as ${RELAYED_NAME}=SOURCE, the one name Pendulum relays`)] : [];
+  const out = odd.length ? [WARN("gateway relay", `${odd.map(nameLabel).join(", ")}: a Vercel AI Gateway key under a name other than ${RELAYED_NAME}, so the worker never gets it (a gateway key is only ever relayed)`, `opt the key in as ${RELAYED_NAME}=SOURCE, the one name Pendulum relays`)] : [];
   if (!parseWorkerSecrets(inputs.workerSecrets).entries.some((e) => e.name === RELAYED_NAME)) return out;
   const missing = ["bwrap", "socat"].filter((b) => !which(b, { PATH: SAFE_PATH }) && !(env.GITHUB_ACTIONS ? null : which(b, env)));
   return [...out, missing.length ? WARN("gateway relay", `${RELAYED_NAME} is relayed through a forwarder in each command's sandbox, which needs ${missing.join(" and ")} here: every stage Blocks before its run`, `install ${missing.map((b) => (b === "bwrap" ? "bubblewrap" : b)).join(" ")} (the Action does on GitHub's hosted runners)`) : PASS("gateway relay", `${RELAYED_NAME} stays in Pendulum's process; the worker's shell gets a relay token and PENDULUM_GATEWAY_URL, and each call counts against max_usd`)];
@@ -238,7 +239,7 @@ export function gatewayRelayChecks({ inputs, env = process.env, which = whichSyn
 
 /**
  * The worker secrets (lib/worker-secrets.mjs), when `worker_secrets` names any: each refused entry, each SOURCE with no
- * value here and each value equal to Pendulum's own AI Gateway key (compared in constant time, in this process; the worker
+ * value here and each value equal to Pendulum's own Vercel AI Gateway key (compared in constant time, in this process; the worker
  * withholds it) is a WARN; else one PASS naming what reaches the worker's shell. Values: `worker_secret_values` (a job,
  * a stage), else, off Actions, this shell's variables (a developer's doctor run for local mode). Names only, never a value.
  */
@@ -255,7 +256,7 @@ export function workerSecretChecks({ inputs, env = process.env, pendulumKey = ()
   const out = [];
   for (const r of ws.refused) out.push(WARN("worker secrets", `refused ${refusedEntry(r)}: ${REFUSAL_TEXT[r.code]}`, "remove it from worker_secrets (PENDULUM_WORKER_SECRETS); pass a key of its own as NAME=SOURCE"));
   if (ws.missing.length) out.push(WARN("worker secrets", `no value here for ${ws.missing.map(nameLabel).join(", ")}`, "on Actions and in a cloud sandbox add a SOURCE=value line for each to the repository secret PENDULUM_WORKER_SECRET_VALUES (the workflow passes it as worker_secret_values); in local mode export each in the shell that runs pendulum serve"));
-  if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own AI Gateway key, so the worker does not get it`, "give the worker a dedicated key with a budget of its own; Pendulum's AI_GATEWAY_API_KEY stays Pendulum's"));
+  if (ws.pendulumKey.length) out.push(WARN("worker secrets", `${ws.pendulumKey.map(nameLabel).join(", ")}: the same value as Pendulum's own Vercel AI Gateway key, so the worker does not get it`, "give the worker a dedicated key with a budget of its own; Pendulum's PENDULUM_VERCEL_AI_GATEWAY_KEY stays Pendulum's"));
   const given = ws.entries.filter((e) => ws.env[e.name] !== undefined);
   // PENDULUM_LOCAL_ENV naming a worker secret would hand it to every local stage's every command (lib/local.mjs
   // localBaseEnv leaves such names out; the warning says why the stage does not get it).
@@ -294,12 +295,12 @@ export async function copilotWriteProbe({ repo, token }) {
 export async function gatewayKeyProbe(key, { fetchFn = fetch } = {}) {
   let status = 0;
   try {
-    status = (await fetchFn(`${GATEWAY_CODEX_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) })).status;
+    status = (await fetchFn(`${VERCEL_GATEWAY_CODEX_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) })).status;
   } catch {
     status = 0;
   }
-  if (status === 200) return PASS("codex gateway key", "the Vercel AI Gateway accepts PENDULUM_CODEX_GATEWAY_KEY (its Codex model list, no charge)");
-  if (status === 401 || status === 403) return FAIL("codex gateway key", `the Vercel AI Gateway refused PENDULUM_CODEX_GATEWAY_KEY (HTTP ${status})`, "make a new AI Gateway key in the Vercel team that holds the credits, then gh secret set PENDULUM_CODEX_GATEWAY_KEY");
+  if (status === 200) return PASS("codex gateway key", "the Vercel AI Gateway accepts PENDULUM_CODEX_VERCEL_GATEWAY_KEY (its Codex model list, no charge)");
+  if (status === 401 || status === 403) return FAIL("codex gateway key", `the Vercel AI Gateway refused PENDULUM_CODEX_VERCEL_GATEWAY_KEY (HTTP ${status})`, "make a new Vercel AI Gateway key in the Vercel team that holds the credits, then gh secret set PENDULUM_CODEX_VERCEL_GATEWAY_KEY");
   return WARN("codex gateway key", status ? `the gateway's model list answered HTTP ${status}` : "the gateway did not answer", "run doctor --probe again; an Objective would fail the same way if it persists");
 }
 
@@ -655,23 +656,23 @@ export function pluginVersionCheck(text, version = PENDULUM_VERSION) {
 }
 
 /**
- * Which decider this repository's stages use (lib/decider.mjs): the AI Gateway's decision models with a usable key, else
+ * Which decider this repository's stages use (lib/decider.mjs): the Vercel AI Gateway's decision models with a usable key, else
  * the stage's own harness on its login (decision_route auto), else none. A PASS each way; a local key file Pendulum
  * refuses (any code but no-key) is a WARN, since the gateway was meant.
  */
 export function deciderCheck({ inputs, env = process.env, home = homedir() }) {
   const kind = deciderKind({ inputs, env, home });
   const offText = "every red goes to the fix pass, no drift check runs, every answer commit after the review gets a review pass, a send-back's conflict pass is checked by matching commits, a writer's comment resumes a Question unjudged, a red after a fix pass the exact checks cannot judge Blocks, any edit to an Objective's text after its plan makes it stale, a fix pass's toolchain change outside its scope is refused unjudged, a plan-time Question about another repository is answered by no comment, and a writer's comment no pass has read holds a reviewed PR's merge until the review stage applies it";
-  if (kind.name === "off") return PASS("decision calls", kind.route === "off" ? `off (decision_route off): ${offText}` : `off: decision_route gateway and no AI Gateway key (${kind.code}), so ${offText}`);
-  if (kind.name === "ai-gateway") return PASS("decision calls", `the AI Gateway's decision models (triage ${inputs.triageModel || TRIAGE_MODEL}, drift ${inputs.driftModel || DRIFT_MODEL})`);
+  if (kind.name === "off") return PASS("decision calls", kind.route === "off" ? `off (decision_route off): ${offText}` : `off: decision_route gateway and no Vercel AI Gateway key (${kind.code}), so ${offText}`);
+  if (kind.name === GATEWAY.kind) return PASS("decision calls", `the ${GATEWAY.label}'s decision models (triage ${inputs.triageModel || TRIAGE_MODEL}, drift ${inputs.driftModel || DRIFT_MODEL})`);
   const harness = inputs.harness ? `the stage's own harness (${inputs.harness})` : "the stage's own harness";
   // On Copilot each such call is a prompt of its own: one premium request, billed to the seat as AI credits (#565).
   const copilot = inputs.harness === "copilot";
-  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
-  if (kind.code !== "no-key") return WARN("decision calls", text, "fix ~/.config/pendulum/ai-gateway-key as docs/LOCAL.md says (a regular file, chmod 600, in a ~/.config/pendulum no harness can read), or remove it");
+  const text = `${harness} on its login, one short call with no tools per question (triage, drift, the answer gate, the rebase check, the answer check, the fix-progress check, the edit check, the fence check, the comment check, the plan-answer check): no Vercel AI Gateway key (${kind.code})${copilot ? "; on Copilot each call costs one premium request, billed to the seat as AI credits" : ""}`;
+  if (kind.code !== "no-key") return WARN("decision calls", text, "fix ~/.config/pendulum/vercel-ai-gateway-key as docs/LOCAL.md says (a regular file, chmod 600, in a ~/.config/pendulum no harness can read), or remove it");
   // Pendulum's own key, never a worker secret: the worker's keys are the worker's.
-  const ownKey = env.GITHUB_ACTIONS ? "the workflow's `ai_gateway_api_key` input (the repository secret AI_GATEWAY_API_KEY)" : "~/.config/pendulum/ai-gateway-key as docs/LOCAL.md says";
-  if (copilot) return WARN("decision calls", text, `give Pendulum its own AI Gateway key (${ownKey}) so the gateway's decision models answer them, or set decision_route off to make none`);
+  const ownKey = env.GITHUB_ACTIONS ? "the workflow's `vercel_ai_gateway_key` input (the repository secret PENDULUM_VERCEL_AI_GATEWAY_KEY)" : "~/.config/pendulum/vercel-ai-gateway-key as docs/LOCAL.md says";
+  if (copilot) return WARN("decision calls", text, `give Pendulum its own Vercel AI Gateway key (${ownKey}) so the gateway's decision models answer them, or set decision_route off to make none`);
   return PASS("decision calls", text);
 }
 
@@ -2078,7 +2079,7 @@ export function gitCheck(present, version) {
   if (!version) return WARN("git", "present; its version could not be read", `use git ${min} or later`);
   const v = version.join(".");
   if (gitAtLeast(version, MERGE_BASE_GIT)) return PASS("git", v);
-  return WARN("git", `git ${v} is older than ${min} and has no \`git merge-tree --merge-base\`: with a decider (the AI Gateway's model, or the stage's harness) every send-back's conflict pass Blocks (with decision_route off its commits are matched), and a review after a rebase reads the whole PR again`, `install git ${min} or later`);
+  return WARN("git", `git ${v} is older than ${min} and has no \`git merge-tree --merge-base\`: with a decider (the Vercel AI Gateway's model, or the stage's harness) every send-back's conflict pass Blocks (with decision_route off its commits are matched), and a review after a rebase reads the whole PR again`, `install git ${min} or later`);
 }
 
 export { srtVersion };

@@ -1,7 +1,7 @@
 // The spend of decision calls made outside any stage (#479): the dispatcher's, the launcher's and local mode's (`serve`
 // and the CLI) answer, comment, edit and lapse checks, and a stage's edit check when its harness's credential could not be read, which
-// only the AI Gateway answers (decider.mjs openDecider with no stage). Each call is booked here, its price still
-// settling (adapters/decider-ai-gateway.mjs), for the Objective and repository it is about. Its cost is then written
+// only the gateway answers (decider.mjs openDecider with no stage). Each call is booked here, its price still
+// settling (the adapter's `spend.settled`), for the Objective and repository it is about. Its cost is then written
 // as one line per UTC day (logic.mjs decisionSpendMarker) into a record the check writes anyway (carryDecisionSpend:
 // the answer check's answered record or unanswered notice, the merge pass's read record), so it costs no comment and no
 // call; or, where the check writes no record, into the one decisions comment of the process's role on the issue
@@ -14,7 +14,7 @@ import { listComments, rest } from "./github.mjs";
 import { log } from "./inputs.mjs";
 import { drive } from "./steps.mjs";
 import { decisionSpendEntries, decisionSpendMarker, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
-import { roundCallUsd } from "./adapters/decider-ai-gateway.mjs";
+import { GATEWAY, roundCallUsd } from "./adapters/decider.mjs";
 import { LOOKUP_MAX_MS } from "./gateway-relay.mjs";
 
 /** The roles that write a decisions comment of their own: one comment per role and Objective, its only writer. */
@@ -77,7 +77,7 @@ export async function takeDecisionSpend(repo, issue, { timeoutMs = SETTLE_MS } =
 
 const money = (n) => `$${n.toFixed(4)}`;
 /** A day's line as a reader sees it, then its marker. */
-const dayLines = (d) => `- ${d.date}: ${d.calls} call${d.calls === 1 ? "" : "s"} through the AI Gateway, ${money(d.usd)} known${d.usdUnknown ? ` plus ${d.usdUnknown} of unknown cost` : ""}\n${decisionSpendMarker(d)}`;
+const dayLines = (d) => `- ${d.date}: ${d.calls} call${d.calls === 1 ? "" : "s"} through the ${GATEWAY.label}, ${money(d.usd)} known${d.usdUnknown ? ` plus ${d.usdUnknown} of unknown cost` : ""}\n${decisionSpendMarker(d)}`;
 
 /** The text a record carries for `days` (takeDecisionSpend's): "" for none. */
 export const decisionSpendText = (days) => (days.length ? `\nPendulum's decision calls about this Objective outside a stage, by UTC day:\n${days.map(dayLines).join("\n")}` : "");

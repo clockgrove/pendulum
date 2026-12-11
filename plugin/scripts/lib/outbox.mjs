@@ -25,6 +25,7 @@ import { untarAsAgent } from "./untar.mjs";
 import { entriesProblem, patchFiles, patchTextProblem, rawEntries } from "./handover.mjs";
 import { addedOf, allChanged, hunkHeld, hunkView, hunksOf, keptInput, linesHeld, removesAny } from "./kept.mjs";
 import { PROSE_ATTRS, isProse, proseAttrs, sentenceMerge } from "./sentences.mjs";
+import { GATEWAY } from "./adapters/decider.mjs";
 
 /** Why a push that carries a held secret is refused: Pendulum's own words, never the value. */
 export const SECRET_PUSH_REASON = "the branch carries a worker secret's value (in a commit's change or message), so nothing was pushed: remove it from the branch's history and rotate the key";
@@ -671,7 +672,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     if (!open.paths.length) return "";
     try {
       const left = await keptLeft({ ...open, from, judge, maxMs });
-      // No decision model (no AI Gateway key) and a path not exactly the branch's: the commits are matched as before,
+      // No decision model (no gateway key) and a path not exactly the branch's: the commits are matched as before,
       // so no stage without a decider Blocks a rebase the commit match passes.
       return left ?? (await commitsLeft({ from, onto, head }));
     } catch (e) {
@@ -1246,7 +1247,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
         if (await inHead(c.id)) continue;
         lost.push(c.id);
       }
-      if (lost.length) return `the branch it left drops ${lost.length} of the Objective's commit(s) (${lost.map((id) => id.slice(0, 7)).join(", ")}); with an AI Gateway key Pendulum decides this on content`;
+      if (lost.length) return `the branch it left drops ${lost.length} of the Objective's commit(s) (${lost.map((id) => id.slice(0, 7)).join(", ")}); with a ${GATEWAY.label} key Pendulum decides this on content`;
     } catch (e) {
       log(`rebase check: ${String(e?.message || e).slice(0, 200)}`);
       return "Pendulum could not compare the rebased branch with the branch before it";

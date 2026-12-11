@@ -481,7 +481,7 @@ test("#479 cost: decision calls outside a stage (the decision-spend lines in Pen
   assert.equal(row.cost.usdUnknown, 1);
   assert.deepEqual(row.cost.usdUnknownWhy, ["decision"]);
   assert.ok(Math.abs((row.cost.usdByBilling?.api ?? 0) - 0.0031) < 1e-9, "billed to the gateway key: `api`");
-  assert.match(row.cost.basis, /includes 0\.0031 USD of decision calls outside a stage \(the AI Gateway's cost, 2 comment\(s\)\)/);
+  assert.match(row.cost.basis, /includes 0\.0031 USD of decision calls outside a stage \(the Vercel AI Gateway's cost, 2 comment\(s\)\)/);
   // With usage artifacts too (#506's withLines matches records to spend lines): the decision calls stay rows of their own,
   // never a stand-in and never matched to a stage's record or line, counted once.
   const claudeArtifact = { harness: "claude", model: "claude-opus-5-5", artifact: "pendulum-usage-63/result.json", usd: 1.5, tokens: { input: 1, output: 1, cached: 0, written: 0 }, runs: 1, basis: "harness-reported: total_cost_usd, modelUsage (sub-agents included)" };

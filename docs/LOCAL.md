@@ -54,7 +54,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 3. **Copilot only:** create a fine-grained token with Copilot Requests (Read) from a user with a Copilot seat.
    Save it to `~/.config/pendulum/copilot-token`, export `COPILOT_GITHUB_TOKEN`, or declare it as an account ([Accounts](#accounts)).
    Copilot's sandbox uses a home Pendulum owns, so your own `copilot login` is not used.
-4. **Optional, the AI Gateway key:** save a Vercel AI Gateway key to `~/.config/pendulum/ai-gateway-key` (chmod 600).
+4. **Optional, Pendulum's Vercel AI Gateway key:** save it to `~/.config/pendulum/vercel-ai-gateway-key` (chmod 600).
    It answers Pendulum's decision calls: red-check triage, the drift advisory, the answer gate, the lapse check and the other checks (ADAPTERS.md, Decision model).
    - Without it, the stage's own harness answers them on the stage's account, and the lapse check is not asked.
    - Only Pendulum's own process reads the file, never through an environment variable.
@@ -255,7 +255,7 @@ A `--here` run writes no spend and is not counted.
 
 Each figure says how it is billed:
 - "API-equivalent at list prices, on the subscription": a claude.ai login, `CLAUDE_CODE_OAUTH_TOKEN`, or a Codex ChatGPT login.
-- Bare dollars, per use: `ANTHROPIC_API_KEY`, an `apiKeyHelper`, a Console login, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex, a Codex API key, or the AI Gateway.
+- Bare dollars, per use: `ANTHROPIC_API_KEY`, an `apiKeyHelper`, a Console login, `ANTHROPIC_AUTH_TOKEN`, Bedrock, Vertex, a Codex API key, or the Vercel AI Gateway.
 - "Copilot AI credits, billed to the seat": Copilot.
 - "billing not recorded": a custom `ANTHROPIC_BASE_URL` with no key, an unknown key source, Claude paid extra usage (`isUsingOverage`), or no sign either way.
 
@@ -377,7 +377,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
 - **A stage that ends without an exit record** (killed, crashed) keeps its lease, and the lapse check decides whether `serve` resumes it.
   - `same_again` at triage's confidence floor (0.7 by default) Blocks at once.
   - `transient` resumes it; the `PENDULUM_LOCAL_LAPSE_MAX`-th lapse in a row (3) Blocks.
-  - With no verdict, or no AI Gateway key, it resumes once, and a second such end in a row Blocks.
+  - With no verdict, or no Vercel AI Gateway key, it resumes once, and a second such end in a row Blocks.
   - The Block (cause `pendulum`) names the stage, its exit code or signal, the check's verdict and the path of its log on this machine (home shown as `~`).
 - **The loop is away:** a `pendulum:local` Objective whose lease expired waits `claim_pause_hours` (a day) for `serve` on that machine, then Blocks with cause `setup`.
   An owed review counts its day from the later of its delivery and its last `pendulum:review` label.
@@ -485,7 +485,7 @@ An account that fails the harness checks is skipped and rechecked in ten minutes
 A paused Objective moves by itself to a free account at the next tick.
 
 **Quota left** comes from each stage's `result.json` (`quota`): Claude Code reports it on a claude.ai subscription, Codex on a ChatGPT login.
-API keys, the AI Gateway and Copilot report none.
+API keys, the Vercel AI Gateway and Copilot report none.
 `serve` shares the newest readings in `~/.cache/pendulum/holds/<name>.quota.json`; a reading counts until its window resets.
 
 **A limit with no reset** (Copilot always; Codex when it names none) pauses a stage automatic choice picked, instead of Blocking it.
@@ -512,13 +512,13 @@ A worker that must spend through the repository's own key gets it only when the 
 - `PENDULUM_WORKER_SECRETS: AI_GATEWAY_API_KEY=WORKER_AI_GATEWAY_API_KEY` in the workflow's env block (or your shell);
 - `export WORKER_AI_GATEWAY_API_KEY=...` in the shell that runs `pendulum serve`.
 
-An AI Gateway key goes through Pendulum's relay, which keeps the key outside the sandbox, so the worker gets a relay token and `PENDULUM_GATEWAY_URL`.
+A Vercel AI Gateway key goes through Pendulum's relay, which keeps it outside the sandbox: the worker gets a relay token and `PENDULUM_GATEWAY_URL`.
 That needs `socat` and `bwrap`, but no `PENDULUM_LOCAL_DOMAINS` entry.
 Any other secret reaches the harness as it is; add its provider's host to `PENDULUM_LOCAL_DOMAINS`.
 
 Only the worker's harness gets them, never setup, install, validation or the reviewer.
 A secret also named in `PENDULUM_LOCAL_ENV` is withheld, because that would hand it to every command.
-Use a dedicated key with its own budget; Pendulum's own `ai-gateway-key` is refused.
+Use a dedicated key with its own budget; Pendulum's own `vercel-ai-gateway-key` is refused.
 
 ## Databases
 

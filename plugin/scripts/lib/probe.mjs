@@ -91,7 +91,7 @@ export function missingWorkerSecrets(spec = "", env = {}) {
  */
 export function gapFixes({ hosts = [], sockets = [], secrets = [], commands = [] }, { route = "local", spec = "", relayed = [] } = {}) {
   const rows = [];
-  // `relayed`: hosts the worker reaches only through Pendulum's gateway relay (its AI Gateway key's), never directly.
+  // `relayed`: hosts the worker reaches only through Pendulum's gateway relay (its Vercel AI Gateway key's), never directly.
   for (const host of hosts.filter((h) => !relayed.includes(h))) {
     if (!isSandboxHost(host)) rows.push({ kind: "host", subject: host, fix: `not a host name a sandbox entry can allow: the command that reaches it ${CI_FIX}` });
     else if (route === "runner") rows.push({ kind: "host", subject: host, fix: `add \`${host}\` to the workflow's allowed_domains input (PENDULUM_ALLOWED_DOMAINS in its env block)` });
