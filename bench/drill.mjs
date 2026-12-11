@@ -41,8 +41,10 @@
  * `node bench/drill.mjs --repo OWNER/NAME --scenario NAME`: one scratch scenario (bench/lib/scenarios.mjs), a GitHub
  * path proven by a real run: happy-path, behind-no-queue (#744), merge-race (#760), person-thread (#752), conflict-pass
  * (#740, #763), cross-os-sandbox, split-question (#798), safety-only (#736, #796), hand-over (#691, #705), base-red (#727)
- * or unproven-entry (#792). It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
- * the start and stops past it, restores every repository setting it changed and closes what it opened on every exit,
+ * or unproven-entry (#792); `--scenario fresh-repo` (#1009) takes no --repo: it creates its own private
+ * clockgrove/pendulum-fresh-<UTC stamp>, needs a person to save that repository's token, and deletes it at the end.
+ * It files its Objectives as the drill does, drives GitHub around them, prints its time bound at the start and stops
+ * past it, restores every repository setting it changed and closes what it opened on every exit,
  * and prints one PASS, FAIL or NOT EXERCISED line with its evidence (issue, PR, merge time, the finish card's dollars). It starts only
  * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail (a scenario that needs credentials or a route
  * scratch does not have fails with what is missing, and writes nothing), 2 not started (the repository guard or the
@@ -62,7 +64,7 @@
  *
  *   --select-for BASE..HEAD  print the scenarios `git diff --name-only BASE..HEAD` (in this checkout) selects, one per
  *                            line with the changed files that matched (each scenario's `covers`); the happy path always.
- *                            cross-os-sandbox and safety-only are never selected. No GitHub call
+ *                            cross-os-sandbox, safety-only and fresh-repo are never selected. No GitHub call
  *   --run-selected RANGE     run that selection, every scenario at once, across the scratch set (lib/scenarios.mjs
  *                            releasePlan): those that change nothing shared on clockgrove/pendulum-scratch, each that
  *                            changes settings or main (`shared`) alone on its own spare, -2 to -5, in a fixed order; one
@@ -80,7 +82,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { promisify } from "node:util";
 import { awaitUsage } from "./lib/collect.mjs";
-import { doctorRefusal, EXIT, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
+import { doctorRefusal, EXIT, FRESH_PREFIX, releasePlan, releaseRefusal, runScenario, SCENARIOS, SCRATCH, scenarioRepoAllowed, selectScenarios } from "./lib/scenarios.mjs";
 import { DRAFT_LABEL } from "../plugin/scripts/lib/activation.mjs";
 import { ghApi } from "./lib/gh.mjs";
 import { landFiles } from "./lib/land.mjs";
@@ -109,7 +111,7 @@ if (values.help) {
   process.exit(0);
 }
 if (values.list) {
-  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", fails unless scratch has its setup" : ""}${s.unreliable ? ", closest reliable proof" : ""}${s.selectable === false ? ", never in a release check" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
+  for (const s of SCENARIOS) process.stdout.write(`${s.name} (${s.issues}), bound ${s.minutes} min${s.needsText ? ", fails unless scratch has its setup" : ""}${s.unreliable ? ", closest reliable proof" : ""}${s.selectable === false ? ", never in a release check" : ""}${s.fresh ? ", creates its own repository (no --repo)" : ""}\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
   process.exit(0);
 }
 const range = values["select-for"] ?? values["run-selected"];
@@ -130,6 +132,12 @@ if (range !== undefined) {
     process.exit(0);
   }
   await runSelected(picked, line, range.split(/\.\.\.?/)[1]);
+}
+const writeOut = (file, report) => file && writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
+// A scenario that makes its own repository (fresh-repo) is given none: runScenario names it.
+if (SCENARIOS.find((s) => s.name === values.scenario)?.fresh) {
+  for (const flag of ["repo", "allow-repo", "shared", "local"]) if (values[flag] !== undefined) usage(`--scenario ${values.scenario} creates its own repository (${FRESH_PREFIX}<UTC stamp>); --${flag} does not apply`);
+  await runScenario(values.scenario, { repo: null, file: null, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut });
 }
 if (!values.repo || !/^[^/]+\/[^/]+$/.test(values.repo)) usage("Give --repo OWNER/NAME");
 if (/^clockgrove\/(pendulum|clockgrove)$/.test(values.repo)) usage("the drill runs only on a scratch repository");
@@ -175,7 +183,6 @@ async function fileObjective(o, { onFiled = () => {} } = {}) {
 if (values.scenario !== undefined) {
   if (!SCENARIOS.some((s) => s.name === values.scenario)) usage(`--scenario is one of ${SCENARIOS.map((s) => s.name).join(", ")}`);
   if (values.local) usage("a scenario runs on the Actions route; --local does not apply");
-  const writeOut = (file, report) => file && writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
   await runScenario(values.scenario, { repo, file: fileObjective, dryRun: !!values["dry-run"], out: values.out ?? null, writeOut, allowRepo: values["allow-repo"] ?? null, shared: !!values.shared });
 }
 

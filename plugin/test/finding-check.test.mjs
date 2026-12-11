@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -1334,3 +1334,16 @@ test("#911: in a round the stage takes itself, answers with no verdict still put
     const d = await exitOn(null, { open: [{ id: 300, path: "src/c.ts", line: 4 }], unjudged: [{ id: 300, error: "unavailable" }], stay: true });
     assert.deepEqual([d.names.includes("label"), d.result.relabelled, d.result.stay, d.result.rerun], [true, true, undefined, true]);
   }));
+
+test("#1006: on a split part that is not the last, a reply naming a plan item the ledger holds open for a later part has that item shown to the re-check; on the last part, or naming an item delivered or unknown, it is judged as any other", async () => {
+  const open = [{ id: "i2", text: "fixture personalities and both-pack proofs", acceptance: ["2"] }];
+  const notLast = { number: 1, last: false, claimed: [], deferred: [], left: ["i2"], open };
+  const seen = [];
+  const check = { model: "m", judge: async (items) => (seen.push(items[0].later ?? null), items.map((it) => ({ id: it.id, verdict: "unresolved", reason: "" }))) };
+  const judge = (part, later) => judgeAnswers({ repoFull: REPO.full, prNumber: 12, findings: [{ id: 5, path: "a.js", line: 1, body: "acceptance 2: no fixture personalities" }], repliesText: JSON.stringify([{ id: 5, body: "Plan item i2 delivers this.", later }]), check, part });
+  await judge(notLast, "i2");
+  await judge({ ...notLast, last: true }, "i2");
+  // i1 was booked by an earlier part's merge (or was never in the plan): the ledger does not hold it open.
+  await judge(notLast, "i1");
+  assert.deepEqual(seen, [open[0], null, null]);
+});
