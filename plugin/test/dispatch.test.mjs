@@ -290,10 +290,41 @@ test("#715: GitHub's 304 is counted apart from the calls its rate limit counts, 
   assert.deepEqual(calls.by.get("repo"), { n: 2, free: 1 });
   // The quota left is the token's, by a tag of its SHA-256 (token "t": e3b98a), never the token.
   assert.deepEqual([...calls.left], [["core@e3b98a", 4321]]);
-  assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted, 1 answered 304 (not counted): repo 2 (+1 304); quota left: core@e3b98a 4321");
+  assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted (2 core, 0 GraphQL), 1 answered 304 (not counted): repo 2 (+1 304); quota left: core@e3b98a 4321");
   // Every read of a tick goes with its page's last ETag, and serve keeps the pages across its ticks.
   assert.match(source("dispatch.mjs"), /const opts = \{ token, notice, cache: readCache \?\? new Map\(\) \};/);
   assert.match(source("local.mjs"), /readCache: \(this\.timelines \?\?= new ReadCache\(\)\), kept: \(this\.kept \?\?= new Map\(\)\) \}\);/);
+});
+
+test("#1020: calls Pendulum already knows the answer to are not made; the calls line splits core from GraphQL", async () => {
+  const { callsLine, closedSince, noteCall } = await import("../scripts/lib/github.mjs");
+  const { workflowFileReader } = await import("../scripts/lib/triage.mjs");
+  const { variablesHeld } = await import("../scripts/local.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  // The closed-Objectives listing asks one URL an hour, so its kept page can answer 304.
+  const at = Date.parse("2026-12-10T09:05:00Z");
+  assert.deepEqual([closedSince(at), closedSince(at + 50 * 60_000), closedSince(at + 56 * 60_000)], ["2026-12-10T09:00:00.000Z", "2026-12-10T09:00:00.000Z", "2026-12-10T10:00:00.000Z"]);
+  // A refused variables read stands an hour for the token refused, and a new token asks at once.
+  const refusal = { refused: 403, refusedWith: "t", refusedAt: at };
+  assert.deepEqual([variablesHeld({ ...refusal, token: "t", now: at + 59 * 60_000 }), variablesHeld({ ...refusal, token: "t", now: at + HOUR }), variablesHeld({ ...refusal, token: "u", now: at + 60_000 })], [true, false, false]);
+  // A workflow file at the head is read from the stage's clone: no repository or token to reach GitHub with is needed.
+  const dir = mkdtempSync(join(tmpdir(), "wf-"));
+  const git = (...a) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  git("init", "-q");
+  mkdirSync(join(dir, ".github/workflows"), { recursive: true });
+  writeFileSync(join(dir, ".github/workflows/ci.yml"), "name: CI\n");
+  git("add", ".");
+  git("commit", "-qm", "ci");
+  const read = workflowFileReader({ repo: null, sha: git("rev-parse", "HEAD"), token: null, dir });
+  assert.equal(await read(".github/workflows/ci.yml"), "name: CI\n");
+  // GraphQL's calls are named apart from core's.
+  const calls = { by: new Map(), left: new Map() };
+  noteCall(calls, "repo", 200, new Headers(), "t");
+  noteCall(calls, "graphql", 200, new Headers(), "t");
+  assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted (1 core, 1 GraphQL), 0 answered 304 (not counted): repo 1, graphql 1; quota left: not seen");
 });
 
 test("#911: a settle-loop read made before the tick's first merge is not used after it", async () => {

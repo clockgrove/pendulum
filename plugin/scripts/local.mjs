@@ -117,6 +117,10 @@ export const stageModels = (inputs, stage) => (stage === "review" ? [inputs?.rev
 
 /** How long an account automatic choice picked counts as just started in this loop before its stage's start is recorded. */
 const PICK_MS = 60_000;
+/** How long a refused variables read (403, 404) stands before it is asked again with the same token (#1020). */
+const VARIABLES_REFUSED_MS = 60 * 60_000;
+/** Whether readVariables keeps a refusal without asking: the same token, refused less than VARIABLES_REFUSED_MS ago. */
+export const variablesHeld = ({ refused, refusedWith, refusedAt, token, now }) => !!refused && refusedWith === token && now - refusedAt < VARIABLES_REFUSED_MS;
 /** An account in a hold's log line and reason: the harness alone for the one named after it (none declared). */
 const limitName = (harness, account) => (account === harness ? harness : `${harness} account ${account}`);
 /**
@@ -4071,10 +4075,12 @@ export class Local {
    * the local token (an unchanged list costs no rate limit), at the start and with each settings read
    * (refreshSettings). A token without Variables: read (403, 404) is said once, with the fix, and the workflow's values
    * stand until a read gets through; any other failure is said once and keeps the last read. Returns `read`, `refused`,
-   * `failed` (the error in `variablesError`) or `none` (no repository or token to read with).
+   * `failed` (the error in `variablesError`) or `none` (no repository or token to read with). A refusal is not asked
+   * again for VARIABLES_REFUSED_MS with the same token: it is not kept as a 304 is, so each ask would cost a call (#1020).
    */
-  async readVariables() {
+  async readVariables({ now = Date.now() } = {}) {
     if (!this.repo || !this.token) return "none";
+    if (variablesHeld({ refused: this.variablesRefused, refusedWith: this.variablesRefusedToken, refusedAt: this.variablesRefusedAt, token: this.token, now })) return "refused";
     this.variablesCache ??= new Map();
     let r;
     try {
@@ -4089,6 +4095,8 @@ export class Local {
     if (r.refused) {
       if (this.variablesRefused !== r.refused) log(variablesRefusedLine(r.refused));
       this.variablesRefused = r.refused;
+      this.variablesRefusedToken = this.token;
+      this.variablesRefusedAt = now;
       this.variables = {};
       return "refused";
     }

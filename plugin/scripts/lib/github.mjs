@@ -212,7 +212,9 @@ export function callsLine({ by, left, since }, now = Date.now()) {
   const shown = all.slice(0, CALLS_SHOWN).map(([k, c]) => `${k} ${c.n}${c.free ? ` (+${c.free} 304)` : ""}`);
   const more = all.length > CALLS_SHOWN ? `, ${all.length - CALLS_SHOWN} more purpose(s) ${all.slice(CALLS_SHOWN).reduce((s, [, c]) => s + c.n, 0)}` : "";
   const quota = [...left].map(([q, n]) => `${q} ${n}`).join(", ");
-  return `GitHub calls in the last ${Math.round((now - since) / 60_000)} min: ${counted} counted, ${free} answered 304 (not counted)${all.length ? `: ${shown.join(", ")}${more}` : ""}; quota left: ${quota || "not seen"}`;
+  // GraphQL's points are a budget of their own: the core count is the rest (#1020).
+  const graphqlCalls = all.find(([k]) => k === "graphql")?.[1].n ?? 0;
+  return `GitHub calls in the last ${Math.round((now - since) / 60_000)} min: ${counted} counted (${counted - graphqlCalls} core, ${graphqlCalls} GraphQL), ${free} answered 304 (not counted)${all.length ? `: ${shown.join(", ")}${more}` : ""}; quota left: ${quota || "not seen"}`;
 }
 const CALLS_SHOWN = 12;
 
@@ -919,14 +921,19 @@ export async function getIssue(repo, number, opts) {
   return rest(`repos/${repo.full}/issues/${number}`, opts);
 }
 
+/** recentlyClosedByLabel's `since` for a window opening at `from` (ms): the hour it falls in, so one URL an hour. */
+export const closedSince = (from) => new Date(Math.floor(from / 3600_000) * 3600_000).toISOString();
+
 /**
- * Issues with the label closed in the last `hours` (for the Done reconcile). Never a conditional read: its URL (a
- * `since` of now) differs at every call, so a kept copy would never be asked for again (#715).
+ * Issues with the label closed and updated in the last `hours` (for the Done reconcile). Its `since` is on the hour, so
+ * the URL stays one for an hour and the read is conditional with the caller's `cache` (#1020: an unchanged list answers
+ * 304, which the rate limit does not count); the hour's extra issues are left out here.
  */
 export async function recentlyClosedByLabel(repo, label, hours, opts) {
-  const since = new Date(Date.now() - hours * 3600_000).toISOString();
-  const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, cache: null, paginate: true });
-  return (items || []).filter((i) => !i.pull_request);
+  const from = Date.now() - hours * 3600_000;
+  const since = closedSince(from);
+  const items = await rest(`repos/${repo.full}/issues?state=closed&labels=${encodeURIComponent(label)}&since=${since}&per_page=100`, { ...opts, paginate: true });
+  return (items || []).filter((i) => !i.pull_request && !(Date.parse(i.updated_at) < from));
 }
 
 /**
