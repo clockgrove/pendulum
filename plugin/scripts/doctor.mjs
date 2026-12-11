@@ -14,6 +14,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { appPermissionsText, mintInstallationToken, noticeAppExtra } from "./lib/app-token.mjs";
 import { PLUGIN_ROOT, installChoice, installCommand } from "./lib/checkout.mjs";
+import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { CLI, GATEWAY_CODEX_URL, MODEL_SECRET_KEYS, claudeLocalCheck, codexGatewayOf, codexRunner, copilotRunner, copilotSandboxCheck, credentialEnv, harnessCommand, hasApiCredential, scrubbedEnv } from "./lib/harness.mjs";
 import { TOOLCHAIN_RULE, claudeEnvText, localPackageManager, localToolchain, localTools, packageManagerOf, pinnedVersion, prepareCopilotHome, repositoryTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { tarAsAgent, untarAsAgent } from "./lib/untar.mjs";
@@ -2474,7 +2475,8 @@ export function localToolchainRows({ checkout, env = process.env, commands = loc
 /**
  * Local mode with Claude Code on Linux: its sandbox's start and confinement (`claude sandbox: start`), by the probe every
  * local Claude Code stage runs first (harness.mjs claudeLocalCheck), around a throwaway clone (this checkout's package.json
- * only) in a directory of Pendulum's own, with the stage's toolchain and outer sandbox as a stage gets them.
+ * only) in a directory of Pendulum's own, with the stage's toolchain and outer sandbox as a stage gets them. It fills
+ * this machine's package-manager cache (lib/pm-cache.mjs) as a stage's start does.
  */
 export async function claudeLocalStart({ checkout, env = process.env, commands = localCommands(checkout, env), check = claudeLocalCheck }) {
   const ws = mkdtempSync(join(dirname(stageTmpBase()), "doctor-"));
@@ -2487,6 +2489,9 @@ export async function claudeLocalStart({ checkout, env = process.env, commands =
     await exec("git", ["init", "-q", clone], { env: { PATH: env.PATH || SAFE_PATH } });
     // What resolves the stage's tools (package.json's packageManager and scripts, the version pins), nothing else.
     for (const f of ["package.json", ".tool-versions", "mise.toml", ".mise.toml", ".python-version", ".ruby-version"]) if (existsSync(join(checkout, f))) copyFileSync(join(checkout, f), join(clone, f));
+    // The package manager it pins, from this machine's cache as a stage gets it (lib/pm-cache.mjs); else its Corepack fetches it.
+    const pm = cloneManager(clone);
+    if (pm) await fillManager(pm, { env }).then((dir) => layManager(pm, dir, corepack)).catch(() => null);
     const tools = localTools({ harness: "claude", clone, commands, path: env.PATH || "", off: [ws, join(checkout, ".pendulum"), dirname(tmp)], usageDir: usage });
     const gitBin = join(usage, "gitbin");
     mkdirSync(gitBin);

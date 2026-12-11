@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { LOCAL_DOMAINS } from "../scripts/lib/local.mjs";
 import { NetworkDown, OUTAGE, freshProbe, resetNetwork, unreachable, waitOutages } from "../scripts/lib/network.mjs";
-import { installDeps } from "../scripts/lib/checkout.mjs";
+import { FETCH_RETRY_MS, installDeps } from "../scripts/lib/checkout.mjs";
 
 const GITHUB = "https://api.github.test";
 
@@ -191,5 +191,39 @@ test("freshProbe connects to no private, loopback or link-local address: an addr
   } finally {
     OUTAGE.lookup = saved;
     await new Promise((r) => srv.close(r));
+  }
+});
+
+// #1034: eight stages started together; the sandbox's proxy answered 502 to the tunnel for a registry fetch and three
+// Blocked at install. The scenario: a stage's install (one that only fetches, INSTALLS fetchOnly) through a real proxy
+// that answers 502 to every CONNECT for the first 60 s passes setup, on its retries' backoff; one the proxy refuses
+// throughout Blocks no sooner than FETCH_RETRY_MS after its first failure.
+test("install: a fetch the sandbox's proxy answers 502 for its first 60 s passes setup on the backoff; one refused throughout Blocks after FETCH_RETRY_MS", async () => {
+  const random = OUTAGE.random;
+  OUTAGE.random = () => 0.75;
+  let opensAt = Infinity;
+  const proxy = createServer();
+  proxy.on("connect", (req, socket) => socket.end(OUTAGE.now() < opensAt ? "HTTP/1.1 502 Bad Gateway\r\n\r\n" : "HTTP/1.1 200 Connection Established\r\n\r\n"));
+  await new Promise((done) => proxy.listen(0, "127.0.0.1", done));
+  const dir = mkdtempSync(join(tmpdir(), "install-proxy-"));
+  // The fetch: a tunnel to the registry through the proxy, as Node's fetch opens one behind HTTPS_PROXY.
+  writeFileSync(join(dir, "fetch.cjs"), `require("http").request({ host: "127.0.0.1", port: ${proxy.address().port}, method: "CONNECT", path: "registry.npmjs.org:443" }).on("connect", (res, socket) => { socket.destroy(); process.exit(res.statusCode === 200 ? 0 : 1); }).on("error", () => process.exit(2)).end();`);
+  const fetchOnly = [{ tool: "node", lockfile: "pnpm-lock.yaml", fetchOnly: true }];
+  try {
+    await stage({}, async () => {
+      opensAt = OUTAGE.now() + 60_000;
+      const passed = await installDeps(dir, `node ${join(dir, "fetch.cjs")}`, { env: process.env, tools: fetchOnly, timeoutMs: 30 * 60_000 });
+      assert.equal(passed.ok, true, passed.reason);
+      assert.equal(passed.repairs, 2, "paused 35 s, then 70 s: the second reinstall is past the proxy's 60 s");
+      opensAt = Infinity;
+      const since = OUTAGE.now();
+      const blocked = await installDeps(dir, `node ${join(dir, "fetch.cjs")}`, { env: process.env, tools: fetchOnly, timeoutMs: 30 * 60_000 });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.repairs, 3, "35 s, 70 s, then 140 s: no repair starts once FETCH_RETRY_MS has passed");
+      assert.ok(OUTAGE.now() - since >= FETCH_RETRY_MS, `retried for ${OUTAGE.now() - since} ms`);
+    });
+  } finally {
+    OUTAGE.random = random;
+    proxy.close();
   }
 });

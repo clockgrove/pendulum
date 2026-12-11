@@ -1735,8 +1735,8 @@ async function main() {
   // now, beside the reviewer; on a runner, where an agent call's end stops every run in its lane (proc.mjs laneReap), and
   // the install would share the reviewer's, it never runs beside one.
   // An install that failed or left a dependency missing is not a red for the branch: what validation would say after
-  // it is no verdict on the PR. installDeps repairs it once; still broken, the stage Blocks naming the install
-  // (InstallBlocked, which the stage's end takes).
+  // it is no verdict on the PR. installDeps repairs it (a fetch failing for up to two minutes passes); still broken, the
+  // stage Blocks naming the install (InstallBlocked, which the stage's end takes).
   const installed = (stopInstall = lazyInstall(
     async (signal) => {
       if (!install) return { ok: true };
@@ -1744,7 +1744,7 @@ async function main() {
       await progress("install", installStep);
       const i = await installDeps(checkout, install, { env: childBase, timeoutMs: remainingMs(deadlineAt), tools: installTools(installTree, inputs.install), signal });
       installStep.end = Date.now();
-      if (i.repaired) log(`install: ${i.first} the first time; repaired by a clean reinstall`);
+      if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
       return i;
     },
     { beside: !!backend().sandbox.apart },
