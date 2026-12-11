@@ -23,7 +23,7 @@ import { ReadCache, mirrorComments, addLabels, findPr, getIssue, getRepo, listCo
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, CAUSELESS_AGAIN } from "./lib/logic.mjs";
+import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -43,7 +43,7 @@ import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/
 import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
-import { donePrs, exitFromOut, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
+import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
@@ -1175,9 +1175,11 @@ async function main() {
   if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
   if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
-  // A pass that stopped blocked with no cause (logic.mjs causelessBlock) gets one fresh pass (#926): one more attempt.
+  // A pass that stopped blocked with nothing done (logic.mjs causelessBlock) gets one more pass (#926, #1031). `firstWhy`:
+  // that first pass's reason, which the second's Block quotes when it stops the same way.
   let causeless = 0;
-  let causelessAgain = false;
+  let stoppedTwice = false;
+  let firstWhy = null;
   for (let attempt = 1; attempt <= 2 + causeless && !(rebaseMode && !rebaseConflict); attempt += 1) {
     const startHead = (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
@@ -1242,13 +1244,16 @@ async function main() {
       const out = await io.collect();
       const count = startHead ? await outbox.agentGit(["rev-list", "--count", `${startHead}..HEAD`]).catch(() => null) : null;
       const commits = count?.code === 0 ? Number(count.stdout.trim()) : null;
-      const stoppedEarly = causelessBlock(exitFromOut(out), { commits, note: out["note.md"] });
-      if (stoppedEarly && causeless) causelessAgain = true;
+      const record = exitFromOut(out);
+      const stoppedEarly = causelessBlock(record, { commits });
+      if (stoppedEarly && causeless) stoppedTwice = true;
       if (stoppedEarly && !causeless && remainingMs(deadlineAt) > 0) {
         causeless = 1;
-        log("the work pass stopped blocked with no cause (no commit, question, host or note): one fresh pass");
-        await progress("work pass stopped blocked without a cause; one fresh pass", { step: "work", freshAfterCauseless: true, pass: false });
-        await io.clear(["exit.json"]);
+        firstWhy = sanitize(record.reason || "", { max: 400 });
+        log(`the work pass stopped blocked with nothing done (no commit, plan item or question): one more pass from the same base; it said: ${firstWhy || "no reason"}`);
+        await progress(`work pass stopped blocked with nothing done; one more pass. It said: ${firstWhy || "no reason given"}`, { step: "work", freshAfterCauseless: true, pass: false });
+        // The first pass's note and records are not the second's.
+        await io.clear(["exit.json", "note.md"]);
         session.id = null;
         if (restored?.id) restored = { ...restored, id: null, reason: "a fresh pass after a causeless Block" };
         continue;
@@ -1486,8 +1491,8 @@ async function main() {
     handoverOnly: !pr && !delta.count && !!handoverLeft,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
-  // The fresh pass after a causeless Block stopped the same way (#926): the Block says both did.
-  if (causelessAgain && decision.exit === "blocked" && asked.record?.exit === "blocked") decision.reason = `${decision.reason}; ${CAUSELESS_AGAIN}`;
+  // The second pass after one with nothing done stopped the same way (#926, #1031): the Block quotes both reasons.
+  if (stoppedTwice && decision.exit === "blocked" && asked.record?.exit === "blocked") decision.reason = `${decision.reason}; ${causelessAgain(firstWhy)}`;
   // The plan ledger (lib/ledger.mjs): the plan this stage leaves (plan.json, checked against the ledger on the plan
   // comment) and what its PR claims (exit.json's `delivers`). A plan or claim that cannot stand Blocks the exit; a
   // Blocked exit keeps its reason and what of them stands. The ledger goes on the plan comment, the claim on the exit's

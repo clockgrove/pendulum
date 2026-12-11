@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { jsonLines, parseUsage, providerRefusal } from "../scripts/lib/usage.mjs";
-import { REASON_MAX, causelessBlock, decideExit, parseExitRecord } from "../scripts/lib/logic.mjs";
+import { REASON_MAX, causelessAgain, causelessBlock, decideExit, parseExitRecord } from "../scripts/lib/logic.mjs";
 import { crashed } from "../scripts/lib/session.mjs";
 
 const fixtures = join(import.meta.dirname, "fixtures");
@@ -125,4 +125,23 @@ test("#926 causelessBlock: a work pass that stops blocked with no commit, questi
   // clockgrove#535's work pass: blocked, no questions, nothing delivered, no commit.
   const record = parseExitRecord(JSON.stringify({ exit: "blocked", questions: [], reason: "This pass stopped before implementing the remaining proofs.", delivers: [] }));
   assert.equal(causelessBlock(record, { commits: 0 }), true);
+});
+
+test("#1031 causelessBlock: nothing done is read from the record and the branch, never from the pass's own explanation", () => {
+  const blocked = (fields) => parseExitRecord(JSON.stringify({ exit: "blocked", questions: [], reason: "This pass did not implement or prove remaining plan items i2–i5.", delivers: [], ...fields }));
+  // clockgrove#964's pass: a note.md and every entry unproven as `other`, nothing committed, claimed or asked.
+  const said = blocked({ unproven: [{ entry: "1. scenarios pass", command: "pnpm test:scenarios", why: "other", hosts: [] }] });
+  assert.deepEqual(
+    [
+      causelessBlock(said, { commits: 0 }),
+      causelessBlock(said, { commits: 1 }),
+      causelessBlock(blocked({ delivers: ["i2"] }), { commits: 0 }),
+      causelessBlock(blocked({ questions: [{ question: "Which store?", options: ["a", "b"], recommended: "a" }] }), { commits: 0 }),
+      causelessBlock(blocked({ deniedHosts: ["registry.example.com"] }), { commits: 0 }),
+      causelessBlock(blocked({ unproven: [{ entry: "1", command: "x", why: "sandbox", hosts: [] }] }), { commits: 0 }),
+      causelessBlock(blocked({}), { commits: null }),
+    ],
+    [true, false, false, false, false, false, false],
+  );
+  assert.equal(causelessAgain("This pass ended before i2."), "the pass before this one also stopped with nothing done (no commit, plan item or question): This pass ended before i2.");
 });

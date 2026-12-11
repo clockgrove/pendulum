@@ -1099,17 +1099,18 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
 const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
 
 /**
- * A work pass's own Block that names no cause Pendulum or a person could act on (#926): its exit record is `blocked`
- * with no questions, no denied host, no missing secret and no unproven entry, the pass committed nothing (`commits`,
- * the commits since it began) and wrote no note.md, the task card's file for a Block's cause (pendulum-implement-split's
- * max_parts stop writes one too). Such a pass stopped early; it gets one fresh pass before the stage Blocks. A cap, a
- * death or a refusal is the harness's, decided before (the attempt loop).
+ * A work pass's own Block with nothing done (#926, #1031): its exit record is `blocked`, the pass committed nothing
+ * (`commits`, the commits since it began), claimed no plan item (`delivers`) and asked no Question, and it names no
+ * setup cause a person must fix (a denied host, a missing secret, an entry unproven for the sandbox or a denied host).
+ * Such a pass gets one more pass from the same base before the stage Blocks. Decided on the record's fields and the
+ * branch alone, never on the pass's wording: a note or an `unproven` entry of `other` explaining that nothing was done
+ * is still nothing done. A cap, a death or a refusal is the harness's, decided before (the attempt loop).
  */
-export const causelessBlock = (record, { commits, note = "" }) =>
-  record?.exit === "blocked" && commits === 0 && !String(note || "").trim() && !record.questions?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.unproven?.length;
+export const causelessBlock = (record, { commits }) =>
+  record?.exit === "blocked" && commits === 0 && !record.questions?.length && !record.delivers?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !(record.unproven || []).some((u) => u.why !== "other" || u.hosts?.length);
 
-/** The reason a second causeless Block in a row adds (causelessBlock): both passes stopped with nothing to act on. */
-export const CAUSELESS_AGAIN = "a fresh pass after the first also stopped without a cause (no commit, question, host or note)";
+/** The reason a second Block with nothing done adds (causelessBlock): the pass before it stopped the same way, and why. */
+export const causelessAgain = (first) => `the pass before this one also stopped with nothing done (no commit, plan item or question): ${first || "no reason given"}`;
 
 /**
  * A host name as DNS spells it, in lower case: two or more labels of letters, digits and inner hyphens, at most 63
