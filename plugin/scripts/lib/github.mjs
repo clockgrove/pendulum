@@ -1101,9 +1101,12 @@ export async function openRecordIssue(repo, { label, color, description, title, 
 
 /** An issue's or PR's comments, oldest first, their authors' push access verified for trustedAuthor (verifyAuthors). */
 // The comments of the issue a stage process runs on (#1021), read once and kept current from the answers to its own
-// writes (rest: noteCommentWrite), so each later listing costs no call. Read again (`list` null) when a read of the issue
-// shows a change this process did not make (noteIssueRead: more or fewer comments than kept, or an update newer than
-// any it knows of), or when a write of its own names a comment it does not hold. Keyed by issueKey.
+// writes (rest: noteCommentWrite), so a listing between two reads of the issue costs no call. Read again (`list` null)
+// at a read of the issue that shows any change since GitHub's last listing (noteIssueRead: another count, or an update
+// newer than the newest comment listed), its own writes included: the issue's update time cannot tell another's edit
+// from a later write of its own, so a stage that writes lists once a watch read at most. `known` is that listing's
+// newest update; a write of its own never moves it. A read that must see what arrived meanwhile (a merge's, an exit
+// record's read-and-write) asks `fresh`. Keyed by issueKey.
 const MIRRORS = new Map();
 const issueKey = (full, n) => `${String(full).toLowerCase()}#${Number(n)}`;
 const stampOf = (c) => Date.parse(c?.updated_at) || 0;
@@ -1134,10 +1137,7 @@ export function noteCommentWrite({ method, path, data = null, status = 200 }) {
     const m = MIRRORS.get(issueKey(full, seg[4]));
     if (!m) return;
     m.writes += 1;
-    if (m.list && data && Number.isInteger(data.id)) {
-      m.list = [...m.list.filter((c) => c.id !== data.id), data];
-      m.known = Math.max(m.known, stampOf(data));
-    }
+    if (m.list && data && Number.isInteger(data.id)) m.list = [...m.list.filter((c) => c.id !== data.id), data];
     return;
   }
   if (seg[4] !== "comments" || seg.length !== 6 || !(method === "PATCH" || method === "DELETE")) return;
@@ -1152,7 +1152,6 @@ export function noteCommentWrite({ method, path, data = null, status = 200 }) {
       if (at >= 0) m.list = m.list.filter((c) => c.id !== id);
     } else if (at >= 0 && data && typeof data.body === "string") {
       m.list = m.list.map((c) => (c.id === id ? { ...c, ...data } : c));
-      m.known = Math.max(m.known, stampOf(data));
     } else if (status < 300 && String(data?.issue_url ?? "").toLowerCase().endsWith(`/repos/${full}/issues/${key.split("#")[1]}`)) {
       // An edit of a comment of this issue the copy did not hold: the copy was not current.
       m.list = null;

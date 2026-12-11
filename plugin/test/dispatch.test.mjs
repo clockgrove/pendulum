@@ -327,31 +327,32 @@ test("#1020: calls Pendulum already knows the answer to are not made; the calls 
   assert.equal(callsLine({ ...calls, since: Date.now() - HOUR }), "GitHub calls in the last 60 min: 2 counted (1 core, 1 GraphQL), 0 answered 304 (not counted): repo 1, graphql 1; quota left: not seen");
 });
 
-test("#1021: a stage keeps its issue's comments from its own writes, and reads them again only on a change it did not make", async () => {
+test("#1021: a stage keeps its issue's comments between reads of the issue, and lists them again at one that shows any change", async () => {
   const { keptComments, listComments, mirrorComments, noteCommentWrite, noteIssueRead, repoOf, unmirrorComments } = await import("../scripts/lib/github.mjs");
   const repo = repoOf("Acme/App");
   mirrorComments(repo, 7);
   const m = keptComments(repo, 7);
-  // As its first listing leaves it.
-  Object.assign(m, { list: [{ id: 1, body: "plan", updated_at: "2026-12-11T06:00:00Z" }], known: Date.parse("2026-12-11T06:00:00Z") });
+  const listed = () => Object.assign(m, { list: [{ id: 1, body: "plan", updated_at: "2026-12-11T06:00:00Z" }], known: Date.parse("2026-12-11T06:00:00Z") });
+  // As its first listing leaves it; nothing changed since: the copy stands.
+  listed();
+  noteIssueRead("repos/acme/app/issues/7", { comments: 1, updated_at: "2026-12-11T06:00:00Z" });
+  assert.equal(m.list.length, 1);
+  // Its own writes are in the copy at once, and the copy is listed from with no call (no token, no GitHub to answer).
   noteCommentWrite({ method: "POST", path: "repos/acme/app/issues/7/comments", data: { id: 2, body: "card", updated_at: "2026-12-11T06:01:00Z" } });
   noteCommentWrite({ method: "PATCH", path: "repos/acme/app/issues/comments/1", data: { id: 1, body: "plan v2", updated_at: "2026-12-11T06:02:00Z" } });
   noteCommentWrite({ method: "POST", path: "repos/acme/app/issues/8/comments", data: { id: 3, body: "elsewhere", updated_at: "2026-12-11T06:02:30Z" } });
-  // Listed from the copy: no call is made (no token, no GitHub to answer).
   assert.deepEqual((await listComments(repo, 7, {})).map((c) => [c.id, c.body]), [[1, "plan v2"], [2, "card"]]);
-  // The issue as its own writes left it: the copy stands.
-  noteIssueRead("repos/acme/app/issues/7", { comments: 2, updated_at: "2026-12-11T06:02:00Z" });
-  assert.equal(m.list.length, 2);
   noteCommentWrite({ method: "DELETE", path: "repos/acme/app/issues/comments/2", status: 204 });
   assert.deepEqual(m.list.map((c) => c.id), [1]);
-  // Someone else's comment, or a label, edit or update newer than any of its own: read again.
-  noteIssueRead("repos/acme/app/issues/7", { comments: 1, updated_at: "2026-12-11T06:05:00Z" });
+  // A read of the issue after its own write: someone's edit before that write would show the same time, so it lists again.
+  noteIssueRead("repos/acme/app/issues/7", { comments: 1, updated_at: "2026-12-11T06:02:00Z" });
   assert.equal(m.list, null);
-  Object.assign(m, { list: [{ id: 1, body: "plan v2", updated_at: "2026-12-11T06:02:00Z" }], known: Date.parse("2026-12-11T06:02:00Z") });
-  noteIssueRead("repos/acme/app/issues/7", { comments: 2, updated_at: "2026-12-11T06:02:00Z" });
-  assert.equal(m.list, null, "a comment it did not write");
+  // Someone else's comment.
+  listed();
+  noteIssueRead("repos/acme/app/issues/7", { comments: 2, updated_at: "2026-12-11T06:00:00Z" });
+  assert.equal(m.list, null);
   // An edit of a comment of this issue the copy lacks: it was not current.
-  Object.assign(m, { list: [], known: 0 });
+  listed();
   noteCommentWrite({ method: "PATCH", path: "repos/acme/app/issues/comments/9", data: { id: 9, body: "lease", updated_at: "2026-12-11T06:06:00Z", issue_url: "https://api.github.com/repos/Acme/App/issues/7" } });
   assert.equal(m.list, null);
   unmirrorComments(repo, 7);
