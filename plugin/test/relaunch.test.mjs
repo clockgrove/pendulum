@@ -67,7 +67,7 @@ test("an outage exit is relaunched twice, then Blocked once with cause outage an
   assert.deepEqual(d, { block: true, tries: 2 });
   assert.deepEqual(relaunchUsedBlock(d.tries, "kirk"), {
     exit: "blocked",
-    reason: "the stage was lost to its network again after Pendulum relaunched it 2 times since the Objective was last started (the outage notice above names the host and since when)",
+    reason: "the stage was lost to its network or its runner again after Pendulum relaunched it 2 times since the Objective was last started (the outage notice above names what failed)",
     fix: "Resume through Draft once the runner's or the sandbox's network is back; the relaunch count starts over.",
     cause: "outage",
     notify: "kirk",

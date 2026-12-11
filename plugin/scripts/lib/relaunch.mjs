@@ -114,7 +114,7 @@ export function relaunchDecision({ record, start, key, lost, at, run = null, set
 /** The record comment's text after its marker: one line for a person, then the record. */
 export function relaunchBody({ tries }, count, { max = RELAUNCH_MAX } = {}) {
   const last = tries.at(-1);
-  const how = last?.lost === "outage" ? "it ended on its network (an outage)" : "it vanished with no exit (its runner or sandbox could not report)";
+  const how = last?.lost === "outage" ? "it ended on its network or its runner (an outage)" : "it vanished with no exit (its runner or sandbox could not report)";
   return `Pendulum relaunched this Objective's stage: ${count} of ${max} since it was last started; the latest because ${how}. Past ${max} it is Blocked for you.\n<!-- pendulum:relaunch ${JSON.stringify({ tries })} -->`;
 }
 
@@ -222,7 +222,7 @@ export const relaunchedNote = (tries) => `; Pendulum relaunched its stage ${trie
  * since the last start): cause `outage`, stage `relaunch`, the person (`notify`) mentioned.
  */
 export function relaunchUsedBlock(tries, notify) {
-  const reason = `the stage was lost to its network again after Pendulum relaunched it ${tries} times since the Objective was last started (the outage notice above names the host and since when)`;
+  const reason = `the stage was lost to its network or its runner again after Pendulum relaunched it ${tries} times since the Objective was last started (the outage notice above names what failed)`;
   return { exit: "blocked", reason, fix: "Resume through Draft once the runner's or the sandbox's network is back; the relaunch count starts over.", cause: "outage", notify, stage: "relaunch" };
 }
 

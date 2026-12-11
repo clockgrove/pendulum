@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { RETRY, answerError, createAgain, transportError, withRetry } from "../scripts/lib/github.mjs";
 import { NetworkDown, OUTAGE, RATE_LIMIT_SPENT, causeCode, networkBack, proxyFailureCode, quotaKey, resetNetwork, stopWaiting, tunnelCode, unreachable, unreachableCode, waitOutages } from "../scripts/lib/network.mjs";
-import { outageExit, crashed } from "../scripts/lib/session.mjs";
+import { outageExit, crashed, runnerToolsEnd } from "../scripts/lib/session.mjs";
 import { parseUsage } from "../scripts/lib/usage.mjs";
 import { LOST_PASS_PROMPT, runHarness } from "../scripts/lib/harness.mjs";
 
@@ -489,4 +489,11 @@ test("#337: with no exit record while the host the stage gave up on still does n
   } finally {
     process.env.PATH = saved;
   }
+});
+
+test("runnerToolsEnd: a runner missing sandbox tools ends the stage as an outage the dispatcher relaunches; none missing goes on (#1001)", () => {
+  const end = runnerToolsEnd({ PENDULUM_SANDBOX_MISSING: "socat rg" });
+  assert.deepEqual({ exit: end.exit, cause: end.cause, stage: end.stage, notify: end.notify }, { exit: "blocked", cause: "outage", stage: "outage", notify: null });
+  assert.equal(runnerToolsEnd({ PENDULUM_SANDBOX_MISSING: "" }), null);
+  assert.equal(runnerToolsEnd({}), null);
 });

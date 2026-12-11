@@ -448,7 +448,17 @@ runs:
             case "$(dpkg --print-architecture)" in amd64|i386) uri=http://archive.ubuntu.com/ubuntu ;; *) uri=http://ports.ubuntu.com/ubuntu-ports ;; esac
             printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$uri" "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" | sudo -n tee /etc/apt/sources.list.d/pendulum-ubuntu.sources >/dev/null
           }
-          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null || { sudo -n apt-get update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null; } || { ubuntu_archive && sudo -n apt-get update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS >/dev/null; } || echo "::warning::$PKGS did not install; doctor names what is missing"
+          APT="-o Acquire::Retries=3"
+          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get $APT install -y -qq $PKGS >/dev/null || { sudo -n apt-get $APT update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get $APT install -y -qq $PKGS >/dev/null; } || { ubuntu_archive && sudo -n apt-get $APT update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get $APT install -y -qq $PKGS >/dev/null; } || true
+          # What is missing is decided on the tools themselves, never apt's exit code or words: each command the sandbox
+          # runs. One missing goes to the run step (PENDULUM_SANDBOX_MISSING), and the stage ends there as an outage before
+          # its harness starts, which the dispatcher relaunches on another runner (#1001: session.mjs runnerToolsEnd).
+          case "$HARNESS" in claude) TOOLS="bwrap socat rg" ;; codex) TOOLS="bwrap socat" ;; copilot) TOOLS="bwrap slirp4netns socat" ;; esac
+          MISSING=""; for t in $TOOLS; do command -v "$t" >/dev/null || MISSING="${MISSING:+$MISSING }$t"; done
+          if [ -n "$MISSING" ]; then
+            echo "PENDULUM_SANDBOX_MISSING=$MISSING" >> "$GITHUB_ENV"
+            echo "::warning::this runner could not install the sandbox tools $MISSING (from $PKGS); the stage ends as an outage and Pendulum relaunches it on another runner"
+          fi
           if [ -d /sys/kernel/security/apparmor ]; then
             if sudo -n grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles; then sudo -n apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || echo "::warning::bwrap-userns-restrict could not be unloaded"; fi
             if [ "$HARNESS" = copilot ]; then
