@@ -10,7 +10,7 @@ import { entryKey, idList, marker, ownRecord, pendulumAppId, restartedAt, selfLo
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
 /** An item's id: short and plain, so it reads the same in a claim, a table and a revision. */
-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+export const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 /**
  * The most characters of an item's text, and of a drop's reason, the ledger keeps: the whole ledger lives on the plan
  * comment beside the plan, within GitHub's 65,536-character limit on one comment.
@@ -44,7 +44,7 @@ export function parsePlan(text) {
   if (!v || typeof v !== "object" || !Array.isArray(v.items) || !v.items.length) return { error: "plan.json has no `items` list" };
   const items = [];
   for (const i of v.items) {
-    if (!i || typeof i !== "object" || typeof i.id !== "string" || !ID.test(i.id)) return { error: `plan.json has an item whose id is not 1 to 32 letters, digits, '.', '_' or '-' (${JSON.stringify(i?.id ?? null).slice(0, 40)})` };
+    if (!i || typeof i !== "object" || typeof i.id !== "string" || !ITEM_ID.test(i.id)) return { error: `plan.json has an item whose id is not 1 to 32 letters, digits, '.', '_' or '-' (${JSON.stringify(i?.id ?? null).slice(0, 40)})` };
     if (items.some((x) => x.id === i.id)) return { error: `plan.json lists item ${i.id} twice` };
     if (typeof i.text !== "string" || !line(i.text)) return { error: `item ${i.id} has no text` };
     const acceptance = Array.isArray(i.acceptance) ? [...new Set(i.acceptance.filter((a) => typeof a === "string" || Number.isInteger(a)).map(line).filter(Boolean))] : [];

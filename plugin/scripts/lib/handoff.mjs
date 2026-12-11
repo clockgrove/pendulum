@@ -15,7 +15,7 @@ import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLin
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
-import { ENTRIES_FILE, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
+import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
@@ -310,7 +310,9 @@ export function namedTest(test) {
  * An id is a line comment's number, or the string id of a finding in a review body (logic.mjs bodyFindingId). A reply
  * with `"fixed": true` says the finding is fixed in the code, and carries the test it names (`test`, namedTest), if any,
  * for the finding check (finding-check.mjs); `"pr_body": true` beside it says the fix is in the PR body (pr.md), so the
- * check shows the body's change (`prBody`, #584).
+ * check shows the body's change (`prBody`, #584). A reply with no fix that leaves the finding to a plan item a later part
+ * delivers names that item's id in `"later"` (`later`, #1006; an id as ledger.mjs ITEM_ID shapes one), which the
+ * finding check holds against the plan ledger (finding-check.mjs laterItem).
  */
 export function parseReplies(text, allowed) {
   let list;
@@ -328,7 +330,7 @@ export function parseReplies(text, allowed) {
     if (id === undefined || seen.has(id) || typeof r.body !== "string" || !r.body.trim()) continue;
     seen.add(id);
     const test = r.fixed === true ? namedTest(r.test) : null;
-    out.push({ id, body: sanitize(r.body.trim()), ...(r.fixed === true ? { fixed: true } : {}), ...(r.fixed === true && r.pr_body === true ? { prBody: true } : {}), ...(test ? { test } : {}) });
+    out.push({ id, body: sanitize(r.body.trim()), ...(r.fixed === true ? { fixed: true } : {}), ...(r.fixed === true && r.pr_body === true ? { prBody: true } : {}), ...(test ? { test } : {}), ...(r.fixed !== true && typeof r.later === "string" && ITEM_ID.test(r.later) ? { later: r.later } : {}) });
   }
   return out;
 }
@@ -1267,10 +1269,11 @@ export async function postReplies(repo, prNumber, issue, text, allowed, opts) {
  * in the thread of comment `reply`, or `{comment: true, body}`, a PR comment for a finding in the review body, which
  * has no thread (its reply marker is what marks it answered: session.mjs openFindings). A reply that says its fix is in
  * the PR body carries that in its marker (`<id>:pr_body`), so a later stage that judges it again asks the body's
- * question too (session.mjs openFindings `earlierPrBody`, #584).
+ * question too (session.mjs openFindings `earlierPrBody`, #584); one that names a later plan item carries its id
+ * (`<id>:later:<item>`, session.mjs openFindings `earlierLater`, #1006).
  */
 export function replyOf(issue, r) {
-  const mark = marker(issue, "reply", r.prBody ? `${r.id}:pr_body` : r.id);
+  const mark = marker(issue, "reply", r.prBody ? `${r.id}:pr_body` : r.later ? `${r.id}:later:${r.later}` : r.id);
   return isBodyFindingId(r.id) ? { comment: true, body: `${mark}\nOn review finding ${r.id} (in the review body):\n\n${r.body}` } : { reply: r.id, body: `${mark}\n${r.body}` };
 }
 

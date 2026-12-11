@@ -162,9 +162,10 @@ export const CLASS_BRIEF =
  */
 /**
  * The replies a check again judges (#368): Pendulum's earlier answers to the findings the last stage got no verdict on,
- * as replies.json, each still saying its fix is in the PR body when it said so (`earlierPrBody`, #584).
+ * as replies.json, each still saying its fix is in the PR body when it said so (`earlierPrBody`, #584), or naming the
+ * later plan item it named (`earlierLater`, #1006).
  */
-export const againReplies = (again) => JSON.stringify(again.map((c) => ({ id: c.id, body: c.earlier, ...(c.earlierPrBody ? { fixed: true, pr_body: true } : {}) })));
+export const againReplies = (again) => JSON.stringify(again.map((c) => ({ id: c.id, body: c.earlier, ...(c.earlierPrBody ? { fixed: true, pr_body: true } : {}), ...(c.earlierLater ? { later: c.earlierLater } : {}) })));
 
 export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
   diffOf: (from) => answerDiff(git, { base, from, head }),
@@ -1083,7 +1084,7 @@ export function coverAfter({ answerQuestion, answerFrom, answerTo, head, reviewe
 }
 
 /** The worker's prompt for the one pass that answers the review. */
-export function answerPrompt({ taskCard, prNumber, comments, decisions = [], afterPush = false, red = null, question = !red, namedTests = false }) {
+export function answerPrompt({ taskCard, prNumber, comments, decisions = [], afterPush = false, red = null, question = !red, namedTests = false, later = false }) {
   // A finding answered before and still open (the finding check read that answer as not resolving it) carries `earlier`;
   // one whose named test failed on the head carries `testFailed` ({note, output}, #677): the command, its exit code and
   // its output's tail, the output one JSON string, untrusted like any repository text.
@@ -1106,7 +1107,7 @@ export function answerPrompt({ taskCard, prNumber, comments, decisions = [], aft
     ? `${red.queue ? `The merge queue's run of the required checks on its integrated commit ${String(red.sha || "").slice(0, 7)} (this PR on top of the default branch and the PRs queued ahead of it) failed${red.unsure ? `. ${red.unsure}` : " in this PR's own change"}, and Pendulum took the PR out of the queue.` : `Pendulum's validation found the required checks red on the head the reviewer read (${String(red.sha || "").slice(0, 7)}).`} Fix that cause in the code too (never weaken, skip or delete a test unless the issue asks) and update the Validation section of \`$PENDULUM_OUT/pr.md\`; the failures are below, each whole output in \`$PENDULUM_IN/checks/\`. A failing policy check is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy.`
     : "";
   const ask = comments.length
-    ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or reply with a rebuttal naming the acceptance entry or repository rule. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding. A comment whose class line says \`asks: test\` asks only for a test: answer it with the test, its "test" adding "name": "<the test's title, exactly as its file writes it>"; Pendulum tells the decision model whether that title was in the repository when the comment was raised and whether the test passes on the head` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
+    ? `The reviewer has posted its one pass on PR #${prNumber} (the comments are below and in \`$PENDULUM_IN/review-comments.json\`). Load the $pendulum-deliver-pr skill's "Reviewer comments" section and handle each comment once: make the change and reply with the commit, or reply with a rebuttal naming the acceptance entry or repository rule. Write the replies to \`$PENDULUM_OUT/replies.json\` as [{"id": <comment id>, "body": "..."}], adding "fixed": true to a reply whose fix is in the code, or "fixed": true and "pr_body": true to one whose fix is in the PR body (pr.md)${later ? ', or "later": "<plan item id>" to one that leaves the finding to a plan item still open for a later part, which delivers what it asks' : ""}${namedTests ? ` and, when a test fails without the fix and passes with it, "test": {"command": "<one validation command, exactly as the task card lists it>", "args": ["<what makes it run only that test>"]}; Pendulum runs that test without the fix and with it before it spends another round on the finding. A comment whose class line says \`asks: test\` asks only for a test: answer it with the test, its "test" adding "name": "<the test's title, exactly as its file writes it>"; Pendulum tells the decision model whether that title was in the repository when the comment was raised and whether the test passes on the head` : ""}; Pendulum posts them.${untrusted}${recorded ? " Apply the maintainers' decisions below as well." : ""}${red ? ` ${redAsk}` : ""}`
     : afterPush
       ? `A maintainer commented on PR #${prNumber} after the last pass read the decisions (new or edited comments). Apply the decisions below to the branch: they are the specification where they differ from the code or your assumptions. If a decision asks for nothing to change, change nothing for it.${red ? ` ${redAsk}` : ""}`
       : question
@@ -2383,7 +2384,8 @@ async function main() {
   // the call's time; the checkout put back and the findings held if the session changed it),
   // its spend on the stage's meter. The repository's rules: AGENTS.md at the head, the protected paths and the validation
   // commands. The decisions: the maintainers' this stage read (objectiveDecisions, authors with write access), which can
-  // settle a finding (#474).
+  // settle a finding (#474). The part: the split part the reviewer was told of (ledger.mjs partBrief), whose open plan
+  // items a reply may leave a finding to (finding-check.mjs laterItem, #1006).
   const findingCheck = openFindingCheck({
     stage: {
       harness: inputs.harness,
@@ -2429,7 +2431,7 @@ async function main() {
     // head known green is its arguments', not a failed fix (#927).
     const knownGreen = async (sha) => sha !== heldRed?.sha && (sha === validatedHead || (await isValidated(repo, pr.number, issue, sha, token)));
     const runTest = namedTestRunner({ checkout, commands: inputs.validation, env: passEnv, head, knownGreen, timeoutMs: () => remainingMs(deadlineAt) });
-    const r = await checkAnswers({ repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: await handoverNow(), issueBody: issueData.body || "", rules: await findingRules(head), decisions, thirdParty, opts: token, progress }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
+    const r = await checkAnswers({ repo, issue, prNumber: pr.number, findings, repliesText, check: findingCheck, runTest, ...findingReads({ git: outbox.git, base: outbox.base, head, repo, prNumber: pr.number, token }), since: reviewedAt, handover: await handoverNow(), issueBody: issueData.body || "", rules: await findingRules(head), decisions, part, thirdParty, opts: token, progress }).catch((e) => (log(`finding check: ${String(e?.message || e).slice(0, 160)}; the findings stay open`), { unjudged: [], found: [] }));
     unjudged.push(...r.unjudged);
     checkFound.push(...(r.found || []));
   };
@@ -2578,9 +2580,9 @@ async function main() {
           onResume: answerLive.onResume,
           ...workerRun(inputs),
           resume,
-          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0 }),
+          prompt: answerPrompt({ taskCard: resume ? "" : taskCard, prNumber: pr.number, comments, decisions: listed, afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }),
           // A resume the provider refuses for the session alone runs fresh with the full card (harness.mjs runHarness).
-          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0 }) } : {}),
+          ...(resume ? { freshPrompt: answerPrompt({ taskCard, prNumber: pr.number, comments, decisions: listedFor(null), afterPush: afterPush.length > 0, red, question: newDecisions.length > 0, namedTests: inputs.validation.length > 0, later: !!part && !part.last }) } : {}),
           maxUsd: Math.max(0, passCap() - sumSpend(records).usd),
           cwd: checkout,
           env: passEnv,
