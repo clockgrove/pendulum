@@ -2080,7 +2080,8 @@ export async function queueCheckTimeout(repo, opts) {
   const branch = (await getRepo(repo, opts)).default_branch;
   for (const r of await listRulesets(repo, opts)) {
     if (r.target !== "branch" || r.enforcement !== "active") continue;
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts).catch(() => null);
+    // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
+    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts);
     const inc = full?.conditions?.ref_name?.include || [];
     if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
     const m = Number((full.rules || []).find((rule) => rule.type === "merge_queue")?.parameters?.check_response_timeout_minutes);
@@ -2099,7 +2100,8 @@ export async function requiredCheckSpecs(repo, opts) {
   const app = (id) => (Number.isInteger(id) && id > 0 ? id : null);
   for (const r of await listRulesets(repo, opts)) {
     if (r.target !== "branch" || r.enforcement !== "active") continue;
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts).catch(() => null);
+    // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
+    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts);
     const inc = full?.conditions?.ref_name?.include || [];
     if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
     for (const rule of full.rules || []) if (rule.type === "required_status_checks") specs.push(...(rule.parameters?.required_status_checks || []).map((c) => ({ name: c.context, app: app(c.integration_id) })));
@@ -2328,11 +2330,11 @@ export const ownRunArtifact = (a) => Number.isSafeInteger(a?.workflow_run?.repos
  * counts on the day it names. Every stage writes its spend line here and marks its usage artifact `spendInProgress`, so
  * nothing here is counted twice with the artifacts.
  */
-export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token, cache = null } = {}) {
+export async function localSpendToday(repo, { dateIso = new Date().toISOString().slice(0, 10), token, cache = null, authors = null } = {}) {
   const since = new Date(Date.parse(`${dateIso}T00:00:00Z`) - 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
   // One paged read of the repository's comments updated since (issues and PRs alike), not one per Objective.
   // Only Pendulum's marked comments count, so only their authors' push access is verified.
-  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), { token });
+  const comments = await verifyAuthors(repo, ((await rest(`repos/${repo.full}/issues/comments?since=${since}&per_page=100`, { token, paginate: true, cache })) || []).filter((c) => /^<!-- pendulum:\d+:/.test(c.body || "")), authors ?? { token });
   return localSpendOf(comments, dateIso);
 }
 
@@ -2520,7 +2522,8 @@ export async function hasMergeQueue(repo, opts) {
   const branch = data.default_branch;
   for (const r of await listRulesets(repo, opts)) {
     if (r.target !== "branch" || r.enforcement !== "active") continue;
-    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts).catch(() => null);
+    // A failed read throws: the caller's default (a queue) stands, never a "no queue" read from a ruleset unseen.
+    const full = await rest(`repos/${repo.full}/rulesets/${r.id}`, opts);
     const inc = full?.conditions?.ref_name?.include || [];
     if (!inc.some((i) => i === `refs/heads/${branch}` || i === "~DEFAULT_BRANCH")) continue;
     if ((full.rules || []).some((rule) => rule.type === "merge_queue")) return true;
