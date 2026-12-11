@@ -8,7 +8,7 @@ user-invocable: false
 
 ## Rebase, then write the PR
 
-Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the tests the conflict touches after any non-trivial conflict.
+Rebase `pendulum/<issue>` onto `origin/<default branch>`: Pendulum fetched it before this pass, and `$PENDULUM_IN/base.txt` names its commit. Resolve conflicts in favour of the default branch's structure and your change's intent; re-run the tests the conflict touches after any non-trivial conflict. When the pass says not to rebase, skip this rebase: Pendulum rebases the branch afterwards.
 
 Write the one PR to `$PENDULUM_OUT/pr.md`: its first line is the title, `#<issue>: <goal in a few words>`; the rest is the body. On a rerun, start from `$PENDULUM_IN/pr.md`. Write no `Closes`, `Fixes` or `Resolves` line, no @-mention and no HTML comment: Pendulum links the issue itself and neutralises them.
 

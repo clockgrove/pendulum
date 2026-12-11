@@ -669,6 +669,18 @@ test("#928 protectedRebase: Pendulum rebases first when the default branch chang
   assert.deepEqual(protectedRebase({ conflicts: ["src/app.js"], protectedList }).handover, []);
 });
 
+test("#1013: a work pass whose rebase conflicts outside the read-only paths the default branch changed is held on its base, told not to rebase", async () => {
+  const { protectedRebase } = await import("../scripts/lib/local.mjs");
+  const { workPassRebase } = await import("../scripts/worker.mjs");
+  const protectedList = [".github/", ".agents/skills/"];
+  const readOnly = protectedRebase({ changed: [".agents/skills/x/SKILL.md"], protectedList }).rebase;
+  const handover = (conflicts) => protectedRebase({ conflicts, protectedList }).handover;
+  assert.equal(workPassRebase({ readOnly, rebased: null, handover: handover(["apps/runtime/test-tiers.json"]) }), "held");
+  assert.equal(workPassRebase({ readOnly, rebased: null, handover: handover([".agents/skills/x/SKILL.md"]) }), "handover");
+  assert.equal(workPassRebase({ readOnly, rebased: "abc1234" }), "rebased");
+  assert.equal(workPassRebase({ readOnly: [] }), "none");
+});
+
 test("#909: pnpm before 12 is pointed at the agent's store too (npm_config_store_dir)", async () => {
   const { storeEnv } = await import("../scripts/lib/agent.mjs");
   assert.equal(storeEnv("/a").npm_config_store_dir, "/a/.store/pnpm");
