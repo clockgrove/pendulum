@@ -28,7 +28,7 @@ import { drive } from "./steps.mjs";
 import { DEFAULTS } from "./inputs.mjs";
 import { appIdReads, appIdSetLine, appIdWhyText } from "./app-id.mjs";
 import { PREVIOUS_NAME } from "./local.mjs";
-import { FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
+import { FINDING_OUTCOMES, MEMBER_ASSOCIATIONS, STATE_LABELS, decisionSpendEntries, findingsOf, firstPostedAt, ledgerOfComment, loginKey, publishedModels, rebaseCostOf, setSelf, selfLogin, spendParts } from "./logic.mjs";
 import { ASKED, CHURN, clockRenamed, finishMarker, labelTime, markChurn, modellessStages, pendulumOwn, readSummary, reportStageKind, spendBreakdown, throughApp } from "./finish-card.mjs";
 import { BILLING, BILLING_WORDS, CLAUDE_MODELS, UNKNOWN_WHY, codexRow, longShare, modelName, passKind, sumLong } from "./usage.mjs";
 import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.mjs";
@@ -1646,7 +1646,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       const by = theirs ? theirsBy : mineBy;
       const p = by.progress.get(`${sk}:${key}`) ?? null;
       const v = by.vendor.get(`${sk}:${key}`) ?? null;
-      return { progress: theirs ? null : p, start: (p ?? v)?.created_at ?? null, route: theirs ? null : ((p && spendParts(p.body)?.route) ?? (v && spendParts(v.body)?.route) ?? null) };
+      return { progress: theirs ? null : p, start: p ? firstPostedAt(p) : (v?.created_at ?? null), route: theirs ? null : ((p && spendParts(p.body)?.route) ?? (v && spendParts(v.body)?.route) ?? null) };
     };
     const cardStages = [];
     let sandboxRow = null;

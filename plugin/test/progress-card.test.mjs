@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, latestCommit, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
 import { commentPosted, repoOf } from "../scripts/lib/github.mjs";
 import { commandWords } from "../scripts/lib/shell.mjs";
-import { decisionsReadOf, findingsOf, harnessActivity, harnessMarker, lastRecord, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { decisionsReadOf, findingsOf, firstPostedAt, harnessActivity, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
@@ -607,6 +607,7 @@ test("#1018: the running card is posted again below each newer comment of Pendul
   assert.deepEqual(tracker.snapshot().waitingOn.map((b) => b.description), ["running tests: concurrent.test.ts"]);
   assert.equal(commandWords("for part in a b; do pnpm -s test $(cat $PENDULUM_STATE_DIR/$part.txt) > x.log; done"), "running tests");
   assert.equal(commandWords("pnpm -s exec biome format --write test/real/image-output.real.ts"), "running biome: image-output.real.ts");
+  assert.equal(commandWords("constructor x"), "running constructor", "a name Object.prototype has is no wrapper (it looped)");
 
   // The latest commit in the stage's checkout since it began, read from the clone.
   const dir = mkdtempSync(join(tmpdir(), "commits-"));
@@ -617,23 +618,23 @@ test("#1018: the running card is posted again below each newer comment of Pendul
   assert.deepEqual(latestCommit(dir, before), { sha: git("rev-parse", "--short", "HEAD"), at: Number(git("log", "-1", "--format=%ct")) * 1000, subject: "i5: adapters report image settings" });
   assert.equal(latestCommit(dir, Date.now() + 60_000), null, "a commit from before the stage is none of its own");
 
-  // The card's moves: deleted and posted anew below a comment of Pendulum's, never below its own post, and not once ended.
+  // The card's moves: posted anew below a comment of Pendulum's, then the one above deleted (a stop between them never
+  // leaves the issue with no card), never below its own post, and not once ended.
   const posts = [];
-  const removed = [];
-  const writer = { write: async (b) => (posts.push(b), { id: 100 + posts.length, created_at: `2026-12-11T03:1${posts.length}:00Z` }), patch: async (id) => id, remove: async (id) => removed.push(id), writeNow: () => ({ ok: true }) };
+  const ops = [];
+  const made = (b) => (posts.push(b), { id: 100 + posts.length, created_at: `2026-12-11T03:1${posts.length}:00Z` });
+  const writer = { write: async (b) => (ops.push("write"), made(b)), post: async (b) => (ops.push("post"), made(b)), patch: async (id) => id, remove: async (id) => ops.push(`remove ${id}`), writeNow: () => ({ ok: true }) };
   const p = progressReporter(repoOf("acme/app"), 1018, { token: () => "t" }, { stage: "work", runId: "1", soFar: null, env: {}, writer });
   await p("harness claude (claude-opus-5-5) attempt 1", { step: "work", model: "claude-opus-5-5", attempt: 1 });
   await p.settled();
   commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:plan -->\nthe plan" });
   await p.settled();
-  assert.deepEqual(removed, [101]);
-  assert.equal(posts.length, 2);
-  assert.equal(lastRecord(posts.at(-1), "posted")?.at, "2026-12-11T03:11:00Z", "the card records its first post");
+  assert.deepEqual(ops, ["write", "post", "remove 101"]);
+  assert.equal(firstPostedAt({ body: posts.at(-1), created_at: "2026-12-11T03:12:00Z" }), "2026-12-11T03:11:00Z", "every reader's stage start is the first post");
   commentPosted("repos/acme/app/issues/1018/comments", { body: `${marker(1018, "progress", "work:1")}\nits own` });
   commentPosted("repos/acme/app/issues/7/comments", { body: "another issue's" });
   await p("exit: delivered", { step: "exit", exit: "delivered" });
   commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:note -->\nafter the end" });
   await p.settled();
-  assert.deepEqual(removed, [101]);
-  assert.equal(posts.length, 2);
+  assert.deepEqual(ops, ["write", "post", "remove 101"]);
 });

@@ -1194,11 +1194,12 @@ export function commandWords(command) {
   for (const c of commands) {
     let words = [c.name, ...(c.suffix || [])].filter((w) => w?.type === "Word").map((w) => literalText(w));
     // A wrapper's own options (and their values) and its positional value go: the command after them runs.
-    while (words[0] && WRAPPERS[posix.basename(words[0])]) {
-      const valued = WRAPPERS[posix.basename(words[0])];
+    // Own keys only: a command named `constructor` is no wrapper.
+    while (words[0] && Object.hasOwn(WRAPPERS, posix.basename(words[0]))) {
+      const wrapper = posix.basename(words[0]);
       let i = 1;
-      while (i < words.length && words[i]?.[0] === "-") i += valued.has(words[i]) ? 2 : 1;
-      words = words.slice(i + (POSITIONAL[posix.basename(words[0])] ?? 0));
+      while (i < words.length && words[i]?.[0] === "-") i += WRAPPERS[wrapper].has(words[i]) ? 2 : 1;
+      words = words.slice(i + (Object.hasOwn(POSITIONAL, wrapper) ? POSITIONAL[wrapper] : 0));
     }
     if (words[0] === null) return `running a program${named}`;
     const program = posix.basename(words[0] ?? "");

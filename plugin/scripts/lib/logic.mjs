@@ -2712,6 +2712,14 @@ export function markerRecord(line, name) {
 }
 /** The value of the last record line named `name` among `body`'s lines (markerRecord), or null. */
 export const lastRecord = (body, name) => String(body ?? "").split("\n").map((l) => markerRecord(l, name)).filter(Boolean).at(-1) ?? null;
+/**
+ * When a progress comment was first posted: its `posted` record when the running card was posted again below a newer
+ * comment of Pendulum's (#1018, session.mjs progressReporter), else its `created_at`. The stage's start for every reader.
+ */
+export const firstPostedAt = (c) => {
+  const at = lastRecord(c?.body, "posted")?.at;
+  return typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : (c?.created_at ?? null);
+};
 
 /**
  * The author associations that say only that a person belongs to the repository's organization or was added to it: an
