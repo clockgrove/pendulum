@@ -604,6 +604,22 @@ export function lostDuring(startedMs, endedMs = OUTAGE.now(), seen = new Set()) 
   return past ? { origin: past.origin, code: past.code, since: past.since, ongoing: false } : null;
 }
 
+/**
+ * What held this process's GitHub requests between `startedMs` and `endedMs` (ms) (#1019): the outage or spent rate
+ * limit under way then, or the latest one that ended in that span. {code, since, back (null while under way), quota
+ * (the spent quota's name, for a rate limit)} or null.
+ */
+export function heldDuring(startedMs, endedMs = OUTAGE.now()) {
+  // A spent quota holds a REST write only when it is the core one: a GraphQL or search quota's wait is not this write's.
+  const core = (key, code) => code !== RATE_LIMIT_SPENT || quotaName(key) === "core";
+  const live = [...EPISODES.entries()].map(([key, o]) => ({ ...o, key })).find((o) => o.since <= endedMs && core(o.key, o.code));
+  // A spent quota's wait that ended is kept in RECENT (spentEpisode), a host's in PAST.
+  const spent = [...RECENT.entries()].map(([key, r]) => ({ ...r, key })).findLast((r) => r.code === RATE_LIMIT_SPENT && quotaName(r.key) === "core" && r.back >= startedMs && r.since <= endedMs);
+  const past = PAST.findLast((p) => p.kind === "network" && p.back >= startedMs && p.since <= endedMs);
+  const o = live ?? spent ?? past;
+  return o ? { code: o.code, since: o.since, back: live ? null : o.back, quota: o.code === RATE_LIMIT_SPENT ? quotaName(o.key ?? "") : null } : null;
+}
+
 /** One ended outage, as lostDuring's `seen` holds it. */
 export const pastKey = ({ origin, since }) => `${origin} ${since}`;
 
