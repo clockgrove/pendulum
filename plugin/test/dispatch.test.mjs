@@ -453,7 +453,9 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
   // A local loop's Objective is read on no tick, named or not.
   const numbers = (s) => tickReads(listed, s, routes).map((i) => i.number);
   assert.deepEqual([numbers(full), numbers({ issues: [3] }), numbers({ issues: [4] })], [[1, 2, 3], [3], []]);
-  // The Done pass of a narrowed tick reads no other closed Objective's comments (a close is a full tick, above).
-  const closed = [issue(8), issue(9)];
-  assert.deepEqual([closedHere(closed, full).length, closedHere(closed, { issues: [3] }).length, closedHere(closed, { issues: [9] }).map((i) => i.number)], [2, 0, [9]]);
+  // The Done pass of a narrowed tick reads no other tidied closed Objective's comments (a close is a full tick, above).
+  // One still carrying a state label is read anyway: its close's full tick may have been replaced by this one.
+  const closed = [issue(8), issue(9), issue(10, ["pendulum:in-review"])];
+  const read = (s) => closedHere(closed, s).map((i) => i.number);
+  assert.deepEqual([read(full), read({ issues: [3] }), read({ issues: [9] })], [[8, 9, 10], [10], [9, 10]]);
 });
