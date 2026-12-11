@@ -2672,13 +2672,14 @@ async function main() {
       // The rebase that conflicted outside the protected paths (#1013): started in the checkout by Pendulum's git sandbox,
       // which can write the read-only paths, and stopped on its conflicts for the pass (outbox.mjs startRebase), once the
       // fence has read the checkout's head; if it does not stop so, the pass rebases as ever.
+      // The install first, on the branch's own tree: never on one stopped mid-rebase with conflict markers in it.
+      await installed();
       if (rebaseFor === "started") {
         const started = await outbox.startRebase();
         if (started.warning) log(`warning: ${started.warning}`);
         rebaseFor = started.started ? "started" : "none";
         log(started.started ? "Pendulum started the rebase in the checkout, stopped on its conflicts for the answer pass" : "the rebase Pendulum started in the checkout did not stop on conflicts; the answer pass rebases as ever");
       }
-      await installed();
       let rec = await runHarness(answerArgs(resumeAnswer));
       // It ran fresh: the decisions it read are a fresh pass's.
       if (rec.resumeRefused) {
@@ -2715,6 +2716,13 @@ async function main() {
       // A refused push leaves GitHub without the answer: its pr.md and replies ("fixed") would describe work the branch lacks.
       const answered = queueFix ? await checkoutHead() : null;
       await endBeside();
+      // A rebase Pendulum started for this pass goes out only finished onto the base with the branch's commits kept
+      // (outbox.mjs rebaseLeft), as the worker's conflict pass checks (sendBackGuard): a pass that ended early, or left it
+      // in progress, pushes nothing, so a half-rebased checkout never replaces the PR's branch.
+      if (rebaseFor === "started") {
+        const left = crashed(rec) || rec.timedOut || rec.budgetExceeded || rec.refusal ? "the answer pass ended before it finished the rebase Pendulum started" : await outbox.rebaseLeft({ from: answerFrom, onto: outbox.base });
+        if (left) outbox.block(`${left}; ${branch} was not pushed`);
+      }
       if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
       const pushed = !outbox.failed;
       if (pushed) pr = await publish(pr);
