@@ -153,7 +153,7 @@ const type = values.type ?? "Feature";
 const gh = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. `o.labels`: more labels a scenario files it with; `o.blockedBy`, an issue that blocks it. */
+/** Files one Objective as the drill files every one: Draft first, the issue type, then Draft removed so the Action takes it. `o.labels`: more labels a scenario files it with; `o.blockedBy`, an issue that blocks it: its number on this repository, or `{repo, number}` on another. */
 async function fileObjective(o, { onFiled = () => {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-drill-"));
   const file = join(dir, "body.md");
@@ -168,8 +168,13 @@ async function fileObjective(o, { onFiled = () => {} } = {}) {
   onFiled(number); // a scenario records it before anything else can fail, so its cleanup closes it
   await setType(number);
   const filed = { number, title: o.title, url, filedAt: new Date().toISOString() };
-  // A blocker (`o.blockedBy`, an issue number) is a GitHub issue dependency, added while it is still a Draft.
-  if (o.blockedBy) await gh("issue", "edit", String(number), "-R", repo, "--add-blocked-by", String(o.blockedBy));
+  // A blocker (`o.blockedBy`) is a GitHub issue dependency, added while it is still a Draft. GitHub's REST call takes the
+  // blocker's issue id, which names its repository too, so a blocker in another repository goes the same way.
+  if (o.blockedBy) {
+    const b = typeof o.blockedBy === "object" ? o.blockedBy : { repo, number: o.blockedBy };
+    const id = await gh("api", `repos/${b.repo}/issues/${b.number}`, "--jq", ".id");
+    await gh("api", "-X", "POST", `repos/${repo}/issues/${number}/dependencies/blocked_by`, "-F", `issue_id=${id}`);
+  }
   await gh("issue", "edit", String(number), "-R", repo, "--remove-label", DRAFT_LABEL);
   process.stderr.write(`filed and activated #${number} ${o.title}\n`);
   return filed;

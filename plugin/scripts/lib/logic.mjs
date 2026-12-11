@@ -787,18 +787,29 @@ export function priorityOf(issue) {
   return best;
 }
 
+/** The `owner/name` of an issue as GitHub's REST API gives it (its `repository.full_name`, else its `repository_url`), or null. */
+export const issueRepo = (i) => i?.repository?.full_name ?? /\/repos\/([^/]+\/[^/]+)$/.exec(String(i?.repository_url ?? ""))?.[1] ?? null;
+
+/**
+ * A blocking issue's name (#1007): `#n` in the Objective's own repository (`here`, `owner/name`), else `owner/name#n`,
+ * since GitHub's issue dependencies cross repositories. `b`: {number, repo}, `repo` the blocker's `owner/name`
+ * (issueRepo), null when unknown, which is read as `here`. GitHub's names ignore case, and so does this comparison.
+ */
+export const blockerName = (b, here) => (!b.repo || String(b.repo).toLowerCase() === String(here ?? "").toLowerCase() ? `#${b.number}` : `${b.repo}#${b.number}`);
+
 /**
  * The open issues that block `issue` (#895), from GitHub's issue dependencies only: its own count of open blockers when
  * its listing carries one (`issue_dependencies_summary.blocked_by`, which counts open blockers only; `total_blocked_by`
- * counts closed ones too), so a tick reads no relations for it; else its read relations (`blockedBy`). The body's text
- * never blocks. Relations that could not be read are the caller's `relationsUnread` (selectReady): unknown, never none.
- * `{count, numbers}`, `numbers` null when only the count is known.
+ * counts closed ones too), so a tick reads no relations for it; else its read relations (`blockedBy`: each {number,
+ * state, repo}). The body's text never blocks. Relations that could not be read are the caller's `relationsUnread`
+ * (selectReady): unknown, never none. `{count, names}`, each name as blockerName gives it for `here` (the Objective's
+ * `owner/name`); `names` null when only the count is known.
  */
-export function openBlockersOf(issue) {
+export function openBlockersOf(issue, here = null) {
   const counted = issue.issue_dependencies_summary?.blocked_by;
-  if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, numbers: null };
-  const numbers = (issue.blockedBy ?? []).filter((r) => r.state === "open").map((r) => r.number);
-  return { count: numbers.length, numbers };
+  if (!issue.blockedBy && Number.isInteger(counted) && counted >= 0) return { count: counted, names: null };
+  const names = (issue.blockedBy ?? []).filter((r) => r.state === "open").map((r) => blockerName(r, here));
+  return { count: names.length, names };
 }
 
 /**
@@ -877,8 +888,9 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
 
 /**
  * Choose the issues to start. Pure: the caller supplies what GitHub said.
- *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state}],
+ *  issues:      open issues with the objective label; each {number, labels, blockedBy?: [{number, state, repo}],
  *               relationsUnread?: {why, next} when its blocked-by relations could not be read (relationFacts)}
+ *  repo:        the repository's `owner/name`: a blocker in another one is named with it (blockerName)
  *  statuses:    {number: state}, each Objective's state as reconcile decided it (lib/reconcile.mjs); Queued when absent
  *  held:       {number: reason} for Queued issues the caller holds back for now (a requeue's backoff)
  *  maxConcurrent, dailyUsd, spentToday (the known dollars daily_usd compares), unknownToday (runs of unknown cost
@@ -890,7 +902,7 @@ export const dailyCapWake = (skipped, { usageError = null, now }) => (!usageErro
  * Returns {ready: [numbers], skipped: [{number, reason, code?}], running, reason}: `reason` is for people; `code`
  * DAILY_CAP marks the entries daily_usd held back, which the dispatcher wakes for at the UTC day's turn.
  */
-export function selectReady({ issues, statuses = {}, held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
+export function selectReady({ issues, repo = null, statuses = {}, held = {}, maxConcurrent, dailyUsd, spentToday = 0, unknownToday = 0, billingToday = null, deferred = {}, running: repoRunning = null }) {
   const skipped = [];
   let running = 0;
   const candidates = [];
@@ -912,9 +924,9 @@ export function selectReady({ issues, statuses = {}, held = {}, maxConcurrent, d
       skipped.push({ number: issue.number, reason: deferred[issue.number] });
       continue;
     }
-    const open = openBlockersOf(issue);
+    const open = openBlockersOf(issue, repo);
     if (open.count) {
-      skipped.push({ number: issue.number, reason: open.numbers ? `blocked by #${open.numbers.join(", #")}` : `blocked by ${open.count} open issue${open.count === 1 ? "" : "s"}` });
+      skipped.push({ number: issue.number, reason: open.names ? `blocked by ${open.names.join(", ")}` : `blocked by ${open.count} open issue${open.count === 1 ? "" : "s"}` });
       continue;
     }
     if (Object.hasOwn(held, issue.number)) {

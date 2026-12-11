@@ -8,7 +8,7 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, lastRecord, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
@@ -32,7 +32,6 @@ export const plain = (s, max = 200) => {
   const t = String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, " ").replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
-const repoOfUrl = (url, fallback) => /\/repos\/([^/]+\/[^/]+)$/.exec(String(url || ""))?.[1] ?? fallback;
 const httpWhy = (e) => (e?.status ? `HTTP ${e.status}` : plain(e?.message, 80) || "read failed");
 /**
  * Whether a failed read is GitHub refusing it for this token (REST 403 or 404, GraphQL NOT_FOUND or FORBIDDEN on every
@@ -107,7 +106,7 @@ export function linkedPrsOf(d, n) {
 export function subIssueChildren(p, kids, { repoFull, objectiveLabel = "pendulum:objective", blocked = new Map() }) {
   const isObjective = objectiveBy(objectiveLabel);
   for (const k of kids) {
-    const kidRepo = repoOfUrl(k.repository_url, repoFull);
+    const kidRepo = issueRepo(k) ?? repoFull;
     const objective = isObjective(k);
     const c = { number: k.number, repo: kidRepo, title: plain(k.title), url: k.html_url, state: k.state, kind: objective ? "objective" : "ordinary", pendulumState: objective ? objectiveState(k) : null, assignees: (k.assignees || []).map((a) => a.login), blockedReason: null };
     p.children.push(c);
@@ -195,12 +194,13 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * What an Objective is on now (#925), from structure only (labels, Pendulum's own records, GitHub's fields), never from
  * prose or a clock: times are reported, never compared. `f`: {state, number, progress (progressNowOf), question
  * (questionOf), wait (overlap.mjs overlapOf), pr ({number, url, sha, base}), required (check names), checks (check runs
- * and statuses on the head), runs (workflow runs on the head), pushedAt (the head's push, ISO), blockers (open issue
- * numbers that block it), running (the repository's Running Objectives), max (max_concurrent)}; a fact that could not be
- * read is `{unknown: why}`, and a decision that needs it is unknown too, never a guess. Returns one of:
+ * and statuses on the head), runs (workflow runs on the head), pushedAt (the head's push, ISO), blockers (the open
+ * issues that block it, each `#n`, or `owner/name#n` in another repository: logic.mjs blockerName), running (the
+ * repository's Running Objectives), max (max_concurrent)}; a fact that could not be read is `{unknown: why}`, and a
+ * decision that needs it is unknown too, never a guess. Returns one of:
  * - `running`: {stage, step, since, asOf, url, ended} (ended: the stage's exit, no stage has posted since);
  * - `waiting-on`: {issue, issues, why, since, url}: a sibling's merge Pendulum's overlap note records, or an open
- *   dependency (blocked by);
+ *   dependency (blocked by); each issue named as blockers are;
  * - `check-waiting`: {check, sha, since, reported, pr}: a required check pending (since its oldest pending run's start),
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
@@ -230,7 +230,7 @@ export function nowOf(f) {
 function reviewNow(f) {
   if (unread(f.wait)) return unknownNow(`Pendulum's overlap note: ${unread(f.wait)}`);
   const w = f.wait;
-  if ((w?.kind === "waits" || w?.kind === "rebasewait") && w.on) return { kind: "waiting-on", issue: w.on, issues: [w.on], why: w.kind === "waits" ? `its review waits for #${w.on} to merge (Pendulum's overlap note)` : `its rebase waits for #${w.on} to merge first (Pendulum's overlap note)`, since: iso(w.since), url: w.url ?? null };
+  if ((w?.kind === "waits" || w?.kind === "rebasewait") && w.on) return { kind: "waiting-on", issue: `#${w.on}`, issues: [`#${w.on}`], why: w.kind === "waits" ? `its review waits for #${w.on} to merge (Pendulum's overlap note)` : `its rebase waits for #${w.on} to merge first (Pendulum's overlap note)`, since: iso(w.since), url: w.url ?? null };
   for (const [k, what] of [["pr", "its PR"], ["required", "the required checks"]]) if (unread(f[k])) return unknownNow(`${what}: ${unread(f[k])}`);
   if (!f.pr) return unknownNow(`no open PR from pendulum/${f.number}`);
   const pr = f.pr.number;
@@ -480,7 +480,7 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
             return d ? { unknown: `${d.cause}; ${d.fix}` } : undefined;
           },
         });
-        f.blockers = unread(rel) ? rel : openBlockersOf({ blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state })) }).numbers;
+        f.blockers = unread(rel) ? rel : openBlockersOf({ blockedBy: (rel || []).map((x) => ({ number: x.number, state: x.state, repo: issueRepo(x) })) }, repo.full).names;
       }
       if (!f.blockers?.length && !unread(f.blockers)) {
         max ??= yield* maxConcurrentRead(repo, budget);
@@ -539,7 +539,7 @@ export function nowText(o) {
       if (n.ended) return `its ${n.stage} stage ended (${n.ended}); no stage has posted since (progress comment as of ${at(n.asOf)}, ${n.url})`;
       return `${n.stage} stage, ${n.step ? `${codeSpan(n.step)} since ${at(n.since)}` : "between steps"} (progress comment as of ${at(n.asOf)}, ${n.url})`;
     case "waiting-on":
-      return `waiting on ${n.issues.map((i) => `#${i}`).join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
+      return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
     case "check-waiting":
       return `waiting on required check ${codeSpan(n.check)} on ${short(n.sha)}${pr} since ${at(n.since)}${n.reported ? "" : " (not reported yet; a workflow run on the head is going)"}`;
     case "check-no-run":

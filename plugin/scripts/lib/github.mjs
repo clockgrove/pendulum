@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, judgedReply, latestRuns, unverifiedMember, personAnswer, gateStarted, filesDiff, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
+import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, judgedReply, latestRuns, unverifiedMember, personAnswer, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
 import { parseYaml } from "./yaml.mjs";
@@ -924,13 +924,14 @@ export async function listIssuesByLabel(repo, label, opts) {
 }
 
 /**
- * The REST "blocked by" relations of an issue. Any refusal throws, a rate limit (`e.rateLimited`) included: the caller
+ * The REST "blocked by" relations of an issue: each {number, state, repo}, `repo` the blocker's `owner/name`, which can
+ * be another repository's (logic.mjs issueRepo). Any refusal throws, a rate limit (`e.rateLimited`) included: the caller
  * decides what it means (logic.mjs relationFacts, dependenciesRefused). Never "none" for a read that did not answer.
  */
 export async function blockedByRelations(repo, number, opts) {
   const items = await rest(`repos/${repo.full}/issues/${number}/dependencies/blocked_by?per_page=100`, opts);
   if (!Array.isArray(items)) throw Object.assign(new Error("blocked_by answered no list"), { status: 0 });
-  return items.map((i) => ({ number: i.number, state: i.state }));
+  return items.map((i) => ({ number: i.number, state: i.state, repo: issueRepo(i) }));
 }
 
 export async function addLabels(repo, number, labels, opts) {

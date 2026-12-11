@@ -1634,6 +1634,76 @@ export const SCENARIOS = [
     },
   },
   {
+    name: "cross-repo-blocker",
+    issues: "#1007",
+    minutes: 60,
+    // Not settings-changing, but it opens its blocker on a second repository of the scratch set: alone on a spare (a
+    // `shared` scenario's place), that blocker sits on scratch, where the scenarios side by side count only their own.
+    shared: true,
+    proves: "an Objective blocked by an open issue in another repository (a cross-repository GitHub issue dependency) is held, ready but blocked, while that issue is open, with `pendulum status` naming the blocker owner/name#n, and the first dispatcher tick after the blocker closes starts it",
+    cost: "one small Objective (a work and a review stage)",
+    changes: `opens one plain issue, the blocker, on a second repository of the scratch set (${SCRATCH}, or ${SCRATCH_SET[1]} when the scenario runs on ${SCRATCH}); the scenario closes it, and the sweep on any exit`,
+    needsText: "a repository of the scratch set to run on, and write access to the second one its blocker goes on",
+    covers: ["plugin/scripts/dispatch.mjs", "plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/status.mjs", "plugin/scripts/lib/github.mjs"],
+    bases: ["minDigit"],
+    steps: ["open the blocker, a plain issue, on the second repository", "file the Objective blocked by it (GitHub's REST dependency, by the blocker's issue id); assert GitHub counts one open blocker on it", "dispatch a dispatcher tick; once its run has its stage jobs, assert it started no stage of the Objective, and that `pendulum status` (lib/status.mjs readStatus) says it waits on the blocker as owner/name#n", "close the blocker; dispatch a tick; assert the first dispatcher tick that started after the close starts the Objective's stage", "wait for it to end; assert merged and closed", "sweep both repositories"],
+    objectives: ([fn]) => [mathObjective(fn, "the smallest decimal digit of an integer's absolute value", `\`${fn}(0)\` returns 0, \`${fn}(7)\` returns 7, \`${fn}(4826)\` returns 2 and \`${fn}(-395)\` returns 3 (the sign is ignored)`)],
+    async needs(c) {
+      const other = blockerRepoFor(c.repo);
+      if (!other) return [`${c.repo} is outside the scratch set, the only place its blocker's repository is chosen from`];
+      const perm = (await ghApi(`repos/${other}/collaborators/${c.login}/permission`)).permission;
+      return ["admin", "maintain", "write"].includes(perm) ? [] : [`${c.login} cannot write to ${other}, where its blocker goes`];
+    },
+    async run(c) {
+      const [o] = this.objectives(c.names);
+      const other = blockerRepoFor(c.repo);
+      const x = await c.openIssueIn(other, { title: `Blocker of ${c.repo}'s ${o.fn} Objective (cross-repo-blocker scenario)`, body: `Blocks an Objective on ${c.repo} across repositories; the scenario closes it (bench/drill.mjs --scenario cross-repo-blocker).` });
+      const blocker = `${other}#${x.number}`;
+      c.evidence.blocker = blocker;
+      const f = await c.file({ ...o, blockedBy: { repo: other, number: x.number } });
+      const n = f.number;
+      // The count the dispatcher reads from the listing: GitHub must count the other repository's issue among its open blockers.
+      const filed = await ghApi(`repos/${c.repo}/issues/${n}`);
+      c.evidence.counted = filed.issue_dependencies_summary?.blocked_by ?? null;
+      if (c.evidence.counted !== 1) return c.fail(`GitHub counts ${c.evidence.counted ?? "no"} open blocker(s) on #${n}, not its one in ${other}`);
+      // A tick's decision is in its run's stage jobs (a work or launch job per pick, or the one skipped job when it
+      // picked none), which GitHub makes once the dispatch job has ended, or else in the run as it completed: the first
+      // tick that started at or after `since`.
+      const started = (j) => j === `work (${n})` || j === `launch (${n})`;
+      const tick = (since, what) =>
+        c.waitFor(what, async () => {
+          const d = (await c.jobs((j) => j.name === "dispatch" && j.status === "completed" && j.conclusion === "success" && j.started_at >= since))[0];
+          if (!d) return null;
+          const stages = (await c.jobs((j) => j.run_id === d.run_id && /^(work|launch)(?: \(|$)/.test(j.name))).map((j) => j.name);
+          const done = stages.length || (await ghApi(`repos/${c.repo}/actions/runs/${d.run_id}`)).status === "completed";
+          return done ? { run: d.run_id, startedAt: d.started_at, stages } : null;
+        }, { every: 20_000, until: Date.now() + 15 * 60_000 });
+      await c.dispatchTick();
+      const held = await tick(filed.updated_at, `a dispatcher tick while ${blocker} is open`);
+      c.evidence.heldTick = held;
+      const v = await c.issue(n);
+      if (held.stages.some(started) || v.state === "CLOSED" || v.labels.some((l) => PICKED.includes(l))) return c.fail(`#${n} was started while its blocker ${blocker} was open (run ${held.run}: ${held.stages.join(", ")}; labels ${v.labels.join(", ")})`);
+      const { readStatus } = await import("../../plugin/scripts/lib/status.mjs");
+      const token = (await run("gh", ["auth", "token"])).stdout.trim();
+      const view = await readStatus({ owner: c.owner, name: c.name, full: c.repo }, { token, maxCalls: 300 });
+      const now = view.objectives.find((r) => r.number === n)?.now ?? null;
+      c.evidence.now = now;
+      if (now?.kind !== "waiting-on" || !now.issues.includes(blocker)) return c.fail(`status's now line for #${n} is ${JSON.stringify(now)}, not waiting on ${blocker}`);
+      const closed = await c.api(`repos/${other}/issues/${x.number}`, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+      c.evidence.closedAt = closed.closed_at;
+      await c.dispatchTick();
+      const first = await tick(closed.closed_at, `the first dispatcher tick after ${blocker} closed`);
+      c.evidence.firstTick = first;
+      if (!first.stages.some(started)) return c.fail(`the first dispatcher tick after ${blocker} closed (run ${first.run}, started ${first.startedAt}) did not start #${n}: its stage jobs were ${first.stages.join(", ") || "none"}`);
+      const end = await c.ended(n);
+      const pr = await c.prOf(n);
+      const p = pr && (await c.pull(pr.number));
+      if (end !== "closed" || !p?.merged) return c.fail(`#${n} started after ${blocker} closed but ended ${end}${p?.merged ? "" : ", PR not merged"}`);
+      c.evidence.pr = pr.number;
+      return c.pass(`#${n} held while ${blocker} was open (status: waiting on ${blocker}), started by the first tick after it closed (run ${first.run}), merged`);
+    },
+  },
+  {
     name: "fresh-repo",
     // Never selected for a release check: it creates a repository of its own, and a person must make that repository's
     // fine-grained token, which no GitHub API creates; run it by hand with --scenario fresh-repo (no --repo).
@@ -1761,6 +1831,16 @@ export const SCENARIOS = [
 ];
 
 /**
+ * cross-repo-blocker: the repository its blocker goes on, a second one of the scratch set: SCRATCH, or the first spare
+ * when the scenario runs on SCRATCH itself. Null for a repository outside the set: the scenario runs only there.
+ */
+const blockerRepoFor = (repo) => {
+  const r = String(repo).toLowerCase();
+  if (!SCRATCH_SET.includes(r)) return null;
+  return r === SCRATCH ? SCRATCH_SET[1] : SCRATCH;
+};
+
+/**
  * The scenarios a release check runs for a diff (`files`, the paths it changed): the happy path always (`always`), then
  * each selectable scenario with a covered path among them, in SCENARIOS' order. A covered path ending in `/` covers
  * everything under it; any other names one file. `[{name, files, always}]`: `files`, the changed paths that matched.
@@ -1804,8 +1884,9 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     restores,
     // The run's last steps, after the sweep and every read of the repository (fresh-repo's delete): c.atEnd.
     finals: [],
-    // What this run opened, by number: only these are closed by the sweep.
-    opened: { issues: new Set(), prs: new Set() },
+    // What this run opened, by number: only these are closed by the sweep. `elsewhere`: its issues on another
+    // repository of the scratch set ({repo, number}, c.openIssueIn).
+    opened: { issues: new Set(), prs: new Set(), elsewhere: [] },
     inflight: new Set(),
   };
   const ghRun = async (...args) => (await run("gh", args, { maxBuffer: 64 * 1024 * 1024, timeout: 180_000 })).stdout.trim();
@@ -1916,6 +1997,16 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
       })();
     }
     return f;
+  };
+  /**
+   * Opens a plain issue on `other`, another repository of the scratch set (never this one, never one outside the set),
+   * recorded at once so the sweep closes it. Returns GitHub's issue.
+   */
+  c.openIssueIn = async (other, { title, body }) => {
+    if (!SCRATCH_SET.includes(String(other).toLowerCase()) || String(other).toLowerCase() === repo.toLowerCase()) throw new Error(`${other} is not another repository of the scratch set (${SCRATCH_SET.join(", ")})`);
+    const i = await c.api(`repos/${other}/issues`, { method: "POST", body: { title, body } });
+    c.opened.elsewhere.push({ repo: other, number: i.number });
+    return i;
   };
   c.issue = async (n) => {
     const v = JSON.parse(await c.gh("issue", "view", String(n), "-R", repo, "--json", "state,stateReason,labels"));
@@ -2165,16 +2256,24 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
       await ghRun("issue", "close", String(i.number), "-R", repo, "--reason", "not planned", "--comment", "Closed by the bench scenario's cleanup (bench/drill.mjs).").catch((e) => log(`could not close #${i.number}: ${String(e.message).slice(0, 120)}`));
       closed.push(`#${i.number}`);
     }
+    for (const x of c.opened.elsewhere) {
+      const i = await ghApi(`repos/${x.repo}/issues/${x.number}`).catch(() => null);
+      if (i?.state !== "open") continue;
+      await ghRun("issue", "close", String(x.number), "-R", x.repo, "--reason", "not planned", "--comment", "Closed by the bench scenario's cleanup (bench/drill.mjs).").catch((e) => log(`could not close ${x.repo}#${x.number}: ${String(e.message).slice(0, 120)}`));
+      closed.push(`${x.repo}#${x.number}`);
+    }
     for (const b of c.branches) await c.api(`repos/${repo}/git/refs/heads/${b}`, { method: "DELETE", cleanup: true }).catch(() => {});
     return closed;
   };
   /**
    * What is still open at the end: on scratch alone, every open issue and PR; beside other scenarios (`shared`, the
-   * release check's --run-selected), only what this run opened, since the others' are theirs to close.
+   * release check's --run-selected), only what this run opened, since the others' are theirs to close. Its issues on
+   * another repository (c.openIssueIn) count too.
    */
   c.leftOpen = async () => {
     const ownOpen = { issues: [], prs: [] };
     for (const n of c.opened.issues) if ((await ghApi(`repos/${repo}/issues/${n}`))?.state === "open") ownOpen.issues.push(n);
+    for (const x of c.opened.elsewhere) if ((await ghApi(`repos/${x.repo}/issues/${x.number}`))?.state === "open") ownOpen.issues.push(`${x.repo}#${x.number}`);
     for (const n of c.opened.prs) if ((await c.pull(n))?.state === "open") ownOpen.prs.push(n);
     return leftOpenCounts({ opened: c.opened, ownOpen, listed: c.shared ? null : await c.openNumbers() });
   };

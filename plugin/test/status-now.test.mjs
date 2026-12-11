@@ -39,11 +39,11 @@ test("waiting on a required check: its name, the head and the oldest pending req
 test("waiting on another Objective: the sibling and why, from Pendulum's own overlap note", () => {
   const since = at("2026-12-09T20:00:00Z") / 1000;
   const comments = [{ user: ME, html_url: "n1", body: `${overlapMarker(911, `waits-902-${since}`)}\nPendulum: PR #915 is ready, and its review waits for #902 to merge.` }];
-  assert.deepEqual(nowOf({ state: "In review", number: 911, wait: overlapOf(comments, 911, own) }), { kind: "waiting-on", issue: 902, issues: [902], why: "its review waits for #902 to merge (Pendulum's overlap note)", since: "2026-12-09T20:00:00Z", url: "n1" });
+  assert.deepEqual(nowOf({ state: "In review", number: 911, wait: overlapOf(comments, 911, own) }), { kind: "waiting-on", issue: "#902", issues: ["#902"], why: "its review waits for #902 to merge (Pendulum's overlap note)", since: "2026-12-09T20:00:00Z", url: "n1" });
 });
 
 test("queued: an open dependency holds it, else max_concurrent when the repository's Running ones fill it", () => {
-  assert.deepEqual(nowOf({ state: "Queued", blockers: [902], running: 0, max: 3 }), { kind: "waiting-on", issue: 902, issues: [902], why: "a dependency (blocked by) is open", since: null, url: null });
+  assert.deepEqual(nowOf({ state: "Queued", blockers: ["#902"], running: 0, max: 3 }), { kind: "waiting-on", issue: "#902", issues: ["#902"], why: "a dependency (blocked by) is open", since: null, url: null });
   assert.deepEqual(nowOf({ state: "Queued", blockers: [], running: 3, max: 3 }), { kind: "queued", holds: "max_concurrent", running: 3, max: 3 });
 });
 
