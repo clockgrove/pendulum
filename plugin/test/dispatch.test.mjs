@@ -453,11 +453,12 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
   // A local loop's Objective is read on no tick, named or not.
   const numbers = (s) => tickReads(listed, s, routes).map((i) => i.number);
   assert.deepEqual([numbers(full), numbers({ issues: [3] }), numbers({ issues: [4] })], [[1, 2, 3], [3], []]);
-  // The Done pass of a narrowed tick reads no other tidied closed Objective's comments (a close is a full tick, above).
-  // One still carrying a state label is read anyway: its close's full tick may have been replaced by this one.
-  const closed = [issue(8), issue(9), issue(10, ["pendulum:in-review"])];
-  const read = (s) => closedHere(closed, s).map((i) => i.number);
-  assert.deepEqual([read(full), read({ issues: [3] }), read({ issues: [9] })], [[8, 9, 10], [10], [9, 10]]);
+  // The Done pass of a tick other than the scheduled one reads only closed Objectives whose finish may be due (#1038):
+  // named, still labelled (its close's tick may have been replaced by this one), or closed within the hour.
+  const now = Date.parse("2026-12-11T09:00:00Z");
+  const closed = [issue(8, [], "", { closed_at: "2026-12-10T09:00:00Z" }), issue(9, [], "", { closed_at: "2026-12-10T09:00:00Z" }), issue(10, ["pendulum:in-review"], "", { closed_at: "2026-12-10T09:00:00Z" }), issue(11, [], "", { closed_at: "2026-12-11T08:30:00Z" })];
+  const read = (s, sweep = false) => closedHere(closed, s, { sweep, now }).map((i) => i.number);
+  assert.deepEqual([read(full, true), read(full), read({ issues: [9] })], [[8, 9, 10, 11], [10, 11], [9, 10, 11]]);
 });
 
 test("#1021: a stage's start checks read each workflow path once per token, however many checks read it", async () => {
