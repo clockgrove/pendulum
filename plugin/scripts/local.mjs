@@ -32,6 +32,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
 import { objectiveOfPr } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
+import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
 import { githubStatus } from "./lib/adapters/github-status.mjs";
 
@@ -1886,6 +1887,22 @@ export class Local {
     return dir;
   }
 
+  /**
+   * The package manager the clone pins (packageManager), laid into the stage's own Corepack home from this machine's
+   * cache, which this process fills once per version (lib/pm-cache.mjs). One that cannot be filled or laid is logged:
+   * the stage's Corepack fetches it as before, through the install's retries (checkout.mjs installDeps).
+   */
+  async layPackageManager(issue, clone, corepackHome) {
+    const spec = cloneManager(clone);
+    if (!spec) return;
+    try {
+      const r = layManager(spec, await fillManager(spec, { env: process.env }), corepackHome);
+      if (r.refused) log(`#${issue}: ${spec.name}@${spec.version} is not laid from this machine's cache: ${r.refused}`);
+    } catch (e) {
+      log(`#${issue}: ${spec.name}@${spec.version} is not laid from this machine's cache: ${String(e?.message || e).slice(0, 200)}`);
+    }
+  }
+
   /** The env every child starts from: an allow-list plus the repository's PENDULUM_* settings, never the whole shell. */
   baseEnv() {
     const wf = { ...this.wf };
@@ -1926,7 +1943,8 @@ export class Local {
     const npmCache = join(ws, "npm-cache");
     const yarnCache = join(ws, "yarn-cache");
     // Corepack keeps the package-manager versions a repository pins (packageManager) in ~/.cache/node/corepack, which no
-    // sandbox may write: a version not already there failed every install. Each Objective gets its own, filled from the registry.
+    // sandbox may write: a version not already there failed every install. Each Objective gets its own, and each stage a
+    // copy there of the version from this machine's cache (layManager; lib/pm-cache.mjs), which only this process writes.
     const corepackHome = join(ws, "corepack");
     const pnpmStore = join(clone, "node_modules", ".pnpm-store");
     const bunCache = join(clone, "node_modules", ".bun-cache");
@@ -2257,6 +2275,7 @@ export class Local {
         throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startStep: "prepare" });
       });
       for (const l of prepared.locks) log(`#${issue}: removed stale git lock ${l} (no live process holds it)`);
+      await this.layPackageManager(issue, clone, env.COREPACK_HOME);
     } catch (e) {
       dropStage();
       const reason = { "outer-sandbox": copilotOuterReason, "sandbox-scan": sandboxScanReason, "login-link": loginLinkReason, "home-link": homeLinkReason, account: e.reason }[e.code];
@@ -4620,6 +4639,7 @@ export class Local {
       const env = this.stageEnv(issue, usageDir, clone, stageTmp, "worker.mjs", this.harness, [], null);
       const gitEnv = scrubbedEnv(env);
       await prepareClone(clone, [env.pnpm_config_store_dir, env.BUN_INSTALL_CACHE_DIR], (inner) => exec(...BACKENDS.local.sandbox.git(inner, gitEnv), { env: gitEnv }), { fresh: true });
+      await this.layPackageManager(issue, clone, env.COREPACK_HOME);
       // The worker secrets' values as serve hands a work stage them, opened as the worker opens them.
       const values = localSecretValues(input("worker_secrets", { env }), process.env);
       holdSecrets([...parseSecretValues(values).values()]);

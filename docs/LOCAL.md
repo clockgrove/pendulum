@@ -144,7 +144,7 @@ A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
 
 The next `serve` on the same machine resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
-Running work restarts with a fresh work pass. An interrupted local Codex pass can recover its committed source as described under [Each Objective's clone](#each-objectives-clone). Its validation must run again.
+Running work restarts with a fresh work pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
 Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day by default).
 
 ### Stopping one Objective
@@ -198,9 +198,9 @@ Its 30-second conditional reads cost no rate limit while nothing changes.
 
 ### Filing a plan
 
-`pendulum file-plan <plan.json>` files many Objectives at once, as a PRD breaks down, with your own token. The JSON holds `plan` (a slug) and `objectives`, each with a `key` (a slug), `title`, `goal`, `acceptance` (a list), `priority` (P0 to P2), `type` (an issue type of the owner's, where it has them), and optional `context`, `files` it owns, `labels`, `blockedBy` (keys) and `parent`. An entry with `objective: false` and a `body` is a tracking issue that parents others; it too takes `priority` and `type`.
+`pendulum file-plan <plan.json>` files many Objectives at once with your own token. The JSON holds `plan` (a slug) and `objectives`, each with a `key` (a slug), `title`, `goal`, `acceptance` (a list), `priority` (P0 to P2), `type` (an issue type of the owner's, where it has them), and optional `context`, `files` it owns, `labels`, `blockedBy` (keys) and `parent`. An entry with `objective: false` and a `body` is a tracking issue that parents others; it too takes `priority` and `type`.
 
-Every Objective is filed as a Draft, its blockers become GitHub issue dependencies and its parent a sub-issue (100 per parent, 8 levels). A plan with an unknown key, a cycle, or an entry without acceptance, priority or type is refused before anything is written. Each issue carries the plan's marker, so a rerun after an interruption files only what is missing. Past GitHub's rate limit it waits and goes on.
+Every Objective is filed as a Draft, its blockers become GitHub issue dependencies and its parent a sub-issue (100 per parent, 8 levels). A plan with an unknown key, a cycle, or an entry without acceptance, priority or type is refused before anything is written. Each issue carries the plan's marker, so a rerun files only what is missing. Past GitHub's rate limit it waits and goes on.
 
 `pendulum file-plan <plan.json> --release` removes Draft from every Objective of the plan together, and only once GitHub shows every issue and relation in place.
 
@@ -219,7 +219,7 @@ Package caches start as a copy of `.pendulum/seed/`, which each fetch-only first
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
-- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. The next local Codex work stage keeps the commit in a private Git bundle and restores it only on the same Objective branch, remote head, default-branch head, restart, run and issue text. A source checkpoint containing committed generated changes, uncommitted source, a switch of branch, a Git operation in progress, or a protected or setup-file change prevents automatic recovery. Uncommitted generated output is discarded. A second interrupted setup retains the same private checkpoint. A dispatcher send-back rebases the published branch while the source stays in its bundle. Recovery supplies no validation result and the normal push checks still run;
+- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle and restores it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevent recovery; uncommitted generated output is discarded. A second interrupted setup keeps the same checkpoint. A dispatcher send-back rebases the published branch while the source stays bundled. Recovery is no validation result; the normal push checks still run;
 - a conflict pass the rebase check stopped, kept on branch `pendulum/<issue>-conflict-pass`; its Block gives the sha and the push that delivers it.
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
@@ -425,7 +425,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
   The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move the `.pem` there rather than copy it.
   Only the `run` or `serve` process reads it, and gives each stage an issues-only token over IPC.
   The App must be installed on the repository.
-  The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only on the repositories you run locally, keeps that reach narrower.
+  The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only where you run locally, narrows it.
 - **`PENDULUM_LOCAL_AUTO_ACCOUNT=1`:** an unlabelled stage starts on a free account the machine picks ([Accounts](#accounts)).
   Off by default; only your shell sets it, per `serve`.
 - **`PENDULUM_LOCAL_WAIT_MINUTES`:** how long a stage waits in place for the network or a usage-limit reset; 15, above 0, at most 60.
@@ -440,7 +440,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 
 **Validation order.** Local mode runs the validation commands itself.
 - With required checks configured, the work stage pushes first, then runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks and does not rerun the commands on that head.
-- Commands run at the same time, each in its own sandbox. Prefix a command with `serial:` to run it alone, after every command before it and before every command after it.
+- Commands run at the same time, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
   Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`), because an unquoted `: ` breaks the workflow.
 - A failed group gives the fix run each failed command's output tail and full-output path.
 
@@ -684,5 +684,7 @@ A broken rule Blocks the stage (`sandbox`).
   Claude Code's sandbox replaces its settings under `.claude/` with `/dev/null`, so a check that walks `.claude/` must skip non-regular files.
 - A nested git checkout in the clone (its own `.git`, not a submodule) stays writable on Linux; on macOS its hooks and config are read-only.
 - Each Objective downloads packages into its own caches, because a shared cache would let one Objective plant code in another.
+  Only the pinned package manager is shared: Pendulum fetches it once per machine, hash-checked, and copies it into each stage.
+  A fetch-only install that fails is retried for two minutes before Blocking.
   Proven with pnpm 12.9, Bun 1.4 and Yarn 1; Yarn 4 is untested.
 - A standalone pnpm must be the version `packageManager` pins (12.9 or newer), because the sandbox cannot download another.

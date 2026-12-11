@@ -14,7 +14,7 @@ import { AGENT_MODELS, validationGroups } from "./logic.mjs";
 import { noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log } from "./inputs.mjs";
-import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
+import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
 import { CODEX_RUNNER_HOME } from "./codex-runner.mjs";
@@ -556,20 +556,30 @@ export async function runSetup({ tree, command, env, asRunner = false, deadlineA
 
 const remainingUntil = (deadlineAt) => (Number.isFinite(deadlineAt) ? Math.max(1000, deadlineAt - Date.now()) : undefined);
 
-/** The shortest pause before an install's clean reinstall after a failure with the network up; the longest is twice it. */
+/** The shortest pause before an install's first clean reinstall after a failure with the network up; the longest is twice it. */
 const REPAIR_PAUSE_MS = 20_000;
 
 /**
+ * How long a failed install that only fetches (INSTALLS `fetchOnly`) keeps being retried, from its first failure with
+ * the network up, before the stage Blocks: a registry or the sandbox's proxy failing a fetch (a 502 to its tunnel) for
+ * a minute or two passes (#1034). Its last try starts no sooner than this after that failure.
+ */
+export const FETCH_RETRY_MS = 2 * 60_000;
+
+/**
  * The repository's install in the checkout, checked: its exit code, then (for a Node install) whether it left a
- * linked dependency or a declared binary missing. A failed or incomplete install gets one repair: the node_modules
- * directories emptied (Pendulum's package caches kept) and the install run again, after a jittered 20 to 40 s pause
- * when the first failure came with the network up (OUTAGE's `sleep` and `random`). Returns {ok} or {ok: false, reason},
- * the reason naming the install as infrastructure, never as a validation result: what follows an install that did not
- * finish is no verdict on the branch. A timed-out install is not retried (the stage's deadline is spent). An install
- * that fails while this machine's network is down is no try: it runs again once the network is back (throughOutages),
- * and a failure that stands says the network was up. `tools`: the INSTALLS entries the command runs (installTools); a
- * failed install whose program for one of them is not on PATH where the install runs names it (`absent`, the programs)
- * and is not reinstalled: only setup can bring the program.
+ * linked dependency or a declared binary missing. A failed or incomplete install is repaired: the node_modules
+ * directories emptied (Pendulum's package caches kept) and the install run again. When the failure came with the
+ * network up (OUTAGE's `sleep` and `random`), each repair waits first, jittered, 20 to 40 s and doubling. An install
+ * whose every entry only fetches (`tools`, INSTALLS `fetchOnly`: what fails there is a fetch) is repaired until
+ * FETCH_RETRY_MS has passed since its first failure; any other gets one repair. Returns {ok} or {ok: false, reason},
+ * the reason naming the install as infrastructure, never as a validation result, and how its last try ended: what
+ * follows an install that did not finish is no verdict on the branch. A timed-out install is not retried (the stage's
+ * deadline is spent), nor is a repair whose pause would leave it less time than the pause. An install that fails while
+ * this machine's network is down is no try: it runs again once the network is back (throughOutages), and a failure
+ * that stands says the network was up. `tools`: the INSTALLS entries the command runs (installTools); a failed install
+ * whose program for one of them is not on PATH where the install runs names it (`absent`, the programs) and is not
+ * reinstalled: only setup can bring the program.
  */
 export async function installDeps(checkout, command, { timeoutMs, env = process.env, now = Date.now, tools = [], probe = null, signal = null } = {}) {
   const started = now();
@@ -592,17 +602,31 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
   const absent = [];
   for (const t of tools) if (!(await sh(checkout, `command -v ${t.tool} >/dev/null 2>&1`, { env, timeoutMs: left(), echo: false })).ok) absent.push(t);
   if (absent.length) return { ok: false, reason: infra(`${what(first)}: ${absentTools(absent)}${stepText(first)}`), missing: [], absent: absent.map((t) => t.tool) };
-  // The pause keeps Objectives that started together from retrying in lockstep (a registry fetch each made at once);
-  // it is skipped when it would leave the reinstall less time than itself. Nothing the install printed is read.
-  const pauseMs = REPAIR_PAUSE_MS + Math.round(REPAIR_PAUSE_MS * OUTAGE.random());
-  if (first.up && deadlineAt - OUTAGE.now() >= 2 * pauseMs) {
-    log(`install: ${what(first)} with the network up; pausing ${Math.round(pauseMs / 1000)} s before the clean reinstall`);
-    await OUTAGE.sleep(pauseMs);
+  const since = OUTAGE.now();
+  const windowMs = first.up && tools.length && tools.every((t) => t.fetchOnly) ? FETCH_RETRY_MS : 0;
+  let last = first;
+  let cleared = { ok: true };
+  let repairs = 0;
+  // The pauses keep Objectives that started together from retrying in lockstep (a registry fetch each made at once).
+  // Nothing the install printed is read.
+  while (repairs === 0 || (OUTAGE.now() - since < windowMs && last.up && !last.timedOut)) {
+    if (first.up) {
+      const pauseMs = Math.round(REPAIR_PAUSE_MS * 2 ** repairs * (1 + OUTAGE.random()));
+      if (deadlineAt - OUTAGE.now() < 2 * pauseMs) {
+        if (repairs) break;
+      } else {
+        log(`install: ${what(last)} with the network up; pausing ${Math.round(pauseMs / 1000)} s before clean reinstall ${repairs + 1}`);
+        await OUTAGE.sleep(pauseMs);
+      }
+    }
+    cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" clear', { env, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, timeoutMs: left(), echo: false }) : { ok: true };
+    last = await attempt();
+    repairs += 1;
+    if (last.ok) return { ok: true, repaired: true, first: what(first), repairs };
+    if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
   }
-  const cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" clear', { env, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, timeoutMs: left(), echo: false }) : { ok: true };
-  const second = await attempt();
-  if (second.ok) return { ok: true, repaired: true, first: what(first) };
-  return { ok: false, reason: infra(`${what(first)}, and again after a clean reinstall${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(second)}${stepText({ ...second, met: second.met ?? first.met })}`), missing: second.missing };
+  const again = repairs === 1 ? "a clean reinstall" : `${repairs} clean reinstalls over ${minutesText(OUTAGE.now() - since)}`;
+  return { ok: false, reason: infra(`${what(first)}, and again after ${again}${cleared.ok ? "" : " (node_modules could not be cleared)"}: ${what(last)}${stepText({ ...last, met: last.met ?? first.met })}`), missing: last.missing, repairs };
 }
 
 /**

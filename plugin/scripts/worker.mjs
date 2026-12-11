@@ -1021,7 +1021,7 @@ async function main() {
     installStep.end = Date.now();
     // What this install fetched, for the work job's cache to save (agent.mjs keepStore): before any harness runs.
     if (i.ok && access.agent) await keepStore(access.agent).catch((e) => log(`install: the download store was not kept for the cache (${String(e?.message || e).slice(0, 160)})`));
-    if (i.repaired) log(`install: ${i.first} the first time; repaired by a clean reinstall`);
+    if (i.repaired) log(`install: ${i.first} the first time; repaired by ${i.repairs === 1 ? "a clean reinstall" : `${i.repairs} clean reinstalls`}`);
     const ended = installEnd(i, { continued: !!continued, command: install });
     if (ended.block) {
       const reason = ended.block;

@@ -51,6 +51,7 @@
   "plugin/scripts/lib/outbox.mjs": 60,
   "plugin/scripts/lib/overlap.mjs": 10,
   "plugin/scripts/lib/pass-figures.mjs": 3,
+  "plugin/scripts/lib/pm-cache.mjs": 5,
   "plugin/scripts/lib/probe.mjs": 6,
   "plugin/scripts/lib/proc.mjs": 21,
   "plugin/scripts/lib/progress-card.mjs": 4,
