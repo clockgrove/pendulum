@@ -79,6 +79,15 @@ test("dispatcher waits for the Draft removal event and starts with Objective ide
   assert.match((await start(null)).value, /unread/);
 });
 
+test("a Draft application GitHub recorded after its removal in the same second starts the Objective (scratch-4#75)", async () => {
+  const actor = { login: "maintainer", type: "User" };
+  const record = (id, event, name, created_at) => ({ id, event, label: { name }, actor, created_at });
+  const timeline = [record(1, "labeled", OBJ, "2026-12-10T23:11:24Z"), record(2, "unlabeled", DRAFT_LABEL, "2026-12-10T23:11:25Z"), record(3, "labeled", DRAFT_LABEL, "2026-12-10T23:11:25Z")];
+  const ready = await start(timeline);
+  assert.equal(ready.value, null);
+  assert.deepEqual(ready.asked.map((s) => Object.keys(s)[0]), ["trust"]);
+});
+
 test("an earlier restart in the same second never authorizes a Draft release", async () => {
   const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
   const maintainer = { login: "maintainer", type: "User" };
