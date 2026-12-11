@@ -796,6 +796,8 @@ export async function dependenciesCheck({ repo, token }) {
 
 export async function githubChecks({ inputs, repo, token, app, notice = false, env = process.env, job = !!env.GITHUB_ACTIONS, local = backend(env).name === "local", probeRerun = rerunProbeCheck, accounts = env.PENDULUM_ACCOUNTS }) {
   const out = [];
+  // The workflow listing and files its checks share: each read once in this call (readOnce, #1021).
+  const workflowReads = new Map();
   if (!token && env.GITHUB_ACTIONS) {
     out.push(FAIL("app token", "no installation token", "set PENDULUM_APP_ID and PENDULUM_APP_PRIVATE_KEY secrets and pass them as app_id / app_private_key"));
     return out;
@@ -841,7 +843,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   if (!local) out.push(transcriptCheck(repoData, job ? inputs.publishTranscripts : publishOn(workflowValue(text, "PENDULUM_PUBLISH_TRANSCRIPTS"))));
   const sealRow = local ? null : sealKeyCheck({ appPrivateKey: inputs.appPrivateKey, repoFull: repo.full });
   if (sealRow) out.push(sealRow);
-  out.push(...(await workflowTokenChecks({ repo, token: inputs.githubToken || token })));
+  out.push(...(await workflowTokenChecks({ repo, token: inputs.githubToken || token, memo: workflowReads })));
 
   const rulesets = await listRulesets(repo, { token });
   let queue = false;
@@ -873,7 +875,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   if (queue && ((squash[0] && squash[0] !== "PR_TITLE") || (squash[1] && !["PR_BODY", "BLANK"].includes(squash[1])))) out.push(FAIL("squash message", `squash commits default to ${squash.join(" and ")}`, "setup --apply protection sets them to the PR's title and body (Settings > General > Pull Requests > Allow squash merging: Default to pull request title and description)"));
   // Listing workflows needs `actions: read`: the job token's (workflow-template.yml), never the App's.
   // The CI workflow is the one whose jobs make the required checks; with none required, the one on pull_request.
-  const ci = await ciWorkflowTriggers(repo, { token: inputs.githubToken || token }, { checks });
+  const ci = await ciWorkflowTriggers(repo, { token: inputs.githubToken || token }, { checks, memo: workflowReads });
   out.push(ciWorkflowCheck(ci, { queue }));
   const runner = text !== null ? runnerMatchCheck(text, ci, { commands: [inputs.setup, ...validationRun(inputs.validation, inputs.budgetCommand)], checks: [...checks, ...inputs.ciChecks] }) : null;
   if (runner) out.push(runner);
@@ -889,7 +891,7 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
     }
   })();
   if (wanted.length) {
-    const names = await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { token: inputs.githubToken || token }).then((r) => (r?.workflows || []).map((w) => w.name), () => null);
+    const names = await readOnce(workflowReads, `repos/${repo.full}/actions/workflows?per_page=100`, { token: inputs.githubToken || token }).then((r) => (r?.workflows || []).map((w) => w.name), () => null);
     const missing = names ? wanted.filter((n) => !names.includes(n)) : [];
     if (!names) out.push(WARN("ci workflow name", "could not list workflows to check the workflow_run filter", "give the job token actions: read"));
     else out.push(missing.length ? FAIL("ci workflow name", `workflow_run waits for ${missing.join(", ")}, which no workflow is named`, "re-run setup --apply workflow --sandbox <vendor> --ci-workflow <your CI workflow's name>") : PASS("ci workflow name", `workflow_run waits for ${wanted.join(", ")}`));
@@ -980,13 +982,25 @@ export async function crossOsRows({ inputs, repo, branch, token, local = backend
  * the default cannot be read with this token, every such workflow must set read-only permissions itself. Pendulum's own
  * workflow is the exception: it runs branch code only as the agent uid, which cannot read the job's env.
  */
-export async function workflowTokenChecks({ repo, token }) {
+/**
+ * A read through `memo` (a Map one githubChecks call keeps): each path once per token, however many of its checks read
+ * it (#1021). A stage runs these checks at its start, and its workflow listing and files were each read up to three
+ * times. Without `memo`, a plain read.
+ */
+export const readOnce = (memo, path, opts, read = rest) => {
+  if (!memo) return read(path, opts);
+  const key = JSON.stringify([path, opts?.token ?? null, opts?.raw ?? null, !!opts?.paginate]);
+  if (!memo.has(key)) memo.set(key, read(path, opts));
+  return memo.get(key);
+};
+
+export async function workflowTokenChecks({ repo, token, memo = null }) {
   const perms = await rest(`repos/${repo.full}/actions/permissions/workflow`, { token }).catch((e) => ({ error: e.status || e.message }));
   const out = [defaultTokenRow(perms)];
   const defaultRead = perms?.error ? null : perms?.default_workflow_permissions === "read";
   let list;
   try {
-    list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, { token, paginate: true })) || [];
+    list = (await readOnce(memo, `repos/${repo.full}/actions/workflows?per_page=100`, { token, paginate: true })) || [];
   } catch (e) {
     return [...out, FAIL("ci token", `could not list workflows (${e.status || e.message})`, "give the job token actions: read")];
   }
@@ -995,7 +1009,7 @@ export async function workflowTokenChecks({ repo, token }) {
     // Pendulum's own workflow; GitHub's dynamic ones (code scanning's default setup), which are no file in the repository.
     if (/(^|\/)pendulum\.ya?ml$/.test(w.path) || /^dynamic\//.test(w.path)) continue;
     try {
-      files.set(w.path, { doc: parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) });
+      files.set(w.path, { doc: parseYaml(String(await readOnce(memo, `repos/${repo.full}/contents/${w.path}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) });
     } catch (e) {
       files.set(w.path, { error: e });
     }
@@ -1171,14 +1185,14 @@ export function runnerMatchCheck(pendulumText, ci, hints = {}) {
  * workflow's `on:` is read from its parsed YAML (workflowEvents). `jobs`: its jobs (workflowJobs).
  * `unread`: the workflows that could not be read or parsed here, whose triggers are unknown (each with its reason).
  */
-export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [] } = {}) {
+export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [], memo = null } = {}) {
   let list;
   try {
-    list = (await rest(`repos/${repo.full}/actions/workflows?per_page=100`, opts))?.workflows || [];
+    list = (await readOnce(memo, `repos/${repo.full}/actions/workflows?per_page=100`, opts))?.workflows || [];
   } catch (e) {
     return { found: false, error: `${e.status || ""} ${e.message.slice(0, 120)}`.trim() };
   }
-  if (checks.length && !name) return checkWorkflows(repo, opts, list, checks);
+  if (checks.length && !name) return checkWorkflows(repo, opts, list, checks, memo);
   let found = null;
   const unread = [];
   // GitHub lists a workflow file it cannot parse under its path instead of its name, and runs nothing from it.
@@ -1190,7 +1204,7 @@ export async function ciWorkflowTriggers(repo, opts, { name = "", checks = [] } 
     if (name && !named) continue;
     let doc = null;
     try {
-      doc = parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
+      doc = parseYaml(String(await readOnce(memo, `repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
     } catch (e) {
       // Listed but not on the default branch (it ran from a branch once): nothing runs from it on the default branch.
       if (e.status === 404 && !named) continue;
@@ -1224,7 +1238,7 @@ const PR_EVENTS = ["pull_request", "pull_request_target"];
  * are the pull_request makers' (ciRunner's). The reading stops once every check has a maker on pull_request and one on
  * merge_group: no later workflow can change the row.
  */
-async function checkWorkflows(repo, opts, list, checks) {
+async function checkWorkflows(repo, opts, list, checks, memo = null) {
   const pendulum = list.find((w) => /(^|\/)pendulum\.ya?ml$/.test(w.path));
   const pendulumParses = pendulum ? pendulum.name !== pendulum.path : null;
   const unread = [];
@@ -1235,7 +1249,7 @@ async function checkWorkflows(repo, opts, list, checks) {
     if (/pendulum\.ya?ml$/.test(w.path) || w.state !== "active") continue;
     let doc;
     try {
-      doc = parseYaml(String(await rest(`repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
+      doc = parseYaml(String(await readOnce(memo, `repos/${repo.full}/contents/${w.path}`, { ...opts, raw: "Accept: application/vnd.github.raw+json" })));
     } catch (e) {
       // Listed but not on the default branch (it ran from a branch once): nothing runs from it on the default branch.
       if (e.status !== 404) unread.push(`${w.path} (${e.status ? `HTTP ${e.status}` : String(e.message).slice(0, 80)})`);
