@@ -56,6 +56,7 @@ import {
   rest,
   setDraft,
   upsertComment,
+  onCommentPosted,
   transientError,
   RETRY,
   processCalls,
@@ -1112,15 +1113,35 @@ export const GITHUB_COMMENT_MAX = 65_536;
 
 /**
  * The progress comment on GitHub as progressReporter writes it: `write(body)` puts `body` under `key` (upsertComment:
- * it lists the issue's comments to find its own) and resolves to the comment's id; `patch(id, body)` writes comment `id`
- * by that id alone (#911), resolving to it; `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process
- * that is stopping) and returns restSync's answer.
+ * it lists the issue's comments to find its own) and resolves to the comment (its id, when it was made); `post(body)`
+ * posts it as a new comment (a card moved below a newer one, #1018), resolving to the comment; `patch(id, body)` writes
+ * comment `id` by that id alone (#911), resolving to it; `remove(id)` deletes comment `id`, and `removeNow(id)` at once;
+ * `writeNow(id, body)` writes comment `id` at once (rest-sync.mjs: a process that is stopping) and returns restSync's
+ * answer.
  */
 export const progressWriter = (repo, issue, key, { token }) => ({
-  write: async (body) => (await upsertComment(repo, issue, key, body, { token }))?.id,
+  write: async (body) => upsertComment(repo, issue, key, body, { token }),
+  post: (body) => rest(`repos/${repo.full}/issues/${issue}/comments`, { method: "POST", body: { body: `${key}\n${body}` }, token }),
+  remove: (id) => rest(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }),
+  removeNow: (id) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }, { ms: STOP_WRITE_MS }),
   patch: async (id, body) => (await rest(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }))?.id ?? id,
   writeNow: (id, body) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }, { ms: STOP_WRITE_MS }),
 });
+
+/**
+ * The latest commit in checkout `dir` made since `since` (ms), read from the clone with no GitHub call (#1018):
+ * `{sha, at, subject}`, else null (none since, no checkout, or git could not read it).
+ */
+export function latestCommit(dir, since) {
+  if (!dir) return null;
+  try {
+    const [sha, ct, subject] = execFileSync("git", ["-c", `safe.directory=${dir}`, "-C", dir, "log", "-1", "--format=%h%x00%ct%x00%s"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim().split("\0");
+    const at = Number(ct) * 1000;
+    return sha && Number.isFinite(at) && at >= since - 1000 ? { sha, at, subject: subject ?? "" } : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * `soFar`: the stage's spend so far (harness.mjs stageSpendSoFar), written as a spend line with every write until
@@ -1155,6 +1176,14 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   const started = Date.now();
   const key = marker(issue, "progress", `${stage}:${runId}`);
   const out = writer ?? progressWriter(repo, issue, key, { token });
+  // While the stage runs, its card stays the issue's last comment of Pendulum's (#1018): a comment this process posts on
+  // the issue (the plan, a notice) has the next write post the card again below it. Its exit line ends that.
+  const stopMoving = live && out.post && out.remove ? onCommentPosted(repo, issue, (c) => {
+    // Not before the card's first write was sent (it lands below the comment anyway), nor for the card's own post.
+    if (ended !== null || lastWrite === 0 || String(c?.body ?? "").startsWith(key)) return;
+    moveDue = true;
+    queued();
+  }) : null;
   let status = "";
   let spend = null;
   let spendParts = null;
@@ -1185,6 +1214,23 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let commentId = null;
   // The body the last write that landed sent: a write that would send it again sends nothing (#899).
   let landed = null;
+  // When the card was first posted (#1018), and whether it has been posted again since, below a newer comment of
+  // Pendulum's: a write then posts it anew (moveDue) and deletes the one above, and it records its first post, which
+  // the readers take for the stage's start (logic.mjs firstPostedAt). `stale`: the cards above not deleted yet, deleted
+  // again at each write and at a stop, so no reader ever counts a stage twice for long.
+  let firstPosted = null;
+  let moved = false;
+  let moveDue = false;
+  const stale = new Set();
+  // The stage's checkout (progress.commits), whose latest commit since the stage began the card names (#1018): read at
+  // most every half minute, and never while the stage stops (its write has STOP_WRITE_MS).
+  let commitsIn = null;
+  let commitRead = { at: 0, value: null };
+  let stopping = false;
+  const commitNow = () => {
+    if (!stopping && Date.now() - commitRead.at >= 30_000) commitRead = { at: Date.now(), value: latestCommit(commitsIn, started) };
+    return commitRead.value;
+  };
   let shown = { usd: 0, unknown: 0 };
   // The spend part of the last body that landed (bodyOf `interim`), and whether that body carried the rebase line.
   let shownInterim = {};
@@ -1233,11 +1279,12 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       return `Pendulum ${stage} ${where}: started ${clock(started)}, ${Math.round((now - started) / 60000)} min at the last line.\n${hosts ? `${hosts}\n` : ""}${kept.join("\n")}`;
     };
     // The marker lines after Run details, unchanged, then the carried decision-spend text.
-    const tailOf = (l) => `${progressTail({ harness, model, ran, ...interim, ledger: l, rebase, read, triage, asked, findings })}${carried}`;
+    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, rebase, read, triage, asked, findings })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
-    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
+    const commit = commitNow();
+    const cardOf = (opts) => progressCard({ stage, subject, issue, started, now, lines, status, exit: ended, live, spend: interim.spend ?? null, parts: interim.spendParts ?? null, passes, snap: liveNow, rebase: rebasing || rebase !== null, commit, ran, harness, runId, runUrl, where: runWhere, zone: timeZone(env).zone, ...opts });
     const size = (b) => key.length + 1 + b.length;
     // Near GitHub's limit (past PROGRESS_LEDGER_ROOM), in order: no timeline chart, shorter Step cells, no explanatory
     // sentences, then the ledger line's cut form (logic.mjs ledgerCut: the final spend line is never lost to it), and
@@ -1265,6 +1312,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    * sent, or refused), so the next stage counts what this line could not.
    */
   const stopWrite = () => {
+    stopping = true;
+    for (const id of stale) if (out.removeNow?.(id)?.ok) stale.delete(id);
     if (spend !== null || commentId === null) return;
     let live = null;
     try {
@@ -1282,6 +1331,12 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (more && (r.ok || r.sent)) live.commit?.();
   };
   const write = async () => {
+    // A newer comment of Pendulum's on the issue (#1018): the card is posted again below it, then the one above deleted.
+    const moving = moveDue && commentId !== null ? commentId : null;
+    if (moving !== null) {
+      moveDue = false;
+      moved = true;
+    }
     const live = spend === null && soFar ? await soFar().catch(() => null) : null;
     const counted = spend === null && Number.isFinite(live?.usd);
     const interim = counted ? interimOf(live) : { spend, spendParts };
@@ -1289,10 +1344,13 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const withRebase = rebase !== null;
     lastWrite = Date.now();
     // The comment's id once known: PATCHed by it (#911), with no listing; one gone since (a 404) is found or made again.
-    const send = () => (commentId !== null && out.patch ? out.patch(commentId, body).catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body));
-    const wrote = await (body === landed && commentId !== null ? Promise.resolve(commentId) : send()).then(
-      (id) => {
+    const send = () => (moving !== null ? out.post(body) : commentId !== null && out.patch ? out.patch(commentId, body).catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body));
+    const wrote = await (body === landed && commentId !== null && moving === null ? Promise.resolve(commentId) : send()).then(
+      (got) => {
+        const id = got && typeof got === "object" ? got.id : got;
+        if (moving !== null && Number.isInteger(id) && id !== moving) stale.add(moving);
         if (Number.isInteger(id)) commentId = id;
+        if (firstPosted === null && typeof got?.created_at === "string") firstPosted = got.created_at;
         landed = body;
         shown = { usd: Number(interim.spend) || 0, unknown: interim.spendParts?.usdUnknown ?? 0 };
         shownInterim = interim;
@@ -1301,9 +1359,12 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       },
       (e) => {
         log(`progress: ${e.message.slice(0, 120)}`);
+        // A move that did not land is asked again at the next write.
+        if (moving !== null) moveDue = true;
         return false;
       },
     );
+    for (const id of stale) await out.remove(id).then(() => stale.delete(id), (e) => (e?.status === 404 ? stale.delete(id) : log(`progress: the card above could not be deleted yet: ${String(e?.message || e).slice(0, 120)}`)));
     // Only a line that landed says what was counted: the session totals it counted are recorded after it, never before.
     if (wrote && counted) live.commit?.();
     if (wrote && soFarNow && commentId !== null) stopHook ??= atStop(stopWrite);
@@ -1315,7 +1376,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   const addLine = (phase, step) => {
     const text = sanitize(phase, { max: 2000 });
     // The step object is kept as the stage passed it: an end or a result it gets later shows at the next write.
-    if (step?.step === "exit" && typeof step.exit === "string") ended = step.exit;
+    if (step?.step === "exit" && typeof step.exit === "string") {
+      ended = step.exit;
+      stopMoving?.();
+    }
     lines.push([Date.now(), text, step && typeof step === "object" ? step : null]);
   };
   /**
@@ -1367,6 +1431,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   /** The comment's key (its run id), which the stage's usage record names too (writeUsage `progressRun`). */
   progress.runId = runId;
+  /** The stage's checkout: the card names its latest commit made since the stage began, from each write on (#1018). */
+  progress.commits = (dir) => {
+    commitsIn = dir || null;
+  };
   /**
    * The stage credential's billing (usage.mjs BILLING, credentialEnv's): each pass is booked by its own from then on
    * (harness.mjs setStageBilling), and the spend line and the status line name it.

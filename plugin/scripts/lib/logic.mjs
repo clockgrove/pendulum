@@ -2,7 +2,7 @@
 // Everything here is covered by test/ with `node --test`.
 
 import { parseToml } from "./toml.mjs";
-import { commandRefs as shellRefs } from "./shell.mjs";
+import { commandRefs as shellRefs, commandWords } from "./shell.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { BILLING, BILLING_WORDS, UNKNOWN_WHY, addBilling, billingCode, billingRead, billingText, claudeRunningTotals, passBilling, passRead, rerunRead, refusalCause, refusalFields, unknownOf, unknownRuns, unknownText, usageLimited } from "./usage.mjs";
 import { missingSecretsOf } from "./worker-secrets.mjs";
@@ -1414,13 +1414,15 @@ export function harnessActivity(now = () => Date.now()) {
       const a = s.subagents.get(id);
       return { description: brief(description ?? a?.description), kind, minutes: a ? Math.round((t - a.startedAt) / 60000) : null };
     };
-    if (s.live) return s.live.filter((x) => x?.task_type === "local_bash" || x?.task_type === "local_agent").map((x) => of(x.task_id, x.description, x.task_type === "local_bash" ? "command" : "agent"));
+    if (s.live) return s.live.filter((x) => x?.task_type === "local_bash" || x?.task_type === "local_agent").map((x) => (x.task_type === "local_bash" ? of(x.task_id, s.subagents.get(x.task_id)?.description ?? commandWords(x.description), "command") : of(x.task_id, x.description, "agent")));
     return [...s.subagents.entries()].filter(([, a]) => a.backgrounded && !a.done).map(([id, a]) => of(id, a.description, a.kind));
   };
   // Each resumed session's prior total; for Codex, the one the current pass's first turn.completed is counted from.
   const priors = new Map();
   // The command items started and not yet ended, by id.
   const open = new Set();
+  // Each Bash tool call's words (its own description, else commandWords), by its id: its background task's words.
+  const toolWords = new Map();
   let base = null;
   // The running total the current Codex pass last reported.
   let seen = null;
@@ -1454,7 +1456,9 @@ export function harnessActivity(now = () => Date.now()) {
         if (c.type === "tool_use") {
           s.toolCalls += 1;
           if (c.id) open.add(c.id);
-          s.lastTool = c.name === "Bash" && c.input?.command ? `Bash: ${brief(c.input.command)}` : c.input?.description ? `${c.name}: ${brief(c.input.description)}` : c.name;
+          const words = c.name === "Bash" && c.input?.command ? (brief(c.input.description) || commandWords(c.input.command)) : null;
+          if (words && c.id) toolWords.set(c.id, words);
+          s.lastTool = words ? `Bash: ${words}` : c.input?.description ? `${c.name}: ${brief(c.input.description)}` : c.name;
         } else if (c.type === "text" && c.text) s.lastText = brief(c.text);
       }
       const u = e.message.usage;
@@ -1470,7 +1474,8 @@ export function harnessActivity(now = () => Date.now()) {
     } else if (e.type === "system" && e.subtype === "task_updated" && e.patch?.is_backgrounded === true && s.subagents.has(e.task_id)) {
       s.subagents.get(e.task_id).backgrounded = true;
     } else if (e.type === "system" && e.subtype === "task_started" && e.task_id) {
-      s.subagents.set(e.task_id, { description: brief(e.description), type: e.subagent_type || e.task_type || "agent", kind: e.task_type === "local_bash" ? "command" : "agent", backgrounded: e.is_backgrounded === true, startedAt: now(), done: false });
+      const words = e.task_type === "local_bash" ? (toolWords.get(e.tool_use_id) ?? commandWords(e.description)) : brief(e.description);
+      s.subagents.set(e.task_id, { description: words, type: e.subagent_type || e.task_type || "agent", kind: e.task_type === "local_bash" ? "command" : "agent", backgrounded: e.is_backgrounded === true, startedAt: now(), done: false });
     } else if (e.type === "system" && e.subtype === "task_notification" && e.task_id) {
       const a = s.subagents.get(e.task_id);
       if (a) {
@@ -1505,7 +1510,7 @@ export function harnessActivity(now = () => Date.now()) {
       seen = total;
     } else if (e.type === "item.started" && e.item) {
       s.toolCalls += 1;
-      s.lastTool = e.item.type === "command_execution" && e.item.command ? `command: ${brief(e.item.command)}` : e.item.type || "item";
+      s.lastTool = e.item.type === "command_execution" && e.item.command ? `command: ${commandWords(e.item.command)}` : e.item.type || "item";
       if (e.item.id && (e.item.type === "command_execution" || e.item.type === "mcp_tool_call")) open.add(e.item.id);
     } else if (e.type === "item.completed" && e.item) {
       open.delete(e.item.id);
@@ -1544,7 +1549,7 @@ export function harnessActivity(now = () => Date.now()) {
 export function waitingText(snap) {
   const on = snap?.waitingOn ?? [];
   if (!on.length) return "its background work";
-  return on.map((b) => `${b.kind === "command" ? "background command" : "background agent"}${b.description ? ` ${b.description}` : ""}${b.minutes === null ? "" : `, ${b.minutes} min`}`).join("; ");
+  return on.map((b) => `${b.kind === "command" ? (b.description || "a command") : `sub-agent${b.description ? ` ${b.description}` : ""}`}${b.minutes === null ? "" : ` · ${b.minutes} min`}`).join("; ");
 }
 
 /**
@@ -2707,6 +2712,14 @@ export function markerRecord(line, name) {
 }
 /** The value of the last record line named `name` among `body`'s lines (markerRecord), or null. */
 export const lastRecord = (body, name) => String(body ?? "").split("\n").map((l) => markerRecord(l, name)).filter(Boolean).at(-1) ?? null;
+/**
+ * When a progress comment was first posted: its `posted` record when the running card was posted again below a newer
+ * comment of Pendulum's (#1018, session.mjs progressReporter), else its `created_at`. The stage's start for every reader.
+ */
+export const firstPostedAt = (c) => {
+  const at = lastRecord(c?.body, "posted")?.at;
+  return typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : (c?.created_at ?? null);
+};
 
 /**
  * The author associations that say only that a person belongs to the repository's organization or was added to it: an

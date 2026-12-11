@@ -679,6 +679,32 @@ export function readGitHubClock(date) {
  * (no retry follows), and one not sent yet is not sent. `onLink(link)` is given each page's Link header (null without
  * one), for a caller that pages itself.
  */
+/** Each listener (onCommentPosted) on a comment this process posts on an issue or PR, by `owner/name#n`, lower case. */
+const commentListeners = new Map();
+/**
+ * Call `fn(comment)` on each comment this process posts on issue `number` of `repo` (#1018: a live progress card moves
+ * below it). Returns the call that stops it. A listener's failure is its own: the post that called it has landed.
+ */
+export function onCommentPosted(repo, number, fn) {
+  const k = `${repo.full.toLowerCase()}#${number}`;
+  const set = commentListeners.get(k) ?? new Set();
+  set.add(fn);
+  commentListeners.set(k, set);
+  return () => set.delete(fn);
+}
+/** Tell the listeners on `owner/name#n` (onCommentPosted) of the comment POSTed to `path`, the comment GitHub answered. */
+export function commentPosted(path, comment) {
+  const [repos, owner, name, issues, n, comments, ...more] = String(path).split("?")[0].replace(/^\/+/, "").split("/");
+  if (repos !== "repos" || issues !== "issues" || comments !== "comments" || more.length || !Number.isInteger(Number(n))) return;
+  for (const fn of commentListeners.get(`${owner}/${name}`.toLowerCase() + `#${Number(n)}`) ?? []) {
+    try {
+      fn(comment);
+    } catch {
+      // the listener's own failure
+    }
+  }
+}
+
 export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null } = {}) {
   const ends = [signal, stopSignal].filter(Boolean);
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
@@ -717,11 +743,15 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     const what = `${method} ${String(path).split("?")[0]}`;
     const res = await refreshedOn401(what, token, () => sent, () => withRetry(what, one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal: ended }));
     // A create the caller's `landed` found: its value is the answer.
-    if (LANDED in res) return res[LANDED];
+    if (LANDED in res) {
+      if (method === "POST") commentPosted(path, res[LANDED]);
+      return res[LANDED];
+    }
     const { text, link } = res;
     onLink?.(link ?? null);
     if (raw) return text;
     const data = text.trim() ? JSON.parse(text) : null;
+    if (method === "POST") commentPosted(path, data);
     if (!paginate) return data;
     pages.push(data);
     let next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1];

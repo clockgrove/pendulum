@@ -22,7 +22,7 @@ import { stageHarnessOf } from "./cost-join.mjs";
 import { addTokens, isAnswer, isFix, stagePassFigures, zeroTokens } from "./pass-figures.mjs";
 import { checkRuns, getPr, listComments, listReviewComments, ownRunArtifact, primeSelf, requiredCheckSpecs, rest, reviewThreads, transientError, updatePr } from "./github.mjs";
 import { drive } from "./steps.mjs";
-import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
+import { RUNNING_LABEL, STATE_LABELS, answerPassThread, blockCauseOf, bodyFindings, decisionSpendEntries, isPlaceholder, isSelf, firstPostedAt, lastRecord, ledgerOfComment, marker, githubWriter, recordLine, rebaseCostOf, restartedAt, selfLogin, spendParts } from "./logic.mjs";
 import { pendulumNotice } from "./answer-check.mjs";
 import { sanitize } from "./handoff.mjs";
 import { goNoted } from "./stop.mjs";
@@ -251,7 +251,7 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const pause = pauseOf(line, rec);
     // Its wall time in parts (#686): its spend line's, else its usage record's; null for none.
     const time = timeRead(from.time);
-    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(c.created_at), at: c.created_at, start: c.created_at, end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
+    const s = { stage, rebase: !!rebase, conflict: !!rebase?.conflict, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: stageModel(c.body) ?? ledgerModel(c.body) ?? (record?.byok === true ? null : modelId(record?.model)), harness, usd, unknown, why, byBilling: billingRead(from.usdByBilling), byPass: passRead(from.usdByPass), rerun: rerunRead(from.rerun), judgeOnly: from.judgeOnly === true, sandbox: null, ledger, version, tokens, key, ...(num(from.workerKeyUsd) ? { keyUsd: num(from.workerKeyUsd) } : {}), ...(time ? { time } : {}), ...(from.noPass === true ? { noPass: true } : {}), ...(pause ? { pause } : {}) };
     stages.push(s);
     byKey.set(`${stage}:${key}`, s);
   }
@@ -285,7 +285,7 @@ export function objectiveStages({ issue: n, comments = [], records = [], mine = 
     const vendorKey = vendorHead.exec(c.body || "")?.[1];
     if (m && inRun(c.created_at)) {
       keys.add(`${m[1]}:${m[2]}`);
-      stages.push({ stage: m[1], rebase: false, conflict: false, part: partOf(c.created_at), at: c.created_at, start: c.created_at, end: endOf(c), model: null, harness: null, usd: null, unknown: 1, why: ["unattributed"], byBilling: {}, byPass: {}, rerun: null, judgeOnly: false, sandbox: null, ledger: null, version: null, tokens: zeroTokens(), unattributed: true, key: m[2] });
+      stages.push({ stage: m[1], rebase: false, conflict: false, part: partOf(firstPostedAt(c)), at: firstPostedAt(c), start: firstPostedAt(c), end: endOf(c), model: null, harness: null, usd: null, unknown: 1, why: ["unattributed"], byBilling: {}, byPass: {}, rerun: null, judgeOnly: false, sandbox: null, ledger: null, version: null, tokens: zeroTokens(), unattributed: true, key: m[2] });
     } else if (vendorKey && !progressKeys.has(vendorKey) && inRun(c.created_at)) {
       sandbox = { usd: sandbox?.usd ?? 0, unknown: (sandbox?.unknown ?? 0) + 1 };
       foreignVendors.push(vendorKey.startsWith("review:") ? "review" : "work");

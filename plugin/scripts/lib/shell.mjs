@@ -1149,3 +1149,72 @@ export function commandRefs(command, { cwd = "", errexit = true, env = null, roo
   const scripts = [...out.scripts].map((s) => s.split("\0")).map(([pkg, name, kind]) => (kind ? { pkg, name, lifecycle: kind.slice(10) } : { pkg, name }));
   return { paths: [...out.paths], guarded: [...out.guarded], scripts, unresolved: [...out.unresolved] };
 }
+
+// commandWords: commands that only set up how the next one runs; programs whose first operand names what they run;
+// the test runners; the extensions of the source files a command's words name.
+const SETUP = new Set([...DATA_BUILTINS, "cd", "pushd", "popd", "source", ".", "mkdir", "rm", "sleep", "unset"]);
+const TOOL_RUNNERS = new Set(["npx", "pnpx", "bunx", "uvx"]);
+const RUNNER_TOOLS = new Set(["exec", "x", "dlx"]);
+const BUILD_TOOLS = new Set([...PACKAGE_MANAGERS, "deno", "uv", "poetry", "cargo", "go", "dotnet", "make", "just", "mix", "gradle", "mvn", "bundle", "rake", "git"]);
+const TEST_TOOLS = new Set(["vitest", "jest", "pytest", "mocha", "ava", "tap", "playwright", "phpunit", "rspec"]);
+const SOURCE_EXTENSIONS = new Set(["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py", "go", "rs", "rb", "java", "kt", "cs", "cpp", "cc", "c", "h", "swift", "php", "ex", "exs", "gd", "sh", "json", "yml", "yaml", "toml", "md", "css", "html", "sql", "proto", "svelte", "vue"]);
+/** A literal word's text, else null (an expansion, a substitution, a glob). */
+const literalText = (w) => (w?.type === "Word" && literal(w) ? segments(w).map((x) => x.lit).join("") : null);
+/** An option word naming shell code to run (`-c`, `-lc`): one dash, `c` among its letters. */
+const codeOption = (v) => typeof v === "string" && v.length > 1 && v[0] === "-" && v[1] !== "-" && v.includes("c");
+
+/**
+ * A shell command in plain words (#1018), read from its bash syntax tree: the first command it runs that does more than
+ * set up (`cd`, `export`, a wrapper such as `timeout`), and the source files its words name, by their base names:
+ * "running tests: concurrent.test.ts", "running biome: image-output.real.ts". Never the command line, a path or a word
+ * cut off: a reader of the progress card learns what the worker is doing, not how its shell was told.
+ */
+export function commandWords(command) {
+  let tree;
+  try {
+    tree = parse(String(command ?? ""));
+  } catch {
+    return "running a shell command";
+  }
+  const commands = [];
+  const visit = (n) => {
+    if (n?.type === "Command") commands.push(n);
+    forEachChild(n, visit);
+  };
+  visit(tree);
+  const files = [];
+  for (const c of commands) {
+    for (const w of c.suffix || []) {
+      const name = posix.basename(literalText(w) ?? "");
+      const dot = name.lastIndexOf(".");
+      if (dot > 0 && SOURCE_EXTENSIONS.has(name.slice(dot + 1)) && !files.includes(name)) files.push(name);
+    }
+  }
+  const named = files.length ? `: ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}` : "";
+  for (const c of commands) {
+    let words = [c.name, ...(c.suffix || [])].filter((w) => w?.type === "Word").map((w) => literalText(w));
+    // A wrapper's own options (and their values) and its positional value go: the command after them runs.
+    // Own keys only: a command named `constructor` is no wrapper.
+    while (words[0] && Object.hasOwn(WRAPPERS, posix.basename(words[0]))) {
+      const wrapper = posix.basename(words[0]);
+      let i = 1;
+      while (i < words.length && words[i]?.[0] === "-") i += WRAPPERS[wrapper].has(words[i]) ? 2 : 1;
+      words = words.slice(i + (Object.hasOwn(POSITIONAL, wrapper) ? POSITIONAL[wrapper] : 0));
+    }
+    if (words[0] === null) return `running a program${named}`;
+    const program = posix.basename(words[0] ?? "");
+    if (!program || SETUP.has(program)) continue;
+    // A shell given its script (`bash -lc '…'`): the script is the command.
+    const code = SHELLS.has(program) ? words.findIndex(codeOption) : -1;
+    if (code > 0 && typeof words[code + 1] === "string") return commandWords(words[code + 1]);
+    const args = words.slice(1).filter((w) => w !== null && w[0] !== "-");
+    // A package runner (npx tsx) or a runner's `exec` (pnpm exec biome) runs a tool: the tool is the program.
+    const tool = TOOL_RUNNERS.has(program) ? args.shift() : BUILD_TOOLS.has(program) && RUNNER_TOOLS.has(args[0]) ? args[1] : null;
+    const name = posix.basename(tool ?? program);
+    const sub = BUILD_TOOLS.has(name) ? (RUN_WORDS.has(args[0]) ? args[1] : args[0]) : null;
+    const tests = TEST_TOOLS.has(name) || (name === "node" && words.includes("--test")) || (!!sub && String(sub).split(":")[0] === "test" && BUILD_TOOLS.has(name));
+    if (tests) return `running tests${named}`;
+    return `running ${name}${sub && !sub.includes("/") ? ` ${sub}` : ""}${named}`;
+  }
+  return `running a shell command${named}`;
+}

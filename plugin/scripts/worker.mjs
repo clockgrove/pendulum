@@ -363,6 +363,7 @@ async function main() {
   await primeWriters(repo, token, { maintainers: inputs.maintainers });
   const app = keeper.app;
   progress = progressReporter(repo, issue, token, { stage: "work", harness: inputs.harness, model: inputs.model });
+  progress.commits(checkout);
 
   // While the work pass runs on the local route (not a send-back's): the pause's record a usage limit leaves for the next
   // work stage to continue (lib/continue.mjs), read as the stage ends on it.
