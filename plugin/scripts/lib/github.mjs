@@ -759,7 +759,10 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   // An edit of a comment while this quota is spent: through GraphQL, not after the reset (#1019).
   if (edited !== null) {
     const done = await viaGraphql(spentUntil(quota) !== null);
-    if (done) return done;
+    if (done) {
+      noteCommentWrite({ method, path, data: done });
+      return done;
+    }
   }
   // The token each try carried and when it went: the getter is read per try, so a refresh between tries is the next try's.
   let sent = { token: null, at: 0 };
@@ -782,6 +785,8 @@ export async function rest(path, { method = "GET", body, token, paginate = false
       return { r, text, link: r.headers.get("link") };
     }
     if (goneOnRetry(method, r.status, n)) return { r, text: "" };
+    // A comment gone (404 to its edit or delete) is out of the issue's kept copy too (#1021).
+    if (r.status === 404 && method !== "GET") noteCommentWrite({ method, path, status: 404 });
     const err = answerError(`${method} ${path}`, r.status, r.headers, text);
     await markSpent(err, quota, url, sent.token, r.headers, signal);
     // The answer that finds the quota spent: the edit goes through GraphQL now (#1019).
@@ -796,6 +801,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     // A create the caller's `landed` found: its value is the answer.
     if (LANDED in res) {
       if (method === "POST") commentPosted(path, res[LANDED]);
+      noteCommentWrite({ method, path, data: res[LANDED] });
       return res[LANDED];
     }
     const { text, link } = res;
@@ -804,6 +810,8 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     const data = text.trim() ? JSON.parse(text) : null;
     noteCommentNodes(data);
     if (method === "POST") commentPosted(path, data);
+    if (method === "GET") noteIssueRead(path, data);
+    else noteCommentWrite({ method, path, data, status: res.r?.status ?? 200 });
     if (!paginate) return data;
     pages.push(data);
     let next = /<([^>]+)>;\s*rel="next"/.exec(link || "")?.[1];
@@ -1092,8 +1100,93 @@ export async function openRecordIssue(repo, { label, color, description, title, 
 }
 
 /** An issue's or PR's comments, oldest first, their authors' push access verified for trustedAuthor (verifyAuthors). */
+// The comments of the issue a stage process runs on (#1021), read once and kept current from the answers to its own
+// writes (rest: noteCommentWrite), so a listing between two reads of the issue costs no call. Read again (`list` null)
+// at a read of the issue that shows any change since GitHub's last listing (noteIssueRead: another count, or an update
+// newer than the newest comment listed), its own writes included: the issue's update time cannot tell another's edit
+// from a later write of its own, so a stage that writes lists once a watch read at most. `known` is that listing's
+// newest update; a write of its own never moves it. A read that must see what arrived meanwhile (a merge's, an exit
+// record's read-and-write) asks `fresh`. Keyed by issueKey.
+const MIRRORS = new Map();
+const issueKey = (full, n) => `${String(full).toLowerCase()}#${Number(n)}`;
+const stampOf = (c) => Date.parse(c?.updated_at) || 0;
+
+/** Keep issue `number`'s comments in this process from its next listing on (a stage's own issue, #1021). */
+export function mirrorComments(repo, number) {
+  MIRRORS.set(issueKey(repo.full, number), { list: null, known: 0, writes: 0, cache: new Map() });
+}
+
+/** Issue `number`'s mirror, `{list, known, writes}` (`list` null until read, or once dropped), or undefined when none is kept. */
+export const keptComments = (repo, number) => MIRRORS.get(issueKey(repo.full, number));
+
+/** Stop keeping issue `number`'s comments (tests; a process that moves on). */
+export function unmirrorComments(repo, number) {
+  MIRRORS.delete(issueKey(repo.full, number));
+}
+
+/**
+ * The mirror's whole decision on an answer GitHub gave this process (#1021): `{method, path, data, status}`. A comment
+ * posted on a mirrored issue is added; one edited (REST or GraphQL) is replaced; one deleted, or answered 404 to an edit
+ * or delete, is taken out. An edit of a comment the mirror lacks drops the copy: it was not current.
+ */
+export function noteCommentWrite({ method, path, data = null, status = 200 }) {
+  const seg = String(path).split("?")[0].replace(/^\/+/, "").split("/");
+  if (seg[0] !== "repos" || seg[3] !== "issues") return;
+  const full = `${seg[1]}/${seg[2]}`.toLowerCase();
+  if (method === "POST" && seg[5] === "comments" && seg.length === 6 && status < 300) {
+    const m = MIRRORS.get(issueKey(full, seg[4]));
+    if (!m) return;
+    m.writes += 1;
+    if (m.list && data && Number.isInteger(data.id)) m.list = [...m.list.filter((c) => c.id !== data.id), data];
+    return;
+  }
+  if (seg[4] !== "comments" || seg.length !== 6 || !(method === "PATCH" || method === "DELETE")) return;
+  const id = Number(seg[5]);
+  for (const [key, m] of MIRRORS) {
+    if (!key.startsWith(`${full}#`)) continue;
+    // A listing read while this landed may lack it, whichever issue it is on: not kept (listComments).
+    m.writes += 1;
+    if (!m.list) continue;
+    const at = m.list.findIndex((c) => c.id === id);
+    if (method === "DELETE" || status === 404) {
+      if (at >= 0) m.list = m.list.filter((c) => c.id !== id);
+    } else if (at >= 0 && data && typeof data.body === "string") {
+      m.list = m.list.map((c) => (c.id === id ? { ...c, ...data } : c));
+    } else if (status < 300 && String(data?.issue_url ?? "").toLowerCase().endsWith(`/repos/${full}/issues/${key.split("#")[1]}`)) {
+      // An edit of a comment of this issue the copy did not hold: the copy was not current.
+      m.list = null;
+    }
+  }
+}
+
+/**
+ * A read of an issue (`data`, GET repos/O/N/issues/I) against its mirror (#1021): a count of comments other than the
+ * kept one's, or an update newer than any this process knows of (a comment, a label or an edit it did not make), drops
+ * the copy, so the next listing reads them again.
+ */
+export function noteIssueRead(path, data) {
+  const seg = String(path).split("?")[0].replace(/^\/+/, "").split("/");
+  if (seg.length !== 5 || seg[0] !== "repos" || seg[3] !== "issues" || !data || typeof data !== "object") return;
+  const m = MIRRORS.get(issueKey(`${seg[1]}/${seg[2]}`, seg[4]));
+  if (!m?.list) return;
+  if (data.comments !== m.list.length || stampOf(data) > m.known) m.list = null;
+}
+
+/**
+ * The issue's comments, their authors verified (verifyAuthors). A mirrored issue's (mirrorComments) come from its kept
+ * copy once read; `fresh: true` reads them from GitHub whatever is kept (a lease's read-back, takeLease).
+ */
 export async function listComments(repo, number, opts) {
-  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/comments?per_page=100`, { ...opts, paginate: true })) || [], opts);
+  const m = MIRRORS.get(issueKey(repo.full, number));
+  if (m?.list && !opts?.fresh) return verifyAuthors(repo, m.list.slice(), opts);
+  const writes = m?.writes;
+  const list = (await rest(`repos/${repo.full}/issues/${number}/comments?per_page=100`, { ...opts, ...(m ? { cache: m.cache } : {}), paginate: true })) || [];
+  // A write of this process's that landed while the list was read may be missing from it: kept only when none did.
+  if (m && m.writes === writes) {
+    m.list = list.slice();
+    m.known = Math.max(0, ...list.map(stampOf));
+  }
+  return verifyAuthors(repo, list, opts);
 }
 
 /**

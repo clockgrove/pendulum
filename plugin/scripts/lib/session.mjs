@@ -5261,7 +5261,8 @@ const keptSaid = (repo, issue, opts) => (line, step = { step: "edit" }) => progr
  */
 async function unreadCleared(repo, { issue, prNumber, pr, issueData, unread, check, objectiveLabel, self }, opts) {
   return drive(unreadClearSteps({ issue, unread, objectiveLabel, judge: () => judgeUnread({ check, repo, issue, issueData, pr, unread }) }), async (s) => {
-    if (s.read === "unread") return (await unreadNow(repo, { issue, prNumber, self }, opts)).unread;
+    // What arrived while the comment check ran: GitHub's comments, never the stage's kept copy (github.mjs mirrorComments).
+    if (s.read === "unread") return (await unreadNow(repo, { issue, prNumber, self }, { ...opts, fresh: true })).unread;
     if (s.read === "issue") return getIssue(repo, issue, opts).catch((e) => (log(`#${issue}: the issue could not be read after the comment check (${errCode(e)}); next try`), null));
     // The record: the comment check's call outside a stage (the dispatcher's, a local loop's) is carried by it; a held
     // merge writes none, and the caller's flush writes it. One that is not written leaves them unread.
@@ -5429,7 +5430,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "self":
         return selfLogin() || primeSelf(opts);
       case "unread":
-        return unreadNow(repo, { issue, prNumber, self: s.self }, opts).then((r) => r.unread);
+        // The merge decides on GitHub's comments, never the stage's kept copy (github.mjs mirrorComments).
+        return unreadNow(repo, { issue, prNumber, self: s.self }, { ...opts, fresh: true }).then((r) => r.unread);
       case "cleared":
         return unreadCleared(repo, { issue, prNumber, pr: s.pr, issueData: s.issueNow, unread: s.unread, check: commentCheck, objectiveLabel, self: s.self }, opts);
       case "removals":

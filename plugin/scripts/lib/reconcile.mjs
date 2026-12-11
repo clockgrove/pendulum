@@ -211,7 +211,8 @@ export async function takeLease(repo, issue, who, opts, { now = githubNow, gone 
   }
   if (held?.live) return { ok: false, other: held };
   const mine = await rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, method: "POST", body: { body } });
-  const after = await listComments(repo, issue, opts);
+  // Read back from GitHub, never a kept copy (#1021): another holder's lease written meanwhile decides.
+  const after = await listComments(repo, issue, { ...opts, fresh: true });
   const lease = leaseOf(after, issue, now(), { writersKnown });
   const verdict = leaseVerdict(lease, who.holder);
   if (verdict === "other") {
@@ -465,7 +466,8 @@ export const exitsBody = (issue, records) => {
  * when absent. The one write a stage's exit makes about what happens next: nothing here decides it.
  */
 export async function writeExit(repo, issue, fields, opts) {
-  const comments = await listComments(repo, issue, opts);
+  // The whole list is written back: read from GitHub, never a kept copy, so another process's record is never lost.
+  const comments = await listComments(repo, issue, { ...opts, fresh: true });
   const { records = [], commentId = null } = exitsOf(comments, issue);
   const body = exitsBody(issue, [...records, exitRecord(fields)]);
   if (commentId) await rest(`repos/${repo.full}/issues/comments/${commentId}`, { ...opts, method: "PATCH", body: { body } });
