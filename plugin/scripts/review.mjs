@@ -20,13 +20,13 @@ import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits, startFloorUsd } from "./lib/harness.mjs";
-import { ReadCache, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
+import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
 import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
-import { openStageHosts, protectedRebase, refusalExit, srtConfined } from "./lib/local.mjs";
+import { openStageHosts, stageReadsFile, protectedRebase, refusalExit, srtConfined } from "./lib/local.mjs";
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
@@ -1189,6 +1189,9 @@ async function main() {
   // This machine's network (lib/network.mjs), as for the worker: a wait in place, PENDULUM_LOCAL_WAIT_MINUTES on the local route
   // (then paused, for serve to resume) and up to the work's deadline elsewhere; GitHub's spent rate limit too, to its reset.
   const local = backend().name === "local";
+  // Every GitHub read of this stage is conditional (github.mjs keepStageReads, #1021): an unchanged page answers 304,
+  // which the rate limit does not count. Locally the pages earlier stages on this machine read are its start.
+  const reads = keepStageReads(new ReadCache(), { file: local ? stageReadsFile(repo) : null });
   // Locally this stage writes as a person: Pendulum's App id lets it know the App's own records (app-id.mjs primePendulumApp).
   if (local) await primePendulumApp(repo);
   // The repository's usage-limit waits and, locally, the in-place bound (PENDULUM_LOCAL_WAIT_MINUTES).
@@ -1260,8 +1263,7 @@ async function main() {
     keeper = access.keeper;
     checkout = access.checkout;
     // notice: local mode's App, for the notices that @mention a person (session.mjs applyExit).
-    // Every read of the stage goes with its kept ETag (#1021): an unchanged answer is a 304, which the rate limit does not count.
-    token = { token: keeper.getter, notice: access.notice, cache: new ReadCache() };
+    token = { token: keeper.getter, notice: access.notice, cache: reads };
     // No agent uid on this runner (no sudo, no systemd): the run Blocks before anything else.
     agentError = access.agentError || null;
     await primeWriters(repo, token, { maintainers: inputs.maintainers });
@@ -1554,12 +1556,11 @@ async function main() {
   };
   // The issue as the watch and the last checks read it: a restart recorded after this stage began stops it too, its
   // label gone or not (stop.mjs objectiveReader); the records already there are read now, as the stage's own.
-  // Read once a minute for the stage's life, so conditionally (#715): an unchanged issue answers 304, not counted.
+  // Read once a minute for the stage's life, through the stage's reads (#715, #1021): an unchanged issue answers 304.
   // The issue's comments are read once and kept current from the stage's own writes; the watch's reads of the issue
   // say when someone else changed it (github.mjs mirrorComments, #1021).
   mirrorComments(repo, issue);
-  const watchReads = { ...token, cache: new Map() };
-  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, watchReads), list: () => listComments(repo, issue, watchReads) });
+  const readObjective = objectiveReader({ read: () => getIssue(repo, issue, token), list: () => listComments(repo, issue, token) });
   await readObjective.prime();
   watch = watchObjective({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause) });
   beforeExit = (commit = false) => confirmRunning({ read: readObjective, label: inputs.objectiveLabel, onStop: (cause) => void stopNow(cause), commit });

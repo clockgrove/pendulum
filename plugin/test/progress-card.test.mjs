@@ -73,7 +73,7 @@ async function reporter(stage, drive, { start = "2026-11-18T04:41:10Z", runId = 
   try {
     await withEnv(ZONE, async () => {
       // The stage's own environment, given: an Actions stage of no workflow run, whatever runner runs this test.
-      const p = progressReporter(repoOf("acme/app"), 433, { token: () => "t" }, { stage, runId, harness: "claude", model: stage === "review" ? "claude-fable-5-2" : "claude-opus-5-5", soFar: null, env: { ...ZONE, ...env }, writer, ...opts });
+      const p = progressReporter(repoOf("acme/app"), 433, { token: () => "t" }, { stage, runId, harness: "claude", model: stage === "review" ? "claude-fable-5-2" : "claude-opus-5-5", soFar: null, env: { ...ZONE, ...env }, writer, batch: false, ...opts });
       await drive(p, clock);
     });
   } finally {
@@ -515,7 +515,7 @@ test("#920: a turn that ends on its own background command keeps the comment mov
   const bodies = [];
   let keyUsd = 0.5;
   const soFar = async () => ({ usd: keyUsd, keyUsd, byBilling: { api: keyUsd }, unknown: 1, running: 1, commit: () => {} });
-  const p = progressReporter(repoOf("acme/app"), 886, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
+  const p = progressReporter(repoOf("acme/app"), 886, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, batch: false, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
   const settle = async () => {
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
   };
@@ -549,7 +549,7 @@ test("#891: a pass that streams nothing (waiting on a background command) has it
   const bodies = [];
   let keyUsd = 0.01;
   const soFar = async () => ({ usd: keyUsd, keyUsd, byBilling: { api: keyUsd }, unknown: 1, running: 1, commit: () => {} });
-  const p = progressReporter(repoOf("acme/app"), 867, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
+  const p = progressReporter(repoOf("acme/app"), 867, { token: () => "t" }, { stage: "work", runId: "1", harness: "claude", model: "claude-opus-5-5", soFar, env: {}, batch: false, writer: { write: async (b) => (bodies.push(b), 1), writeNow: () => ({ ok: true }) } });
   const settle = async () => {
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
   };
@@ -572,7 +572,7 @@ test("#891: a pass that streams nothing (waiting on a background command) has it
 
 test("#899 a progress write whose rendered comment equals the last one that landed sends nothing", async () => {
   const bodies = [];
-  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, writer: { write: async (b) => (bodies.push(b), 1), writeNow: (id, b) => (bodies.push(b), { ok: true }) } });
+  const progress = progressReporter(repoOf("owner/repo"), 7, { token: "t" }, { stage: "work", runId: "1", soFar: null, batch: false, writer: { write: async (b) => (bodies.push(b), 1), writeNow: (id, b) => (bodies.push(b), { ok: true }) } });
   await progress("planning");
   // A status with no run snapshot is not on the card: the comment these writes render is the one already written.
   await progress.live("reading the issue", { force: true });
@@ -688,4 +688,37 @@ test("#1019: with the core REST quota spent, comment edits go through GraphQL, a
   await p.settled();
   assert.equal(bodies.length, 3, "the first write, the one that landed after the hold, then one at once that names it");
   assert.notEqual(bodies[2], bodies[1]);
+});
+
+test("#1021: the lines a stage says between two waits go out in one card write, at its next wait or its end", async () => {
+  const { goingQuiet } = await import("../scripts/lib/github.mjs");
+  const writes = [];
+  const writer = { write: async (b) => (writes.push(b), 7), patch: async (id, b) => (writes.push(b), id), writeNow: () => ({ ok: true }) };
+  const p = progressReporter(repoOf("acme/app"), 962, { token: () => "t" }, { stage: "review", runId: "1", soFar: null, env: {}, writer });
+  await p("reviewer", { step: "review" });
+  await p.settled();
+  // A pass's end, its next step and a record: nothing until the stage waits on GitHub, then one write.
+  await p("answer pass: 1 comment(s)", { step: "answer" });
+  await p("review-validation pass 1 (required checks)", { step: "validation" });
+  await p.settled();
+  const before = writes.length;
+  await p("merge", { step: "merge" });
+  await p("queued", { step: "merge" });
+  assert.equal(writes.length, before);
+  goingQuiet();
+  await p.settled();
+  assert.deepEqual([before, writes.length], [2, 3]);
+});
+
+test("#1021: lines a stage said and never wrote are written at once as its process exits, a crash included", async () => {
+  const { flushCards } = await import("../scripts/lib/session.mjs");
+  const now = [];
+  const writer = { write: async () => 7, patch: async (id) => id, writeNow: (id, b) => (now.push(id), { ok: true }) };
+  const p = progressReporter(repoOf("acme/app"), 963, { token: () => "t" }, { stage: "work", runId: "1", soFar: null, env: {}, writer });
+  await p("planner", { step: "plan" });
+  await p.settled();
+  await p("integrate", { step: "integrate" });
+  flushCards();
+  flushCards();
+  assert.deepEqual(now, [7]);
 });

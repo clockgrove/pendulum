@@ -474,3 +474,52 @@ test("#1021: a stage's start checks read each workflow path once per token, howe
   await readOnce(null, "repos/o/r/actions/workflows", { token: "job" }, read);
   assert.equal(asked.length, 4);
 });
+
+test("#1021: every GET of a stage goes through its read cache, a raw one included; a write and a log's tail do not", async () => {
+  const { readsFor } = await import("../scripts/lib/github.mjs");
+  const stage = new Map();
+  const own = new Map();
+  assert.deepEqual(
+    [readsFor({ method: "GET" }, stage), readsFor({ method: "GET", cache: own }, stage), readsFor({ method: "PATCH" }, stage), readsFor({ method: "GET", maxBytes: 1024 }, stage), readsFor({ method: "GET" }, null)],
+    [stage, own, null, null, null],
+  );
+});
+
+test("#1021: the pages a stage read go back to the reads file over the file's current copy; one it only loaded overwrites no newer one", async () => {
+  const { ReadCache, loadReads, saveReads } = await import("../scripts/lib/github.mjs");
+  const { mkdtempSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const file = join(mkdtempSync(join(tmpdir(), "reads-")), "reads", "acme--app.json");
+  const page = (etag, n = 10) => ({ etag, text: "x".repeat(n), link: null });
+  const first = new ReadCache();
+  first.set("t1 repos/acme/app", page('"a"'));
+  first.set("t1 repos/acme/app/rulesets", page('"r1"'));
+  first.set("t1 repos/acme/app/contents/ci.yml", page('"w"', 1_000_000));
+  saveReads(file, first);
+  // Two stages start from that file; the other one saves a newer rulesets page first.
+  const mine = new ReadCache();
+  loadReads(file, mine);
+  mine.read = new Set();
+  const other = new ReadCache();
+  other.set("t1 repos/acme/app/rulesets", page('"r2"'));
+  saveReads(file, other);
+  mine.set("t1 repos/acme/app/collaborators", page('"c"'));
+  mine.read.add("t1 repos/acme/app/collaborators");
+  saveReads(file, mine);
+  const pages = JSON.parse(readFileSync(file, "utf8")).pages.map(([k, v]) => [k, v.etag]);
+  assert.deepEqual(pages, [["t1 repos/acme/app", '"a"'], ["t1 repos/acme/app/rulesets", '"r2"'], ["t1 repos/acme/app/collaborators", '"c"']]);
+});
+
+test("#1021: a full reads file drops the pages the fewest stages read first, an issue's or a PR's before those every start reads; keys part by token and Accept", async () => {
+  const { keptPages, readKey } = await import("../scripts/lib/github.mjs");
+  const page = (stages) => ({ etag: "e", text: "x".repeat(50), link: null, stages });
+  const before = [["rulesets", page(3)], ["issues/7/comments", page(1)], ["collaborators", page(3)], ["pulls/8 diff", page(1)], ["user", page(2)]];
+  assert.deepEqual(keptPages(before, [], { maxBytes: 300 }).map(([k]) => k), ["rulesets", "collaborators", "user"]);
+  // A page this process read counts its stage, and is the newest: the issue's comments outlast the diff no stage read
+  // again and the older page read as often.
+  assert.deepEqual(keptPages(before, [["issues/7/comments", page(1)]], { maxBytes: 300 }).map(([k, v]) => [k, v.stages]), [["rulesets", 3], ["collaborators", 3], ["issues/7/comments", 2]]);
+  const api = "https://api.github.com/repos/acme/app/contents/a";
+  const keys = new Set([readKey(api, { token: "one" }), readKey(api, { token: "two" }), readKey(api, { token: "one", raw: "application/vnd.github.raw" })]);
+  assert.equal(keys.size, 3);
+});

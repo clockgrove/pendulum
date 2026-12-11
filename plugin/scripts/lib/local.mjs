@@ -110,6 +110,12 @@ export const isLocal = (env = process.env) => env.PENDULUM_LOCAL === "1";
 /** ~/.config/pendulum: the literal path every sandbox denies, where local mode's key files sit. */
 export const pendulumKeyDir = (home = homedir()) => join(home, ".config", "pendulum");
 
+/**
+ * Where local mode's stages keep the GitHub pages they read for the next stage on this machine (github.mjs
+ * keepStageReads, #1021): one file per repository in the key folder, which no sandbox may read or write.
+ */
+export const stageReadsFile = (repo, home = homedir()) => join(pendulumKeyDir(home), "reads", `${String(repo.full).toLowerCase().replace("/", "--")}.json`);
+
 // The product's previous name (clockgrove/pendulum#465), kept only to refuse its key folder (previousKeyDirProblem).
 export const PREVIOUS_NAME = "factory";
 

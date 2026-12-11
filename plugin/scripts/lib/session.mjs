@@ -58,6 +58,7 @@ import {
   setDraft,
   upsertComment,
   onCommentPosted,
+  onQuiet,
   transientError,
   RETRY,
   processCalls,
@@ -1102,6 +1103,23 @@ export function stoppedRebase(progress, conflict, recs = []) {
  */
 export const LIVE_EVERY_MS = 5 * 60_000;
 
+/** Each progress card of this process with lines not landed: written at once as the process exits (flushCards). */
+const CARD_FLUSHES = new Set();
+let exitHooked = false;
+/**
+ * Write at once (rest-sync.mjs) every card of this process whose last lines have not landed: what the process says
+ * before it exits, a crash (a stage's `main().catch`) included, is on its card. A card that is current writes nothing.
+ */
+export function flushCards() {
+  for (const fn of [...CARD_FLUSHES]) {
+    try {
+      fn();
+    } catch {
+      // the exit goes ahead
+    }
+  }
+}
+
 /** How long a progress write may take to land before the card says GitHub held it (#1019). */
 export const HELD_MS = 60_000;
 
@@ -1158,9 +1176,12 @@ export function latestCommit(dir, since) {
  * harness's group already killed) writes it into the comment one last time, within STOP_WRITE_MS, when it differs from
  * what the comment's line shows, so a pass that ended before the next status write is not left at the last line's figure.
  * `writer`: where each body goes, `{write(body), writeNow(id, body)}`; by default the progress comment on GitHub
- * (progressWriter).
+ * (progressWriter). A line goes out with the card's next write (#1021): its first, a write a caller waits on, a pass's
+ * start (progress.live), the stage's next wait on GitHub (github.mjs onQuiet) or its end (progress.settled), so the
+ * lines a stage says between two waits cost one edit, which GitHub's limit counts and which makes the next read of the
+ * issue, its comments and its timeline a counted 200. `batch: false` writes each line at once.
  */
-export function progressReporter(repo, issue, { token }, { stage, runId = progressRunId(), harness = null, model = "", soFar = spendInProgress() ? stageSpendSoFar : null, soFarNow = soFar === stageSpendSoFar ? stageSpendNow : null, passesOf = stage === "merge" ? null : stagePasses, env = process.env, writer = null }) {
+export function progressReporter(repo, issue, { token }, { stage, runId = progressRunId(), harness = null, model = "", soFar = spendInProgress() ? stageSpendSoFar : null, soFarNow = soFar === stageSpendSoFar ? stageSpendNow : null, passesOf = stage === "merge" ? null : stagePasses, env = process.env, writer = null, batch = true }) {
   // The route the stage runs on (backend.mjs stageRoute), known from its start: every spend line it writes records it.
   const route = stageRoute(env);
   // Each line's time and text, written out at each write in the zone in force then (clock.mjs timeZone: the Objective's
@@ -1187,7 +1208,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // Not before the card's first write was sent (it lands below the comment anyway), nor for the card's own post.
     if (ended !== null || lastWrite === 0 || String(c?.body ?? "").startsWith(key)) return;
     moveDue = true;
-    queued();
+    ask();
   }) : null;
   let status = "";
   let spend = null;
@@ -1219,6 +1240,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let commentId = null;
   // The body the last write that landed sent: a write that would send it again sends nothing (#899).
   let landed = null;
+  // How many lines the last write that landed carried: a stop writes the ones after them (stopWrite).
+  let landedLines = 0;
+  // Lines or a move asked since the last write began, waiting for the stage's next wait (ask).
+  let due = false;
   // When the card was first posted (#1018), and whether it has been posted again since, below a newer comment of
   // Pendulum's: a write then posts it anew (moveDue) and deletes the one above, and it records its first post, which
   // the readers take for the stage's start (logic.mjs firstPostedAt). `stale`: the cards above not deleted yet, deleted
@@ -1325,6 +1350,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     stopping = true;
     for (const id of stale) if (out.removeNow?.(id)?.ok) stale.delete(id);
     if (spend !== null || commentId === null) return;
+    // Lines said since the last write that landed (one waiting for the stage's next wait, or one that failed).
+    const behind = lines.length > landedLines;
     let live = null;
     try {
       live = soFarNow ? soFarNow() : null;
@@ -1334,9 +1361,11 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const more = Number.isFinite(live?.usd) && (live.usd !== shown.usd || (live.unknown ?? 0) !== shown.unknown);
     // A rebase line set since the last write that landed (progress.rebase) is written now too, the spend part kept.
     const withRebase = rebase !== null;
-    if (!more && !(withRebase && !rebaseShown)) return;
+    if (!more && !(withRebase && !rebaseShown) && !behind) return;
+    const count = lines.length;
     const r = out.writeNow(commentId, bodyOf(more ? interimOf(live, { stopped: true }) : shownInterim));
-    if (!r.ok) log(`progress: the stopped stage's ${more ? `spend line ($${live.usd})` : "rebase line"} ${r.sent ? "may not have landed" : "was not written"}: ${r.error}`);
+    if (!r.ok) log(`progress: the stopped stage's ${more ? `spend line ($${live.usd})` : withRebase && !rebaseShown ? "rebase line" : "last lines"} ${r.sent ? "may not have landed" : "was not written"}: ${r.error}`);
+    if (r.ok) landedLines = count;
     if (r.ok && withRebase) rebaseShown = true;
     if (more && (r.ok || r.sent)) live.commit?.();
   };
@@ -1352,8 +1381,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     const counted = spend === null && Number.isFinite(live?.usd);
     const interim = counted ? interimOf(live) : { spend, spendParts };
     const body = bodyOf(interim);
+    const count = lines.length;
     const withRebase = rebase !== null;
     lastWrite = Date.now();
+    due = false;
     // The comment's id once known: PATCHed by it (#911), with no listing; one gone since (a 404) is found or made again.
     const send = () => (moving !== null ? out.post(body) : commentId !== null && out.patch ? out.patch(commentId, body).catch((e) => (e?.status === 404 ? out.write(body) : Promise.reject(e))) : out.write(body));
     const sentAt = Date.now();
@@ -1374,6 +1405,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
         if (Number.isInteger(id)) commentId = id;
         if (firstPosted === null && typeof got?.created_at === "string") firstPosted = got.created_at;
         landed = body;
+        landedLines = Math.max(landedLines, count);
         shown = { usd: Number(interim.spend) || 0, unknown: interim.spendParts?.usdUnknown ?? 0 };
         shownInterim = interim;
         if (withRebase) rebaseShown = true;
@@ -1391,6 +1423,14 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // Only a line that landed says what was counted: the session totals it counted are recorded after it, never before.
     if (wrote && counted) live.commit?.();
     if (wrote && soFarNow && commentId !== null) stopHook ??= atStop(stopWrite);
+    // Lines said after this write and not landed when the process exits (a crash, a signal) are written then (flushCards),
+    // the signal's exit included (proc.mjs trapStops: it exits through process.exit).
+    if (wrote && commentId !== null && !CARD_FLUSHES.has(flushLines)) {
+      CARD_FLUSHES.add(flushLines);
+      trapStops();
+      if (!exitHooked) process.once("exit", flushCards);
+      exitHooked = true;
+    }
     arm();
     return wrote;
   };
@@ -1402,6 +1442,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     if (step?.step === "exit" && typeof step.exit === "string") {
       ended = step.exit;
       stopMoving?.();
+      stopQuiet?.();
     }
     lines.push([Date.now(), text, step && typeof step === "object" ? step : null]);
   };
@@ -1431,15 +1472,33 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     n.p.catch((e) => log(`progress: ${String(e?.message || e).slice(0, 120)}`));
     return n.p;
   };
+  /**
+   * A line or a move to write (#1021): at once for the card's first write or with `batch` off; else with the write under
+   * way's successor when one is asked (#911), or at the stage's next wait on GitHub (onQuiet), a pass's start or its end.
+   */
+  const ask = () => {
+    if (!batch || lastWrite === 0) return queued();
+    if (!next) due = true;
+  };
+  const stopQuiet = batch ? onQuiet(() => {
+    if (due && !next && !stopping) queued();
+  }) : null;
+  // The last lines, if they have not landed, written at once (flushCards): as the process exits.
+  const flushLines = () => {
+    if (commentId !== null && lines.length > landedLines) progress.flushNow();
+  };
   // A line goes out with the next write, which the stage does not wait for (#911): `progress.settled()` waits for every
   // write asked so far, where the stage hands on or ends.
   const progress = async (phase, step = null) => {
     addLine(phase, step);
     status = "";
-    queued();
+    ask();
   };
-  /** Every write asked so far, landed or failed. */
-  progress.settled = () => chain;
+  /** Every write asked so far, landed or failed, the lines waiting for the stage's next wait among them. */
+  progress.settled = () => {
+    if (due) queued();
+    return chain;
+  };
   /**
    * A line and its step that go out with the stage's next write, not one of their own: what a stage says before it knows
    * what it is (a work stage that may be a send-back's rebase, #617), so no write names it wrongly.
@@ -1517,9 +1576,12 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     // with the rebase line when that has not landed either.
     const withRebase = rebase !== null;
     const differs = spend !== shown.usd || (spendParts?.usdUnknown ?? 0) !== shown.unknown;
-    if (commentId === null || (!differs && !(withRebase && !rebaseShown))) return;
+    const behind = lines.length > landedLines;
+    if (commentId === null || (!differs && !(withRebase && !rebaseShown) && !behind)) return;
+    const count = lines.length;
     const r = out.writeNow(commentId, bodyOf({ spend, spendParts }));
     if (r.ok) {
+      landedLines = count;
       shown = { usd: spend, unknown: spendParts?.usdUnknown ?? 0 };
       if (withRebase) rebaseShown = true;
     } else log(`progress: the stopped stage's final spend line (${spend} USD) ${r.sent ? "may not have landed" : "was not written"}: ${r.error}`);
