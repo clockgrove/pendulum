@@ -49,7 +49,7 @@ import { drive } from "./lib/steps.mjs";
 import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib/file-plan.mjs";
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
-import { LEASE_RENEW_MS, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
+import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
 import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
@@ -2487,7 +2487,7 @@ export class Local {
 
   /**
    * One renewal of this loop's lease on `issue` (reconcile.mjs renewLease), `wroteAt` when its last renewal was
-   * answered. Serve's bound on its own calls per active Objective (#996): one PATCH a LEASE_RENEW_MS (30 an hour) and
+   * answered. Serve's bound on its own calls per active Objective (#996): one PATCH a LEASE_RENEW_MS (12 an hour) and
    * no read for it, once a tick's listing asked for after that write found the issue unchanged (the kept read's
    * `checked`); the edit is then kept as GitHub made it (keptAfterEdit), so neither this renewal nor the tick reads the
    * issue back. Its comments and timeline are read again only when something other than this loop's renewal changed
@@ -2582,11 +2582,17 @@ export class Local {
     const heartbeat = async () => {
       const r = await this.renewHere(issue, who, opts, wroteAt);
       if (r.ok) wroteAt = Date.now();
-      if (stop.signal.aborted || r.ok || r.unread) return r.ok ? this.backfillMark(issue, opts) : null;
+      if (stop.signal.aborted || r.ok || r.unread) {
+        // The mark's own failure is no failed renewal: logged, and the lease's next renewal is a whole beat away.
+        if (r.ok) await this.backfillMark(issue, opts).catch((e) => log(`#${issue}: the local route mark could not be written (${String(e?.message || e).slice(0, 120)})`));
+        return r.ok ? "ok" : "retry";
+      }
       // Gone with no other holder (a person deleted the comment): written again, as a new lease.
-      if (!r.lost) return void (await takeLease(this.repo, issue, who, opts, { gone }).finally(() => (wroteAt = Date.now())));
+      if (!r.lost) {
+        await takeLease(this.repo, issue, who, opts, { gone }).finally(() => (wroteAt = Date.now()));
+        return "ok";
+      }
       lost = r.lost;
-      clearInterval(beat);
       log(`#${issue}: ${lost} holds it now; ending this loop's stage of it`);
       // `ended`: a stage of it ended here for the lost lease (a process killed, or stage() refusing to start one).
       const mark = { ended: false };
@@ -2597,14 +2603,20 @@ export class Local {
         mark.ended = true;
       }
     };
-    const beat = setInterval(() => {
-      if (beating || lost) return;
-      beating = heartbeat()
-        .catch((e) => stop.signal.aborted || log(`#${issue} lease: ${e.message.slice(0, 120)}`))
-        .finally(() => {
+    // Every LEASE_RENEW_MS, and a renewal that did not land again in a minute (renewEvery, #1022); a lost lease ends them.
+    const stopBeating = renewEvery(
+      () =>
+        (beating = heartbeat().then(
+          (r) => (lost ? "end" : r),
+          (e) => {
+            if (!stop.signal.aborted) log(`#${issue} lease: ${e.message.slice(0, 120)}; tried again in a minute`);
+            return "retry";
+          },
+        )).finally(() => {
           beating = null;
-        });
-    }, this.heartbeatMs ?? LEASE_RENEW_MS);
+        }),
+      { everyMs: this.heartbeatMs ?? LEASE_RENEW_MS },
+    );
     let result = null;
     let failure = null;
     try {
@@ -2617,9 +2629,9 @@ export class Local {
     } finally {
       // The stage has ended: no renewal starts, and the one in flight is ended and has settled before the lease is
       // released, lapsed or kept below, so none writes it back after.
-      clearInterval(beat);
+      const stopped = stopBeating();
       stop.abort();
-      await beating;
+      await stopped;
       this.lost?.delete(issue);
       const end = leaseEnd({ lost, stopping: !!this.stopping, failure, result });
       // The lease went to another holder (a renewal read its name): its stage is that holder's.
@@ -2871,11 +2883,18 @@ export class Local {
    * A lease this loop holds on an Objective it keeps paused (a usage limit's reset, its account labels: pausedHere),
    * written again once its comment is PAUSED_BEAT_MS old (`everyMs`: `run --wait` beats as a stage does, waitPaused;
    * `lease`, the lease as read: `renewed` is GitHub's update time). No stage runs to heartbeat it, and a lease a day old is a loop gone away, which the dispatcher Blocks. A
-   * write that fails is logged; the next tick tries again.
+   * write that fails is logged; the next tick tries again. Returns true when written, "early" when not due, false when it did not land.
    */
   async beatPaused(issue, claim, everyMs = PAUSED_BEAT_MS) {
-    if (!beatDue(claim, (this.clock ?? Date.now)(), everyMs)) return;
-    await renewLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts).catch((e) => log(`#${issue}: the paused lease's heartbeat could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`));
+    // GitHub's clock, as the lease's `renewed` stamp is: an off machine clock never moves a beat.
+    if (!beatDue(claim, (this.clock ?? githubNow)(), everyMs)) return "early";
+    return renewLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts).then(
+      (r) => !!r.ok,
+      (e) => {
+        log(`#${issue}: the paused lease's heartbeat could not be written (${String(e?.message || e).slice(0, 120)}); next tick tries again`);
+        return false;
+      },
+    );
   }
 
   /**
@@ -3962,9 +3981,11 @@ export class Local {
             if (c && !holdsLease(c.holder, this.holder)) c = undefined;
           }
           // Waiting on (not due, held for a backoff, or a resume that started nothing): the lease's heartbeat, when due.
+          // One that did not land is tried again in a minute (#1022), not a whole beat later.
+          // One not due yet beats once the lease is `beatEvery` old by GitHub's clock, not a whole beat from now.
           if (c !== undefined) {
-            beatAt = now;
-            await this.beatPaused(issue, c, beatEvery);
+            const beat = await this.beatPaused(issue, c, beatEvery);
+            beatAt = beat === "early" ? now - Math.max(0, (this.clock ?? githubNow)() - c.renewed) : beat ? now : now - beatEvery + Math.min(LEASE_RETRY_MS, beatEvery);
           }
         }
         await this.pause(this.resumePollMs ?? RESUME_POLL_MS);
