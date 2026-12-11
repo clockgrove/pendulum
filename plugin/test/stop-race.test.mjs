@@ -28,9 +28,13 @@ function fakeCodex(root) {
   writeFileSync(
     join(root, "bin", "codex"),
     `#!${process.execPath}
+// Stubborn: the handler is in place before anything is printed, and FAKE_STUBBORN names the file that says so (#1035).
+if (process.env.FAKE_STUBBORN) {
+  process.on("SIGTERM", () => {});
+  require("node:fs").writeFileSync(process.env.FAKE_STUBBORN, "");
+}
 console.log(JSON.stringify({ type: "thread.started", thread_id: "01a1c6ba-16b2-7a13-b2da-47bf51b4e724" }));
 console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 200000, cached_input_tokens: 100000, cache_write_input_tokens: 0, output_tokens: 5000, reasoning_output_tokens: 0 } }));
-if (process.env.FAKE_STUBBORN) process.on("SIGTERM", () => {});
 setTimeout(() => {}, 60000);
 `,
     { mode: 0o755 },
@@ -142,12 +146,15 @@ test("stopStage: the usage and spend line first, then a tidy bounded in time; a 
   const script = (finishHangs) => `
     import { runHarness, stageSpendSoFar } from ${JSON.stringify(LIB("harness.mjs"))};
     import { stopStage } from ${JSON.stringify(LIB("session.mjs"))};
+    import { existsSync, rmSync } from "node:fs";
     const root = process.env.FAKE_STATE;
     const repo = { owner: "acme", name: "app", full: "acme/app" };
     // A pass whose process ignores the stop's SIGTERM: still running when the short settle ends.
-    runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, cwd: root, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STUBBORN: "1" }, timeoutMs: 120_000, label: "work-1" });
+    const ready = root + "/stubborn-ready";
+    rmSync(ready, { force: true });
+    runHarness({ harness: "codex", model: "gpt-6.1-sol", prompt: "p", maxUsd: 0, cwd: root, env: { HOME: process.env.HOME, PATH: process.env.PATH, FAKE_STUBBORN: ready }, timeoutMs: 120_000, label: "work-1" });
     const t0 = Date.now();
-    while (!((await stageSpendSoFar()).unknown > 0) && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 20));
+    while (!(existsSync(ready) && (await stageSpendSoFar()).unknown > 0) && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 20));
     const order = [];
     const records = [];
     const finish = async (exit) => {
