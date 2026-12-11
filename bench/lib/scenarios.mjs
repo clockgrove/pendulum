@@ -5,7 +5,7 @@
 // Actions job names and conclusions, the finish card's summary. Every entry has a time bound, printed at its start; past
 // it the scenario stops. On every exit (pass, fail, the bound, a signal, a crash) it restores each repository setting it
 // changed and closes what it opened, so scratch ends with no open issue or PR. bench/README.md, Scenarios.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -18,8 +18,6 @@ import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
 import { PROBE_STOP_KEY } from "../../plugin/scripts/lib/probe.mjs";
 import { checksWaitOf, exitsOf, leaseMarker } from "../../plugin/scripts/lib/reconcile.mjs";
-import { DRAFT_LABEL } from "../../plugin/scripts/lib/activation.mjs";
-import { whichSync } from "../../plugin/scripts/lib/proc.mjs";
 
 const run = promisify(execFile);
 const WORKFLOW = "pendulum.yml";
@@ -156,16 +154,6 @@ export async function releaseRefusal(repo, { sha, head, read, commitOf }) {
   for (const r of refs || []) if ((await commitOf(r)) !== sha && !off.includes(r)) off.push(r);
   return off.length ? `${repo}'s pendulum.yml does not pin ${head} (${sha.slice(0, 8)}) at every Pendulum step: ${off.join(", ")}; pin it with \`node bench/repin.mjs ${head}\`` : null;
 }
-
-/**
- * The fresh-repo scenario's repository: private, in clockgrove, named for the UTC second its run began
- * (`clockgrove/pendulum-fresh-YYYYMMDD-HHMMSS`). The scenario creates and deletes no other name (isFreshRepo), and
- * deletes only the one it created.
- */
-export const FRESH_PREFIX = "clockgrove/pendulum-fresh-";
-export const freshRepoName = (at) => `${FRESH_PREFIX}${new Date(at).toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15)}`;
-/** Whether `repo` is exactly a name freshRepoName gives: the guard on the fresh-repo scenario's create and delete. */
-export const isFreshRepo = (repo) => typeof repo === "string" && /^clockgrove\/pendulum-fresh-\d{8}-\d{6}$/.test(repo);
 
 /** Whether a scenario may run on `repo`: one of the scratch set (any case), or exactly the repository `allowRepo` names. */
 export const scenarioRepoAllowed = (repo, allowRepo = null) => typeof repo === "string" && (SCRATCH_SET.includes(repo.toLowerCase()) || (!!allowRepo && repo === allowRepo));
@@ -399,73 +387,6 @@ const STORE_LOCK = `${JSON.stringify({ name: "pendulum-scratch", lockfileVersion
  * recheck (finding-check.mjs), which a stage may run whatever its passes did.
  */
 const REVIEW_CALLS = new Set(["review", "review-retry", "review-fallback", "review-foundation", "review-foundation-retry", "review-foundation-fallback"]);
-
-/** fresh-repo: the one-paragraph note a new user hands the pendulum-file skill. */
-const FRESH_NOTE = "Add a digitCount helper next to digitSum: callers want how many decimal digits an integer has, ignoring the sign, so 0 has one digit and -305 has three. It should reject anything that is not an integer the way digitSum does, live in its own module with its own tests, and leave everything else alone.";
-/** fresh-repo: how long the run waits for a person to make and save the new repository's token (policy, the operator's). */
-const TOKEN_MINUTES = 30;
-const LOCAL_SCRIPT = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
-
-/** fresh-repo's seed, the new repository's first commits: an npm package whose `npm test` passes, with one digit function. */
-const freshSeed = (repo) => ({
-  "package.json": `${JSON.stringify({ name: repo.split("/")[1], private: true, type: "module", scripts: { test: "node --test" } }, null, 2)}\n`,
-  "src/math.mjs": `/** The sum of the decimal digits of the integer \`n\`, the sign ignored. Throws a RangeError for any argument that is not an integer. */
-export function digitSum(n) {
-  if (!Number.isInteger(n)) throw new RangeError("digitSum: n must be an integer");
-  let total = 0;
-  for (const d of String(Math.abs(n))) total += Number(d);
-  return total;
-}
-`,
-  "test/math.test.mjs": `import assert from "node:assert/strict";
-import { test } from "node:test";
-import { digitSum } from "../src/math.mjs";
-
-test("digitSum", () => {
-  assert.equal(digitSum(0), 0);
-  assert.equal(digitSum(123), 6);
-  assert.equal(digitSum(-305), 8);
-  assert.throws(() => digitSum(1.5), RangeError);
-});
-`,
-  "README.md": `# ${repo.split("/")[1]}\n\nA scratch repository Pendulum's bench made for one fresh-repo run (bench/drill.mjs --scenario fresh-repo); the run deletes it when it ends.\n`,
-});
-
-/** fresh-repo's preflight, read only: the name is free and of the guarded shape, the login can create it, and the tools local mode needs are here. */
-async function freshPreflight(s, c) {
-  const problems = [];
-  const facts = { repo: c.repo };
-  if (!isFreshRepo(c.repo)) problems.push(`${c.repo} is not a fresh scratch name (${FRESH_PREFIX}YYYYMMDD-HHMMSS)`);
-  if (await ghApi(`repos/${c.repo}`).then(() => true, (e) => (e.status === 404 ? false : Promise.reject(e)))) problems.push(`${c.repo} already exists; the scenario works only on a repository it created`);
-  c.login = (await ghApi("user")).login;
-  const member = await ghApi(`orgs/${c.owner}/memberships/${c.login}`).catch(() => null);
-  facts.login = `${c.login} (${member?.state === "active" ? `${member.role} of ${c.owner}` : `not an active member of ${c.owner}`})`;
-  if (member?.state !== "active") problems.push(`${c.login} cannot create a repository in ${c.owner}`);
-  // Deleting needs the login's delete_repo scope; without it the cleanup archives the repository and says so.
-  const head = await run("gh", ["api", "-i", "user"]).then((r) => r.stdout, () => "");
-  const scopes = (/^x-oauth-scopes:\s*(.*)$/im.exec(head)?.[1] ?? "").split(",").map((x) => x.trim());
-  facts.cleanup = scopes.includes("delete_repo") ? "delete" : "archive (the gh login has no delete_repo scope: gh auth refresh -s delete_repo)";
-  const { tokenFile } = await import("../../plugin/scripts/lib/local.mjs");
-  facts.token = `a person saves it to ${tokenFile(c.repo)} (pendulum token set), within ${TOKEN_MINUTES} minutes`;
-  // What local mode cannot start without on this machine (docs/LOCAL.md, Set it up, step 1); doctor names the rest.
-  for (const tool of ["git", "srt", "claude"]) if (!whichSync(tool)) problems.push(`${tool} is not on PATH (docs/LOCAL.md, Set it up)`);
-  c.names = s.bases;
-  return { problems, missing: [], facts };
-}
-
-/** fresh-repo's last step: its repository deleted, else archived when GitHub refuses the delete; only a name isFreshRepo passes. */
-async function dropFresh(c) {
-  if (!isFreshRepo(c.repo)) throw new Error(`${c.repo} is no fresh scratch name: left as it is`);
-  try {
-    await c.api(`repos/${c.repo}`, { method: "DELETE", cleanup: true });
-    c.evidence.dropped = "deleted";
-  } catch (e) {
-    if (e.status === 404) return void (c.evidence.dropped = "already gone");
-    if (e.status !== 403) throw e;
-    await c.api(`repos/${c.repo}`, { method: "PATCH", body: { archived: true }, cleanup: true });
-    c.evidence.dropped = `archived, since GitHub refused the delete (${e.message.slice(0, 120)}); delete it by hand: gh repo delete ${c.repo} --yes`;
-  }
-}
 
 export const SCENARIOS = [
   {
@@ -1703,131 +1624,6 @@ export const SCENARIOS = [
       return c.pass(`#${n} held while ${blocker} was open (status: waiting on ${blocker}), started by the first tick after it closed (run ${first.run}), merged`);
     },
   },
-  {
-    name: "fresh-repo",
-    // Never selected for a release check: it creates a repository of its own, and a person must make that repository's
-    // fine-grained token, which no GitHub API creates; run it by hand with --scenario fresh-repo (no --repo).
-    selectable: false,
-    fresh: true,
-    issues: "#1009",
-    minutes: 120,
-    proves: "a brand-new repository goes from empty to its first merged Objective in the order a new user follows: local-mode setup as the pendulum-setup skill walks it (the token, `pendulum serve --once`, `pendulum doctor`), one Objective filed from a one-paragraph note as the pendulum-file skill files it (`pendulum zone`, `pendulum file-issue`, Draft removed), worked by `pendulum run --wait`; each step's result is recorded, with those that needed a person",
-    cost: "one small Objective worked on this machine",
-    changes: `creates the private repository ${FRESH_PREFIX}<UTC stamp> with a four-file seed (package.json, src/math.mjs, its test, README.md) and deletes it on exit (archives it when GitHub refuses the delete); waits up to ${TOKEN_MINUTES} minutes for a person to save its fine-grained token with \`pendulum token set\`, and removes that saved file on exit (the token itself stays on GitHub for the person to revoke); clones it to a temporary folder and runs Pendulum's commands there without this shell's PENDULUM_* settings, as a new user's shell has none`,
-    covers: ["plugin/skills/pendulum-setup/", "plugin/skills/pendulum-file/"],
-    bases: ["digitCount"],
-    note: FRESH_NOTE,
-    steps: [
-      `create ${FRESH_PREFIX}<UTC stamp>, private, and commit the seed; clone it`,
-      "NEEDS A PERSON: a fine-grained token for that repository alone, saved with `pendulum token set` (pendulum-setup's local.md, step 2)",
-      "`pendulum serve --once` from the clone (the skill's first local run): exits 0 and makes the pendulum:local label",
-      "`pendulum doctor --json`: ready, each FAIL and WARN recorded",
-      "write the issue from the note (the pendulum-file skill's shape); `pendulum zone`, then `pendulum file-issue` with pendulum:objective and pendulum:draft; remove pendulum:draft (Start a draft)",
-      "`pendulum run <issue> --wait`: exits 0",
-      "assert its PR merged and the issue closed; print every step",
-      "sweep; delete the repository (archive it when the delete is refused); remove the saved token file",
-    ],
-    objectives: ([fn]) => [mathObjective(fn, "how many decimal digits an integer has", `\`${fn}(0)\` returns 1, \`${fn}(7)\` returns 1 and \`${fn}(-305)\` returns 3 (the sign is ignored)`, { by: "the fresh-repo scenario (bench/drill.mjs) from a one-paragraph note, in the pendulum-file skill's shape" })],
-    preflight: freshPreflight,
-    async run(c) {
-      const steps = (c.evidence.steps = []);
-      const step = (name, ok, note, person = false) => {
-        steps.push({ step: name, ok, note, person });
-        c.log(`step ${name}: ${ok ? "ok" : "FAILED"}${person ? " (needed a person)" : ""}: ${note}`);
-        return ok;
-      };
-      const verdict = (n, pr) => {
-        const bad = steps.filter((x) => !x.ok).map((x) => x.step);
-        const people = steps.filter((x) => x.person).map((x) => x.step);
-        const who = people.length ? `; needed a person: ${people.join(", ")}` : "";
-        return bad.length ? c.fail(`step(s) failed: ${bad.join(", ")}${who}`) : c.pass(`set up in local mode, filed #${n} from a note and merged PR #${pr} on a fresh repository${who}`);
-      };
-      const { LOCAL_TOKEN_PERMISSIONS, tokenFile } = await import("../../plugin/scripts/lib/local.mjs");
-      const [o] = this.objectives(c.names);
-
-      // The repository, and its delete registered the moment it exists: only the one this run created is ever deleted.
-      try {
-        const made = await c.api(`orgs/${c.owner}/repos`, { method: "POST", body: { name: c.name, private: true, auto_init: false, has_wiki: false, has_projects: false, description: "Pendulum bench: one fresh-repo scenario run; deleted when it ends" } });
-        c.atEnd({ what: `${c.repo} deleted`, undo: () => dropFresh(c), manual: `gh repo delete ${c.repo} --yes` });
-        if (made?.private !== true) throw new Error(`GitHub made ${c.repo} ${made?.visibility ?? "of unknown visibility"}, not private`);
-        for (const [path, text] of Object.entries(freshSeed(c.repo))) await c.api(`repos/${c.repo}/contents/${path}`, { method: "PUT", body: { message: `Seed ${path}`, content: Buffer.from(text).toString("base64") } });
-      } catch (e) {
-        step("create", false, String(e.message).slice(0, 240));
-        return verdict();
-      }
-      const dir = mkdtempSync(join(tmpdir(), "pendulum-fresh-"));
-      c.restores.push({ what: `temporary clone ${dir} removed`, undo: async () => rmSync(dir, { recursive: true, force: true }), manual: `rm -rf ${dir}` });
-      const clone = join(dir, "clone");
-      try {
-        await run("gh", ["repo", "clone", c.repo, clone, "--", "-q"]);
-      } catch (e) {
-        step("create", false, `created and seeded, but not cloned: ${String(e.stderr || e.message).trim().slice(0, 200)}`);
-        return verdict();
-      }
-      step("create", true, `private, seeded with ${Object.keys(freshSeed(c.repo)).join(", ")}, cloned`);
-
-      // Pendulum's commands as a new user runs them from the clone: no PENDULUM_* from this shell.
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("PENDULUM_")));
-      const pendulum = (args, ms) =>
-        run(process.execPath, [LOCAL_SCRIPT, ...args], { cwd: clone, env, timeout: ms, maxBuffer: 64 * 1024 * 1024 }).then(
-          (x) => ({ code: 0, stdout: x.stdout, stderr: x.stderr }),
-          (e) => ({ code: typeof e.code === "number" ? e.code : e.signal || e.code || 1, stdout: String(e.stdout ?? ""), stderr: String(e.stderr ?? e.message) }),
-        );
-      const last = (r) => String(r.stderr || r.stdout || "").trim().split("\n").at(-1)?.slice(0, 240) ?? "";
-      const where = ["--checkout", clone];
-
-      // The token: GitHub makes a fine-grained token only in its settings page, so this step is a person's.
-      const file = tokenFile(c.repo);
-      c.restores.push({ what: `the saved token file ${file} removed (revoke the token itself on GitHub)`, undo: async () => rmSync(file, { force: true }), manual: `rm -f ${file}` });
-      c.log(`NEEDS A PERSON: make a fine-grained token at https://github.com/settings/personal-access-tokens/new with resource owner ${c.owner}, repository access only ${c.repo}, permissions ${LOCAL_TOKEN_PERMISSIONS}; then run \`node ${LOCAL_SCRIPT} token set --repo ${c.repo}\` and paste it. Waiting up to ${TOKEN_MINUTES} minutes.`);
-      const asked = Date.now();
-      const saved = await c.waitFor(`a person to save ${c.repo}'s token`, async () => existsSync(file), { every: 5_000, until: asked + TOKEN_MINUTES * 60_000, soft: true });
-      if (!step("token", !!saved, saved ? `saved by a person after ${Math.round((Date.now() - asked) / 60_000)} min (a fine-grained token, made in GitHub's settings)` : `none saved within ${TOKEN_MINUTES} minutes`, true)) return verdict();
-
-      const serve = await c.write("pendulum serve --once", () => pendulum(["serve", "--once", ...where], 20 * 60_000));
-      const label = await ghApi(`repos/${c.repo}/labels/${encodeURIComponent("pendulum:local")}`).then(() => true, () => false);
-      step("serve --once", serve.code === 0 && label, serve.code === 0 ? (label ? "exited 0 and made pendulum:local" : "exited 0 but made no pendulum:local label") : `exited ${serve.code}: ${last(serve)}`);
-
-      const doc = await c.write("pendulum doctor", () => pendulum(["doctor", "--json", ...where], 10 * 60_000));
-      let report = null;
-      try {
-        report = JSON.parse(doc.stdout);
-      } catch {
-        report = null;
-      }
-      const named = (status) => (report?.checks ?? []).filter((x) => x.status === status);
-      c.evidence.doctor = report && { ready: report.ready, fail: named("FAIL").map((x) => `${x.name}: ${x.detail}`), warn: named("WARN").map((x) => `${x.name}: ${x.detail}`) };
-      step("doctor", report?.ready === true, report ? `${report.ready ? "ready" : "not ready"}; FAIL: ${c.evidence.doctor.fail.join("; ") || "none"}; WARN: ${named("WARN").map((x) => x.name).join(", ") || "none"}` : `no report (exit ${doc.code}): ${last(doc)}`);
-
-      // The pendulum-file skill: the issue it writes from the note, its zone line first, filed as a Draft, then started.
-      step("draft", true, "the note written as the skill writes an Objective (Goal, Acceptance, Sources, Context): the scenario's fixed text, since the skill's drafting is a session's turn; the operator's run of the scenario is the user's yes");
-      const zone = await pendulum(["zone"], 60_000);
-      const bodyFile = join(dir, "objective.md");
-      writeFileSync(bodyFile, `${zone.code === 0 ? `${zone.stdout.trim()}\n\n` : ""}${o.body}`);
-      const filed = await c.write("pendulum file-issue", () => pendulum(["file-issue", ...where, "--title", o.title, "--body", bodyFile, "--type", "Feature", "--priority", "P1", "--labels", `pendulum:objective,${DRAFT_LABEL}`], 3 * 60_000));
-      const n = Number(/\/issues\/(\d+)\s*$/.exec(filed.stdout)?.[1]) || 0;
-      if (n) {
-        c.opened.issues.add(n);
-        c.evidence.issue = n;
-      }
-      if (!step("file", filed.code === 0 && n > 0, `${filed.code === 0 && n ? `#${n}` : `exited ${filed.code}: ${last(filed)}`}${zone.code === 0 ? "" : `; \`pendulum zone\` exited ${zone.code}, so the body has no zone line`}`)) return verdict();
-      const started = await c.gh("issue", "edit", String(n), "-R", c.repo, "--remove-label", DRAFT_LABEL).then(() => null, (e) => String(e.stderr || e.message).trim().slice(0, 200));
-      step("start", !started, started ? `${DRAFT_LABEL} not removed: ${started}` : `${DRAFT_LABEL} removed as ${c.login} (Start a draft)`);
-
-      // The rest of the bound, less the cleanup's reads, goes to the run.
-      const r = await c.write(`pendulum run ${n} --wait`, () => pendulum(["run", String(n), "--wait", ...where], Math.max(60_000, c.deadline - Date.now() - 2 * 60_000)));
-      step("run --wait", r.code === 0, r.code === 0 ? "exited 0 (merged)" : `exited ${r.code}: ${last(r)}`);
-      const v = await c.issue(n);
-      const pr = await c.prOf(n);
-      const p = pr && (await c.pull(pr.number));
-      c.evidence.mergedAt = p?.merged_at ?? null;
-      // Read now, before the cleanup deletes the repository; local mode writes it as the token's person, not as an App.
-      const card = (await c.issueComments(n)).find((x) => x.body.startsWith(finishMarker(n)));
-      c.evidence.usd = (card && readSummary(card.body, n)?.cost?.usd) ?? null;
-      step("merged", !!p?.merged && v.state === "CLOSED", `${p ? `PR #${p.number} ${p.merged ? `merged ${p.merged_at}` : `not merged (${p.state})`}` : `no PR on pendulum/${n}`}; #${n} ${v.state.toLowerCase()}`);
-      return verdict(n, p?.number);
-    },
-  },
 ];
 
 /**
@@ -1882,8 +1678,6 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
     login: null,
     queueRule: null,
     restores,
-    // The run's last steps, after the sweep and every read of the repository (fresh-repo's delete): c.atEnd.
-    finals: [],
     // What this run opened, by number: only these are closed by the sweep. `elsewhere`: its issues on another
     // repository of the scratch set ({repo, number}, c.openIssueIn).
     opened: { issues: new Set(), prs: new Set(), elsewhere: [] },
@@ -1938,8 +1732,6 @@ function kit(repo, { file, log, deadline, shared = false, minutes = 60, pickMinu
   };
   c.raw = async (path, ref) => ghRun("api", "-H", "Accept: application/vnd.github.raw", `repos/${repo}/contents/${path}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
   c.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  /** A last step ({what, undo, manual}), run once the sweep and the verdict's reads are done; a failure is named as a restore's is. */
-  c.atEnd = (r) => c.finals.push(r);
   c.pass = (what) => ({ ok: true, what });
   c.fail = (what) => ({ ok: false, what });
   /** The path the scenario exists for did not happen: no pass, and no fail of Pendulum's either (EXIT.notExercised). */
@@ -2333,14 +2125,8 @@ async function preflight(s, c) {
  */
 export async function runScenario(name, { repo, file, dryRun = false, out = null, writeOut = () => {}, allowRepo = null, shared = false, pickMinutes = PICK_MINUTES }) {
   const s = SCENARIOS.find((x) => x.name === name);
-  // A scenario that makes its own repository (`fresh`) takes none given: its name is the second it starts (isFreshRepo).
-  if (s.fresh) repo = freshRepoName(Date.now());
-  if (s.fresh && !isFreshRepo(repo)) {
-    process.stdout.write(`NOT STARTED ${name}: ${repo} is not a fresh scratch name (${FRESH_PREFIX}YYYYMMDD-HHMMSS)\n`);
-    process.exit(EXIT.notStarted);
-  }
   // An allow-list of one, checked before any GitHub call: the scratch adopter, or the exact repository --allow-repo names.
-  if (!s.fresh && !scenarioRepoAllowed(repo, allowRepo)) {
+  if (!scenarioRepoAllowed(repo, allowRepo)) {
     process.stdout.write(`NOT STARTED ${name}: scenarios run only on the scratch set (${SCRATCH_SET.join(", ")}) or the exact repository --allow-repo names; ${repo} is neither\n`);
     process.exit(EXIT.notStarted);
   }
@@ -2357,10 +2143,9 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   const c = kit(repo, { file, log, deadline: Date.now() + boundMs, shared, minutes: s.minutes, pickMinutes, setDeadline });
   process.stdout.write(`scenario ${s.name} (${s.issues}) on ${repo}: bound ${s.minutes} minutes\n  proves: ${s.proves}\n  changes: ${s.changes}\n  cost driver: ${s.cost}\n`);
   if (s.unreliable) process.stdout.write(`  note: ${s.unreliable}\n`);
-  if (s.note) process.stdout.write(`  the note: ${s.note}\n`);
   let pre;
   try {
-    pre = await (s.preflight ?? preflight)(s, c);
+    pre = await preflight(s, c);
   } catch (e) {
     if (!dryRun) {
       process.stdout.write(`NOT STARTED ${s.name}: the preflight read failed (${String(e.message).slice(0, 200)})\n`);
@@ -2440,26 +2225,14 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
       }
       await drain();
       clearTimeout(watchdog);
-      const ev = c.evidence;
-      const mergedAt = ev.mergedAt ?? (ev.pr ? await c.pull(ev.pr).then((p) => p.merged_at, () => null) : null);
-      if (ev.usd === undefined && ev.issue && verdict.ok) ev.usd = await c.finishUsd(ev.issue, { cleanup: true }).catch(() => null);
-      // Last, once nothing reads the repository again: the run's own last steps (c.atEnd), each call bounded by gh's.
-      for (const r of c.finals.splice(0)) {
-        try {
-          await r.undo();
-          log(`done: ${r.what}`);
-        } catch (e) {
-          failed.push(r);
-          log(`FAILED: ${r.what} (${String(e.message).slice(0, 160)}); by hand: ${r.manual}`);
-        }
-      }
       const clean = left && !left.issues && !left.prs && !failed.length;
       const ok = verdict.ok && clean;
       const word = ok ? "PASS" : verdict.notExercised && clean ? "NOT EXERCISED" : "FAIL";
+      const ev = c.evidence;
+      const mergedAt = ev.pr ? await c.pull(ev.pr).then((p) => p.merged_at, () => null) : null;
+      if (ev.usd === undefined && ev.issue && verdict.ok) ev.usd = await c.finishUsd(ev.issue, { cleanup: true }).catch(() => null);
       const facts = [ev.issues ? `issues ${ev.issues.map((n) => `#${n}`).join(", ")}` : ev.issue && `issue #${ev.issue}`, ev.prs ? `PRs ${ev.prs.map((n) => `#${n}`).join(", ")}` : ev.pr && `PR #${ev.pr}`, mergedAt && `merged ${mergedAt}`, `$${ev.usd ?? "?"} (finish card)`].filter(Boolean).join(", ");
-      const tail = [!left ? "scratch not re-read" : left.issues || left.prs ? `scratch left with ${left.issues} open issue(s), ${left.prs} open PR(s)` : null, failed.length ? `restore by hand: ${failed.map((r) => r.manual).join(" && ")}` : null, swept.length ? `swept ${swept.join(", ")}` : null, ev.dropped && `${repo} ${ev.dropped}`].filter(Boolean).join("; ");
-      // A scenario that records its steps (`evidence.steps`: {step, ok, note, person}) prints each above its verdict.
-      for (const x of Array.isArray(ev.steps) ? ev.steps : []) process.stdout.write(`  ${x.ok ? "ok  " : "FAIL"} ${x.step}${x.person ? " (needed a person)" : ""}: ${x.note}\n`);
+      const tail = [!left ? "scratch not re-read" : left.issues || left.prs ? `scratch left with ${left.issues} open issue(s), ${left.prs} open PR(s)` : null, failed.length ? `restore by hand: ${failed.map((r) => r.manual).join(" && ")}` : null, swept.length ? `swept ${swept.join(", ")}` : null].filter(Boolean).join("; ");
       process.stdout.write(`${word} ${s.name}: ${verdict.what}; ${facts}${tail ? `; ${tail}` : ""}\n`);
       writeOut(out, { scenario: s.name, issues: s.issues, repo, pin: pre.facts.pin ?? null, verdict: word.toLowerCase().replace(" ", "-"), what: verdict.what, evidence: { ...ev, mergedAt }, swept, left, restoreFailed: failed.map((r) => r.manual), startedAt: c.startedAt, finishedAt: new Date().toISOString() });
       process.exit(ok ? EXIT.pass : word === "NOT EXERCISED" ? EXIT.notExercised : EXIT.fail);
@@ -2467,7 +2240,7 @@ export async function runScenario(name, { repo, file, dryRun = false, out = null
   setDeadline(c.deadline, `past its ${s.minutes}-minute bound`);
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => finish({ ok: false, what: `stopped by ${sig}` }, true));
   for (const event of ["uncaughtException", "unhandledRejection"]) process.on(event, (e) => finish({ ok: false, what: `crashed: ${String(e?.message || e).slice(0, 200)}` }, true));
-  log(`started; Objectives add ${c.names.join(", ")}${pre.facts.pin ? `; pinned ${pre.facts.pin}` : ""}`);
+  log(`started; Objectives add ${c.names.join(", ")}; pinned ${pre.facts.pin}`);
   let verdict;
   try {
     verdict = await s.run(c);
