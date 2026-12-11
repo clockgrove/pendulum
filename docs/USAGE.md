@@ -190,7 +190,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds. The review stage runs each round itself while the last round's time and dollars are left. Settled means fixed, answered by an acceptance entry, rule or maintainer's decision (as the reviewer's re-check reads it), or resolved by a person.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds. The review stage runs each round itself while the last round's time and dollars remain. Settled means fixed, answered by an acceptance entry, rule, maintainer's decision or open later plan item (as the reviewer's re-check reads it), or resolved by a person.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable, because it gates a merge.
 

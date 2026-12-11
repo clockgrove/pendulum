@@ -869,8 +869,9 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   // `raisedOn`: the commit the finding was raised on, from which the finding check reads what changed since, and
   // `raisedLine`, the finding's line on it (GitHub's original_line), which the check orders that file's hunks by (#718).
   // `raisedAt`: when it was raised, which the finding check sets beside the decisions' times.
-  // `earlierPrBody`: that answer said its fix is in the PR body (its marker's `:pr_body`, handoff.mjs postReplies, #584).
-  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? { earlier: answerText(answer.get(c.id)), ...(PR_BODY_REPLY.test(answer.get(c.id)) ? { earlierPrBody: true } : {}) } : {}) });
+  // `earlierPrBody`: that answer said its fix is in the PR body (its marker's `:pr_body`, handoff.mjs postReplies, #584);
+  // `earlierLater`: the later plan item that answer named (its marker's `:later:<item>`, #1006).
+  const earlier = (c) => ({ ...(c.original_commit_id ? { raisedOn: c.original_commit_id, ...(Number.isInteger(c.original_line) ? { raisedLine: c.original_line } : {}) } : {}), ...(c.created_at ? { raisedAt: c.created_at } : {}), ...(answer.has(c.id) ? earlierOf(answer.get(c.id)) : {}) });
   // A writer's line comment among the kept decisions (`decided`, their keys: write access checked per author) is a
   // maintainer's decision (`writer`, no `from`); any other, an author association that can be read-only included, is
   // untrusted review input like an App's.
@@ -883,8 +884,13 @@ export function* openFindings(reviewerLogin, { reviewIds = null, thirdParty = []
   const trusted = (yield { read: "comments" }).filter(trustedAuthor);
   const done = new Set(trusted.map((c) => BODY_RESOLVED.exec(c.body || "")?.[1]).filter(Boolean));
   const said = new Map(trusted.map((c) => [BODY_REPLY.exec(c.body || "")?.[1], c.body]).filter(([id]) => id));
-  return [...open, ...inBody.filter((f) => !done.has(f.id)).map((f) => (said.has(f.id) ? { ...f, earlier: answerText(said.get(f.id)), ...(PR_BODY_REPLY.test(said.get(f.id)) ? { earlierPrBody: true } : {}) } : f))];
+  return [...open, ...inBody.filter((f) => !done.has(f.id)).map((f) => (said.has(f.id) ? { ...f, ...earlierOf(said.get(f.id)) } : f))];
 }
+/** Pendulum's earlier answer on a finding, from its reply comment's body: its text and what its marker carries. */
+const earlierOf = (body) => {
+  const later = LATER_REPLY.exec(body)?.[1];
+  return { earlier: answerText(body), ...(PR_BODY_REPLY.test(body) ? { earlierPrBody: true } : {}), ...(later ? { earlierLater: later } : {}) };
+};
 /**
  * The ids of Pendulum's own reviews on PR `prNumber` of Objective `issue` (marker(issue, "review"), by a trusted author:
  * trustedAuthor), which unaddressedReviewComments takes as its reviewer's. A transient failure of the read is sent again
@@ -910,9 +916,11 @@ const answerText = (body) =>
     { max: 4000 },
   );
 const REVIEW_AT_START = /^<!-- pendulum:\d+:review -->/;
-const BODY_REPLY = /^<!-- pendulum:\d+:reply:(r\d+-\d+)(?::pr_body)? -->/;
+const BODY_REPLY = /^<!-- pendulum:\d+:reply:(r\d+-\d+)(?::pr_body|:later:\S+)? -->/;
 /** Pendulum's answer that said its fix is in the PR body (#584). */
 const PR_BODY_REPLY = /^<!-- pendulum:\d+:reply:\S+:pr_body -->/;
+/** Pendulum's answer that left its finding to a later plan item, and that item's id (#1006). */
+const LATER_REPLY = /^<!-- pendulum:\d+:reply:\S+?:later:(\S+) -->/;
 const BODY_RESOLVED = /^<!-- pendulum:\d+:resolved:(r\d+-\d+) -->/;
 
 /**
