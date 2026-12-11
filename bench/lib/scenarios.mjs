@@ -1311,14 +1311,14 @@ export const SCENARIOS = [
   {
     name: "protected-rebase",
     shared: true,
-    covers: ["plugin/scripts/worker.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
-    issues: "#928",
-    minutes: 100,
-    proves: "a PR sent back for a conflict while main also changed a file under .agents/skills/, which the agent's sandbox cannot write, merges through its conflict pass: Pendulum starts the rebase in the checkout, its conflict left for the pass, and main keeps both changes",
-    cost: "one small Objective, its rebase stage; the setup and direct PRs' CI and queue runs",
-    changes: "merges a setup PR writing data/<fn>.json, and a direct PR changing that line and adding .agents/skills/<fn>/SKILL.md (taken off main on exit)",
+    covers: ["plugin/scripts/worker.mjs", "plugin/scripts/review.mjs", "plugin/scripts/lib/outbox.mjs", "plugin/scripts/lib/local.mjs"],
+    issues: "#928, #1013",
+    minutes: 130,
+    proves: "while main changes a file under .agents/skills/, which the agent's sandbox cannot write, the review stage's answer pass starts on Pendulum's rebase onto it, and a PR sent back for a conflict merges through its conflict pass: Pendulum starts the rebase in the checkout, its conflict left for the pass; no Block, and main keeps every change",
+    cost: "one small Objective, its answer pass and rebase stage; the setup and direct PRs' CI and queue runs",
+    changes: "merges a setup PR writing data/<fn>.json, a direct PR adding .agents/skills/<fn>/SKILL.md (taken off main on exit), and one changing that line and the skill file; posts a maintainer's comment on the Objective's PR",
     bases: ["isPerfectNumber"],
-    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "when its PR opens, merge a direct PR adding an owner to that line and a skill file under .agents/skills/", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
+    steps: ["merge a setup PR writing data/<fn>.json as one line, status planned", "file the Objective (the function, and that status built)", "while its work stage runs, merge a direct PR adding a skill file under .agents/skills/", "when its PR opens, comment on it as a maintainer (an answer pass applies it) and merge a direct PR adding an owner to that line and changing the skill file", "assert the PR's head took the skill file from main before any send-back: the review stage rebased it", "wait for the Objective to end; assert merged, no Block, a send-back on its PR, both changes on main", "take the skill file off main; sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add ${fn}(n) and mark it built`,
@@ -1337,32 +1337,53 @@ export const SCENARIOS = [
       await c.mergeQueued(setup);
       const f = await c.file(o);
       const n = f.number;
-      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 10_000 });
-      // Main moves under the PR: the same line of the data file (a conflict), and a skill file the agent's sandbox cannot write.
+      const skillText = (said) => `---\nname: ${o.fn}-drill\ndescription: A marker the bench's protected-rebase scenario ${said} on main and takes off again. It does nothing; never use it.\n---\n\nNothing to do.\n`;
+      // Main moves under the work stage's branch: a skill file the agent's sandbox cannot write, which its answer pass meets.
+      await c.waitFor(`#${n}'s work stage to start`, async () => (await c.jobs((j) => j.name === `work (${n})` && j.status === "in_progress")).length > 0, { every: 10_000 });
       c.restoreOnMain(skill, null);
+      const a = await c.directPr({ branch: `scenario/protected-skill-${c.stamp}`, path: skill, edit: () => skillText("adds"), title: `${skill} (protected-rebase scenario)`, body: "Moves main under a Pendulum Objective's work stage: a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase)." });
+      await c.mergeQueued(a);
+      const skillAt = (await c.pull(a.number)).merge_commit_sha;
+      c.evidence.skill = a.number;
+      const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 10_000 });
+      const hasSkill = async (sha) => ["ahead", "identical"].includes((await ghApi(`repos/${c.repo}/compare/${skillAt}...${sha}`)).status);
+      if (await hasSkill(pr.head.sha)) return c.notExercised(`PR #${pr.number} opened with ${skill} already in its base: main moved before the work stage read it`);
+      // A maintainer's word no pass has read: the review stage's answer pass applies it, on the branch Pendulum rebases.
+      await c.api(`repos/${c.repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: `Keep \`${data}\` one line of JSON, as the acceptance says.` } });
+      // Then the same line of the data file (a conflict), and the skill file again, for the conflict pass.
       const d = await c.directPr({
         branch: `scenario/protected-${c.stamp}`,
         path: data,
         edit: () => `${JSON.stringify({ status: "planned", owner: "drill" })}\n`,
-        also: [{ path: skill, text: `---\nname: ${o.fn}-drill\ndescription: A marker the bench's protected-rebase scenario adds to main and takes off again. It does nothing; never use it.\n---\n\nNothing to do.\n` }],
+        also: [{ path: skill, text: skillText("changes") }],
         title: `${data} owner, and ${skill} (protected-rebase scenario)`,
         body: "Moves main under a Pendulum Objective's PR: a conflicting line and a file under .agents/skills/ (bench/drill.mjs --scenario protected-rebase).",
       });
       c.evidence.direct = d.number;
       await c.mergeQueued(d);
+      const sendBackMarks = async () => (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      // The review stage took the skill file onto the branch (its answer pass's rebase) before any send-back: a send-back's
+      // marker goes up before its conflict pass pushes, so it is read first.
+      const over = async () => {
+        const v = await c.issue(n);
+        return v.state === "CLOSED" || v.labels.includes(BLOCKED) || v.labels.includes(QUESTION);
+      };
+      const took = await c.waitFor(`PR #${pr.number}'s head to take ${skill} from main, a send-back, or #${n}'s end`, async () => ((await sendBackMarks()) ? "send-back" : (await hasSkill((await c.pull(pr.number)).head.sha)) ? "review" : (await over()) ? "ended" : null), { every: 20_000 });
+      c.evidence.took = took;
       const end = await c.ended(n);
       const p = await c.pull(pr.number);
       const blocks = await c.blockMarks(n);
-      const sendBacks = (await c.issueComments(pr.number)).filter((x) => x.body.startsWith(`<!-- pendulum:${n}:rebase:`)).length;
+      const sendBacks = await sendBackMarks();
       c.evidence.sendBacks = sendBacks;
       if (end !== "closed" || !p.merged) return c.fail(`#${n} ended ${end}${p.merged ? "" : `, PR #${pr.number} not merged`}${blocks ? `; ${blocks} Blocked notice(s)` : ""}`);
+      if (took !== "review") return c.notExercised(`PR #${pr.number}'s review stage never rebased it onto ${skill} (${took} first)`);
       if (!sendBacks) return c.notExercised(`PR #${pr.number} merged with no send-back (it never conflicted with main)`);
       if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
       const line = JSON.parse(await c.raw(data));
       c.evidence.data = line;
       if (line.status !== "built" || line.owner !== "drill") return c.fail(`main's ${data} is ${JSON.stringify(line)}: a change was lost`);
       if ((await c.raw(skill).catch(() => null)) === null) return c.fail(`${skill} is not on main after PR #${pr.number} merged`);
-      return c.pass(`sent back ${sendBacks} time(s), conflict pass merged PR #${pr.number}, both changes on main`);
+      return c.pass(`the answer pass started on Pendulum's rebase onto ${skill}, sent back ${sendBacks} time(s), conflict pass merged PR #${pr.number}, both changes on main`);
     },
   },
   {
