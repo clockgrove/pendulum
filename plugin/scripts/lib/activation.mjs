@@ -3,15 +3,28 @@ export const DRAFT_LABEL = "pendulum:draft";
 /** The owner's workflow for continuing an existing Objective without changing its identity label. */
 export const RESUME_OBJECTIVE = `add \`${DRAFT_LABEL}\` if it is missing, then remove it to resume`;
 
+/**
+ * The `labels` toggles on a timeline, oldest first. GitHub may record a label applied at an issue's creation after its
+ * removal in the same second (scratch-4#75: Draft removed at :25 with a lower id than its application at :25), which
+ * reads as Draft still on forever. A removal cannot come first, so a label's first toggle, a removal, followed in its
+ * own second by that label's application, is put after it.
+ */
 function labelToggles(events, labels) {
   const seen = new Set();
-  return (events || []).filter((e) => {
+  const out = (events || []).filter((e) => {
     if ((e?.event !== "labeled" && e?.event !== "unlabeled") || !labels.includes(e.label?.name) || !Number.isFinite(Date.parse(e.created_at))) return false;
     if (e.id === null || e.id === undefined) return true;
     if (seen.has(e.id)) return false;
     seen.add(e.id);
     return true;
   }).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  for (const name of labels) {
+    const i = out.findIndex((e) => e.label.name === name);
+    if (out[i]?.event !== "unlabeled") continue;
+    const j = out.findIndex((e, k) => k > i && e.label.name === name);
+    if (out[j]?.event === "labeled" && Date.parse(out[j].created_at) === Date.parse(out[i].created_at)) out.splice(j, 0, ...out.splice(i, 1));
+  }
+  return out;
 }
 
 export const latestDraftEvent = (events) => labelToggles(events, [DRAFT_LABEL]).at(-1) ?? null;
