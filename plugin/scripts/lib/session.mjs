@@ -1096,7 +1096,7 @@ export function stoppedRebase(progress, conflict, recs = []) {
  * How often a running pass's live line is written at most, and, with no write meanwhile, at least (progress.heartbeat,
  * #891, #899). The limit it answers: GitHub allows 900 points a minute per endpoint and a PATCH costs 5, so one
  * installation edits comments (\`PATCH issues/comments/{id}\`) at most 180 times a minute, and every running stage's
- * lease renewal takes one of them each LEASE_RENEW_MS (2 minutes). A heartbeat at that cadence as well took a stage to
+ * lease renewal takes one of them each LEASE_RENEW_MS (5 minutes since #1022). A heartbeat at that cadence as well took a stage to
  * 1 edit a minute (180 stages filled it); every 5 minutes it is 0.7 (about 250 stages), and a person reading the issue
  * still sees the elapsed time and spend move on a silent pass.
  */

@@ -2583,7 +2583,8 @@ export class Local {
       const r = await this.renewHere(issue, who, opts, wroteAt);
       if (r.ok) wroteAt = Date.now();
       if (stop.signal.aborted || r.ok || r.unread) {
-        if (r.ok) await this.backfillMark(issue, opts);
+        // The mark's own failure is no failed renewal: logged, and the lease's next renewal is a whole beat away.
+        if (r.ok) await this.backfillMark(issue, opts).catch((e) => log(`#${issue}: the local route mark could not be written (${String(e?.message || e).slice(0, 120)})`));
         return r.ok ? "ok" : "retry";
       }
       // Gone with no other holder (a person deleted the comment): written again, as a new lease.
@@ -2882,10 +2883,11 @@ export class Local {
    * A lease this loop holds on an Objective it keeps paused (a usage limit's reset, its account labels: pausedHere),
    * written again once its comment is PAUSED_BEAT_MS old (`everyMs`: `run --wait` beats as a stage does, waitPaused;
    * `lease`, the lease as read: `renewed` is GitHub's update time). No stage runs to heartbeat it, and a lease a day old is a loop gone away, which the dispatcher Blocks. A
-   * write that fails is logged; the next tick tries again. Whether it is written or not due: true; false when it did not land.
+   * write that fails is logged; the next tick tries again. Returns true when written, "early" when not due, false when it did not land.
    */
   async beatPaused(issue, claim, everyMs = PAUSED_BEAT_MS) {
-    if (!beatDue(claim, (this.clock ?? Date.now)(), everyMs)) return true;
+    // GitHub's clock, as the lease's `renewed` stamp is: an off machine clock never moves a beat.
+    if (!beatDue(claim, (this.clock ?? githubNow)(), everyMs)) return "early";
     return renewLease(this.repo, issue, { holder: this.holder, route: "local" }, this.opts).then(
       (r) => !!r.ok,
       (e) => {
@@ -3980,7 +3982,11 @@ export class Local {
           }
           // Waiting on (not due, held for a backoff, or a resume that started nothing): the lease's heartbeat, when due.
           // One that did not land is tried again in a minute (#1022), not a whole beat later.
-          if (c !== undefined) beatAt = (await this.beatPaused(issue, c, beatEvery)) ? now : now - beatEvery + Math.min(LEASE_RETRY_MS, beatEvery);
+          // One not due yet beats once the lease is `beatEvery` old by GitHub's clock, not a whole beat from now.
+          if (c !== undefined) {
+            const beat = await this.beatPaused(issue, c, beatEvery);
+            beatAt = beat === "early" ? now - Math.max(0, (this.clock ?? githubNow)() - c.renewed) : beat ? now : now - beatEvery + Math.min(LEASE_RETRY_MS, beatEvery);
+          }
         }
         await this.pause(this.resumePollMs ?? RESUME_POLL_MS);
       }
