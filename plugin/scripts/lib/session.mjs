@@ -3201,6 +3201,21 @@ export function cancelledEnd(sig, { usageDir, mask = [], secrets = [], fields, s
 export const RELAUNCH_NOTE = `Pendulum relaunches a stage lost to its network, at most ${RELAUNCH_MAX} times since the Objective was last started; past that it Blocks it for you.`;
 
 /**
+ * The end of a stage whose GitHub-hosted runner could not install the sandbox tools its harness needs (#1001), or null
+ * when none is missing. The Action's harness step names each one missing (`command -v`, never apt's words) in
+ * PENDULUM_SANDBOX_MISSING, and a harness refuses to start without them. That is the runner, not the Objective: the
+ * stage ends before its harness starts or any model call, as an `outage` Block (applyExit's fields, mentioning no one),
+ * the end a stage its network lost writes (outageExit), so the dispatcher relaunches it on a new runner (RELAUNCH_NOTE).
+ */
+export function runnerToolsEnd(env = process.env) {
+  const missing = String(env.PENDULUM_SANDBOX_MISSING ?? "")
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!missing.length) return null;
+  return { exit: "blocked", cause: "outage", stage: "outage", notify: null, reason: `this runner could not install the sandbox tools its harness needs (${missing.join(", ")} missing), so the stage ended before its harness started. ${RELAUNCH_NOTE}` };
+}
+
+/**
  * The outage record a paused or ended stage writes in result.json (outageOf's fields as ISO times; `reset` and `quota`
  * for a rate limit).
  */

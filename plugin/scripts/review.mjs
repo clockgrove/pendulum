@@ -71,6 +71,7 @@ import {
   maskFile,
   mirrorDiff,
   earlyOutageEnd,
+  runnerToolsEnd,
   exitStep,
   outageExit,
   outageFirst,
@@ -1493,6 +1494,16 @@ async function main() {
   }
   leased = begun.who;
   stopLease = keepLease(repo, issue, leased, "review", token, { onLost: (other) => log(`#${issue}: this stage no longer holds the lease (${other?.holder ?? "no holder"} does)`) });
+  // A runner that could not install the harness's sandbox tools (#1001): an outage Block before any harness or model
+  // call, its label taken off as on any outage, which the dispatcher relaunches (session.mjs runnerToolsEnd).
+  const noTools = runnerToolsEnd();
+  if (noTools) {
+    log(`blocked: ${noTools.reason}`);
+    await dropLabel();
+    await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, ...noTools }, token).catch((x) => log(`the runner's Block could not be written: ${String(x?.message || x).slice(0, 120)}`));
+    await finish("blocked", noTools.reason);
+    return;
+  }
   // A person's ready mark on a Question (readyMark): its answer, or no answer and the Question again.
   const humanReady = readyMark({ action: eventAction(), sender: eventSender(), decision: begun.decision });
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
