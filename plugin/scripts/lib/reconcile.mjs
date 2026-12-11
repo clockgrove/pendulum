@@ -81,7 +81,48 @@ const jsonLine = (body, tag) => {
  * its job killed). These are the lease's own timings, not a judgement: an expired lease is a fact `reconcile` reads.
  */
 export const LEASE_MS = 15 * 60_000;
-export const LEASE_RENEW_MS = 2 * 60_000;
+/** Three renewals inside LEASE_MS (#1022): each costs a write, and one makes every reader's next read of the issue a 200. */
+export const LEASE_RENEW_MS = 5 * 60_000;
+/** How soon a renewal that did not land is tried again (renewEvery), so a failed one or two still leave the lease live. */
+export const LEASE_RETRY_MS = 60_000;
+
+/**
+ * A lease's renewals (#1022): `renew()` every `everyMs`, and after one that did not land (it threw, or answered
+ * "retry") again after `retryMs`, so a renewal that fails is tried again well before the lease can expire; one that
+ * answers "end" (the lease is another holder's) ends them. Returns `stop()`, which ends them and waits for the one in
+ * flight, so none writes after it.
+ */
+export function renewEvery(renew, { everyMs = LEASE_RENEW_MS, retryMs = LEASE_RETRY_MS } = {}) {
+  let timer = null;
+  let running = null;
+  let stopped = false;
+  const next = (ms) => {
+    if (stopped) return;
+    timer = setTimeout(tick, ms);
+    timer.unref?.();
+  };
+  const tick = () => {
+    running = Promise.resolve()
+      .then(renew)
+      .then(
+        (r) => r,
+        () => "retry",
+      )
+      .then((r) => {
+        running = null;
+        if (r !== "end") next(r === "retry" ? Math.min(retryMs, everyMs) : everyMs);
+      });
+  };
+  next(everyMs);
+  return async () => {
+    stopped = true;
+    clearTimeout(timer);
+    await running;
+  };
+}
+
+/** renewEvery's answer for a renewal's result (renewLease): landed, not read (tried again soon), or another holder's. */
+export const renewalNext = (r) => (r?.ok ? "ok" : r?.unread ? "retry" : "end");
 /** How long a local loop's expired lease waits for that machine's serve to resume it before the Objective Blocks (claim_pause_hours). */
 export const LEASE_PAUSE_MS = 24 * 60 * 60_000;
 
@@ -258,19 +299,14 @@ export const self = (env = process.env) => ({ holder: HOLDER ?? holderOf(env), r
 export async function withLease(repo, issue, who, opts, fn, { keep = () => false, onLost = () => {}, renewMs = LEASE_RENEW_MS } = {}) {
   const took = await takeLease(repo, issue, who, opts);
   if (!took.ok) return took.unread ? { unread: true } : { held: took.other };
-  let renewing = null;
-  const timer = setInterval(() => {
-    if (renewing) return;
-    renewing = renewLease(repo, issue, who, opts)
-      .then((r) => {
+  const stopRenewing = renewEvery(
+    () =>
+      renewLease(repo, issue, who, opts).then((r) => {
         if (r.lost !== undefined && !r.ok && !r.unread) onLost(r.lost);
-      })
-      .catch(() => {})
-      .finally(() => {
-        renewing = null;
-      });
-  }, renewMs);
-  timer.unref?.();
+        return renewalNext(r);
+      }),
+    { everyMs: renewMs },
+  );
   let result;
   let kept = false;
   try {
@@ -278,8 +314,7 @@ export async function withLease(repo, issue, who, opts, fn, { keep = () => false
     kept = !!keep(result);
     return { result };
   } finally {
-    clearInterval(timer);
-    await renewing;
+    await stopRenewing();
     if (!kept) await releaseLease(repo, issue, who.holder, opts);
   }
 }
@@ -291,28 +326,19 @@ export async function withLease(repo, issue, who, opts, fn, { keep = () => false
  */
 export function lazyLease(repo, issue, who, opts, { renewMs = LEASE_RENEW_MS } = {}) {
   let asked = null;
-  let timer = null;
-  let renewing = null;
+  let stopRenewing = async () => {};
   let ok = false;
   const take = () =>
     (asked ??= takeLease(repo, issue, who, opts).then((took) => {
       ok = !!took.ok;
       if (!ok) return false;
-      timer = setInterval(() => {
-        renewing ??= renewLease(repo, issue, who, opts)
-          .catch(() => {})
-          .finally(() => {
-            renewing = null;
-          });
-      }, renewMs);
-      timer.unref?.();
+      stopRenewing = renewEvery(() => renewLease(repo, issue, who, opts).then(renewalNext), { everyMs: renewMs });
       return true;
     }));
   const release = async () => {
     if (!asked) return;
     await asked.catch(() => {});
-    clearInterval(timer);
-    await renewing;
+    await stopRenewing();
     if (ok) await releaseLease(repo, issue, who.holder, opts);
   };
   return { take, release, taken: () => ok };

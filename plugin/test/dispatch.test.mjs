@@ -358,6 +358,49 @@ test("#1021: a stage keeps its issue's comments between reads of the issue, and 
   unmirrorComments(repo, 7);
 });
 
+test("#1022: a lease renewed every five minutes, a failed renewal again in a minute, stays live through three expiries", async (t) => {
+  const { LEASE_MS, LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, renewalNext } = await import("../scripts/lib/reconcile.mjs");
+  assert.deepEqual([LEASE_RENEW_MS, LEASE_RETRY_MS, Math.floor(LEASE_MS / LEASE_RENEW_MS)], [5 * 60_000, 60_000, 3]);
+  assert.deepEqual([renewalNext({ ok: true }), renewalNext({ unread: true }), renewalNext({ ok: false, lost: "other" })], ["ok", "retry", "end"]);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const settle = () => new Promise((r) => setImmediate(r));
+  // A stage that runs three expiries long, its clock a second a step.
+  const run = async (renew, ms = 3 * LEASE_MS + 60_000) => {
+    for (let at = 0; at < ms; at += 1000) {
+      t.mock.timers.tick(1000);
+      await settle();
+    }
+    return renew;
+  };
+  let landed = 0;
+  let worst = 0;
+  let n = 0;
+  // Two renewals in a row fail (a throw, then an unread answer), and later one more.
+  const answers = ["ok", "throw", "retry", "ok", "ok", "throw", "ok"];
+  const stop = renewEvery(async () => {
+    const a = answers[n++] ?? "ok";
+    if (a === "throw") throw new Error("ECONNRESET");
+    if (a === "ok") {
+      worst = Math.max(worst, Date.now() - landed);
+      landed = Date.now();
+    }
+    return a;
+  });
+  await run();
+  const ended = stop();
+  await settle();
+  await ended;
+  worst = Math.max(worst, Date.now() - landed);
+  // The longest time without a renewal: 5 min, then two that failed a minute apart, then one that landed.
+  assert.deepEqual([worst, worst < LEASE_MS, n > 9], [7 * 60_000, true, true]);
+  // "end": the lease is another holder's; no renewal follows.
+  let after = 0;
+  const gone = renewEvery(async () => (after++, "end"));
+  await run(null, 3 * LEASE_RENEW_MS);
+  await gone();
+  assert.equal(after, 1);
+});
+
 test("#911: a settle-loop read made before the tick's first merge is not used after it", async () => {
   const { prefetched } = await import("../scripts/dispatch.mjs");
   const pre = new Map([[7, { open: { number: 70 } }]]);

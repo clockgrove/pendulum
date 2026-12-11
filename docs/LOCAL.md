@@ -282,7 +282,7 @@ During an incident it keeps waiting; with all operational, the request gets one 
 An Objective paused on one outage for `PENDULUM_LOCAL_OUTAGE_HOURS` (12) is Blocked with External cause `outage`.
 That count lives in one `serve`'s memory; another `serve` starts it afresh.
 
-`run --wait` and `review --wait` wait in place by the same rules and renew the lease every two minutes.
+`run --wait` and `review --wait` wait in place by the same rules and renew the lease every five minutes.
 Past the twelve hours they exit 75 instead of Blocking.
 `run` and `review` exit 75 whenever the Objective ends paused, and the last line names the resume command.
 
@@ -370,7 +370,7 @@ Every other setting, and your shell's variables, wait for a restart; `serve` log
 Every pass that changes an Objective first takes its lease: one comment under `<!-- pendulum:<n>:lease -->` naming its holder.
 `serve` holds it for each stage and merge, and releases it when the stage ends with an exit record.
 
-- **Expiry:** a running stage renews it every two minutes; one not renewed for 15 minutes has expired.
+- **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes has expired.
   The renewal is stamped from GitHub's clock, so an off machine clock never matters.
 - **Two passes at once:** the oldest unexpired holder wins, and the other withdraws.
   A lease left by a dead loop on this machine is over at once.
