@@ -338,8 +338,10 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const gitEnv = scrubbedEnv(env);
   const inBox = (inner, input) => exec(...backend(gitEnv).sandbox.git(inner, gitEnv), { env: gitEnv, input, maxBytes: 64 * 1024 * 1024 }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
   const git = (args) => inBox(["git", "-C", checkout, ...args]);
+  // The index is copied with its own mtime (cp -p): git then re-reads, rather than trusts the stat of, an entry written
+  // in the same second as the index, so a same-size rewrite on a reused inode is never taken for no change (#1035).
   const snapshot = async () => {
-    const r = await inBox(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add -A; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout]);
+    const r = await inBox(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add -A; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout]);
     return r.code === 0 ? r.stdout.trim() : "";
   };
   const names = async (a, b, extra = []) => {
