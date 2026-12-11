@@ -333,3 +333,50 @@ test("#911: a settle-loop read made before the tick's first merge is not used af
   assert.ok(prefetched(pre, 7, []));
   assert.equal(prefetched(pre, 7, [5]), null);
 });
+
+test("#1023: an event's tick reads only the Objective it names, a schedule's every one, and none a local loop routes", async () => {
+  const { tickReads, tickScope } = await import("../scripts/dispatch.mjs");
+  const { hasLocalLabel } = await import("../scripts/lib/local.mjs");
+  const routes = (i) => !hasLocalLabel(i);
+  const repository = { full_name: "o/r" };
+  // #1 Running, #2 a Question, #3 In review, #4 a local loop's and Queued: nothing Queued the Action could start.
+  const listed = [issue(1, ["pendulum:running"]), issue(2, ["pendulum:question"]), issue(3, ["pendulum:in-review"]), issue(4, ["pendulum:local"])];
+  const pr = (ref, full = "o/r") => ({ head: { ref, repo: { full_name: full } } });
+  const scope = (name, payload, o = {}) => tickScope(name, { repository, ...payload }, { listed, routes, maxConcurrent: 3, ...o });
+  const full = { full: true };
+  assert.deepEqual(
+    [
+      scope("issues", { action: "labeled", issue: { number: 2 } }),
+      scope("issue_comment", { action: "created", issue: { number: 2 } }),
+      scope("issue_comment", { action: "created", issue: { number: 3, pull_request: {} } }),
+      scope("pull_request", { action: "dequeued", pull_request: pr("pendulum/3") }),
+      scope("pull_request", { action: "dequeued", pull_request: pr("pendulum/3", "fork/r") }),
+      scope("pull_request_review", { action: "submitted", pull_request: pr("pendulum/3") }),
+      scope("check_suite", { action: "completed", check_suite: { head_branch: "pendulum/3" } }),
+      scope("workflow_run", { action: "completed", workflow_run: { head_branch: "pendulum/3", head_repository: repository } }),
+      scope("workflow_run", { action: "completed", workflow_run: { head_branch: "pendulum/3", head_repository: { full_name: "fork/r" } } }),
+    ],
+    [{ issues: [2] }, { issues: [2] }, full, { issues: [3] }, full, { issues: [3] }, { issues: [3] }, { issues: [3] }, full],
+  );
+  // A close or a merge frees others, a wait for the default branch may be any Objective's, and a schedule, a manual
+  // run, a wake and a job's last step are the full pass.
+  assert.deepEqual(
+    [
+      scope("issues", { action: "closed", issue: { number: 2 } }),
+      scope("pull_request", { action: "closed", pull_request: { ...pr("pendulum/3"), merged: true } }),
+      scope("check_suite", { action: "completed", check_suite: { head_branch: "main" } }),
+      scope("schedule", {}),
+      scope("workflow_dispatch", { inputs: { wake: "retry 2026-12-11T00:00:00Z" } }),
+    ],
+    [full, full, full, full, full],
+  );
+  // A Queued Objective of this route the event does not name, with a slot free, is a dropped full tick's start: full.
+  // Not with every slot taken, nor blocked by GitHub's count.
+  const queued = [...listed, issue(5)];
+  const blocked = [...listed, issue(5, [], "", { issue_dependencies_summary: { blocked_by: 1 } })];
+  const comment = ["issue_comment", { action: "created", issue: { number: 2 } }];
+  assert.deepEqual([scope(...comment, { listed: queued }), scope(...comment, { listed: queued, maxConcurrent: 1 }), scope(...comment, { listed: blocked })], [full, { issues: [2] }, { issues: [2] }]);
+  // A local loop's Objective is read on no tick, named or not.
+  const numbers = (s) => tickReads(listed, s, routes).map((i) => i.number);
+  assert.deepEqual([numbers(full), numbers({ issues: [3] }), numbers({ issues: [4] })], [[1, 2, 3], [3], []]);
+});

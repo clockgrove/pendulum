@@ -1091,9 +1091,13 @@ export async function openRecordIssue(repo, { label, color, description, title, 
   return issue;
 }
 
-/** An issue's or PR's comments, oldest first, their authors' push access verified for trustedAuthor (verifyAuthors). */
+/**
+ * An issue's or PR's comments, oldest first, their authors' push access verified for trustedAuthor (verifyAuthors).
+ * `opts.authors`: the options those permission reads go with when the list itself is read with another token (the
+ * Actions job's, dispatch.mjs #1023, which may not read permissions).
+ */
 export async function listComments(repo, number, opts) {
-  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/comments?per_page=100`, { ...opts, paginate: true })) || [], opts);
+  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/comments?per_page=100`, { ...opts, paginate: true })) || [], opts?.authors ?? opts);
 }
 
 /**
@@ -1212,9 +1216,9 @@ export async function listReviews(repo, number, opts) {
   return verifyAuthors(repo, (await rest(`repos/${repo.full}/pulls/${number}/reviews?per_page=100`, { ...opts, paginate: true })) || [], opts);
 }
 
-/** An issue's or PR's timeline (label events and comments), its commenters' push access verified for trustedAuthor (verifyAuthors). */
+/** An issue's or PR's timeline (label events and comments), its commenters' push access verified for trustedAuthor (verifyAuthors, with `opts.authors` as listComments). */
 export async function listTimeline(repo, number, opts) {
-  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], opts);
+  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], opts?.authors ?? opts);
 }
 
 /**

@@ -175,7 +175,7 @@ test("a work job cancelled inside its grace is Blocked on the next tick, not rel
 test("the dispatcher's relaunch caps, vanished-stage relaunch, stopped pass and conditional wait reads stay wired (#769)", () => {
   const src = readFileSync(new URL("../scripts/dispatch.mjs", import.meta.url), "utf8");
   const wait = readFileSync(new URL("../scripts/lib/wait.mjs", import.meta.url), "utf8");
-  const pass = src.slice(src.indexOf("let busy = issues.filter("), src.indexOf("relaunchesUsed.push(n);"));
+  const pass = src.slice(src.indexOf("let busy = null;"), src.indexOf("relaunchesUsed.push(n);"));
   assert.ok(pass.length > 0);
   assert.match(src, /const dayCapped = relaunchCapped\(spentNow, inputs\.dailyUsd\);/, "the day's cap is read");
   assert.match(pass, /const slot = relaunchSlot\(\{ capped: dayCapped, busy, maxConcurrent: inputs\.maxConcurrent \}\);\s*if \(slot === "cap"\) \{\s*capHold\(n\);\s*continue;\s*\}\s*if \(slot === "full"\) \{[^]*?continue;\s*\}\s*if \(await relaunchLost\(issue, d, "outage"\)\) busy \+= 1;/, "a capped or full slot relaunches nothing, and each relaunch takes a slot");

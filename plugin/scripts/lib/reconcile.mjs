@@ -573,14 +573,15 @@ const GO_AFTER = new Set(["blocked", "question", "delivered", "waiting", "paused
  * `writersKnown`: whether the repository's writers are known, github.mjs primeWriters;
  * `openPr`: its open PR as a listing gave it, null for none, so only a merged one is looked up)
  * and not read again; `maxParts` is the max_parts setting the pass read, required (partCap); `extra` adds the facts only
- * that pass knows (factsOf). `goUnread`: who gave the newest go could
+ * that pass knows (factsOf). `reads`: the options the issue, its comments and its timeline are read with (an Actions
+ * tick's job token, github.mjs listComments `authors`); `opts` reads the rest. `goUnread`: who gave the newest go could
  * not be checked this time. Throws when a read fails: no fact is ever guessed.
  */
-export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, ...extra } = {}) {
+export async function readFacts(repo, n, opts, { issue = undefined, comments = undefined, pr = undefined, openPr = undefined, events = undefined, writersKnown = undefined, label = "pendulum:objective", holder = self().holder, maxParts, reads = opts, ...extra } = {}) {
   partCap(maxParts);
   writersKnown ??= await primeWriters(repo, opts);
-  issue ??= await getIssue(repo, n, opts);
-  comments ??= await listComments(repo, n, opts);
+  issue ??= await getIssue(repo, n, reads);
+  comments ??= await listComments(repo, n, reads);
   const exits = exitsOf(comments, n, { writersKnown }).records ?? [];
   if (pr === undefined) {
     pr = openPr === undefined ? await findPr(repo, `pendulum/${n}`, opts) : openPr;
@@ -592,7 +593,7 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
   let goUnread = false;
   let refused = [];
   if (last && GO_AFTER.has(last.kind) && (!issue.state || issue.state === "open")) {
-    events ??= await listTimeline(repo, n, opts);
+    events ??= await listTimeline(repo, n, reads);
     const r = await requeuedIn(events, label, goTrust(events, n, labelTrust(repo, opts)), last.at);
     go = r.requeued ? r.at : null;
     goUnread = r.unread;
@@ -601,7 +602,7 @@ export async function readFacts(repo, n, opts, { issue = undefined, comments = u
   // A person reopening an issue whose PR merged asks for new work (M2): read once the merge or the finish is on record.
   let reopened = null;
   if ((!issue.state || issue.state === "open") && (pr?.merged_at || pr?.merged || last?.kind === "finished")) {
-    events ??= await listTimeline(repo, n, opts);
+    events ??= await listTimeline(repo, n, reads);
     const r = await reopenedIn(events, labelTrust(repo, opts));
     reopened = r.at;
     goUnread ||= r.unread;

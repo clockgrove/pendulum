@@ -3729,7 +3729,7 @@ export function vendorBody({ line, vendorUsd, vendorUnknown = false, modelUsd = 
 // ----------------------------------------------------------------- launch
 
 /** The Objective an event's branch names (`pendulum/<n>`), or null. */
-const branchIssue = (ref) => {
+export const branchIssue = (ref) => {
   const m = /^pendulum\/(\d+)$/.exec(String(ref || ""));
   return m ? Number(m[1]) : null;
 };
