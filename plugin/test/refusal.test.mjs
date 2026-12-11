@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { jsonLines, parseUsage, providerRefusal } from "../scripts/lib/usage.mjs";
-import { REASON_MAX, causelessAgain, causelessBlock, decideExit, parseExitRecord } from "../scripts/lib/logic.mjs";
+import { REASON_MAX, causelessAgain, causelessBlock, decideExit, parseExitRecord, withFirstNote } from "../scripts/lib/logic.mjs";
 import { crashed } from "../scripts/lib/session.mjs";
 
 const fixtures = join(import.meta.dirname, "fixtures");
@@ -140,8 +140,13 @@ test("#1031 causelessBlock: nothing done is read from the record and the branch,
       causelessBlock(blocked({ deniedHosts: ["registry.example.com"] }), { commits: 0 }),
       causelessBlock(blocked({ unproven: [{ entry: "1", command: "x", why: "sandbox", hosts: [] }] }), { commits: 0 }),
       causelessBlock(blocked({}), { commits: null }),
+      // A split past max_parts stops before building by design (pendulum-implement-split).
+      causelessBlock(blocked({ partsNeeded: 9 }), { commits: 0 }),
+      causelessBlock(blocked({ partsNeeded: "9" }), { commits: 0 }),
     ],
-    [true, false, false, false, false, false, false],
+    [true, false, false, false, false, false, false, false, true],
   );
   assert.equal(causelessAgain("This pass ended before i2."), "the pass before this one also stopped with nothing done (no commit, plan item or question): This pass ended before i2.");
+  // The Block after the retry keeps the first pass's note.
+  assert.deepEqual([withFirstNote("", "Ran out of room."), withFirstNote("Ran out of room.", "Ran out of room."), withFirstNote("Tests red.", "")], ["The pass before this one did nothing and wrote:\n\nRan out of room.", "Ran out of room.", "Tests red."]);
 });
