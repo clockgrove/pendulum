@@ -4,11 +4,14 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
-import { repoOf } from "../scripts/lib/github.mjs";
-import { decisionsReadOf, findingsOf, harnessMarker, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
+import { GITHUB_COMMENT_MAX, LIVE_EVERY_MS, endStep, latestCommit, liveActivity, progressReporter } from "../scripts/lib/session.mjs";
+import { commentPosted, repoOf } from "../scripts/lib/github.mjs";
+import { commandWords } from "../scripts/lib/shell.mjs";
+import { decisionsReadOf, findingsOf, harnessActivity, harnessMarker, lastRecord, ledgerOfComment, marker, rebaseCostOf, setSelf, spendOf, spendParts } from "../scripts/lib/logic.mjs";
 import { stageHarnessOf } from "../scripts/lib/cost-join.mjs";
 import { finishData, modellessStages, objectiveSpend, renderFinishCard, summaryMarker, unlinedStages } from "../scripts/lib/finish-card.mjs";
 import { progressCard, progressData } from "../scripts/lib/progress-card.mjs";
@@ -517,8 +520,8 @@ test("#920: a turn that ends on its own background command keeps the comment mov
   const live = liveActivity(p, { harness: "claude", model: "claude-opus-5-5" });
   const feed = (e) => live.onLine(JSON.stringify({ session_id: "s", ...e }));
   // Claude Code's stream: the bench started in the background, then the turn's result while it runs.
-  feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command: "npx tsx scripts/style-references-bench.ts", run_in_background: true } }] } });
-  feed({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: "the live bench", is_backgrounded: true, task_type: "local_bash" });
+  feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command: "npx tsx scripts/style-references-bench.ts", description: "the live bench", run_in_background: true } }] } });
+  feed({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: "npx tsx scripts/style-references-bench.ts", is_backgrounded: true, task_type: "local_bash" });
   feed({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "started" }] } });
   feed({ type: "result", subtype: "success", total_cost_usd: 1.2, result: "the live bench is running in the background" });
   await settle();
@@ -529,7 +532,7 @@ test("#920: a turn that ends on its own background command keeps the comment mov
   await settle();
   assert.ok(bodies.length > before, "written again while it waits");
   assert.equal(spendOf(bodies.at(-1))?.usd, 3.4);
-  assert.match(bodies.at(-1), /waiting on background command the live bench, 16 min/);
+  assert.match(bodies.at(-1), /waiting on the live bench · 16 min/);
   // The pass's end: the heartbeat stops.
   await live.finish();
   await settle();
@@ -591,4 +594,46 @@ test("#911 progress lines do not wait for their write; lines asked while one wai
   assert.deepEqual(calls.map((c) => c[0]), ["write", "patch"]);
   assert.equal(calls[1][1], 7);
   assert.match(calls[1][2], /implementing[\s\S]*validating[\s\S]*pushing/);
+});
+
+test("#1018: the running card is posted again below each newer comment of Pendulum's, says what runs in plain words, and names the latest commit", async () => {
+  // A background command with no description of its own (assetgrove#915): its words, never its command line or a path.
+  const tracker = harnessActivity();
+  const command = "cd /home/kirk/work/assetgrove/.pendulum/915/repo; pnpm -s test test/release/concurrent.test.ts > $PENDULUM_STATE_DIR/concurrent.log 2>&1; grep -E pass $PENDULUM_STATE_DIR/concurrent.log";
+  tracker.feed(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command, run_in_background: true } }] } }));
+  tracker.feed(JSON.stringify({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: command, task_type: "local_bash" }));
+  tracker.feed(JSON.stringify({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: command }] }));
+  tracker.feed(JSON.stringify({ type: "result", subtype: "success", total_cost_usd: 1 }));
+  assert.deepEqual(tracker.snapshot().waitingOn.map((b) => b.description), ["running tests: concurrent.test.ts"]);
+  assert.equal(commandWords("for part in a b; do pnpm -s test $(cat $PENDULUM_STATE_DIR/$part.txt) > x.log; done"), "running tests");
+  assert.equal(commandWords("pnpm -s exec biome format --write test/real/image-output.real.ts"), "running biome: image-output.real.ts");
+
+  // The latest commit in the stage's checkout since it began, read from the clone.
+  const dir = mkdtempSync(join(tmpdir(), "commits-"));
+  const git = (...a) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+  git("init", "-q");
+  const before = Date.now() - 5_000;
+  git("commit", "-q", "--allow-empty", "-m", "i5: adapters report image settings");
+  assert.deepEqual(latestCommit(dir, before), { sha: git("rev-parse", "--short", "HEAD"), at: Number(git("log", "-1", "--format=%ct")) * 1000, subject: "i5: adapters report image settings" });
+  assert.equal(latestCommit(dir, Date.now() + 60_000), null, "a commit from before the stage is none of its own");
+
+  // The card's moves: deleted and posted anew below a comment of Pendulum's, never below its own post, and not once ended.
+  const posts = [];
+  const removed = [];
+  const writer = { write: async (b) => (posts.push(b), { id: 100 + posts.length, created_at: `2026-12-11T03:1${posts.length}:00Z` }), patch: async (id) => id, remove: async (id) => removed.push(id), writeNow: () => ({ ok: true }) };
+  const p = progressReporter(repoOf("acme/app"), 1018, { token: () => "t" }, { stage: "work", runId: "1", soFar: null, env: {}, writer });
+  await p("harness claude (claude-opus-5-5) attempt 1", { step: "work", model: "claude-opus-5-5", attempt: 1 });
+  await p.settled();
+  commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:plan -->\nthe plan" });
+  await p.settled();
+  assert.deepEqual(removed, [101]);
+  assert.equal(posts.length, 2);
+  assert.equal(lastRecord(posts.at(-1), "posted")?.at, "2026-12-11T03:11:00Z", "the card records its first post");
+  commentPosted("repos/acme/app/issues/1018/comments", { body: `${marker(1018, "progress", "work:1")}\nits own` });
+  commentPosted("repos/acme/app/issues/7/comments", { body: "another issue's" });
+  await p("exit: delivered", { step: "exit", exit: "delivered" });
+  commentPosted("repos/acme/app/issues/1018/comments", { body: "<!-- pendulum:1018:note -->\nafter the end" });
+  await p.settled();
+  assert.deepEqual(removed, [101]);
+  assert.equal(posts.length, 2);
 });

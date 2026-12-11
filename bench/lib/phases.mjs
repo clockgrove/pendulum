@@ -8,7 +8,7 @@
 // rebase), ciWait (waiting for required checks), overlap (the reviewer or the answer pass running while the required
 // checks it runs beside are still going: review.mjs reviewOverlap's lines), other. The exit line ends a run. Each minute counts once, in the
 // phase of the line before it, so the overlap's minutes are in neither model nor ciWait.
-import { sandboxRecord } from "../../plugin/scripts/lib/logic.mjs";
+import { lastRecord, sandboxRecord } from "../../plugin/scripts/lib/logic.mjs";
 import { LINE_CLOCK } from "../../plugin/scripts/lib/clock.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${issue}:progress`;
@@ -90,7 +90,10 @@ function triggerAt(ev) {
   }
 }
 
-/** The runs that did work, oldest first: {stage, run (the launching Actions run's id, or null), at, comment}. */
+/**
+ * The runs that did work, oldest first: {stage, run (the launching Actions run's id, or null), at, comment}. `at` is the
+ * comment's first post: a card posted again below a newer comment (#1018) records it (`posted`).
+ */
 function progressRuns(comments, issue) {
   return (comments || [])
     .filter((c) => (c.body || "").startsWith(MARK(issue)))
@@ -98,7 +101,8 @@ function progressRuns(comments, issue) {
     .filter((c) => !new RegExp(`^- ${LINE_CLOCK} exit: skipped`, "m").test(c.body) || new RegExp(`^- ${LINE_CLOCK} (?!exit:)`, "m").test(c.body))
     .map((c) => {
       const m = /^<!-- pendulum:\d+:progress:(\w+):?([A-Za-z0-9-]*)/.exec(c.body);
-      return { stage: m?.[1] ?? "?", run: /^(\d{1,20})(?:-|$)/.exec(m?.[2] ?? "")?.[1] ?? null, at: Date.parse(c.created_at), comment: c };
+      const first = Date.parse(lastRecord(c.body, "posted")?.at);
+      return { stage: m?.[1] ?? "?", run: /^(\d{1,20})(?:-|$)/.exec(m?.[2] ?? "")?.[1] ?? null, at: Number.isFinite(first) ? first : Date.parse(c.created_at), comment: c };
     })
     .sort((a, b) => a.at - b.at);
 }

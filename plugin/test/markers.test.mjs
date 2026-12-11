@@ -22,6 +22,7 @@ const OWNERS = {
   lease: ["lib/reconcile.mjs"],
   ledger: ["lib/logic.mjs"],
   now: ["lib/progress-card.mjs", "lib/status.mjs"],
+  posted: ["lib/session.mjs"],
   placeholder: ["lib/logic.mjs"],
   "plan-asked": ["lib/logic.mjs"],
   "plan-ledger": ["lib/ledger.mjs"],

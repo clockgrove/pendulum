@@ -188,7 +188,7 @@ function unionMs(spans) {
  * and its model, for the Now row. A row: {kind, t, events, passes, count, took (ms, null when nothing recorded an end),
  * spans, usd (null: no AI ran), unknown, cents}.
  */
-export function progressData({ stage, subject = null, issue, started, now, lines = [], exit = null, live = true, spend = null, parts = null, passes = [], snap = null, rebase = false, zone = timeZone().zone }) {
+export function progressData({ stage, subject = null, issue, started, now, lines = [], exit = null, live = true, spend = null, parts = null, passes = [], snap = null, rebase = false, commit = null, zone = timeZone().zone }) {
   const events = lines.filter(([, , step]) => step?.logOnly !== true).map(([t, line, step]) => ({ ...stepOf(step, t, line), step }));
   const end = events.find((e) => e.step?.step === "exit");
   const steps = events.filter((e) => e.step?.step !== "exit");
@@ -297,6 +297,8 @@ export function progressData({ stage, subject = null, issue, started, now, lines
     spend,
     parts,
     unknown: { runs: n, running, why: parts?.usdUnknownWhy ?? [] },
+    // The stage's latest commit in its checkout (#1018): {sha, at, subject}, or null.
+    commit: commit && typeof commit.sha === "string" && Number.isFinite(commit.at) ? commit : null,
   };
 }
 
@@ -572,6 +574,8 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const times = running ? `Started ${atZ(d.started)} · updated ${atZ(d.now)}` : d.live ? `${at(d.started)} – ${atZ(d.now)}` : atZ(d.now);
   const line2 = [times, basis, ...unknownWords].filter(Boolean).join(" · ");
   const head = [line1, line2];
+  // The stage's latest commit, pushed or not (#1018): what it last finished, and when.
+  if (d.commit) head.push(`Latest commit ${codeSpan(d.commit.sha)} at ${atZ(d.commit.at)}${clean(d.commit.subject, 200) ? `: ${plainText(clip(clean(d.commit.subject, 200), 120))}` : ""}`);
   if (d.exit === "stopped" && clean(d.endStep?.reason, 300)) head.push(plainText(clean(d.endStep.reason, 300)));
   // A send-back's rebase: which rebase of the Objective it was, and all its rebases' cost (session.mjs rebaseExitLine).
   const rebaseLine = clean(d.endStep?.rebase, 300);
