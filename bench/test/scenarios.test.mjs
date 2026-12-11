@@ -3,7 +3,7 @@
 import "../../plugin/test/temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { doctorRefusal, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
+import { doctorRefusal, freshRepoName, isFreshRepo, jobsSince, leftOpenCounts, openNumbers, pinLabel, pinRefs, releasePlan, releaseRefusal, repinWorkflow, rulesetBody, runsFrom, scenarioRepoAllowed, SCRATCH_SET, unpushed, windowTest } from "../lib/scenarios.mjs";
 
 test("the ruleset body drops only merge_queue, keeps the rest as read, and never empties a field the read left out", () => {
   const queue = { type: "merge_queue", parameters: { merge_method: "SQUASH", min_entries_to_merge_wait_minutes: 5 } };
@@ -33,7 +33,7 @@ test("a release check selects the happy path always, and each scenario whose cov
   assert.deepEqual(selectScenarios([], scenarios).map((s) => s.name), ["happy"]);
 });
 
-test("the drill's own scenarios: the happy path is selected for any diff, cross-os-sandbox and safety-only never, and every covered path exists", async () => {
+test("the drill's own scenarios: the happy path is selected for any diff, cross-os-sandbox, safety-only and fresh-repo never, and every covered path exists", async () => {
   const { existsSync } = await import("node:fs");
   const { SCENARIOS, selectScenarios } = await import("../lib/scenarios.mjs");
   const root = new URL("../../", import.meta.url).pathname;
@@ -41,7 +41,7 @@ test("the drill's own scenarios: the happy path is selected for any diff, cross-
   const every = SCENARIOS.flatMap((s) => s.covers ?? []);
   const names = selectScenarios(every).map((s) => s.name);
   assert.equal(names[0], "happy-path");
-  assert.ok(!names.includes("cross-os-sandbox") && !names.includes("safety-only"));
+  assert.ok(!names.includes("cross-os-sandbox") && !names.includes("safety-only") && !names.includes("fresh-repo"));
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/base-wait.mjs"]).map((s) => s.name), ["happy-path", "base-red"]);
   // The reconcile module (lib/reconcile.mjs): every scenario that proves an Objective's state moves selects on it.
   assert.deepEqual(selectScenarios(["plugin/scripts/lib/reconcile.mjs"]).map((s) => s.name), ["happy-path", "checks-wait", "behind-no-queue", "merge-race", "person-thread", "late-app-thread", "conflict-pass", "split-question"]);
@@ -124,6 +124,13 @@ test("scenarios run on any of the scratch set, whatever its case, or the exact -
   assert.ok(!scenarioRepoAllowed("clockgrove/pendulum"));
   assert.ok(scenarioRepoAllowed("acme/sandbox", "acme/sandbox"));
   assert.ok(!scenarioRepoAllowed("acme/Sandbox", "acme/sandbox"));
+});
+
+test("fresh-repo creates and deletes only a name of its own shape: never Pendulum's, scratch's or a name it did not give", () => {
+  const name = freshRepoName(Date.parse("2026-12-10T19:05:07.123Z"));
+  assert.equal(name, "clockgrove/pendulum-fresh-20261210-190507");
+  assert.ok(isFreshRepo(name));
+  for (const r of ["clockgrove/pendulum", SCRATCH_SET[0], "clockgrove/pendulum-fresh-", `${name}-x`, name.toUpperCase(), name.replace("clockgrove", "acme")]) assert.ok(!isFreshRepo(r), r);
 });
 
 test("a release check: the rest side by side on scratch, each settings-changing scenario on its own spare in a fixed order, the extras queued", () => {
