@@ -41,7 +41,7 @@ Job logs hold Pendulum's lines and command output, secrets masked.
 
 ## What stays local
 
-- **Local mode:** clones and usage files stay in `.pendulum/<issue>/`, which git ignores; no artifact is uploaded. Tokens and keys stay in `~/.config/pendulum/`, machine state in `~/.cache/pendulum/`.
+- **Local mode:** clones and usage files stay in `.pendulum/<issue>/`, which git ignores; no artifact is uploaded. Tokens and keys stay in `~/.config/pendulum/`, with the GitHub pages stages read (`reads/`), machine state in `~/.cache/pendulum/`.
 - **Actions:** a GitHub-hosted runner is discarded after each job. Your own runner keeps what the job left: the checkout, the harness CLI and the `pendulum-agent` home, which the next Pendulum job empties.
 
 ## No telemetry

@@ -3,9 +3,9 @@
 // merge) goes through here with the App token in env; the job token is never passed.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CLOCK_SKEW_MS, STEP_BASELINE_RUNS, answerableReviewer, answersComment, evaluateChecks, judgedReply, latestRuns, unverifiedMember, personAnswer, gateStarted, filesDiff, issueRepo, fitToFiles, isPlaceholder, isSelf, marker, parseWake, pooled, reviewBody, reviewComment, selfLogin, setMaintainers, setSelf, setWriters, spendOf, decisionSpendOf, trustedAuthor, unpatchedFiles, writersRepo } from "./logic.mjs";
 import { AUTHOR_READS_MAX, VERIFIED_TTL_MS, setReadFailed, setVerified, takeAuthorRead, unverifiedAuthors, writersListed } from "./logic.mjs";
 import { addBilling } from "./usage.mjs";
@@ -675,8 +675,9 @@ export function readGitHubClock(date) {
  * nothing (404) after a transient failure is done: the first try removed it. A 401 on a refreshable App installation
  * token is sent again as refreshedOn401 says (GitHub's delay with a new token, else one refresh). `noRateWait`: a rate limit is thrown at once,
  * classified (`e.rateLimited`), for a caller that handles it itself (the dispatcher's next tick, a five-minute launch job).
- * `cache` (a Map, kept by the caller across calls) makes each GET page a conditional read: the page's last ETag goes as
- * If-None-Match, and GitHub's 304 for an unchanged page, which its rate limit does not count, answers with the page kept.
+ * `cache` (a Map, kept by the caller across calls; in a stage, the stage's by default: readsFor) makes each GET page a
+ * conditional read: the page's last ETag goes as If-None-Match, and GitHub's 304 for an unchanged page, which its rate
+ * limit does not count, answers with the page kept.
  * `signal` (an AbortSignal) ends the call: a request in flight, or its wait for the network, and no retry follows.
  * `stopSignal` ends it as `signal` does, but never a write GitHub may already have: a write in flight gets its answer
  * (no retry follows), and one not sent yet is not sent. `onLink(link)` is given each page's Link header (null without
@@ -755,7 +756,7 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   const accept = raw ? raw.replace(/^Accept:\s*/i, "") : "application/vnd.github+json";
   const again = againFor(method, path, url, body, landed, { token, signal, deadlineAt });
   const quota = quotaKey(url, tokenOf(token));
-  const conditional = cache && method === "GET" && !raw;
+  const reads = readsFor({ method, cache, maxBytes });
   // An edit of a comment while this quota is spent: through GraphQL, not after the reset (#1019).
   if (edited !== null) {
     const done = await viaGraphql(spentUntil(quota) !== null);
@@ -767,8 +768,9 @@ export async function rest(path, { method = "GET", body, token, paginate = false
   // The token each try carried and when it went: the getter is read per try, so a refresh between tries is the next try's.
   let sent = { token: null, at: 0 };
   const one = async (n) => {
-    const kept = conditional ? cache.get(url) : undefined;
     sent = { token: await currentToken(token), at: Date.now() };
+    const key = reads ? readKey(url, { raw: raw ? accept : null, token: sent.token }) : null;
+    const kept = key ? reads.get(key) : undefined;
     let res;
     if (method !== "GET") stopSignal?.throwIfAborted();
     try {
@@ -780,8 +782,8 @@ export async function rest(path, { method = "GET", body, token, paginate = false
     readGitHubClock(r.headers.get("date"));
     if (kept && r.status === 304) return { r, text: kept.text, link: kept.link, unchanged: true };
     if (r.ok) {
-      const etag = conditional ? r.headers.get("etag") : null;
-      if (etag) cache.set(url, { etag, text, link: r.headers.get("link") });
+      const etag = key ? r.headers.get("etag") : null;
+      if (etag) reads.set(key, { etag, text, link: r.headers.get("link") });
       return { r, text, link: r.headers.get("link") };
     }
     if (goneOnRetry(method, r.status, n)) return { r, text: "" };
@@ -834,6 +836,96 @@ const fullPage = (data, url) => {
   const per = Number(new URL(url).searchParams.get("per_page")) || 30;
   return Array.isArray(items) && items.length >= per;
 };
+
+/**
+ * A page's key in a read cache (rest `cache`): its URL, the Accept a raw read asks for, and the token's tag (tokenTag),
+ * so one token's answer never answers another token's read.
+ */
+export const readKey = (url, { raw = null, token = null } = {}) => `${tokenTag(token)} ${raw ? `${raw} ` : ""}${url}`;
+
+/**
+ * The stage process's read cache (#1021): rest makes every GET of the process conditional through it when its caller
+ * gives none, so a page the stage read before answers 304 while it is unchanged, which GitHub's rate limit does not count.
+ * With `file` (local mode: stageReadsFile), the cache starts from the pages earlier stages on this machine kept there,
+ * and leaves its own there as the process exits (saveReads): a repository's settings, workflow files, writers and the
+ * token's own login, which every stage start reads, answer 304 while unchanged. GitHub still answers every read.
+ */
+let STAGE_READS = null;
+/**
+ * The read cache a call goes through (rest): the caller's `cache`, else the stage's (keepStageReads), for every GET, a
+ * raw read under its Accept included (readKey); none for a write, or for a read cut to its tail (`maxBytes`, a job log).
+ */
+export const readsFor = ({ method = "GET", cache = null, maxBytes = 0 }, stage = STAGE_READS) => (method === "GET" && !maxBytes ? (cache ?? stage ?? null) : null);
+export function keepStageReads(cache, { file = null } = {}) {
+  STAGE_READS = cache;
+  if (!file) return cache;
+  loadReads(file, cache);
+  process.once("exit", () => saveReads(file, cache));
+  return cache;
+}
+
+/** The pages a kept read file holds, as [key, {etag, text, link}] in the order they were kept; [] when it cannot be read. */
+export function readsIn(text) {
+  try {
+    const d = JSON.parse(text);
+    return Array.isArray(d?.pages) ? d.pages.filter((e) => Array.isArray(e) && typeof e[0] === "string" && typeof e[1]?.etag === "string" && typeof e[1]?.text === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Load the pages of `file` (readsIn) into `cache`; a missing or unreadable file loads nothing. */
+export function loadReads(file, cache) {
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return;
+  }
+  for (const [k, v] of readsIn(text)) cache.set(k, v);
+}
+
+/** The most a kept read file holds, and the largest page it keeps: a page past it (a long timeline) is read again. */
+export const READS_FILE_BYTES = 8 * 1024 * 1024;
+export const READS_PAGE_BYTES = 512 * 1024;
+
+/**
+ * The pages to keep in the file (saveReads): those already there (`before`), then the process's own (`own`), each key
+ * once at its latest place, pages over READS_PAGE_BYTES left out, and the oldest dropped first while the whole passes
+ * `maxBytes`.
+ */
+export function keptPages(before, own, { maxBytes = READS_FILE_BYTES, pageBytes = READS_PAGE_BYTES } = {}) {
+  const all = new Map();
+  for (const [k, v] of [...before, ...own]) {
+    all.delete(k);
+    if (keptBytes(v) <= pageBytes) all.set(k, { etag: v.etag, text: v.text, link: v.link ?? null });
+  }
+  const pages = [...all];
+  let bytes = pages.reduce((s, [, v]) => s + keptBytes(v), 0);
+  while (pages.length && bytes > maxBytes) bytes -= keptBytes(pages.shift()[1]);
+  return pages;
+}
+
+/**
+ * Leave `cache`'s pages in `file` with those another stage left there meanwhile (keptPages), written whole and renamed
+ * into place, owner-only, so a stage that reads it never sees half a file. A failure leaves the file as it was.
+ */
+export function saveReads(file, cache) {
+  try {
+    let before = [];
+    try {
+      before = readsIn(readFileSync(file, "utf8"));
+    } catch {
+      before = [];
+    }
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ pages: keptPages(before, [...cache]) }), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch {
+    // kept reads are only a saving: the next stage reads GitHub in full
+  }
+}
 
 /** A kept page's rough size in bytes (its text and Link header, two bytes a character). */
 const keptBytes = (v) => 2 * (String(v?.text ?? "").length + String(v?.link ?? "").length);

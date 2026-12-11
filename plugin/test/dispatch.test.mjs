@@ -474,3 +474,35 @@ test("#1021: a stage's start checks read each workflow path once per token, howe
   await readOnce(null, "repos/o/r/actions/workflows", { token: "job" }, read);
   assert.equal(asked.length, 4);
 });
+
+test("#1021: every GET of a stage goes through its read cache, a raw one included; a write and a log's tail do not", async () => {
+  const { readsFor } = await import("../scripts/lib/github.mjs");
+  const stage = new Map();
+  const own = new Map();
+  assert.deepEqual(
+    [readsFor({ method: "GET" }, stage), readsFor({ method: "GET", cache: own }, stage), readsFor({ method: "PATCH" }, stage), readsFor({ method: "GET", maxBytes: 1024 }, stage), readsFor({ method: "GET" }, null)],
+    [stage, own, null, null, null],
+  );
+});
+
+test("#1021: the pages a stage read are the next stage's start on this machine, with another's kept, a long page left out", async () => {
+  const { ReadCache, keptPages, loadReads, saveReads } = await import("../scripts/lib/github.mjs");
+  const { mkdtempSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const file = join(mkdtempSync(join(tmpdir(), "reads-")), "reads", "acme--app.json");
+  const page = (etag, n = 10) => ({ etag, text: "x".repeat(n), link: null });
+  const first = new ReadCache();
+  first.set("t1 repos/acme/app", page('"a"'));
+  first.set("t1 repos/acme/app/contents/ci.yml", page('"w"', 1_000_000));
+  saveReads(file, first);
+  const second = new ReadCache();
+  loadReads(file, second);
+  second.set("t1 repos/acme/app/collaborators", page('"c"'));
+  saveReads(file, second);
+  const third = new ReadCache();
+  loadReads(file, third);
+  assert.deepEqual([...third.keys()], ["t1 repos/acme/app", "t1 repos/acme/app/collaborators"]);
+  // Past the file's size, the oldest page goes first.
+  assert.deepEqual(keptPages([["old", page('"o"', 60)]], [["new", page('"n"', 60)]], { maxBytes: 200 }).map(([k]) => k), ["new"]);
+});

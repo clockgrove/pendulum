@@ -275,7 +275,7 @@ test("#366: a send-back waits 6 h at most for the sibling ahead: waiting since 7
 test("#277: a rebase stage's progress comment carries its rebase line on every route, and the tally and scorecard read it back", async () => {
   const bodies = [];
   // The Actions route: no spend line in the progress comment (its dollars are in the usage artifact).
-  const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "42", soFar: null, writer: writerTo(bodies) });
+  const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "42", soFar: null, batchMs: 0, writer: writerTo(bodies) });
   progress.rebase({ usd: 1.25, conflict: true });
   await progress(`exit: delivered; usd 1.25; ${rebaseLine({ usd: 1.25, conflict: true, passes: 1 }, { count: 2, usd: 0.5, unknown: 0 })}`);
   const body = bodies.at(-1);
@@ -317,7 +317,7 @@ test("#277: a rebase's runs of unknown cost go from the end's figure to the tall
   assert.deepEqual(rebaseCost({ usd: 0 }, { records: [{ usd: null, noRun: true }] }), { usd: 0 });
 
   const bodies = [];
-  const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "43", soFar: null, writer: writerTo(bodies) });
+  const progress = progressReporter(repoOf(REPO), 7, { token: "t" }, { stage: "work", runId: "43", soFar: null, batchMs: 0, writer: writerTo(bodies) });
   const cost = rebaseCost({ usd: 1.2, ...one }, { records: [{ usd: 1.2 }, { usd: null }] });
   const before = `${marker(7, "progress", "work:41")}\nPendulum work: started.\n<!-- pendulum:rebase-cost {"usd":0.5,"conflict":false} -->`;
   const line = await rebaseExitLine(progress, 7, { cost, conflict: true, passes: 2 }, async () => [{ id: 1, user: { login: SELF, type: "Bot" }, body: before }]);
