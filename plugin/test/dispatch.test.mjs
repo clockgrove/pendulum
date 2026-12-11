@@ -34,6 +34,12 @@ test("#963: only GitHub's blocked-by relations block; a `Blocked by #N` body lin
   assert.deepEqual(skipped.map((s) => s.number), [2]);
 });
 
+test("#1007: a blocker in another repository is named owner/name#n, one in this repository #n", () => {
+  const blockedBy = [{ number: 12, state: "open", repo: "clockgrove/pendulum-scratch-2" }, { number: 5, state: "open", repo: "Clockgrove/Pendulum-Scratch" }];
+  const { skipped } = selectReady({ issues: [issue(1, [], "", { blockedBy })], repo: "clockgrove/pendulum-scratch", maxConcurrent: 5, dailyUsd: 100 });
+  assert.equal(skipped[0].reason, "blocked by clockgrove/pendulum-scratch-2#12, #5");
+});
+
 test("max_concurrent minus running caps the start list", () => {
   const issues = [issue(1), issue(2), issue(3), issue(4, ["pendulum:running"]), issue(5, ["pendulum:running"])];
   const r = selectReady({ issues, maxConcurrent: 4, dailyUsd: 100 });

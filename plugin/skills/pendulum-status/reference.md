@@ -66,7 +66,7 @@ Each Objective's **now** line is the one fact it is on, from Pendulum's own reco
 | `kind` | State | What it says | Read from |
 | --- | --- | --- | --- |
 | `running` | Running | the stage, the **Now** row's words and the step's start (`since`); `ended` when the newest progress comment is final and no stage has posted since | Pendulum's newest progress comment on the issue (its Now row's hidden UTC stamp, its spend line) |
-| `waiting-on` | In review, Queued | the issue that must merge or close first, and why | Pendulum's overlap note on the issue (`waits`, `rebasewait`: a sibling it conflicts with), or the issue's open blocked-by relations (GitHub's issue dependencies) |
+| `waiting-on` | In review, Queued | the issue that must merge or close first (`#n`, or `owner/name#n` in another repository), and why | Pendulum's overlap note on the issue (`waits`, `rebasewait`: a sibling it conflicts with), or the issue's open blocked-by relations (GitHub's issue dependencies) |
 | `check-waiting` | In review | a required check pending on the PR's head, since its oldest pending run started; `reported: false` when it has no run yet but a workflow run on the head is going (since that run's creation) | the default branch's rules, else its protection; the head's check runs, commit statuses and workflow runs |
 | `check-no-run` | In review | a required check with no check run or status on the head and no workflow run going there; the commit and when it was pushed | as above, and the branch's activity for the push |
 | `checks-done` | In review | every required check reported on the head, and those that failed | as above |

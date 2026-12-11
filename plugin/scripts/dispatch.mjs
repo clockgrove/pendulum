@@ -1914,6 +1914,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     selectReady({
       deferred,
       issues: wanted,
+      repo: repo.full,
       running,
       held,
       statuses,
