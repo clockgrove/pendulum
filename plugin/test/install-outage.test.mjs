@@ -219,7 +219,7 @@ test("install: a fetch the sandbox's proxy answers 502 for its first 60 s passes
       const since = OUTAGE.now();
       const blocked = await installDeps(dir, `node ${join(dir, "fetch.cjs")}`, { env: process.env, tools: fetchOnly, timeoutMs: 30 * 60_000 });
       assert.equal(blocked.ok, false);
-      assert.equal(blocked.repairs, 3, "35 s, 70 s, then 140 s: the last try starts past FETCH_RETRY_MS");
+      assert.equal(blocked.repairs, 3, "35 s, 70 s, then 140 s: no repair starts once FETCH_RETRY_MS has passed");
       assert.ok(OUTAGE.now() - since >= FETCH_RETRY_MS, `retried for ${OUTAGE.now() - since} ms`);
     });
   } finally {

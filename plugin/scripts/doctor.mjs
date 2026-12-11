@@ -2461,7 +2461,8 @@ export function localToolchainRows({ checkout, env = process.env, commands = loc
 /**
  * Local mode with Claude Code on Linux: its sandbox's start and confinement (`claude sandbox: start`), by the probe every
  * local Claude Code stage runs first (harness.mjs claudeLocalCheck), around a throwaway clone (this checkout's package.json
- * only) in a directory of Pendulum's own, with the stage's toolchain and outer sandbox as a stage gets them.
+ * only) in a directory of Pendulum's own, with the stage's toolchain and outer sandbox as a stage gets them. It fills
+ * this machine's package-manager cache (lib/pm-cache.mjs) as a stage's start does.
  */
 export async function claudeLocalStart({ checkout, env = process.env, commands = localCommands(checkout, env), check = claudeLocalCheck }) {
   const ws = mkdtempSync(join(dirname(stageTmpBase()), "doctor-"));

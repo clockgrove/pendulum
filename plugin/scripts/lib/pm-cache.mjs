@@ -7,9 +7,8 @@
 //
 // What is accepted: `name@semver(+algo.hex)` for pnpm, npm and Yarn 1, the managers Corepack fetches from the npm
 // registry; never a URL (Yarn 2 and later come from repo.yarnpkg.com, so Corepack fetches those in the stage). The
-// download and its layout are Corepack's own (`corepack install -g --cache-only`, which runs no package manager),
-// always given the hash to check: packageManager's when it names one, else the registry's `dist.integrity` for that
-// version. A manager whose platform binary ships as an optional dependency (pnpm 11 and later) fetches it on first run;
+// download and its layout are Corepack's own (`corepack install -g --cache-only`, which runs no package manager), which
+// checks it against packageManager's hash when it names one, else against the registry's signed integrity. A manager whose platform binary ships as an optional dependency (pnpm 11 and later) fetches it on first run;
 // the dependency that matches this machine (its `os`, `cpu` and `libc`, as npm decides) is laid beside it from the
 // registry, checked against its `dist.integrity`, where the manager looks before it downloads one. Nothing here runs the
 // package manager.
@@ -22,7 +21,7 @@ import { dropOwned, ownedTemp, sweepOwned } from "./fsafe.mjs";
 import { exec, whichSync } from "./proc.mjs";
 import { UNTAR } from "./untar.mjs";
 
-/** The machine's cache: `<name>/<version>/`, a Corepack install folder (its `.corepack` record names the hash it checked). */
+/** The machine's cache: `<name>/<version>/<algo>/`, a Corepack install folder (its `.corepack` record names the hash it checked). */
 export const managerCacheDir = (home = homedir()) => join(home, ".cache", "pendulum", "package-managers");
 
 /** The registry every manager and dependency here comes from. */
@@ -77,35 +76,42 @@ export const integrityHash = (integrity) => {
   return m ? `sha512.${Buffer.from(m[1], "base64").toString("hex")}` : null;
 };
 
+/**
+ * The longest one fill may take, every request and Corepack's download included: past it the fill is given up and the
+ * stage starts, its own Corepack fetching the version. Its download is a few MB plus the platform binary (about 20 MB
+ * packed for pnpm 12), seconds on a working connection.
+ */
+export const FILL_MS = 120_000;
+
+/** How long a failed fill is remembered: stages starting meanwhile go straight to their own Corepack instead of waiting on it again. */
+export const FILL_FAILED_MS = 5 * 60_000;
+
 /** A package's registry record for one exact version. */
-async function record(fetchFn, name, version) {
-  const res = await fetchFn(`${REGISTRY}/${name.replace("/", "%2f")}/${version}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
+async function record(fetchFn, name, version, signal) {
+  const res = await fetchFn(`${REGISTRY}/${name.replaceAll("/", "%2f")}/${version}`, { headers: { accept: "application/json" }, signal });
   if (!res.ok) throw new Error(`${REGISTRY} answered ${res.status} for ${name}@${version}`);
   return res.json();
 }
 
-/** How long one registry request may take. */
-const FETCH_MS = 120_000;
-
 /**
  * The optional dependencies of the package in `dir` that install on `host`, each fetched from the registry by its exact
- * version, checked against the record's `dist.integrity` and unpacked to `dir/node_modules/<name>`. A range or a
- * dependency for another platform is left out: the manager fetches what it still needs itself.
+ * version, checked against the record's `dist.integrity` and unpacked to `dir/node_modules/<name>`. The records are read
+ * together. A range or a dependency for another platform is left out: the manager fetches what it still needs itself.
  */
-async function layPlatform(dir, { fetchFn, host }) {
-  const deps = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).optionalDependencies || {};
-  for (const [name, version] of Object.entries(deps)) {
-    if (!/^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/.test(name) || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(String(version))) continue;
-    const rec = await record(fetchFn, name, version);
+async function layPlatform(dir, { fetchFn, host, signal, until }) {
+  const deps = Object.entries(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).optionalDependencies || {}).filter(([name, version]) => /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/.test(name) && /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(String(version)));
+  const records = await Promise.all(deps.map(([name, version]) => record(fetchFn, name, version, signal)));
+  for (const [i, [name, version]] of deps.entries()) {
+    const rec = records[i];
     if (!fitsHost(rec, host)) continue;
-    const res = await fetchFn(`${REGISTRY}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`, { signal: AbortSignal.timeout(FETCH_MS) });
+    const res = await fetchFn(`${REGISTRY}/${name}/-/${name.split("/").at(-1)}-${version}.tgz`, { signal });
     if (!res.ok) throw new Error(`${REGISTRY} answered ${res.status} for ${name}@${version}'s tarball`);
     const tgz = Buffer.from(await res.arrayBuffer());
     const got = `sha512.${createHash("sha512").update(tgz).digest("hex")}`;
     if (got !== integrityHash(rec.dist?.integrity)) throw new Error(`${name}@${version}'s tarball does not match the registry's integrity`);
     const into = join(dir, "node_modules", ".unpack");
     mkdirSync(into, { recursive: true });
-    const r = await exec(process.execPath, ["-e", UNTAR, into, "0"], { input: gunzipSync(tgz), timeoutMs: FETCH_MS });
+    const r = await exec(process.execPath, ["-e", UNTAR, into, "0"], { input: gunzipSync(tgz), timeoutMs: until(), signal });
     if (r.code !== 0) throw new Error(`${name}@${version} could not be unpacked: ${String(r.stderr).trim().slice(0, 200)}`);
     // A registry tarball holds one top folder (`package/` as npm packs it).
     const top = readdirSync(into, { withFileTypes: true });
@@ -116,35 +122,50 @@ async function layPlatform(dir, { fetchFn, host }) {
   }
 }
 
-/** The fills running in this process, by `name@version`: Objectives starting together share one. */
+/** The fills running in this process, by cache key: Objectives starting together share one. */
 const FILLING = new Map();
+/** The fills that failed in this process, by cache key: `{at, error}`, kept FILL_FAILED_MS. */
+const FAILED = new Map();
+
+/** The hash algorithm a spec is checked with: packageManager's, else Corepack's own (sha512). */
+const algoOf = (spec) => (spec.hash ? spec.hash.split(".")[0] : "sha512");
+
+/** The cache folder for `spec`: by name, version and hash algorithm, so a pin of another algorithm never meets it. */
+export const managerDir = (spec, root = managerCacheDir()) => join(root, spec.name, spec.version, algoOf(spec));
 
 /**
- * The cache folder for `spec` (managerOf), filled when it is not there yet: Corepack, outside every sandbox, fetches the
- * version into a fresh folder of Pendulum's, checking it against packageManager's hash or the registry's integrity, the
- * platform binary is laid beside it (layPlatform), and the folder is renamed into place whole. Returns the folder.
- * Throws when it cannot be filled; the stage's own Corepack then fetches the version as before.
+ * The cache folder for `spec` (managerOf, managerDir), filled when it is not there yet: Corepack, outside every sandbox,
+ * fetches the version into a fresh folder of Pendulum's and checks it, against packageManager's hash when it names
+ * one, else against the registry's integrity after checking the registry's signature of it (Corepack's own check, which
+ * a hash given to it would skip). The platform binary is laid beside it (layPlatform), and the folder is renamed into
+ * place whole. Returns the folder. Throws when it cannot be filled within FILL_MS, or failed in the last
+ * FILL_FAILED_MS; the stage's own Corepack then fetches the version as before.
  */
-export function fillManager(spec, { root = managerCacheDir(), fetchFn = globalThis.fetch, corepack = whichSync("corepack"), env = {}, host = hostPlatform() } = {}) {
-  const dir = join(root, spec.name, spec.version);
+export function fillManager(spec, { root = managerCacheDir(), fetchFn = globalThis.fetch, corepack = whichSync("corepack"), env = {}, host = hostPlatform(), now = Date.now } = {}) {
+  const dir = managerDir(spec, root);
   if (existsSync(join(dir, ".corepack"))) return Promise.resolve(dir);
-  const key = `${spec.name}@${spec.version}`;
+  const key = dir;
+  const failed = FAILED.get(key);
+  if (failed && now() - failed.at < FILL_FAILED_MS) return Promise.reject(failed.error);
   if (!FILLING.has(key)) {
     const filling = (async () => {
       if (!corepack) throw new Error("corepack is not on this machine's PATH");
-      const hash = spec.hash ?? integrityHash((await record(fetchFn, spec.name, spec.version)).dist?.integrity);
-      if (!hash) throw new Error(`the registry names no sha512 integrity for ${key}`);
+      const endAt = now() + FILL_MS;
+      const until = () => Math.max(1000, endAt - now());
+      const signal = AbortSignal.timeout(FILL_MS);
       mkdirSync(root, { recursive: true });
       // What a killed fill left: its process is gone.
       sweepOwned(root, /^\.fill-/);
       const staging = ownedTemp(root, ".fill-");
+      const at = `${spec.name}@${spec.version}${spec.hash ? `+${spec.hash}` : ""}`;
       try {
         const home = join(staging, "home");
-        const r = await exec(corepack, ["install", "-g", "--cache-only", `${key}+${hash}`], { cwd: staging, timeoutMs: FETCH_MS, env: { PATH: env.PATH || process.env.PATH, HOME: env.HOME || homedir(), ...proxyEnv(env), COREPACK_HOME: home, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", COREPACK_DEFAULT_TO_LATEST: "0" } });
-        if (r.code !== 0) throw new Error(`corepack could not fetch ${key} (exit ${r.code ?? "on a signal"}): ${String(r.stderr || r.stdout).trim().split("\n").at(-1)?.slice(0, 200)}`);
+        const r = await exec(corepack, ["install", "-g", "--cache-only", at], { cwd: staging, timeoutMs: until(), signal, env: { PATH: env.PATH || process.env.PATH, HOME: env.HOME || homedir(), ...proxyEnv(env), COREPACK_HOME: home, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", COREPACK_DEFAULT_TO_LATEST: "0" } });
+        if (r.code !== 0) throw new Error(`corepack could not fetch ${spec.name}@${spec.version} (${r.timedOut || r.stopped ? `not done within ${FILL_MS / 1000} s` : `exit ${r.code ?? "on a signal"}`}): ${String(r.stderr || r.stdout).trim().split("\n").at(-1)?.slice(0, 200)}`);
         const got = join(home, "v1", spec.name, spec.version);
-        if (managerHash(got) !== hash) throw new Error(`corepack's ${key} does not carry the hash it was given`);
-        await layPlatform(got, { fetchFn, host });
+        const hash = managerHash(got);
+        if (!hash || (spec.hash ? hash !== spec.hash : algoOf({ hash }) !== "sha512")) throw new Error(`corepack's ${spec.name}@${spec.version} does not carry the hash it was checked against`);
+        await layPlatform(got, { fetchFn, host, signal, until });
         mkdirSync(dirname(dir), { recursive: true });
         try {
           renameSync(got, dir);
@@ -156,7 +177,12 @@ export function fillManager(spec, { root = managerCacheDir(), fetchFn = globalTh
       } finally {
         dropOwned(staging);
       }
-    })().finally(() => FILLING.delete(key));
+    })()
+      .catch((error) => {
+        FAILED.set(key, { at: now(), error });
+        throw error;
+      })
+      .finally(() => FILLING.delete(key));
     FILLING.set(key, filling);
   }
   return FILLING.get(key);

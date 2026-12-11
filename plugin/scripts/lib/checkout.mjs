@@ -562,7 +562,8 @@ const REPAIR_PAUSE_MS = 20_000;
 /**
  * How long a failed install that only fetches (INSTALLS `fetchOnly`) keeps being retried, from its first failure with
  * the network up, before the stage Blocks: a registry or the sandbox's proxy failing a fetch (a 502 to its tunnel) for
- * a minute or two passes (#1034). Its last try starts no sooner than this after that failure.
+ * a minute or two passes (#1034). A repair starts while less than this has passed since that failure, so the stage
+ * Blocks no sooner than this after it (later by the last pause and try).
  */
 export const FETCH_RETRY_MS = 2 * 60_000;
 
@@ -616,9 +617,10 @@ export async function installDeps(checkout, command, { timeoutMs, env = process.
         if (repairs) break;
       } else {
         log(`install: ${what(last)} with the network up; pausing ${Math.round(pauseMs / 1000)} s before clean reinstall ${repairs + 1}`);
-        await OUTAGE.sleep(pauseMs);
+        await OUTAGE.sleep(pauseMs, signal ?? undefined);
       }
     }
+    if (signal?.aborted) return { ok: false, reason: "install stopped: the stage ended without needing it", missing: [] };
     cleared = existsSync(join(checkout, "node_modules")) ? await sh(checkout, 'node -e "$PENDULUM_INSTALL_CHECK" clear', { env, extraEnv: { PENDULUM_INSTALL_CHECK: INSTALL_CHECK }, timeoutMs: left(), echo: false }) : { ok: true };
     last = await attempt();
     repairs += 1;
