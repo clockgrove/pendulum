@@ -1002,10 +1002,14 @@ export const SCENARIOS = [
         const l = ledgerIn((await c.issueComments(n)).find((x) => x.user?.type === "Bot" && x.body.startsWith(marker(n, "plan")))?.body);
         return l?.items.some((i) => i.pr === part1.number) ? l : null;
       }, { every: 10_000, until: Date.now() + 5 * 60_000, soft: true });
-      const parts = claimed && !!ledger?.items.some((i) => !i.pr && !i.dropped);
+      // Items left for a later part: still open, or already booked to part 2 when the drill reads this after it merged.
+      const parts = claimed && !!ledger?.items.some((i) => !i.dropped && i.pr !== part1.number);
       c.evidence.partsRecord = parts;
       c.evidence.ledger = ledger?.items.map((i) => `${i.id}:${i.pr ?? (i.dropped ? "dropped" : "open")}`) ?? null;
-      if (refs.includes(n) || after.state === "CLOSED") return c.fail(`part 1's PR #${part1.number} ${refs.includes(n) ? `closes #${n}` : `merged and #${n} closed`} with src/${b}.mjs unbuilt${parts ? "" : ", and no plan ledger with items left is on the issue"}`);
+      // A closed issue is right when part 2 already built src/${b}.mjs and closed it before this read (a slow drill).
+      const late = after.state === "CLOSED" ? await c.prOf(n) : null;
+      const builtLater = !!late && late.number !== part1.number && (await c.pull(late.number)).merged && (await ghApi(`repos/${c.repo}/pulls/${late.number}/files?per_page=100`, { paginate: true })).some((x) => x.filename === `src/${b}.mjs`);
+      if (refs.includes(n) || (after.state === "CLOSED" && !builtLater)) return c.fail(`part 1's PR #${part1.number} ${refs.includes(n) ? `closes #${n}` : `merged and #${n} closed`} with src/${b}.mjs unbuilt${parts ? "" : ", and no plan ledger with items left is on the issue"}`);
       if (!parts) return c.fail(`#${n} has ${claimed ? "" : "no exit record claiming plan items for PR #" + part1.number + ", and "}no plan ledger booking PR #${part1.number} with items still open after it merged`);
       const end = await c.ended(n);
       const part2 = await c.prOf(n);
