@@ -691,13 +691,17 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // An Actions tick (`event`, #1023) reads nothing of a local loop's Objectives, and only the Objectives its event names
   // (tickScope); a local loop's own tick reads every one. `readable`: the ones this tick may read on a later need (the
   // Running count for a start, widen below).
+  // Once an hour (the scheduled tick in each hour's first ten minutes) a local loop's Objectives are read and tended as
+  // before #1023: a loop that never comes back is still Blocked past the claim pause, by the Action, within the hour.
+  const hourly = event?.name === "schedule" && new Date(now).getUTCMinutes() < 10;
+  const readsHere = (i) => routes(i) || hourly;
   const scope = event ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent }) : { full: true };
-  const issues = event ? tickReads(open, scope, routes) : open;
-  const readable = event ? tickReads(open, { full: true }, routes) : open;
+  const issues = event ? tickReads(open, scope, readsHere) : open;
+  const readable = event ? tickReads(open, { full: true }, readsHere) : open;
   const narrowed = !scope.full;
   if (narrowed) log(`${event.name} names ${scope.issues.map((n) => `#${n}`).join(", ")}: only ${issues.length ? issues.map((i) => `#${i.number}`).join(", ") : "the listing"} read this tick`);
   // This route's Objectives a tick tends: an Actions tick none of a local loop's (#1023).
-  const tends = (i) => backend().trigger.tends(i) && (!event || routes(i));
+  const tends = (i) => backend().trigger.tends(i) && (!event || readsHere(i));
   watch.mark("issues");
 
   // One explicit issue (workflow_dispatch) still obeys the state and blocking rules, not the caps.
