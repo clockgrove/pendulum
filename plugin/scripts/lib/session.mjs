@@ -87,7 +87,7 @@ import { agentPrereqs, prepareAgent, readTokenFiles } from "./agent.mjs";
 import { TrialUnread, credentialEnv as gitCredentialEnv, mergeTree, replay } from "./outbox.mjs";
 import { writeNew, writeOwn } from "./fsafe.mjs";
 import { drive } from "./steps.mjs";
-import { lfsHook } from "./lfs.mjs";
+import { lfsHook, noReplace } from "./lfs.mjs";
 import { WORKFLOWS_DIR } from "./handover.mjs";
 import { RUNNER_SESSION_ROOT, SESSION_CAPTURE_BYTES, SESSION_CAPTURE_MS, capturedSession, holdSession } from "./claude-runner.mjs";
 import { CODEX_RUNNER_SESSION_ROOT } from "./codex-runner.mjs";
@@ -1135,7 +1135,7 @@ export const progressWriter = (repo, issue, key, { token }) => ({
 export function latestCommit(dir, since) {
   if (!dir) return null;
   try {
-    const [sha, ct, subject] = execFileSync("git", ["-c", `safe.directory=${dir}`, "-C", dir, "log", "-1", "--format=%h%x00%ct%x00%s"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim().split("\0");
+    const [sha, ct, subject] = execFileSync("git", ["-c", `safe.directory=${dir}`, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C", dir, "log", "-1", "--format=%h%x00%ct%x00%s"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, env: { ...noReplace(process.env), GIT_TERMINAL_PROMPT: "0" } }).trim().split("\0");
     const at = Number(ct) * 1000;
     return sha && Number.isFinite(at) && at >= since - 1000 ? { sha, at, subject: subject ?? "" } : null;
   } catch {

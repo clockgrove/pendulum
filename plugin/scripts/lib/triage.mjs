@@ -31,6 +31,7 @@ import { deciderKeyState, openDecider } from "./decider.mjs";
 import { cleanLog, failedStep, failingStep, jobLog, listComments, logWindow, rest, stepLines } from "./github.mjs";
 import { TRIAGE_MODEL_DEFAULT, log, redactSecrets } from "./inputs.mjs";
 import { isSelf } from "./logic.mjs";
+import { noReplace } from "./lfs.mjs";
 import { drive } from "./steps.mjs";
 import { parseYaml } from "./yaml.mjs";
 
@@ -1214,7 +1215,8 @@ export function workflowFileReader({ repo, sha, token, cache = new Map(), dir = 
 /** A file at a commit of the clone at `dir`, or null when the clone does not have that commit or that path. */
 function gitShow(dir, sha, path) {
   return new Promise((done) => {
-    execFile("git", ["-c", `safe.directory=${dir}`, "-C", dir, "show", `${sha}:${path}`], { encoding: "utf8", maxBuffer: 8 << 20, timeout: 10_000 }, (e, out) => done(e ? null : out));
+    // The agent can write the clone's .git: no hook, fsmonitor or replaced object of its decides what is read (lfs.mjs noReplace).
+    execFile("git", ["-c", `safe.directory=${dir}`, "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-C", dir, "show", `${sha}:${path}`], { encoding: "utf8", maxBuffer: 8 << 20, timeout: 10_000, env: { ...noReplace(process.env), GIT_TERMINAL_PROMPT: "0" } }, (e, out) => done(e ? null : out));
   });
 }
 
