@@ -19,7 +19,7 @@ import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
 import { writeSandboxRecord } from "./launch.mjs";
-import { dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
+import { branchIssue, dailyCapWake, KEEP_LAUNCHES, queueHungMs, NOT_READY_STATUSES, RETRY_WAKE_MS, LAUNCH_JOB_MS, REVIEW_LABEL, launchJobState, lostLaunch, pendingMarkers, runGone, SWEEP_WAKE_KINDS, WAKE_SLACK_MS, wakeKinds, checksResume, doneRecord, doneTidies, launchedSince, marker, missedAnswer, questionFormOf, nextUtcMidnight, nextWake, parseWake, pooled, quotaWaiting, sandboxRecord, isSelf, selectReady, setSelf, stageHolds, startRetryAt, staleDecision, transientHold, refusalStreakAt, relationFacts, restartedAt, vendorEvidence, spendText, stopwatch, timingLine } from "./lib/logic.mjs";
 import { addBilling } from "./lib/usage.mjs";
 import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
@@ -28,7 +28,7 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, mergeReadyOne, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { WAIT_MAX_MS, announceStarts, clearRebaseWait, orderSiblings, prFinder, rebaseWaitReason, sayRebaseWait, sendBackOrder, siblingTrials } from "./lib/overlap.mjs";
+import { WAIT_MAX_MS, announceStarts, clearRebaseWait, objectiveOfPr, orderSiblings, prFinder, rebaseWaitReason, sayRebaseWait, sendBackOrder, siblingTrials } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeAutoAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { choiceOf } from "./lib/choice.mjs";
 import { readHolds } from "./lib/route-holds.mjs";
@@ -577,7 +577,7 @@ export function relaunchAfter({ record, flight }, since, now, { grace, failed = 
   return now - Date.parse(since) > RELAUNCH_GRACE_MS ? { relaunch: true } : { due: failed ? "start-retry" : grace, at: Date.parse(since) + RELAUNCH_GRACE_MS + 1000 };
 }
 
-export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null }) {
+export async function dispatch(inputs, { token, known = null, decisionRole = "dispatcher", notice = null, now = new Date(), dryRun = false, localSlots = null, localTake = null, localFull = null, localHeld = {}, localHold = null, localStopped = {}, localLive = null, localStopping = null, localMarked = null, adopt = false, failedLaunch = null, thirdPartyReads = null, readCache = null, kept = null, event = null, jobToken = null }) {
   const repo = repoOf(inputs.repo);
   // Whether this dispatcher is the sandbox route's: a cloud sandbox set (PENDULUM_SANDBOX) and a backend whose Objectives
   // run in it. A local loop's (serve) never is: its Objectives run on its box, so it writes no sandbox record, launch
@@ -596,6 +596,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // unchanged page answers 304, which GitHub's rate limit does not count. Writes ignore it.
   const opts = { token, notice, cache: readCache ?? new Map() };
   const cached = opts;
+  // An Actions tick (#1023) reads the Objectives' listing and their issues' comments and timelines with the job's
+  // GITHUB_TOKEN (`jobToken`: issues and Actions read, its own 1,000 calls an hour apart from the App's), their authors'
+  // access still read with the App's (github.mjs listComments `authors`). Writes, pull requests, checks, Projects and
+  // permission reads stay the App's.
+  const reads = jobToken ? { token: jobToken, cache: opts.cache, authors: opts } : opts;
   // Actions reads (live jobs, usage artifacts) use the job token (actions: read), which the App has not.
   const readToken0 = { token: inputs.githubToken || token, cache: opts.cache };
   const watch = stopwatch();
@@ -677,11 +682,29 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // last found it current was asked for.
   const keptReadsOf = kept ?? new Map();
   const listedAt = Date.now();
-  const listed = await listIssuesByLabel(repo, inputs.objectiveLabel, opts);
+  // The job token's own limit spent or refused: the App's token lists them.
+  const listed = await listIssuesByLabel(repo, inputs.objectiveLabel, reads).catch((e) => (reads === opts ? Promise.reject(e) : listIssuesByLabel(repo, inputs.objectiveLabel, opts)));
+  const routes = (i) => backend().trigger.routes(i);
   // A draft (pendulum:draft, lib/stop.mjs) is never run, its Objective label on or not: no pass below sees it. A Running
   // or In-review one (a person made a running Objective a draft) is stopped: the stopped pass tidies it.
-  const { drafts, issues, draftSkips } = draftSplit(listed, inputs.objectiveLabel, { named: inputs.issue, routes: (i) => backend().trigger.routes(i) });
+  const { drafts, issues: open, draftSkips } = draftSplit(listed, inputs.objectiveLabel, { named: inputs.issue, routes });
   if (drafts.length) log(`drafts (${DRAFT_LABEL}), never run though labelled ${inputs.objectiveLabel}: ${drafts.map((n) => `#${n}`).join(", ")}`);
+  // An Actions tick (`event`, #1023) reads nothing of a local loop's Objectives, and only the Objectives its event names
+  // (tickScope); a local loop's own tick reads every one. `readable`: the ones this tick may read on a later need (the
+  // Running count for a start, widen below).
+  // The sandbox route's vendor-outage hold reads every Running Objective's record before a start: full there (#1023).
+  const scope = event && !inputs.sandbox ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent }) : { full: true };
+  // A local loop's Objectives an Actions tick still reads, from the listing alone: on a full tick, one In review (a
+  // sibling an Action PR's send-back waits behind, overlap.mjs); on a scheduled one, one Running or In review that has
+  // not changed for the claim pause (its loop may never come back: the Action Blocks it, as before #1023).
+  const quiet = (i) => event?.name === "schedule" && Date.parse(i.updated_at) < new Date(now).getTime() - claimPause && labelNames(i).some((l) => l === PROJECTION.Running.label || l === PROJECTION["In review"].label);
+  const readsHere = (i) => routes(i) || (scope.full && labelNames(i).includes(PROJECTION["In review"].label)) || quiet(i);
+  const issues = event ? tickReads(open, scope, readsHere) : open;
+  const readable = event ? tickReads(open, { full: true }, readsHere) : open;
+  const narrowed = !scope.full;
+  if (narrowed) log(`${event.name} names ${scope.issues.map((n) => `#${n}`).join(", ")}: only ${issues.length ? issues.map((i) => `#${i.number}`).join(", ") : "the listing"} read this tick`);
+  // This route's Objectives a tick tends: an Actions tick none of a local loop's (#1023).
+  const tends = (i) => backend().trigger.tends(i) && (!event || readsHere(i));
   watch.mark("issues");
 
   // One explicit issue (workflow_dispatch) still obeys the state and blocking rules, not the caps.
@@ -702,7 +725,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     return { ...nothingDispatched(), skipped: [{ number: inputs.issue, reason: `not open with ${inputs.objectiveLabel}` }], reason: "not an objective" };
   }
   if (inputs.issue && stopCause(wanted[0], inputs.objectiveLabel) !== "restart") {
-    const events = await timelineOf(repo, inputs.issue, cached).catch(() => null);
+    const events = await timelineOf(repo, inputs.issue, reads).catch(() => null);
     const hold = await draftActivationHold(events, inputs.issue, inputs.objectiveLabel, mayGo);
     if (hold) {
       log(`  #${inputs.issue}: ${hold}`);
@@ -757,7 +780,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const reread = async (issue, extra = {}, { given = false } = {}) => {
     const n = issue.number;
     try {
-      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, ...extra });
+      const facts = await readFacts(repo, n, cached, { issue, openPr: (await openPrOf(n)) ?? null, label: inputs.objectiveLabel, holder: me.holder, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, pauseMs: claimPause, reads, ...extra });
       recon[n] = { facts, decision: reconcile(facts) };
       statuses[n] = recon[n].decision.state;
       const stamp = keptStamp(issue, facts.read, { given, listedAt });
@@ -777,10 +800,20 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // A few at a time (RELATION_READS); `known`: what a local loop read this tick for an Objective none of its stages
   // has touched since (serve's pendingReviews, #911), taken rather than read again.
   // One its listing shows unchanged since its last read (keptGiven, #996) takes that read rather than read it again.
-  await pooled(issues, RELATION_READS, async (issue) => {
-    const theirs = known?.get(issue.number) ?? null;
-    return reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(theirs ?? {}) }, { given: !!theirs });
-  });
+  const readIn = (list) =>
+    pooled(list, RELATION_READS, async (issue) => {
+      const theirs = known?.get(issue.number) ?? null;
+      return reread(issue, { ...(issue.comments === 0 ? { comments: [] } : {}), ...(await keptGiven(repo, keptReadsOf.get(issue.number), issue, cached)), ...(theirs ?? {}) }, { given: !!theirs });
+    });
+  await readIn(issues);
+  // A narrowed tick reads the rest of this route's Objectives once the Running count is needed (a start), for their
+  // states only: no pass acts on them this tick.
+  let factsRead = issues;
+  let widening = null;
+  const widen = () => (widening ??= readIn(readable.filter((i) => !issues.includes(i))).then(() => (factsRead = readable)));
+  // Running, as max_concurrent counts it: by the facts of each Objective read, by its state label for one this tick
+  // reads nothing of (a local loop's, whose loop draws it).
+  const runningNow = () => factsRead.filter((i) => statuses[i.number] === "Running").length + open.filter((i) => !factsRead.includes(i) && labelNames(i).includes(PROJECTION.Running.label)).length;
   wanted = wanted.filter((i) => recon[i.number] && (backend().trigger.routes(i) || adoptable(i)));
   /** Draw an Objective's state (reconcile.mjs project): the one write of its label and its card. */
   const draw = (n, state) => (dryRun ? null : project_(repo, n, state, opts, { board: project, card: cards[n], note: log }).then(() => ((cards[n] = PROJECTION[state].column), null), (e) => log(`  #${n}: state: ${String(e?.message || e).slice(0, 120)}`)));
@@ -965,7 +998,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         : s.read === "pr"
           ? findPr(repo, `pendulum/${issue.number}`, cached)
           : s.read === "comments"
-            ? listComments(repo, issue.number, cached)
+            ? listComments(repo, issue.number, reads)
             : objectiveDecisions(repo, { issue: issue.number, prNumber: s.prNumber }, cached, { quiet: !sandbox }),
     );
     if (found?.retry) retry(`#${issue.number}'s ${found.retry}`);
@@ -1131,7 +1164,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // read leaves the Objective as it is until a read succeeds). Used up, the dispatcher's own notice says so and mentions
   // the person, whatever the caps.
   if (relaunches) {
-    let busy = issues.filter((i) => statuses[i.number] === "Running").length;
+    // Counted at the first relaunch it decides (on a narrowed tick, every Objective of this route read first).
+    let busy = null;
     for (const issue of wanted) {
       const n = issue.number;
       if (!outageRelaunchable({ local: hasLocalLabel(issue), restarting: !!restarting[n], state: statuses[n] })) continue;
@@ -1149,6 +1183,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       if (await draftHeld(n, events)) continue;
       const d = await decideLost(issue, events, { lost: "outage", key: block.key });
       if (!d.block) {
+        if (busy === null) {
+          await widen();
+          busy = runningNow();
+        }
         const slot = relaunchSlot({ capped: dayCapped, busy, maxConcurrent: inputs.maxConcurrent });
         if (slot === "cap") {
           capHold(n);
@@ -1435,7 +1473,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           continue;
         }
       }
-      timelines[n] ??= await timelineOf(repo, n, cached).catch(() => null);
+      timelines[n] ??= await timelineOf(repo, n, reads).catch(() => null);
       const events = timelines[n];
       if (!events) {
         retry(`#${n}'s timeline`);
@@ -1540,7 +1578,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const pre = new Map();
     await pooled(issues.filter(owed), RELATION_READS, async (issue) => {
       try {
-        timelines[issue.number] ??= await timelineOf(repo, issue.number, cached).catch(() => null);
+        timelines[issue.number] ??= await timelineOf(repo, issue.number, reads).catch(() => null);
         let prRead = true;
         const open = await findPr(repo, `pendulum/${issue.number}`, opts).catch(() => ((prRead = false), null));
         const pr = open ? await getPrSettled(repo, open.number, opts).catch(() => null) : null;
@@ -1560,7 +1598,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // A restart waiting for its stage to stop: nothing merges, updates or sends it back meanwhile.
         if (restarting[issue.number]) continue;
         if (statuses[issue.number] !== "In review" || !recon[issue.number]) continue;
-        timelines[issue.number] ??= await timelineOf(repo, issue.number, cached).catch(() => null);
+        timelines[issue.number] ??= await timelineOf(repo, issue.number, reads).catch(() => null);
         if (await draftHeld(issue.number, timelines[issue.number])) continue;
         // Prefetched before any merge: once a PR of this tick has merged, the default branch moved, and what was read
         // against the old one (a rebase marker's `stuck`, a PR's mergeable state) is read again.
@@ -1822,7 +1860,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     const backToReview = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);
     const needsStage = async (s) => statuses[s.number] === "Running" || backToReview.has(mergeHow[s.number]) || ((await (prOfTick ??= prFinder(repo, opts, prsSeen))(s.number))?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
     const mergesLate = async (s) => twoAccounts(s) || personHeld.has(s.number) || cannotMerge.has(mergeHow[s.number]) || ((!!localHold?.(s) || (await routeHeld(s))) && (await needsStage(s)));
-    const sendOrder = dirty.length ? await sendBackOrder(repo, { dirty, issues, statuses, landed, stuck: mergesLate, prOf: (prOfTick ??= prFinder(repo, opts, prsSeen)), memo: siblingsRead, trials: trialsOf(), waitMaxMs: siblingWait }, opts, { log }) : [];
+    // A narrowed tick read no sibling's merge pass, which the release order waits on: its send-backs are a full pass's,
+    // the retry wake's.
+    if (dirty.length && narrowed) retry(`the send-backs of ${dirty.map((x) => `#${x.issue.number}`).join(", ")}, ordered on a full pass`);
+    const sendOrder = dirty.length && !narrowed ? await sendBackOrder(repo, { dirty, issues, statuses, landed, stuck: mergesLate, prOf: (prOfTick ??= prFinder(repo, opts, prsSeen)), memo: siblingsRead, trials: trialsOf(), waitMaxMs: siblingWait }, opts, { log }) : [];
     for (const { issue, pr, open, recent, already, rebaseWait, wait, since, gaveUp } of sendOrder) {
       if (wait) {
         rebaseHeld.push(issue.number);
@@ -1846,7 +1887,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("review");
   // max_concurrent caps the repository as a whole (LOCAL.md): the Running count is every route's Objectives (a local
   // loop's paused ones too, which stay Running), never only the ones this route picks from. Drafts are not in `issues`.
-  const running = issues.filter((i) => statuses[i.number] === "Running").length;
+  // A narrowed tick that may start one (a Queued Objective it read, or a send-back) reads every Objective of this route first.
+  if (narrowed && (sentBack.length || wanted.some((i) => statuses[i.number] === "Queued"))) await widen();
+  const running = runningNow();
+  // Oldest first: a Queued Objective this tick only widened to (its labels showed every slot taken) is a full pass's
+  // to weigh against the named one, so none starts here (#1023).
+  if (narrowed && running < inputs.maxConcurrent && readable.some((i) => !issues.includes(i) && statuses[i.number] === "Queued")) {
+    wanted = wanted.filter((i) => statuses[i.number] !== "Queued");
+    retry("a start a full pass weighs oldest first");
+  }
 
   const spendRead = await spend;
   const { spentToday, unknownToday, billingToday, usageError } = spendRead;
@@ -1904,7 +1953,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // until every pick is one a person started; a requeue or restart this tick, or one named by hand, was a person's go.
   const startChecked = new Set([...reset, ...restarted, ...(inputs.issue ? [inputs.issue] : [])]);
   const startRefused = async (n) => {
-    timelines[n] ??= await timelineOf(repo, n, cached).catch(() => null);
+    timelines[n] ??= await timelineOf(repo, n, reads).catch(() => null);
     const events = timelines[n];
     return drive(startSteps(n, events, { label: inputs.objectiveLabel, issue: wanted.find((issue) => issue.number === n) }), (s) =>
       s.retry ? retry(s.retry) : s.trust ? goTrust(events, n, mayGo)(s.trust.actor ?? null, s.trust) : refuseGo(n, events, s.refuse, "Queued"),
@@ -1943,7 +1992,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
   // waits is a conflicting PR's merge queue entry and its rebase (session.mjs queueAheadSteps, sendBackOrder above).
   // With sibling_hold off nothing is said of overlapping picks: they rebase when they conflict.
-  const order = !inputs.issue && picked.ready.length && inputs.siblingHold !== false ? await orderSiblings(repo, { issues, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
+  const order = !inputs.issue && picked.ready.length && inputs.siblingHold !== false ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
   // A PR sent back to rebase is nearest to merged: it takes a slot before new work.
   if (sentBack.length && !inputs.issue) {
     const slots = Math.max(0, inputs.maxConcurrent - running);
@@ -2087,7 +2136,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   let recent = [];
   if (!dryRun) {
     try {
-      recent = await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => []);
+      recent = (await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => [])).filter(tends);
       // Every closed one's card in one read, not one read each.
       const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
       // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
@@ -2095,7 +2144,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
       // One whose `finished` record this process has read or written (finishedSeen, by this close) is read no more.
       const ran = {};
       for (const c of recent) {
-        if (!backend().trigger.tends(c)) continue;
+        if (!tends(c)) continue;
         if (finishedSeen.has(closeKey(repo, c))) {
           ran[c.number] = { ran: true, finished: true };
           continue;
@@ -2113,7 +2162,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           if (ran[c.number].finished) finishedSeen.add(closeKey(repo, c));
         }
       }
-      for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends: (i) => backend().trigger.tends(i), ran })) {
+      for (const { number, labels, due } of doneTidies(recent, { cards, project: !!project, tends, ran })) {
         // Under a person's login (a local loop) the PR body keeps no finish block: the card on the issue is the record.
         const closed = recent.find((i) => i.number === number) ?? null;
         const usageToken = inputs.githubToken || token;
@@ -2195,7 +2244,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         });
         for (const issue of list) {
           const cause = stopCause(issue, inputs.objectiveLabel);
-          if (seen.has(issue.number) || (cause !== "unlabeled" && cause !== "draft") || !backend().trigger.tends(issue)) continue;
+          if (seen.has(issue.number) || (cause !== "unlabeled" && cause !== "draft") || !tends(issue)) continue;
           seen.add(issue.number);
           // A Running one's stop time is read only for it.
           const off = label === "pendulum:running" ? await (cause === "draft" ? labeledBy(repo, issue.number, DRAFT_LABEL, opts).then((e) => e?.at ?? null) : labelRemovedAt(repo, issue.number, inputs.objectiveLabel, opts)).catch(() => undefined) : null;
@@ -2215,7 +2264,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, rebaseHeld, thirdPartyResumed, accountResumed, queue, queueWatch, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, rebaseHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**
@@ -2370,6 +2419,54 @@ export function closedIssueTicks(eventName, payload, { objectiveLabel }) {
   return !summary || typeof summary.blocking !== "number" || summary.blocking > 0;
 }
 
+/**
+ * The Objective numbers an event names (#1023), or null when it names none a tick may stop at:
+ * - issues: the issue its label, its creation or its draft is on. Its close is null: the Objectives it blocked are
+ *   other issues, and so are a closed Objective's dependents.
+ * - issue_comment: the Objective commented on (a PR's comment names no branch here: null).
+ * - pull_request: a dequeued pendulum/<n> PR's Objective. A merge is null: it moves the default branch, so any other
+ *   In-review PR may be behind or conflict now.
+ * - pull_request_review: the pendulum/<n> PR's Objective.
+ * - check_suite, workflow_run: the pendulum/<n> branch's Objective. The default branch's or a merge group's is null: a
+ *   wait for the default branch may be any Objective's.
+ * - schedule, workflow_dispatch (a plain run, a wake, a job's last step, a failed launch) and any other: null.
+ * Only this repository's own branches count: a fork's pendulum/<n> is no Objective's.
+ */
+function eventNames(eventName, payload) {
+  const repoFull = payload.repository?.full_name ?? "";
+  const one = (n) => (Number.isSafeInteger(n) && n > 0 ? [n] : null);
+  if (eventName === "issues") return payload.action === "closed" ? null : one(payload.issue?.number);
+  if (eventName === "issue_comment") return payload.issue?.pull_request ? null : one(payload.issue?.number);
+  if (eventName === "pull_request") return payload.action === "dequeued" ? one(objectiveOfPr(payload.pull_request, repoFull)) : null;
+  if (eventName === "pull_request_review") return one(objectiveOfPr(payload.pull_request, repoFull));
+  if (eventName === "check_suite") return one(branchIssue(payload.check_suite?.head_branch));
+  if (eventName === "workflow_run") return payload.workflow_run?.head_repository?.full_name === repoFull ? one(branchIssue(payload.workflow_run.head_branch)) : null;
+  return null;
+}
+
+const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
+
+/**
+ * What an Actions tick reads (#1023): `{issues}`, the Objectives its event names (eventNames), or `{full: true}`, every
+ * Objective this route takes. Each tick is a new process with nothing cached, so reading every Objective cost a call or
+ * more for each, whatever woke it. `listed`: the open Objectives as listed, drafts out; `routes`: this route's;
+ * `maxConcurrent`: the repository's cap. GitHub keeps one pending run of the dispatcher (its concurrency group), so an
+ * event's run replaces a full tick still pending (a job's last step after its slot freed, an issue closing). A Queued
+ * Objective the event does not name, with a slot free, is the start that tick owed: full then. Both read from the
+ * listing (its state labels, GitHub's open blocker count), and only to choose what to read: every decision is still on
+ * the facts read.
+ */
+export function tickScope(eventName, payload, { listed = [], routes = () => true, maxConcurrent = Infinity } = {}) {
+  const named = eventNames(eventName, payload || {});
+  if (!named) return { full: true };
+  const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
+  const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l)) && !(i.issue_dependencies_summary?.blocked_by > 0));
+  return owed && running < maxConcurrent ? { full: true } : { issues: named };
+}
+
+/** The listed Objectives a tick reads (tickScope's `scope`): this route's only, never a local loop's, and of those the ones it names. */
+export const tickReads = (listed, scope, routes) => listed.filter((i) => routes(i) && (scope.full || scope.issues.includes(i.number)));
+
 /** The deadline kinds an event or a local loop owns: listed, never slept to on any repository. */
 const WAKE_OWNED = new Set(["launch-grace", "review-grace", "checks-grace", "answer-grace", "local-pause"]);
 
@@ -2456,7 +2553,8 @@ async function main() {
     return;
   }
   const failedLaunch = eventName === "workflow_dispatch" && /^[1-9]\d{0,9}$/.test(String(payload?.inputs?.failed_launch ?? "")) ? Number(payload.inputs.failed_launch) : null;
-  const result = await dispatch(inputs, { token, dryRun: args.dry_run === "true", failedLaunch }).finally(() =>
+  // The tick reads what its event names (tickScope), with the job token where no App permission is needed (#1023).
+  const result = await dispatch(inputs, { token, dryRun: args.dry_run === "true", failedLaunch, event: eventName ? { name: eventName, payload } : null, jobToken: inputs.githubToken || null }).finally(() =>
     // The tick's decision calls outside a stage that no record carried (the merge pass's edit and comment checks, an
     // answer check with no verdict): the dispatcher's decisions comment, before the job ends (decision-spend.mjs).
     flushDecisionSpend(repoOf(inputs.repo), { token }, { role: "dispatcher", dryRun: args.dry_run === "true" }),
@@ -2469,7 +2567,8 @@ async function main() {
   picksWritten = true;
   setOutput("count", String(named.length));
   setOutput("reason", result.reason || "");
-  setOutput("queue_watch", watchOutput(result.queueWatch));
+  // A narrowed tick's list holds only what it read: it would replace a full tick's pending watch (#1023).
+  setOutput("queue_watch", result.narrowed ? "" : watchOutput(result.queueWatch));
   // The dispatcher's own next tick: never from a dry run or a run named for one issue (it saw only that issue).
   const waits = result.deadlines || [];
   let wake = null;

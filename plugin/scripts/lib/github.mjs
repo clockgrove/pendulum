@@ -1099,7 +1099,6 @@ export async function openRecordIssue(repo, { label, color, description, title, 
   return issue;
 }
 
-/** An issue's or PR's comments, oldest first, their authors' push access verified for trustedAuthor (verifyAuthors). */
 // The comments of the issue a stage process runs on (#1021), read once and kept current from the answers to its own
 // writes (rest: noteCommentWrite), so a listing between two reads of the issue costs no call. Read again (`list` null)
 // at a read of the issue that shows any change since GitHub's last listing (noteIssueRead: another count, or an update
@@ -1173,12 +1172,14 @@ export function noteIssueRead(path, data) {
 }
 
 /**
- * The issue's comments, their authors verified (verifyAuthors). A mirrored issue's (mirrorComments) come from its kept
- * copy once read; `fresh: true` reads them from GitHub whatever is kept (a lease's read-back, takeLease).
+ * An issue's or PR's comments, oldest first, their authors' push access verified for trustedAuthor (verifyAuthors).
+ * A mirrored issue's (mirrorComments) come from its kept copy once read; `fresh: true` reads them from GitHub whatever
+ * is kept. `opts.authors`: the options those permission reads go with when the list itself is read with another token
+ * (the Actions job's, dispatch.mjs #1023, which may not read permissions).
  */
 export async function listComments(repo, number, opts) {
   const m = MIRRORS.get(issueKey(repo.full, number));
-  if (m?.list && !opts?.fresh) return verifyAuthors(repo, m.list.slice(), opts);
+  if (m?.list && !opts?.fresh) return verifyAuthors(repo, m.list.slice(), opts?.authors ?? opts);
   const writes = m?.writes;
   const list = (await rest(`repos/${repo.full}/issues/${number}/comments?per_page=100`, { ...opts, ...(m ? { cache: m.cache } : {}), paginate: true })) || [];
   // A write of this process's that landed while the list was read may be missing from it: kept only when none did.
@@ -1186,7 +1187,7 @@ export async function listComments(repo, number, opts) {
     m.list = list.slice();
     m.known = Math.max(0, ...list.map(stampOf));
   }
-  return verifyAuthors(repo, list, opts);
+  return verifyAuthors(repo, list, opts?.authors ?? opts);
 }
 
 /**
@@ -1305,9 +1306,9 @@ export async function listReviews(repo, number, opts) {
   return verifyAuthors(repo, (await rest(`repos/${repo.full}/pulls/${number}/reviews?per_page=100`, { ...opts, paginate: true })) || [], opts);
 }
 
-/** An issue's or PR's timeline (label events and comments), its commenters' push access verified for trustedAuthor (verifyAuthors). */
+/** An issue's or PR's timeline (label events and comments), its commenters' push access verified for trustedAuthor (verifyAuthors, with `opts.authors` as listComments). */
 export async function listTimeline(repo, number, opts) {
-  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], opts);
+  return verifyAuthors(repo, (await rest(`repos/${repo.full}/issues/${number}/timeline?per_page=100`, { ...opts, paginate: true })) || [], opts?.authors ?? opts);
 }
 
 /**

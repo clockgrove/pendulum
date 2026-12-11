@@ -129,7 +129,7 @@ Silence alone kills no harness. Every 30 minutes Pendulum checks each running ha
 - **a command is open** and no process the harness started used CPU or I/O. A long silent build runs on until the wall clock. Work outside its processes (Docker containers, a remote build) counts as no progress.
 - **no command is open** on Claude Code or Copilot, whose model output streams as it arrives. Codex ends a stalled stream itself, so its silence decides nothing.
 
-The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board column show the state to you. Pendulum reads state from the issue, PR and its own records, never from these labels. The plan comment is the harness's checklist, ticked as it goes, and ends with the plan ledger.
+The state labels (`pendulum:running`, `pendulum:in-review`, `pendulum:blocked`, `pendulum:question`) and the board show you the state. Pendulum reads it from the issue, PR and its records; only the Action counts a `pendulum:local` Objective's label toward `max_concurrent`. The plan comment is the harness's checklist, ticked as it goes, and ends with the plan ledger.
 
 ## An Objective's lifecycle
 
@@ -161,7 +161,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 ## Blocked and Question
 
-When Pendulum needs you, it does all the work it can and then hands the Objective back in one of two states. Neither holds up the queue.
+When Pendulum needs you, it does what it can, then hands the Objective back in one of two states. Neither holds up the queue.
 
 - **Blocked:** Pendulum could not finish. The issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. A Question about another repository comes on the issue, with no PR.
