@@ -4,7 +4,7 @@
 // and a refusal one meaning, whoever met it.
 import { getPr, prComment, rest, transientError, updatePrBranch, githubNow } from "./github.mjs";
 import { log } from "./inputs.mjs";
-import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS } from "./reconcile.mjs";
+import { STATES, prFact, project, readFacts, reconcile, releaseLease, renewLease, self, takeLease, writeExit, writes, LEASE_RENEW_MS, renewEvery, renewalNext } from "./reconcile.mjs";
 import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice } from "./session.mjs";
 import { bookLedger } from "./handoff.mjs";
 
@@ -82,29 +82,26 @@ export async function beginStage(repo, issue, stage, opts, { read = {}, sleep = 
 }
 
 /**
- * Keep this stage's lease alive while it runs: renewed every LEASE_RENEW_MS, unless its parent holds and renews it (a
+ * Keep this stage's lease alive while it runs: renewed every LEASE_RENEW_MS (a failed renewal sooner: renewEvery), unless its parent holds and renews it (a
  * local loop's stage: PENDULUM_LEASE_HOLDER on the local route). A renewal that finds another holder calls `onLost`.
  * Returns `stop()`, which ends the renewals (awaited: none writes after it).
  */
 export function keepLease(repo, issue, who, action, opts, { onLost = () => {}, env = process.env, renewMs = LEASE_RENEW_MS } = {}) {
   if (who.route === "local" && env.PENDULUM_LEASE_HOLDER) return async () => {};
-  let renewing = null;
-  const timer = setInterval(() => {
-    if (renewing) return;
-    renewing = renewLease(repo, issue, { ...who, action }, opts)
-      .then((r) => {
-        if (!r.ok && !r.unread) onLost(r.lost);
-      })
-      .catch((e) => log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}`))
-      .finally(() => {
-        renewing = null;
-      });
-  }, renewMs);
-  timer.unref?.();
-  return async () => {
-    clearInterval(timer);
-    await renewing;
-  };
+  return renewEvery(
+    () =>
+      renewLease(repo, issue, { ...who, action }, opts).then(
+        (r) => {
+          if (!r.ok && !r.unread) onLost(r.lost);
+          return renewalNext(r);
+        },
+        (e) => {
+          log(`#${issue} lease: ${String(e?.message || e).slice(0, 120)}; tried again in a minute`);
+          return "retry";
+        },
+      ),
+    { everyMs: renewMs },
+  );
 }
 
 /** Release this stage's lease as it ends, unless its parent holds it (keepLease): a local loop releases its own. */
