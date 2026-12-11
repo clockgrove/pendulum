@@ -1186,7 +1186,9 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   for (const line of text.split("\n")) {
     let t = NaN;
     try {
-      t = Date.parse(JSON.parse(line)?.written_at);
+      const e = JSON.parse(line);
+      // Claude Code stamps its own lines `timestamp`, the lines it relays `written_at`.
+      t = Date.parse(e?.timestamp ?? e?.written_at);
     } catch {
       continue;
     }

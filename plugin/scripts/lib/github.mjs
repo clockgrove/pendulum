@@ -725,21 +725,30 @@ export function editedComment(method, path) {
  */
 export const commentEditRoute = ({ id, spent, node }) => (id !== null && spent && typeof node === "string" ? "graphql" : "rest");
 /** Edit issue comment `id` to `body` through GraphQL, as REST would answer it: {id, node_id, body, updated_at}; null when it did not land. */
-async function editByGraphql(id, body, token) {
+async function editByGraphql(id, body, { token, deadlineAt, signal }) {
   const node = commentNodes.get(id);
-  const d = await graphql("mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { issueComment { databaseId body updatedAt } } }", { id: node, body }, { token, noRateWait: true }).catch((e) => {
+  // No databaseId asked for: a comment's id is past GraphQL's 32-bit Int, and the REST id is known.
+  const d = await graphql("mutation($id: ID!, $body: String!) { updateIssueComment(input: {id: $id, body: $body}) { issueComment { body updatedAt } } }", { id: node, body }, { token, noRateWait: true, deadlineAt, signal }).catch((e) => {
     log(`GitHub PATCH issues/comments/${id} through GraphQL, the core REST quota spent: ${String(e?.message || e).slice(0, 120)}`);
     return null;
   });
   const c = d?.updateIssueComment?.issueComment;
-  return c ? { id: c.databaseId ?? id, node_id: node, body: c.body, updated_at: c.updatedAt } : null;
+  return c ? { id, node_id: node, body: c.body, updated_at: c.updatedAt } : null;
 }
+
+/** Whether `token`'s quota for `path` is spent as this process last met it (#1019: a card waits to move till it is not). */
+export const restSpent = (path, token) => spentUntil(quotaKey(`${API()}/${path}`, tokenOf(token))) !== null;
 
 export async function rest(path, { method = "GET", body, token, paginate = false, raw = false, maxBytes = 0, deadlineAt = Infinity, landed = null, noRateWait = false, cache = null, signal = null, stopSignal = null, onLink = null } = {}) {
   const edited = editedComment(method, path);
-  const viaGraphql = (spent) => (commentEditRoute({ id: edited, spent, node: commentNodes.get(edited) }) === "graphql" && typeof body?.body === "string" ? editByGraphql(edited, body.body, token) : Promise.resolve(null));
   const ends = [signal, stopSignal].filter(Boolean);
   const ended = ends.length > 1 ? AbortSignal.any(ends) : (ends[0] ?? null);
+  // A stopped process writes nothing more through GraphQL either, and its waits end with the stop.
+  const viaGraphql = (spent) => {
+    if (commentEditRoute({ id: edited, spent, node: commentNodes.get(edited) }) !== "graphql" || typeof body?.body !== "string") return Promise.resolve(null);
+    stopSignal?.throwIfAborted();
+    return editByGraphql(edited, body.body, { token, deadlineAt, signal: ended });
+  };
   let url = /^https?:/.test(path) ? path : `${API()}/${path.replace(/^\//, "")}`;
   const accept = raw ? raw.replace(/^Accept:\s*/i, "") : "application/vnd.github+json";
   const again = againFor(method, path, url, body, landed, { token, signal, deadlineAt });
@@ -917,7 +926,7 @@ export function graphqlError(status, headers, data, text) {
  * GraphQL call with fetch; `variables` are passed as JSON. A query is retried like a REST read; a mutation like a
  * create (createAgain, with the caller's optional `landed`). `deadlineAt`, `noRateWait` and a 401's refresh as for rest.
  */
-export async function graphql(query, variables = {}, { token, deadlineAt = Infinity, landed = null, noRateWait = false } = {}) {
+export async function graphql(query, variables = {}, { token, deadlineAt = Infinity, landed = null, noRateWait = false, signal = null } = {}) {
   const url = graphqlUrl();
   const quota = quotaKey(url, tokenOf(token));
   let sent = { token: null, at: 0 };
@@ -925,7 +934,7 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     sent = { token: await currentToken(token), at: Date.now() };
     let res;
     try {
-      res = await call(url, { method: "POST", body: { query, variables }, token: sent.token });
+      res = await call(url, { method: "POST", body: { query, variables }, token: sent.token, signal });
     } catch (e) {
       throw transportError("graphql", e, await fetchFailureCode(e, url));
     }
@@ -944,7 +953,7 @@ export async function graphql(query, variables = {}, { token, deadlineAt = Infin
     return { data: data?.data };
   };
   const again = isMutation(query) ? createAgain(landed) : async () => true;
-  const res = await refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota }));
+  const res = await refreshedOn401("graphql", token, () => sent, () => withRetry("graphql", one, again, { deadlineAt, noRateWait, origin: new URL(url).origin, quota, signal }));
   return LANDED in res ? res[LANDED] : res.data;
 }
 

@@ -54,6 +54,7 @@ import {
   queueCheckTimeout,
   requestReviewers,
   rest,
+  restSpent,
   setDraft,
   upsertComment,
   onCommentPosted,
@@ -1127,6 +1128,7 @@ export const progressWriter = (repo, issue, key, { token }) => ({
   post: (body) => rest(`repos/${repo.full}/issues/${issue}/comments`, { method: "POST", body: { body: `${key}\n${body}` }, token }),
   remove: (id) => rest(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }),
   removeNow: (id) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "DELETE", token }, { ms: STOP_WRITE_MS }),
+  spent: () => restSpent(`repos/${repo.full}/issues/${issue}/comments`, token),
   patch: async (id, body) => (await rest(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }))?.id ?? id,
   writeNow: (id, body) => restSync(`repos/${repo.full}/issues/comments/${id}`, { method: "PATCH", body: { body: `${key}\n${body}` }, token }, { ms: STOP_WRITE_MS }),
 });
@@ -1340,7 +1342,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   };
   const write = async () => {
     // A newer comment of Pendulum's on the issue (#1018): the card is posted again below it, then the one above deleted.
-    const moving = moveDue && commentId !== null ? commentId : null;
+    // Not while the core quota is spent: a post has no GraphQL route here, an edit has (github.mjs commentEditRoute).
+    const moving = moveDue && commentId !== null && !out.spent?.() ? commentId : null;
     if (moving !== null) {
       moveDue = false;
       moved = true;

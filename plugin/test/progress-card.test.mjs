@@ -657,7 +657,7 @@ test("#1019: with the core REST quota spent, comment edits go through GraphQL, a
   writeFileSync(join(usage, STAGE_RECORD), JSON.stringify(processRecord()));
   const command = "pnpm -s test test/release/concurrent.test.ts > $PENDULUM_STATE_DIR/c.log 2>&1";
   const stream = [
-    { type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command, run_in_background: true } }] }, written_at: "2026-12-11T05:31:00.000Z" },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash", input: { command, run_in_background: true } }] }, timestamp: "2026-12-11T05:31:00.000Z" },
     { type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tu1", description: command, task_type: "local_bash", written_at: "2026-12-11T05:31:00.000Z" },
     { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: command }], written_at: "2026-12-11T05:31:01.000Z" },
     { type: "result", subtype: "success", total_cost_usd: 1, written_at: "2026-12-11T05:32:00.000Z" },
