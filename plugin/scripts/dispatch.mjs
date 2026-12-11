@@ -2140,7 +2140,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   let recent = [];
   if (!dryRun) {
     try {
-      recent = closedHere((await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => [])).filter(tends), scope);
+      recent = closedHere((await recentlyClosedByLabel(repo, inputs.objectiveLabel, 48, opts).catch(() => [])).filter(tends), scope, { sweep: !event || event.name === "schedule", now: new Date(now).getTime() });
       // Every closed one's card in one read, not one read each.
       const cards = project && recent.length ? await projectStatuses(project, repo, recent.map((c) => c.number), opts) : {};
       // Whether each one's finish is due is read from its exit records (reconcile.mjs: a closed issue with records whose
@@ -2202,8 +2202,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
   }
   // Late threads (#885, #995): a review thread that lands on a merged Objective PR after its finish card was written is
-  // named on that card by the next tick that sees the PR changed and reads that Objective (a full tick, or one whose
-  // event names it: #1023), never only by the run its own review event started (GitHub drops a pending run its
+  // named on that card by the next tick that sees the PR changed and reads that Objective (the scheduled tick, or one
+  // whose Done pass reads it: closedHere, #1023, #1038), never only by the run its own review event started (GitHub drops a pending run its
   // concurrency group replaces). Of the Objectives closed in the Done window that this
   // route writes cards for, one read of the closed PRs changed since the oldest close finds the cards that could be
   // stale (lateThreadPrs); only theirs have their threads read.
@@ -2466,16 +2466,22 @@ export function tickScope(eventName, payload, { listed = [], routes = () => true
   if (!named) return { full: true };
   const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
   const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l)) && !(i.issue_dependencies_summary?.blocked_by > 0));
-  return owed && running < maxConcurrent ? { full: true } : { issues: named };
+  return owed && running < maxConcurrent ? { full: true, issues: named } : { issues: named };
 }
 
+/** How long after its close a closed Objective's finish counts as possibly due on any Actions tick (closedHere, #1038). */
+export const DONE_FRESH_MS = 60 * 60_000;
 /**
- * The closed Objectives a tick's Done pass reads (#1023): every one on a full tick; on a narrowed one, those its event
- * names and those still carrying a state label (the listing shows their tidy is owed: the close's own full tick may
- * have been replaced by this one in the dispatcher's concurrency group). Each tick is a new process, so each one read
- * costs a comment read; the scheduled tick still sweeps them all.
+ * The closed Objectives a tick's Done pass reads (#1023, #1038). Each Actions tick is a new process, so each one read
+ * costs a comment read. The scheduled tick, and a local loop (`sweep`), read every one in the window. Any other tick
+ * reads those whose finish may still be due, judged from the listing: the ones its event names (full or not), the
+ * ones still carrying a state label (their tidy is owed: the close's own tick may have been replaced by this one in
+ * the dispatcher's concurrency group), and the ones closed within DONE_FRESH_MS of `now` (ms).
  */
-export const closedHere = (recent, scope) => (scope.full ? recent : recent.filter((c) => scope.issues.includes(c.number) || labelNames(c).some((l) => STATE_LABELS.includes(l))));
+export const closedHere = (recent, scope, { sweep = false, now = Date.now() } = {}) =>
+  sweep
+    ? recent
+    : recent.filter((c) => scope.issues?.includes(c.number) || labelNames(c).some((l) => STATE_LABELS.includes(l)) || now - Date.parse(c.closed_at) < DONE_FRESH_MS);
 /** The listed Objectives a tick reads (tickScope's `scope`): this route's only, never a local loop's, and of those the ones it names. */
 export const tickReads = (listed, scope, routes) => listed.filter((i) => routes(i) && (scope.full || scope.issues.includes(i.number)));
 
