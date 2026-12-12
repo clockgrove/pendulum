@@ -220,12 +220,13 @@ export async function ordered(repo, issue, facts, ctx, kind, opts) {
   const head = ctx.prData?.head?.sha ?? facts.pr.head ?? null;
   // Without auto_merge a person merges, in the order they choose: nothing Pendulum does waits on a sibling's merge.
   if (!head || !facts.autoMerge) return null;
-  // The merge pass just read the order for this head and found nothing ahead (session.mjs mergeSteps `ordered`).
+  // The merge pass just read the order for this head and found nothing ahead (session.mjs mergeSteps `ordered`); its note
+  // says Pendulum is merging it.
   if (kind === "merge" && facts.merge?.report?.ordered === true) return null;
   try {
     const queue = ctx.merge?.queue ?? facts.queue;
     const strict = kind === "merge" && !queue ? (ctx.merge?.strict === undefined ? await strictUpToDate(repo, opts) : ctx.merge.strict) : false;
-    const held = await orderGate(repo, { issue, prNumber: facts.pr.number, head, turns: strict === true, objectiveLabel: ctx.merge?.objectiveLabel ?? "pendulum:objective", kind, trials: ctx.merge?.trials }, opts, { log });
+    const held = await orderGate(repo, { issue, prNumber: facts.pr.number, head, turns: strict === true, objectiveLabel: ctx.merge?.objectiveLabel ?? "pendulum:objective", kind, trials: ctx.merge?.trials, memo: ctx.merge?.memo }, opts, { log });
     if (!held) return null;
     log(`  #${issue}: PR #${facts.pr.number}: ${orderWaitReason(held, kind)}`);
     return { action: "wait", held, why: orderWaitReason(held, kind) };

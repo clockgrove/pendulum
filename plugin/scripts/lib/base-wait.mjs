@@ -127,7 +127,7 @@ export async function baseWaitState({ repo, pr, wait, opts, reads = new Map() })
 /**
  * How a base wait's resume refreshes the PR's red (pure): "update" (GitHub's update-branch: the default branch moved
  * since the wait, `state.tip` is not `wait.sha`, and the merge order holds nothing, `held` null), "held" (it moved, but
- * the merge order holds the update: its jobs are rerun instead) or "rerun" (it did not move).
+ * the merge order holds the update, or could not be read: the wait stays) or "rerun" (it did not move).
  */
 export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait.sha ? "rerun" : held ? "held" : "update");
 
@@ -141,13 +141,16 @@ export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait
  * {resumed: false, why} (a person, or a later tick, takes it). Otherwise the review label goes back on, the record is
  * removed and the result is {resumed: true}. Throws when the label cannot be put back (the next tick tries again).
  * The update goes through the merge order first (`ordered`: act.mjs ordered, null when nothing holds it): a PR it holds
- * (a sibling ahead conflicts, or it is not its turn) is not updated, and its failed jobs are rerun instead (baseRefresh).
+ * (a sibling ahead conflicts, or it is not its turn), or whose order could not be read, is neither updated nor rerun,
+ * and the result is {resumed: false, why}: the wait and its record stay, the review label stays off (baseRefresh).
  */
 export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken = opts.token, ordered = async () => null }) {
   if (state.resume === "green") {
     let refreshed = "";
     const how = baseRefresh({ state, wait, held: state.tip !== wait.sha ? await ordered() : null });
-    if (how === "held") log(`PR #${pr.number}: the merge order holds its update-branch; rerunning its failed jobs instead`);
+    // Held by the merge order (or the order unread): no update, and no rerun of the old jobs on the old merge commit;
+    // the wait stays, and a later tick resumes it once nothing holds it.
+    if (how === "held") return { resumed: false, why: `the merge order holds its update with ${wait.branch}` };
     if (how === "update") {
       refreshed = await updatePrBranch(repo, pr.number, opts).then(
         () => `PR #${pr.number} updated with ${wait.branch}`,

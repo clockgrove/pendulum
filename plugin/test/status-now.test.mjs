@@ -56,7 +56,7 @@ test("waiting on a required check: its name, the head and the oldest pending req
 });
 
 test("waiting on another Objective: the sibling ahead in the merge order, its PR and the wait's kind, from Pendulum's own overlap note", () => {
-  const note = orderNote({ issue: 911, prNumber: 915, hold: { on: 902, pr: 905, why: "conflict", files: ["a.mjs"] }, now: at("2026-12-09T20:00:00Z") });
+  const note = orderNote({ issue: 911, prNumber: 915, head: SHA, hold: { on: 902, pr: 905, why: "conflict", files: ["a.mjs"] }, now: at("2026-12-09T20:00:00Z") });
   const comments = [{ user: ME, html_url: "n1", body: `${overlapMarker(911, note.kind)}\n${note.text}` }];
   const now = nowOf({ state: "In review", number: 911, wait: overlapOf(comments, 911, own) });
   assert.deepEqual([now.kind, now.issues, now.wait, now.on, now.since, now.url], ["waiting-on", ["#902"], "mergewait", 905, "2026-12-09T20:00:00Z", "n1"]);

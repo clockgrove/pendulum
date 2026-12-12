@@ -28,7 +28,7 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { announceStarts, notePersonWait, objectiveOfPr, orderGate, orderSiblings, prFinder, siblingTrials } from "./lib/overlap.mjs";
+import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
@@ -690,7 +690,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // (tickScope); a local loop's own tick reads every one. `readable`: the ones this tick may read on a later need (the
   // Running count for a start, widen below).
   // The sandbox route's vendor-outage hold reads every Running Objective's record before a start: full there (#1023).
-  const scope = event && !inputs.sandbox ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent }) : { full: true };
+  const scope = event && !inputs.sandbox ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent, objectiveLabel: inputs.objectiveLabel }) : { full: true };
   // A local loop's Objectives an Actions tick still reads, from the listing alone: on a full tick, one In review (a
   // sibling a start's overlap note names, overlap.mjs); on a scheduled one, one Running or In review that has
   // not changed for the claim pause (its loop may never come back: the Action Blocks it, as before #1023).
@@ -1527,7 +1527,12 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // Whether the default branch requires up-to-date branches (github.mjs strictUpToDate), read once a tick with no merge
   // queue: the merge order's turns. Unread, each merge pass and branch update reads it again itself.
   const strict = queue ? false : await strictUpToDate(repo, reads).catch(() => undefined);
-  if (strict === null) log("the default branch's protection cannot be read with this token (Administration: read) and its rules require no up-to-date branch: Pendulum's PRs merge without turns");
+  // The merge order's reads of this tick (overlap.mjs orderIO `memo`): the one listing of open PRs, the issues as listed,
+  // and each Objective's comments as its facts read them; what the tick writes is laid over them.
+  const listedBy = new Map(listed.map((i) => [i.number, i]));
+  const memo = { openPrs: () => openPrOf.all(), issue: (n) => listedBy.get(n), comments: (n) => recon[n]?.facts.read?.comments };
+  // How many order notes the tick has ended so far (overlap.mjs orderReleases): one ended while a PR waited wakes it.
+  const releasedBefore = orderReleases();
   // The tick's trial merges of PR heads (overlap.mjs siblingTrials), in one scratch mirror made at the first one.
   let trialsTick = null;
   const trialsOf = () => (trialsTick ??= siblingTrials(repo, opts));
@@ -1668,7 +1673,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           if (dryRun) continue;
           try {
             // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
-            const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
+            const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
             const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
@@ -1706,8 +1711,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           }
           if (how === "waiting") {
             log(`  #${issue.number}: PR #${open.number}: its review waits until one account label is left`);
-            // A wait on a person: recorded on the issue, so the merge order holds no sibling behind it.
-            await notePersonWait(repo, { issue, pr, reason: `its review waits: ${routeTwoLine(accountPin(issue.labels).two)}` }, opts, { log });
             continue;
           }
           // Stale: removed, and the PR is handled as any In-review PR below.
@@ -1773,7 +1776,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) });
         if (sendHeld === "accounts") {
           log(`  #${issue.number}: PR #${open.number} needs a rebase, but ${routeTwoLine(accountPin(issue.labels).two)}`);
-          if (!dryRun) await notePersonWait(repo, { issue, pr, reason: `its rebase waits: ${routeTwoLine(accountPin(issue.labels).two)}` }, opts, { log });
+          // Its rebase waits for a person: Pendulum no longer drives it, so no sibling waits for it in the merge order.
+          if (!dryRun) await endDrive(repo, issue.number, opts, { memo, log });
           continue;
         }
         if (sendHeld === "retry") {
@@ -1787,7 +1791,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           const head = pr.head?.sha;
           const held =
             ["update branch", "send back"].includes(d.action) && inputs.autoMerge && head
-              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, trials: trialsOfPr, write: false }, opts).catch(() => ({ why: "unread" }))
+              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, trials: trialsOfPr, memo, write: false }, opts).catch(() => ({ why: "unread" }))
               : null;
           if (held) orderHeld.push(n);
           else if (d.action === "update branch") updated.push(n);
@@ -1806,7 +1810,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           queueTimeout = await queueTimeoutMin(repo, opts);
           hungMs = queueHungMs(queueTimeout);
         }
-        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
+        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
         // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
         // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
         const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;
@@ -1835,6 +1839,12 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
     }
   } finally {
     trialsTick?.close();
+  }
+  // A PR the order held this tick whose holder stopped being driven later in the same tick (its note ended: overlap.mjs
+  // orderReleases) is read again at once, by a retry wake, not at the next cron.
+  if (orderHeld.length && orderReleases() > releasedBefore) {
+    if (!deadlines.some((d) => d.kind === "retry")) due(null, "retry", now.getTime() + RETRY_WAKE_MS);
+    log(`the merge order held ${orderHeld.map((n) => `#${n}`).join(", ")} while a PR it waited for stopped being driven; a retry is due`);
   }
 
   watch.mark("review");
@@ -2375,22 +2385,25 @@ export function closedIssueTicks(eventName, payload, { objectiveLabel }) {
 /**
  * The Objective numbers an event names (#1023), or null when it names none a tick may stop at:
  * - issues: the issue its label, its creation or its draft is on. Its close is null: the Objectives it blocked are
- *   other issues, and so are a closed Objective's dependents.
+ *   other issues, and so are a closed Objective's dependents. So is a stop (overlap.mjs STOP_LABELS on, or the
+ *   Objective label off): PRs the merge order held behind it go now (#1101).
  * - issue_comment: the Objective commented on (a PR's comment names no branch here: null).
- * - pull_request: a dequeued pendulum/<n> PR's Objective. A merge is null: it moves the default branch, so any other
- *   In-review PR may be behind or conflict now.
+ * - pull_request: none. A merge moves the default branch, so any other In-review PR may be behind or conflict now; a
+ *   dequeue may release PRs the merge order held behind it.
  * - pull_request_review: the pendulum/<n> PR's Objective.
  * - check_suite, workflow_run: the pendulum/<n> branch's Objective. The default branch's or a merge group's is null: a
  *   wait for the default branch may be any Objective's.
  * - schedule, workflow_dispatch (a plain run, a wake, a job's last step, a failed launch) and any other: null.
  * Only this repository's own branches count: a fork's pendulum/<n> is no Objective's.
  */
-function eventNames(eventName, payload) {
+function eventNames(eventName, payload, objectiveLabel) {
   const repoFull = payload.repository?.full_name ?? "";
   const one = (n) => (Number.isSafeInteger(n) && n > 0 ? [n] : null);
-  if (eventName === "issues") return payload.action === "closed" ? null : one(payload.issue?.number);
+  const label = payload.label?.name;
+  const stop = (payload.action === "labeled" && STOP_LABELS.has(label)) || (payload.action === "unlabeled" && label === objectiveLabel);
+  if (eventName === "issues") return payload.action === "closed" || stop ? null : one(payload.issue?.number);
   if (eventName === "issue_comment") return payload.issue?.pull_request ? null : one(payload.issue?.number);
-  if (eventName === "pull_request") return payload.action === "dequeued" ? one(objectiveOfPr(payload.pull_request, repoFull)) : null;
+  if (eventName === "pull_request") return null;
   if (eventName === "pull_request_review") return one(objectiveOfPr(payload.pull_request, repoFull));
   if (eventName === "check_suite") return one(branchIssue(payload.check_suite?.head_branch));
   if (eventName === "workflow_run") return payload.workflow_run?.head_repository?.full_name === repoFull ? one(branchIssue(payload.workflow_run.head_branch)) : null;
@@ -2409,8 +2422,8 @@ const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "st
  * listing (its state labels, GitHub's open blocker count), and only to choose what to read: every decision is still on
  * the facts read.
  */
-export function tickScope(eventName, payload, { listed = [], routes = () => true, maxConcurrent = Infinity } = {}) {
-  const named = eventNames(eventName, payload || {});
+export function tickScope(eventName, payload, { listed = [], routes = () => true, maxConcurrent = Infinity, objectiveLabel = "pendulum:objective" } = {}) {
+  const named = eventNames(eventName, payload || {}, objectiveLabel);
   if (!named) return { full: true };
   const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
   const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l)) && !(i.issue_dependencies_summary?.blocked_by > 0));

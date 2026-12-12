@@ -10,9 +10,10 @@
 // Pendulum already has: an open PR's changed files (GitHub's list) and the plan comment's `Files:` lines
 // (pendulum-objective-plan). An Objective with neither (a first run before its plan) has unknown files: it overlaps
 // nothing at its start.
-import { getIssue, listComments, listReviews, rest } from "./github.mjs";
+import { getIssue, githubNow, listComments, listReviews, rest } from "./github.mjs";
 import { planOf } from "./handoff.mjs";
-import { STATE_LABELS, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
@@ -116,8 +117,8 @@ export function besideNote(n, hold = false) {
 /** The overlap comment's text once a waiting Objective's wait is over. */
 export const clearedNote = (on) => `Pendulum: this Objective no longer waits for #${on}.`;
 
-/** The note that replaces a wait note `old` (overlapOf) once it ends: `{kind, text}`. */
-const clearedOf = (n, old) => ({ kind: `cleared-${old.on}`, text: old.kind === PERSON_KIND ? `Pendulum: #${n}'s merge no longer waits on a person.` : clearedNote(old.on) });
+/** The note that replaces an order note `old` (overlapOf, a DRIVE_KINDS one) once Pendulum no longer drives the PR: `{kind, text}`. */
+const clearedOf = (n, old) => (WAIT_KINDS.includes(old.kind) ? { kind: `cleared-${old.on}`, text: clearedNote(old.on) } : { kind: `cleared-${n}`, text: `Pendulum: no stage of this Objective runs and Pendulum is not merging its PR now, so no other PR waits for it in the merge order.` });
 
 // What was read, across ticks of one process (a local loop's serve keeps its process; an Actions tick starts empty):
 // an issue's comments while its `updated_at` and comment count stay, a PR's files while its head stays.
@@ -206,18 +207,19 @@ export const objectiveOfPr = (pr, repoFull) => (pr?.head?.repo?.full_name?.toLow
 
 export function prFinder(repo, opts, known = {}) {
   let listed = null;
-  return async (n) => {
-    if (Object.hasOwn(known, n)) return known[n];
-    listed ??= rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true }).then((all) => {
+  const load = () =>
+    (listed ??= rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true }).then((all) => {
       const out = new Map();
       for (const pr of all || []) {
         const n = objectiveOfPr(pr, repo.full);
         if (n) out.set(n, pr);
       }
       return out;
-    });
-    return (await listed).get(n) ?? null;
-  };
+    }));
+  const find = async (n) => (Object.hasOwn(known, n) ? known[n] : ((await load()).get(n) ?? null));
+  /** Every open PR of Pendulum's from the same one listing, each `{issue, pr}`: the merge order's "open-prs" answer. */
+  find.all = async () => [...(await load())].map(([issue, pr]) => ({ issue, pr }));
+  return find;
 }
 
 /**
@@ -235,29 +237,49 @@ export async function knownFiles(repo, issue, opts, prOf) {
   return { files: files.length ? files : null, comments: all };
 }
 
-/** The overlap comment's marker: its kind (`beside`, `cleared-<sibling>`, or a wait's `<WAIT_KINDS>-<sibling>-<since, epoch s>-<sibling's PR>`), read by overlapOf. */
+/**
+ * The overlap comment's marker: its kind (`beside`, `cleared-<sibling>`, or the merge order's
+ * `<DRIVE_KINDS>-<sibling, or the Objective itself>-<since, epoch s>-<that one's PR>-<the PR's head>`), read by overlapOf.
+ */
 export const overlapMarker = (n, kind) => marker(n, "overlap", kind);
 
 /**
- * Pendulum's own overlap comment on issue `n` among `comments`: {id, body, kind, on, since (ms), pr, url}, or null. `own`:
- * whose comment counts (anyone can paste the marker): by default Pendulum's login, or before Pendulum knows its login, a
- * writer's (as upsertComment); `pendulum status` passes its own (finish-card.mjs pendulumOwn, the App's included).
+ * Pendulum's own overlap comment on issue `n` among `comments`: {id, body, kind, on, since (ms), pr, head, url}, or null.
+ * `own`: whose comment counts (anyone can paste the marker): by default Pendulum's own record on any route
+ * (reconcile.mjs recordAuthor: this process's login, Pendulum's App, or a writer's, as a local loop writes), or before
+ * Pendulum knows its login, a writer's (as upsertComment); `pendulum status` passes its own (finish-card.mjs pendulumOwn).
  */
-export function overlapOf(comments, n, own = (x) => (selfLogin() ? isSelf(x) : trustedAuthor(x))) {
+export function overlapOf(comments, n, own = (x) => (selfLogin() ? recordAuthor(x) : trustedAuthor(x))) {
   const prefix = marker(n, "overlap").replace(/ -->$/, ":");
   const c = (comments || []).find((x) => own(x) && (x.body || "").startsWith(prefix));
   if (!c) return null;
-  const kind = /^([a-z]+)(?:-(\d+))?(?:-(\d+))?(?:-(\d+))? -->/.exec(c.body.slice(prefix.length));
-  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, pr: kind?.[4] ? Number(kind[4]) : null, url: c.html_url ?? null };
+  const kind = /^([a-z]+)(?:-(\d+))?(?:-(\d+))?(?:-(\d+))?(?:-([0-9a-f]{40}))? -->/.exec(c.body.slice(prefix.length));
+  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, pr: kind?.[4] ? Number(kind[4]) : null, head: kind?.[5] ?? null, url: c.html_url ?? null };
 }
 
 /** Write issue `n`'s overlap comment as `kind` and `text` over `old` (overlapOf), unless it already says exactly that. */
 async function say(repo, n, old, kind, text, opts, log) {
   const body = `${overlapMarker(n, kind)}\n${text}`;
   if (old?.body === body) return;
-  await rest(old ? `repos/${repo.full}/issues/comments/${old.id}` : `repos/${repo.full}/issues/${n}/comments`, { ...opts, method: old ? "PATCH" : "POST", body: { body } }).catch((e) => log(`  #${n}: overlap comment: ${String(e.message).slice(0, 120)}`));
+  const c = await rest(old ? `repos/${repo.full}/issues/comments/${old.id}` : `repos/${repo.full}/issues/${n}/comments`, { ...opts, method: old ? "PATCH" : "POST", body: { body } }).catch((e) => log(`  #${n}: overlap comment: ${String(e.message).slice(0, 120)}`));
   commentCache.delete(`${repo.full}#${n}`);
+  if (c?.id) written.set(`${repo.full}#${n}`, c);
+  if (DRIVE_KINDS.includes(old?.kind) && !DRIVE_KINDS.some((k) => kind.startsWith(`${k}-`))) released += 1;
 }
+
+// This process's own overlap notes as written, by issue: a read made before the write (a tick's comments, read once at
+// its start) is given them in place of the old one (withWrites), so a later PR of the same tick reads what was decided.
+const written = new Map();
+const withWrites = (repo, n, comments) => {
+  const c = written.get(`${repo.full}#${n}`);
+  if (!c || !comments) return comments;
+  const old = overlapOf(comments, n);
+  return [...comments.filter((x) => x.id !== c.id && x.id !== old?.id), c];
+};
+// How many times this process ended a note that said Pendulum drives a PR (orderReleases): a PR held this tick may go now.
+let released = 0;
+/** How many order notes this process has ended (say): the dispatcher arms a retry wake when it ended one while a PR waited. */
+export const orderReleases = () => released;
 
 /**
  * The dispatcher's pass (dispatch.mjs, after selectReady): `ready` the picks in pick order; `prs` the open PRs the
@@ -301,77 +323,54 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 //
 // Among Pendulum's PRs, the one that became ready first merges first. Ready is the PR's first review by Pendulum
 // (readyAt): GitHub keeps a submitted review, so a rebase, a fix pass or a review again never moves the PR's place. A PR
-// waits for a sibling ahead of it in that order only while the sibling moves (moving: a stage runs on it, or it is ready
-// and waits to merge), and only when their heads conflict by a trial merge; where the default branch's rules require
+// waits for a sibling ahead of it in that order only on positive, current evidence that Pendulum drives that sibling
+// (driving: a stage runs on it, Pendulum's own record says it is merging or rebasing it at its current head, or its
+// review is owed), and only when their heads conflict by a trial merge; where the default branch's rules require
 // up-to-date branches and it has no merge queue, every PR waits its turn (`turns`), conflict or not, since any merge puts
-// every other PR behind. A wait ends on a fact, never a timer: the sibling merges, Blocks, asks a Question, goes to
-// Draft or closes (a Block or a Question makes its PR a draft). The order is total (ready, then the issue number), so no
-// two PRs ever wait on each other. Every route decides by the same steps (gateSteps): the merge pass before a merge or an
-// enqueue (session.mjs mergeSteps), and act.mjs before a branch update or a send-back's rebase. PRs Pendulum did not
-// open are outside the order.
+// every other PR behind. Anything else holds nothing: a sibling that stopped (a Block, a Question, Draft, a restart, a
+// close), waits on a person or on the default branch, or is paused, and one whose state is unread or stale. The worst
+// case is then a rebase the order would have spared, never a wait no fact ends. The order is total (ready, then the
+// issue number), so no two PRs ever wait on each other. Every route decides by the same steps (gateSteps): the merge
+// pass before a merge or an enqueue (session.mjs mergeSteps, which then records what it decided: orderSettleSteps), and
+// act.mjs before every branch update and every send-back's rebase. PRs Pendulum did not open are outside the order.
 
 /** The overlap note's kinds that say the Objective waits in the merge order (orderNote); `pendulum status` reads them. */
 export const WAIT_KINDS = Object.freeze(["rebasewait", "mergewait", "turnwait"]);
 
 /**
- * The overlap note's kind that says the Objective's PR waits on a person (personWaitNote): its marker
- * `personwait-<issue>-<the PR's updated_at, epoch s>-<PR>`, written where Pendulum decides that wait. Ended by the
- * next gate of the PR (orderNote) or a start (announceStarts), like the merge order's waits.
+ * The overlap note's kinds that record Pendulum driving the Objective's PR at the head the note names (orderNote):
+ * merging it (`merging`: the merge pass, with nothing ahead, or in the queue, or waiting on its checks), sending it
+ * back for a rebase (`rebasing`), or keeping it in the order behind a sibling (WAIT_KINDS). The merge pass ends it when
+ * the merge waits on a person (orderSettleSteps); a later head, or a stage that ended otherwise than delivered, makes it
+ * stale (driving).
  */
-export const PERSON_KIND = "personwait";
-const CLEARED_KINDS = Object.freeze([...WAIT_KINDS, PERSON_KIND]);
+export const DRIVE_KINDS = Object.freeze(["merging", "rebasing", ...WAIT_KINDS]);
 
 /**
- * The issue's overlap note for a wait on a person (pure), where Pendulum decides it: the merge pass's "held" (a person
- * took the PR out of the merge queue) and "person-threads" (a thread a person started), and the dispatcher's wait on
- * two account labels (a review or a rebase that waits for a person to take one off). `pr` is the PR as that decision
- * read it; its `updated_at` goes in the marker, so any later change to the PR (a push, a label, a review, a return to
- * the queue) makes the note stale (personWaiting), until the next such decision writes it again. `{kind, text, old}`
- * to write, or null when the note says it already.
+ * The merge pass's answers (session.mjs mergeSteps) under which Pendulum is merging the PR: its note says so
+ * (orderSettleSteps). A "pending" one is merging only while it waits on the reviewed head's checks (session.mjs
+ * mergeSteps' `report.checks`): any other "pending" is a read to try again, which says nothing.
  */
-export function personWaitNote({ issue, pr, reason, old = null }) {
-  const at = Math.floor(Date.parse(pr?.updated_at) / 1000);
-  if (!pr?.number || !Number.isFinite(at)) return null;
-  const mark = `${PERSON_KIND}-${issue}-${at}-${pr.number}`;
-  const text = `Pendulum: PR #${pr.number}'s merge waits on a person: ${reason}. Until it moves again, Pendulum's other PRs do not wait for it in the merge order.`;
-  return old?.body === `${overlapMarker(issue, mark)}\n${text}` ? null : { kind: mark, text, old };
-}
-
+export const MERGING_ANSWERS = Object.freeze(["queued", "in-queue", "queue-wait", "order-wait", "behind"]);
 /**
- * Whether sibling `pr` (GitHub's REST fields, from the open PRs) waits on a person, by its issue's overlap note `note`
- * (overlapOf): a person-wait note for this PR, written when the PR was as it is now (its `updated_at`). A note from
- * before the PR's last change is no longer a fact: the sibling then moves until Pendulum decides its wait again.
+ * The merge pass's answers that wait on a person (a person took the PR out of the queue; a thread a person started):
+ * Pendulum no longer drives the PR, and nothing else says so (no label, no stage, no exit record), so the pass ends its
+ * note. Every other answer leaves the note to what follows it: a Block or a stop is a label, a review again the review
+ * label and its stage, a fix pass its stage and exit record, a conflict the send-back's note (act.mjs).
  */
-export const personWaiting = (note, pr) => note?.kind === PERSON_KIND && note.pr === pr?.number && note.since === Math.floor(Date.parse(pr.updated_at) / 1000) * 1000;
+const PERSON_ANSWERS = new Set(["held", "person-threads"]);
 
-/**
- * personWaitNote on the issue, as steps (steps.mjs): `{read: "comments", issue}`, then `{write: "overlap", issue, kind,
- * text, old}` when it changes. A read or write that fails is said in the log; it decides nothing (the sibling then
- * counts as moving).
- */
-export function* personNoteSteps({ issue, pr, reason, log = () => {} }) {
-  try {
-    const note = personWaitNote({ issue, pr, reason, old: overlapOf(yield { read: "comments", issue }, issue) });
-    if (note) yield { write: "overlap", issue, ...note };
-  } catch (e) {
-    log(`#${issue}: its person-wait note could not be read or written (${String(e?.message || e).slice(0, 120)})`);
-  }
-}
-
-/** personNoteSteps on GitHub: the dispatcher's own decisions of a wait on a person (two account labels). */
-export async function notePersonWait(repo, { issue, pr, reason }, opts, { log = () => {} } = {}) {
-  const issueData = typeof issue === "object" ? issue : null;
-  const n = issueData?.number ?? issue;
-  await drive(personNoteSteps({ issue: n, pr, reason, log }), (s) => (s.write === "overlap" ? say(repo, n, s.old, s.kind, s.text, opts, log) : issueData ? commentsOf(repo, issueData, opts) : listComments(repo, n, opts)));
-}
+/** The exit records (reconcile.mjs EXIT_KINDS) after which Pendulum still drives the Objective: any other one (paused, waiting, blocked, ...) ends what came before it. */
+const GOING_EXITS = new Set(["delivered", "answered", "followed"]);
 
 /**
  * When Objective `issue`'s PR became ready, from that PR's `reviews` (GitHub's list): its earliest review by Pendulum
- * (a trusted author's, carrying the `pendulum:<issue>:review` marker, as the merge pass reads its review), in ms, or null
- * when it has none yet.
+ * (one carrying the `pendulum:<issue>:review` marker, by Pendulum on any route: this process's login, someone who can
+ * push, as a local loop writes, or Pendulum's own App's bot, logic.mjs isPendulumAppBot), in ms, or null when it has
+ * none yet.
  */
 export function readyAt(reviews, issue) {
-  const times = (reviews || []).filter((r) => trustedAuthor(r) && String(r.body || "").includes(marker(issue, "review"))).map((r) => Date.parse(r.submitted_at)).filter(Number.isFinite);
+  const times = (reviews || []).filter((r) => (trustedAuthor(r) || isPendulumAppBot(r)) && String(r.body || "").includes(marker(issue, "review"))).map((r) => Date.parse(r.submitted_at)).filter(Number.isFinite);
   return times.length ? Math.min(...times) : null;
 }
 
@@ -384,71 +383,99 @@ export function ahead(a, b) {
 const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
 
 /** The labels of an Objective that has stopped moving: a person's stop or restart, a Block or a Question. */
-const STOPPED_LABELS = new Set([DRAFT_LABEL, RESTART_LABEL, ...Object.keys(STATE_LABELS).filter((l) => ["Blocked", "Question"].includes(STATE_LABELS[l]))]);
+export const STOP_LABELS = new Set([DRAFT_LABEL, RESTART_LABEL, ...Object.keys(STATE_LABELS).filter((l) => ["Blocked", "Question"].includes(STATE_LABELS[l]))]);
 
 /**
- * Whether a sibling still moves, from its open PR (GitHub's REST fields) and its issue as GitHub has them: the PR open
- * and not a draft (a Block or a Question makes it one), the issue open, carrying `objectiveLabel`, and none of a
- * draft's, a restart's, a Block's or a Question's labels (STOPPED_LABELS: the label stands even where the PR could not
- * be made a draft). A stage running on it, or a reviewed PR waiting on its checks or the queue, move; one whose merge
- * waits on a person does not (personWaiting, read by orderSteps only when the sibling would hold).
+ * Whether a sibling can move at all, from its open PR (GitHub's REST fields) and its issue as GitHub has them: the PR
+ * open and not a draft (a Block or a Question makes it one), the issue open, carrying `objectiveLabel`, and none of a
+ * draft's, a restart's, a Block's or a Question's labels (STOP_LABELS: the label stands even where the PR could not
+ * be made a draft). Necessary for driving, never enough.
  */
 export function moving({ pr, issue }, objectiveLabel = "pendulum:objective") {
   const labels = labelNames(issue);
-  return pr?.state === "open" && pr.draft !== true && issue?.state === "open" && labels.includes(objectiveLabel) && !labels.some((l) => STOPPED_LABELS.has(l));
+  return pr?.state === "open" && pr.draft !== true && issue?.state === "open" && labels.includes(objectiveLabel) && !labels.some((l) => STOP_LABELS.has(l));
+}
+
+/** Whether `last` (the Objective's newest exit record) ended what Pendulum drove at or after `since` (ms): a stage that ended paused, waiting, blocked or the like. */
+const endedSince = (last, since) => !!last && !GOING_EXITS.has(last.kind) && !(Date.parse(last.at) < since);
+
+/**
+ * Whether Pendulum drives sibling Objective `issue`'s open PR `pr` now, on positive, current evidence only. It must be
+ * able to move (moving), and one of these must hold, from the issue's `comments` (null: unread) at `now` (GitHub's clock):
+ * - a stage runs on it: the Objective's live lease (reconcile.mjs leaseOf);
+ * - Pendulum's order note (overlapOf) of a DRIVE_KINDS kind names the PR's current head, and no stage ended otherwise
+ *   than delivered since it was written (endedSince);
+ * - the review label is on the PR (a review owed or running), and the Objective's newest stage did not end otherwise.
+ * Anything else is no evidence: unread, stale, a stage paused or waiting (on the default branch, an account, a usage
+ * limit, a third-party reviewer), a merge waiting on a person. Such a sibling holds nothing.
+ */
+export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective" }) {
+  if (!comments || !moving({ pr, issue }, objectiveLabel)) return false;
+  const n = issue.number;
+  if (leaseOf(comments, n, now)?.live) return true;
+  const exits = exitsOf(comments, n);
+  if (exits.unread) return false;
+  const last = exits.records.at(-1) ?? null;
+  const note = overlapOf(comments, n);
+  if (DRIVE_KINDS.includes(note?.kind) && !!note.head && note.head === pr.head?.sha && !endedSince(last, note.since)) return true;
+  return labelNames(pr).includes(REVIEW_LABEL) && !endedSince(last, -Infinity);
 }
 
 /**
  * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
  * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "ready",
- * issue, pr}` (readyAt of that PR's reviews; its own unless `ready` is given), `{read: "sibling", n}` (issue n as GitHub has it: 404 or 410, gone), `{read:
- * "trial", head, other}` (siblingTrials' `{conflict, files}`) and, for a sibling that would hold, `{read: "sibling-note",
- * n, issue}` (its overlap note, overlapOf, or null: a sibling whose merge waits on a person holds nothing, personWaiting). The siblings ahead of it (ahead) are taken earliest first,
- * and the first that moves (moving) and conflicts with `head`, or under `turns` any that moves, holds it: `{on, pr, why,
- * files}`, `why` "conflict", "turn", or "unread" (no trial merge could be computed: taken as conflicting, so this pass
- * waits). Null: nothing ahead holds it. A sibling that is a draft or has no review yet is ahead of nothing. A read that
- * fails throws: the caller waits.
+ * issue, pr}` (readyAt of that PR's reviews; its own unless `ready` is given). The siblings ahead of it (ahead) are taken
+ * earliest first: without `turns`, `{read: "trial", head, other}` first (siblingTrials' `{conflict, files}`, cached by
+ * the pair of heads), and only for one that conflicts, `{read: "sibling", n}` (issue n as GitHub has it) and `{read:
+ * "sibling-comments", n, issue}` (its comments). The first that conflicts with `head`, or under `turns` any, and that
+ * Pendulum drives (driving) holds it: `{on, pr, why, files}`, `why` "conflict" or "turn". Null: nothing ahead holds it. A
+ * read that fails (a trial merge that cannot be computed, an issue or its comments unread) is no evidence: that sibling
+ * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
+ * throw, for the caller to wait on. A sibling that is a draft or has no review yet is ahead of nothing.
  */
-export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective" }) {
+export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = undefined }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
   const ranked = [];
   for (const s of others) {
-    const r = yield { read: "ready", issue: s.issue, pr: s.pr.number };
+    let r = null;
+    try {
+      r = yield { read: "ready", issue: s.issue, pr: s.pr.number };
+    } catch {
+      r = null;
+    }
     if (r !== null && ahead({ issue: s.issue, ready: r }, me)) ranked.push({ ...s, ready: r });
   }
   ranked.sort((a, b) => (ahead(a, b) ? -1 : 1));
   for (const s of ranked) {
+    let hold = { on: s.issue, pr: s.pr.number, why: "turn", files: [] };
+    if (!turns) {
+      let t;
+      try {
+        t = yield { read: "trial", head, other: s.pr.head.sha };
+      } catch {
+        continue;
+      }
+      if (!t.conflict) continue;
+      hold = { ...hold, why: "conflict", files: t.files || [] };
+    }
     let i;
+    let comments;
     try {
       i = yield { read: "sibling", n: s.issue };
-    } catch (e) {
-      if (e?.status === 404 || e?.status === 410) continue;
-      throw e;
+      comments = yield { read: "sibling-comments", n: s.issue, issue: i };
+    } catch {
+      continue;
     }
-    if (!moving({ pr: s.pr, issue: i }, objectiveLabel)) continue;
-    const base = { on: s.issue, pr: s.pr.number, files: [] };
-    let hold = null;
-    if (turns) hold = { ...base, why: "turn" };
-    else {
-      try {
-        const t = yield { read: "trial", head, other: s.pr.head.sha };
-        if (t.conflict) hold = { ...base, why: "conflict", files: t.files || [] };
-      } catch (e) {
-        if (!(e instanceof TrialUnread || e instanceof TrialCap)) throw e;
-        hold = { ...base, why: "unread" };
-      }
-    }
-    // It would hold: unless its merge waits on a person, by its issue's note (personWaiting). Unread, it holds.
-    if (hold && !personWaiting(yield { read: "sibling-note", n: s.issue, issue: i }, s.pr)) return hold;
+    if (driving({ pr: s.pr, issue: i, comments, now, objectiveLabel })) return hold;
   }
   return null;
 }
 
 /** What a trial merge found (`hold.files`), after the sibling a wait names. */
-const found = (hold) => (hold.why === "unread" ? ": no trial merge of the two heads could be computed this time, so they are taken as conflicting" : hold.files?.length ? `: a trial merge of the two heads conflicts in ${hold.files.length} file(s) (${list(hold.files, 5)})` : "");
-const stops = (on) => `once #${on} merges, Blocks, asks a Question, goes to Draft or closes`;
+const found = (hold) => (hold.files?.length ? `: a trial merge of the two heads conflicts in ${hold.files.length} file(s) (${list(hold.files, 5)})` : "");
+const stops = (on) => `once #${on} merges, or Pendulum stops driving it: it Blocks, asks a Question, goes to Draft, restarts, closes, or waits on a person or the default branch`;
 
 /** The overlap note's text for a wait of kind `k` (WAIT_KINDS) on `hold` (orderSteps), for PR `prNumber`. */
 export function orderWaitText(k, hold, prNumber) {
@@ -461,61 +488,112 @@ export function orderWaitText(k, hold, prNumber) {
 /** The merge order's wait in a log line or a merge pass's reason (`kind` "merge" or "rebase"). */
 export const orderWaitReason = (hold, kind = "merge") => (hold.why === "turn" ? `it waits its turn behind #${hold.on} (PR #${hold.pr}), ready first: the default branch requires up-to-date branches and has no merge queue` : `its ${kind === "rebase" ? "rebase" : "merge"} waits for #${hold.on} (PR #${hold.pr}), ready first${found({ ...hold, files: hold.files?.slice(0, 3) })}`);
 
+/** The text of a note that says Pendulum drives the PR, with nothing ahead of it (`merging`, `rebasing`). */
+const driveText = (k, prNumber) =>
+  k === "rebasing"
+    ? `Pendulum: PR #${prNumber} goes back for a rebase; no PR ahead of it in the merge order conflicts with it. Later PRs that conflict with it wait for it while Pendulum drives it.`
+    : `Pendulum: merging PR #${prNumber}; no PR ahead of it in the merge order holds it. Later PRs that conflict with it, or wait their turn, wait for it while Pendulum drives it.`;
+
 /**
- * The issue's overlap note for the merge order's answer (pure): for a wait (`hold`), the note naming it, of kind
- * `turnwait`, else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`, its marker carrying the sibling, the
- * wait's start and the sibling's PR; the start is the `old` note's while it names the same wait, else `now`. With no
- * wait, `cleared` when the old note says it waits. `{kind, text, old}` to write, or null when the note says it already.
+ * The issue's overlap note for what Pendulum decided of the PR at `head` (pure): with a wait (`hold`, orderSteps), the
+ * note naming it, of kind `turnwait`, else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`; with none,
+ * `rebasing` (a send-back) or `merging`. Its marker carries the sibling (or the Objective itself), the start, that
+ * one's PR and `head`; the start is the `old` note's while it says the same of the same head and no stage ended since
+ * (`last`, the newest exit record), else `now`. `{kind, text, old}` to write, or null when the note says it already.
  */
-export function orderNote({ issue, prNumber, hold, kind = "merge", old = null, now = Date.now() }) {
-  if (!hold) return CLEARED_KINDS.includes(old?.kind) ? { ...clearedOf(issue, old), old } : null;
-  const k = hold.why === "turn" ? "turnwait" : kind === "rebase" ? "rebasewait" : "mergewait";
-  const since = old?.kind === k && old.on === hold.on && old.pr === hold.pr && Number.isFinite(old.since) ? old.since : now;
-  const mark = `${k}-${hold.on}-${Math.floor(since / 1000)}-${hold.pr}`;
-  const text = orderWaitText(k, hold, prNumber);
+export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = null, last = null, now = githubNow() }) {
+  const k = hold ? (hold.why === "turn" ? "turnwait" : kind === "rebase" ? "rebasewait" : "mergewait") : kind === "rebase" ? "rebasing" : "merging";
+  const [on, pr] = hold ? [hold.on, hold.pr] : [issue, prNumber];
+  const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
+  const mark = `${k}-${on}-${Math.floor((same ? old.since : now) / 1000)}-${pr}-${head}`;
+  const text = hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber);
   return old?.body === `${overlapMarker(issue, mark)}\n${text}` ? null : { kind: mark, text, old };
 }
 
+/** The note that ends a DRIVE_KINDS note `old` on issue `issue` (pure): `{kind, text, old}`, or null when `old` says no such thing. */
+export const endNote = (issue, old) => (DRIVE_KINDS.includes(old?.kind) ? { ...clearedOf(issue, old), old } : null);
+
+/** The newest exit record among `comments` (reconcile.mjs exitsOf), or null. */
+const lastExit = (comments, issue) => exitsOf(comments, issue).records?.at(-1) ?? null;
+
+/** Write `note` (orderNote, endNote) as a step, a failure said in the log; it decides nothing. */
+function* writeNote(issue, note, log) {
+  if (!note) return;
+  try {
+    yield { write: "overlap", issue, ...note };
+  } catch (e) {
+    log(`#${issue}: its merge-order note could not be written (${String(e?.message || e).slice(0, 120)})`);
+  }
+}
+
 /**
- * The merge order at one gate (orderSteps' steps), then its note on the issue (orderNote): `{read: "comments", issue}`
- * (the issue's; unread, the note is left as it is) and `{write: "overlap", issue, kind, text, old}` when it changes; a
- * note that cannot be written is said in the log, and decides nothing. `kind`: "merge" (a merge, an enqueue or a branch
- * update) or "rebase" (a send-back). Returns orderSteps' answer.
+ * The merge order at one gate: `{read: "order-comments", issue}` (the issue's own comments, first: those Pendulum's App
+ * wrote tell a process writing as a person the App's bot, whose reviews give the ready times, logic.mjs
+ * isPendulumAppBot), orderSteps' steps, then its note on the issue (orderNote) at the PR's head `prHead` (`head` unless
+ * given: the merge pass's reviewed head may be GitHub's update of it), `{write: "overlap", issue, kind, text, old}`
+ * when it changes; with the comments unread the note is left as it is. `kind`: "merge" (a merge, an enqueue or a
+ * branch update) or "rebase" (a send-back). Returns orderSteps' answer.
  */
-export function* gateSteps({ kind = "merge", now = Date.now(), log = () => {}, ...args }) {
+export function* gateSteps({ kind = "merge", now = githubNow(), log = () => {}, prHead = undefined, ...args }) {
+  let comments = null;
+  try {
+    comments = yield { read: "order-comments", issue: args.issue };
+  } catch {
+    comments = null;
+  }
   const hold = yield* orderSteps(args);
+  if (!comments) return hold;
+  yield* writeNote(args.issue, orderNote({ issue: args.issue, prNumber: args.prNumber, head: prHead ?? args.head, hold, kind, old: overlapOf(comments, args.issue), last: lastExit(comments, args.issue), now }), log);
+  return hold;
+}
+
+/**
+ * What the merge pass records once it answered `how` (session.mjs mergeSteps) for PR `prNumber` at `head` (pure, from
+ * the issue's `comments`): for a MERGING_ANSWERS answer (`merging`), a note that Pendulum drives it (its gate's own, else `merging`);
+ * for a wait on a person (PERSON_ANSWERS), the end of any note that said Pendulum drives it; for any other, nothing.
+ * `{kind, text, old}` or null.
+ */
+export function orderSettleNote({ issue, prNumber, head, how, merging = MERGING_ANSWERS.includes(how), comments, now = githubNow() }) {
+  const old = overlapOf(comments, issue);
+  if (PERSON_ANSWERS.has(how)) return endNote(issue, old);
+  if (!merging) return null;
+  const last = lastExit(comments, issue);
+  if (DRIVE_KINDS.includes(old?.kind) && old.head === head && !endedSince(last, old.since)) return null;
+  return orderNote({ issue, prNumber, head, hold: null, old, last, now });
+}
+
+/** orderSettleNote as steps: `{read: "order-comments", issue}`, then its write; a failed read or write decides nothing. */
+export function* orderSettleSteps({ issue, prNumber, head, how, merging = MERGING_ANSWERS.includes(how), now = githubNow(), log = () => {} }) {
+  if (!PERSON_ANSWERS.has(how) && !merging) return;
   let comments;
   try {
-    comments = yield { read: "comments", issue: args.issue };
+    comments = yield { read: "order-comments", issue };
   } catch {
-    return hold;
+    return;
   }
-  const note = orderNote({ issue: args.issue, prNumber: args.prNumber, hold, kind, old: overlapOf(comments, args.issue), now });
-  if (note) {
-    try {
-      yield { write: "overlap", issue: args.issue, ...note };
-    } catch (e) {
-      log(`#${args.issue}: its merge-order note could not be written (${String(e?.message || e).slice(0, 120)})`);
-    }
-  }
-  return hold;
+  yield* writeNote(issue, orderSettleNote({ issue, prNumber, head, how, merging, comments, now }), log);
 }
 
 // Each PR's ready time, across calls of one process: a submitted review stays, so once known it never changes.
 const readyCache = new Map();
 
 /**
- * The reads and writes of gateSteps on GitHub, for repository `repo`: `trials()` gives the siblingTrials the trial merges
- * run in (opened by the caller, who closes it).
+ * The reads and writes of gateSteps and orderSettleSteps on GitHub, for repository `repo`: `trials()` gives the siblingTrials
+ * the trial merges run in (opened by the caller, who closes it). `memo`, the caller's reads of this tick (the
+ * dispatcher's), each optional: `openPrs()` the open PRs as gateSteps' "open-prs" answer, `issue(n)` an issue as listed,
+ * `comments(n)` its comments as read; what this process wrote since is laid over them (withWrites).
  */
-export function orderIO(repo, opts, { trials, log = () => {} }) {
+export function orderIO(repo, opts, { trials, memo = {}, log = () => {} }) {
+  const commentsOf_ = async (n) => {
+    const comments = withWrites(repo, n, (await memo.comments?.(n)) ?? (await listComments(repo, n, opts)));
+    learnPendulumApp(comments);
+    return comments;
+  };
   return async (s) => {
     if (s.write === "overlap") return say(repo, s.issue, s.old, s.kind, s.text, opts, log);
     switch (s.read) {
-      case "sibling-note":
-        return overlapOf(await commentsOf(repo, s.issue, opts).catch(() => null), s.n);
       case "open-prs":
-        return ((await rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true })) || []).map((pr) => ({ issue: objectiveOfPr(pr, repo.full), pr })).filter((x) => x.issue);
+        return memo.openPrs ? memo.openPrs() : openPrsOf(repo, opts);
       case "ready": {
         const key = `${repo.full}#${s.pr}`;
         if (readyCache.has(key)) return readyCache.get(key);
@@ -524,30 +602,45 @@ export function orderIO(repo, opts, { trials, log = () => {} }) {
         return r;
       }
       case "sibling":
-        return getIssue(repo, s.n, opts);
+        return (await memo.issue?.(s.n)) ?? getIssue(repo, s.n, opts);
       case "trial":
         return trials().conflicts(s.head, s.other);
-      case "comments":
-        return listComments(repo, s.issue, opts);
+      case "sibling-comments":
+      case "order-comments":
+        return commentsOf_(s.n ?? s.issue);
       default:
         throw new Error(`no such merge-order step: ${JSON.stringify(s)}`);
     }
   };
 }
 
+/** Pendulum's open PRs on GitHub, each `{issue, pr}` (objectiveOfPr): gateSteps' "open-prs" answer. */
+export const openPrsOf = async (repo, opts) => ((await rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true })) || []).map((pr) => ({ issue: objectiveOfPr(pr, repo.full), pr })).filter((x) => x.issue);
+
 /**
  * gateSteps on GitHub for Objective `issue`'s PR (act.mjs: a branch update, a send-back): its trial merges in the
  * caller's siblingTrials (`trials`, a function giving it: the dispatcher's tick's), else in a scratch mirror of their
- * own, closed at the end. With `write` false (a dry run) only orderSteps' reads, no note. Returns orderSteps' answer; a
- * read that fails throws.
+ * own, closed at the end; `memo` as orderIO's. With `write` false (a dry run) only orderSteps' reads, no note. Returns
+ * orderSteps' answer; a read that fails throws.
  */
-export async function orderGate(repo, { trials: shared = null, write = true, ...args }, opts, { log = () => {} } = {}) {
+export async function orderGate(repo, { trials: shared = null, memo = {}, write = true, ...args }, opts, { log = () => {} } = {}) {
   let own = null;
   try {
-    return await drive(write ? gateSteps({ ...args, log }) : orderSteps(args), orderIO(repo, opts, { trials: () => shared?.() ?? (own ??= siblingTrials(repo, opts)), log }));
+    return await drive(write ? gateSteps({ ...args, log }) : orderSteps(args), orderIO(repo, opts, { trials: () => shared?.() ?? (own ??= siblingTrials(repo, opts)), memo, log }));
   } finally {
     own?.close();
   }
+}
+
+/**
+ * End issue `issue`'s note that says Pendulum drives its PR (endNote), where Pendulum decides it no longer does with no
+ * merge pass to say so (the dispatcher holding a rebase for two account labels). A failed read or write decides nothing.
+ */
+export async function endDrive(repo, issue, opts, { memo = {}, log = () => {} } = {}) {
+  const io = orderIO(repo, opts, { trials: () => null, memo, log });
+  const comments = await io({ read: "order-comments", issue }).catch(() => null);
+  const note = comments && endNote(issue, overlapOf(comments, issue));
+  if (note) await io({ write: "overlap", issue, ...note }).catch((e) => log(`#${issue}: its merge-order note could not be ended (${String(e?.message || e).slice(0, 120)})`));
 }
 
 /**
@@ -565,9 +658,6 @@ export async function announceStarts(repo, { started, issues, order = null }, op
     const old = overlapOf(comments, n);
     const note = order?.notes?.find((x) => x.number === n);
     if (note) await say(repo, n, old, "beside", besideNote(note, note.hold), opts, log);
-    else if (CLEARED_KINDS.includes(old?.kind)) {
-      const c = clearedOf(n, old);
-      await say(repo, n, old, c.kind, c.text, opts, log);
-    }
+    else if (WAIT_KINDS.includes(old?.kind)) await say(repo, n, old, `cleared-${old.on}`, clearedNote(old.on), opts, log);
   }
 }

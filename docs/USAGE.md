@@ -236,14 +236,13 @@ An Objective's known files are its open PR's changed files and its plan's `Files
 
 ### The merge order
 
-With `auto_merge`, Pendulum's PRs merge in the order of their first review by Pendulum. A PR waits only for a sibling ahead that moves: a stage runs on it, or Pendulum merges it with nothing waiting on a person.
+With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: one with a stage running, its review owed, or Pendulum's note that it is merging or rebasing it at its current head. Anything else, unknown or stale, holds nothing. PRs Pendulum did not open are outside the order.
 
-- **A conflict:** a PR conflicting with a sibling ahead waits to merge and to rebase, then rebases once.
-- **Turns:** if the default branch requires up-to-date branches and has no merge queue, Pendulum's PRs merge one at a time; the turn-holder gets update-branch whenever it falls behind.
-- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft or closes, or waits on a person: taken out of the queue, a thread a person started, or two account labels. Never on a timer.
-- **A PR that conflicts with no sibling** waits for none, except its turn. PRs Pendulum did not open are outside the order.
+- **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
+- **Turns:** if a ruleset on the default branch requires up-to-date branches and there is no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.
+- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head. Never on a timer.
 
-The waiting issue names the sibling; `pendulum status` shows the wait. Each rebase's progress comment gives its cost. For two fresh Objectives sharing an area, add an issue dependency, or set `max_concurrent: 1`.
+Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost and the Objective's rebase total. For two fresh Objectives sharing an area, add an issue dependency, or set `max_concurrent: 1`.
 
 ## One repository per Objective
 

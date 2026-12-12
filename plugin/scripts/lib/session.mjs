@@ -83,7 +83,7 @@ import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mj
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
-import { TrialCap, gateSteps, orderIO, orderWaitReason, personNoteSteps, plannedFiles, readyAt, siblingTrials } from "./overlap.mjs";
+import { MERGING_ANSWERS, TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, orderSettleSteps, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { listFollowUps } from "./finding-check.mjs";
@@ -5548,7 +5548,7 @@ export async function mergeReadyOne(repo, ctx, opts) {
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
   // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
-  const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), log });
+  const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), memo: ctx.memo ?? {}, log });
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
   const perform = async (s) => {
     // The Objective's lease, taken at the first step that writes (mergeStepWrites) when the caller does not hold it
@@ -5625,7 +5625,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "ready":
       case "open-prs":
       case "sibling":
-      case "sibling-note":
+      case "sibling-comments":
+      case "order-comments":
       case "overlap":
         return order(s);
       case "queue-conflict":
@@ -5693,12 +5694,25 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "ledger" (the Objective's plan ledger and exit records, reconcile.mjs ledgerOf and exitsOf),
  * "merge" (mergeVerified of `sha`, with `queue`, `title` and `message`), "pr-settled" (getPrSettled) and
  * "requeue-notice" (`tryNo`, `body`), "strict" (github.mjs strictUpToDate, unless `strict` is given; read only with no
- * merge queue) and the merge order's (overlap.mjs gateSteps: "ready", "open-prs", "sibling", "trial", "comments", the
- * "overlap" note). Returns what mergeReadyOne says.
+ * merge queue) and the merge order's (overlap.mjs gateSteps: "ready", "open-prs", "trial", "sibling",
+ * "sibling-comments", "order-comments", the "overlap" note); then what the pass decided goes on that note (overlap.mjs
+ * orderSettleSteps), unless the gate's own note already says it. Returns what mergeReadyOne says.
  */
-export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
+export function* mergeSteps(args) {
+  const report = (args.report ??= {});
+  const how = yield* mergeAnswerSteps(args);
+  // What the pass decided, on the issue for the merge order (overlap.mjs orderSettleSteps): merging, or no longer driven by
+  // Pendulum (a wait on a person, a Block, a red check, a review again). The gate's own note stands when it ran and the
+  // pass went on merging.
+  const merging = MERGING_ANSWERS.includes(how) || (how === "pending" && !!report.checks);
+  if (report.prHead && !(report.gate && merging)) yield* orderSettleSteps({ issue: args.issue, prNumber: args.prNumber, head: report.prHead, how, merging, log });
+  return how;
+}
+
+function* mergeAnswerSteps({ issue, prNumber, queue, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
+  report.prHead = pr.head?.sha ?? null;
   // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
   // the dispatcher (with the issue it listed), a review stage that has not seen the stop yet, a local loop following it.
   // An issue that cannot be read merges nothing now: the caller tries again.
@@ -5955,8 +5969,6 @@ export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkN
     if (retry.last?.code === HUNG_CODE) lastHung = removals.find((r) => r.at === retry.last.at)?.hung ?? null;
     if (retry.hold) {
       log(`#${issue}: a person took PR #${prNumber} out of the merge queue at ${logTime(retry.hold.at)} (${retry.hold.code}); it stays out until it is enqueued again, reviewed again, gets a new head or re-enters`);
-      // A wait on a person: recorded on the issue, so the merge order holds no sibling behind it (overlap.mjs personWaiting).
-      yield* personNoteSteps({ issue, pr, reason: `a person took it out of the merge queue at ${logTime(retry.hold.at)}`, log });
       return "held";
     }
     // The queue took it out for a conflict with a PR ahead of it (the PR does not conflict with the default branch, or
@@ -6021,14 +6033,13 @@ export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkN
   // refusal: a thread the answer pass takes goes to it, any other Blocks naming it (conversationSteps).
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = yield* conversationSteps(conversations, report);
-  // A thread a person started holds the merge: that wait on a person is recorded on the issue (overlap.mjs personWaiting).
-  if (held === "person-threads") yield* personNoteSteps({ issue, pr, reason: report.reason, log });
   if (held) return held;
   // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
   const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
-  const ahead = yield* gateSteps({ issue, prNumber, head: sha, ready: readyAt(reviews, issue), turns, objectiveLabel, kind: "merge", log });
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, ready: readyAt(reviews, issue), turns, objectiveLabel, kind: "merge", log });
+  report.gate = true;
   if (ahead) {
     report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;
     report.order = ahead;
@@ -6096,7 +6107,6 @@ export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkN
     // A conversation opened since the read above: named as one, never a bare refusal.
     let late = null;
     if (now?.state === "open") late = yield* conversationSteps(conversations, report);
-    if (late === "person-threads") yield* personNoteSteps({ issue, pr, reason: report.reason, log });
     if (late) return late;
     // That read failing for now leaves the refusal unexplained: its own transient error is thrown, so the review job
     // leaves the PR to the dispatcher's next tick instead of Blocking a PR another pass may have queued.

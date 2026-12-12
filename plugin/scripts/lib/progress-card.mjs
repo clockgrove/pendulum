@@ -295,6 +295,7 @@ export function progressData({ stage, subject = null, issue, started, now, lines
   const rebaseStage = stage === "work" && stageRebase;
   return {
     stage,
+    rebaseStage,
     // `pending` (#1072): a running work stage that does not know yet whether it only rebases has no name, so no write
     // of its card names it wrongly (#617); one that ends before it knows is a Work stage.
     name: rebaseStage ? "Rebase" : pending && live && !exit ? null : (STAGE_NAMES[stage] ?? stage),
@@ -646,9 +647,9 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const timed = d.rows.filter((r) => r.took !== null && r.spans.length);
   const gantt = chart && !running && timed.length >= 3 ? ganttChart(chartSections(timed), { zone: d.zone, days: d.crosses, leftPadding: SECTION_PAD, width: CHART_WIDTH }) : null;
   const chartBlock = gantt ? `<details><summary>Timeline chart</summary>\n\n${gantt}\n\nEvery bar's figures are in the table above.\n\n</details>` : "";
-  // The stage's kind while it runs, as its headline names it (stageRecord): null once it ends, or while a work stage does
-  // not know yet whether it only rebases.
-  const kind = running && d.name !== null ? (d.name === "Rebase" ? "rebase" : d.stage) : null;
+  // The stage's kind while it runs (stageRecord): "rebase" for a work stage that only rebases (progressData's
+  // `rebaseStage`), else its stage; null once it ends, or while a work stage does not know yet whether it only rebases.
+  const kind = running && d.name !== null ? (d.rebaseStage ? "rebase" : d.stage) : null;
   return { card: [...head, ...table].join("\n"), details: runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at }), chart: chartBlock, now, kind };
 }
 

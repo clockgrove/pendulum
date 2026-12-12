@@ -44,7 +44,7 @@ const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string"
  * Whether a record comment is one Pendulum trusts: its own login's, or, since a local loop writes as its developer, a
  * person's whose push access is known (the writer list, a maintainer pinned by id). Never an author association alone.
  */
-const verified = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter(c?.user?.login) === true || pinnedMaintainer(c?.user)));
+export const recordAuthor = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter(c?.user?.login) === true || pinnedMaintainer(c?.user)));
 
 /**
  * The trusted comments among `comments` that start with `mark`, oldest first; `unread` when one is there whose author
@@ -52,7 +52,7 @@ const verified = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter
  */
 function recordsOf(comments, mark, { writersKnown = true } = {}) {
   const marked = (comments || []).filter((c) => (c?.body || "").startsWith(mark));
-  const ours = marked.filter(verified);
+  const ours = marked.filter(recordAuthor);
   const unread = ours.length < marked.length && (!writersKnown || !selfLogin());
   return { ours, unread };
 }

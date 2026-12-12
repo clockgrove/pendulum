@@ -42,8 +42,9 @@ export const mergeAnswers = (more = {}) => ({
   // up-to-date branches (read with no merge queue only).
   "open-prs": [[]],
   strict: false,
-  // The issue's comments: no overlap note of the merge order's to clear; a note written is taken.
+  // The issue's comments: none of the merge pass's own to find; the merge order's note: none yet, and one written is taken.
   comments: [[]],
+  "order-comments": [[]],
   overlap: null,
   // A split part: PR #12 claims i1 and the plan leaves i2, so its squash commit says Refs (reconcile.mjs closesWith).
   ledger: [{ ledger: { items: [{ id: "i1", text: "a", acceptance: ["1"] }, { id: "i2", text: "b", acceptance: ["2"] }], revisions: [] }, exits: [{ kind: "delivered", pr: 12, delivers: ["i1"] }] }],

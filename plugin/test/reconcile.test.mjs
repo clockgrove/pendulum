@@ -196,7 +196,8 @@ test("H2: a reviewed PR that waits is read under no lease: the merge call asks f
   // A PR that merges: the lease is asked for at the merge itself, after the reads that led to it.
   const merging = await steps({});
   const firstWrite = merging.findIndex(mergeStepWrites);
-  assert.ok(firstWrite > 0 && merging.slice(0, firstWrite).every((s) => "read" in s), "reads come first, the lease with the first write");
+  // The merge order's note (overlap.mjs gateSteps) is no write the lease guards: any pass may say what it decided.
+  assert.ok(firstWrite > 0 && merging.slice(0, firstWrite).every((s) => "read" in s || s.write === "overlap"), "reads come first, the lease with the first write");
   for (const s of [{ write: "merge" }, { write: "dequeue" }, { write: "label" }, { wait: 5000 }, { read: "cleared" }]) assert.equal(mergeStepWrites(s), true);
   for (const s of [{ read: "pr" }, { read: "checks" }, { read: "entry" }]) assert.equal(mergeStepWrites(s), false);
 });

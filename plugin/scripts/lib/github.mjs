@@ -2686,20 +2686,22 @@ export async function hasMergeQueue(repo, opts) {
 
 /**
  * Whether the default branch's rules require a PR's branch to be up to date before it merges (GitHub's "require
- * branches to be up to date"): an active rule on the branch (`rules/branches/{branch}`, which anyone who can read the
- * repository reads) with `strict_required_status_checks_policy`, else branch protection's `required_status_checks.strict`
- * where there is any (a 404: none). Null when the rules say nothing and protection cannot be read (an App token without
- * Administration: read): unknown, so no turns, and the dispatcher says so. A failed read of the rules throws.
+ * branches to be up to date"): an active ruleset rule on the branch (`rules/branches/{branch}`, which every route's token
+ * reads: the App's, a local loop's, the job's) of type `required_status_checks` with
+ * `strict_required_status_checks_policy`. Classic branch protection is not read: an App token without Administration:
+ * read cannot, so the routes would disagree. A 403 (not a rate limit) or 404 (no rules this token may see) is false;
+ * any other failed read throws.
  */
 export async function strictUpToDate(repo, opts) {
   const branch = (await getRepo(repo, opts)).default_branch;
-  const rules = (await rest(`repos/${repo.full}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, { ...opts, paginate: true })) || [];
-  if (rules.some((r) => r?.type === "required_status_checks" && r.parameters?.strict_required_status_checks_policy === true)) return true;
+  let rules;
   try {
-    return (await rest(`repos/${repo.full}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`, opts))?.strict === true;
+    rules = (await rest(`repos/${repo.full}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, { ...opts, paginate: true })) || [];
   } catch (e) {
-    return e?.status === 404 ? false : null;
+    if (e?.status === 404 || (e?.status === 403 && !e.rateLimited)) return false;
+    throw e;
   }
+  return rules.some((r) => r?.type === "required_status_checks" && r.parameters?.strict_required_status_checks_policy === true);
 }
 
 // -------------------------------------------------------------- repo facts
