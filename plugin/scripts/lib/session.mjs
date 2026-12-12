@@ -107,7 +107,7 @@ import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, fa
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -2194,6 +2194,11 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // probe is (reds.mjs BASE_PROBE_MS) and by half of what is left of the stage, so a red that proves the change's keeps
   // at least as long for its fix pass; it is not started when that bound is under what the commands took on the head
   // (reds.mjs probeTarget's rule). An outage it meets ends the stage as any does.
+  // Triage orders the run as it orders a failing job's probe (probeDeferral, #862), never skips it: a command whose
+  // failure it reads as caused by the change, or as in a file the PR changes (triage.mjs commandBase), on a red no fix
+  // pass of the stage was handed with that command failing, gets that fix pass first, so an Objective that is fixing
+  // the default branch's red does not wait on the branch it is fixing. A command in any red the stage saw before is
+  // run there now.
   const commandsBase = async (v) => {
     if (!baseRuns || !v.ofCommands || !v.failures?.length) return null;
     const names = v.failures.map((f) => f.command);
@@ -2204,6 +2209,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const same = triage?.off ? null : (triage?.same ?? null);
     if (!same) return none("no same-failure check to ask (triage is off)");
     if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
+    const touched = triage.commandBase ? ((await outbox?.touched?.().catch(() => null))?.paths ?? []) : [];
+    for (const f of v.failures) {
+      const ask = triage.commandBase ? () => triage.commandBase({ sha: v.sha || v.head || "", command: f.command, touched, window: commandWindow(f), lines: commandNames(f) }) : null;
+      const later = await probeDeferral({ run: { name: f.command }, seen: [handed, ...seen], ask });
+      if (later) return none(`its run there waits past one fix pass: ${later}`);
+    }
     const boundMs = Math.min(BASE_PROBE_MS, remainingMs(deadlineAt) / 2);
     if (boundMs < v.tookMs) return none(`${Math.round(boundMs / 60_000)} min is what its run there may take of the stage, under the ${Math.round(v.tookMs / 60_000)} min the commands took on the branch`);
     const onRun = async (missing, sha) => {
@@ -4589,7 +4600,8 @@ export async function baseJudge(triage, { sha, failedRuns, handed = false }) {
  * failure GitHub annotates on a file the PR changes (`ask`: triage.mjs probeBase, {ok, why}), on a red no fix pass of the
  * stage was handed with that job failing, is probed after that pass. A job in any red the stage saw before (`seen`, red
  * shapes: validationLoop redShape, the one the last fix pass was handed among them) is probed now, whatever triage
- * reads. No triage, or a read that fails, defers nothing.
+ * reads. No triage, or a read that fails, defers nothing. A failing validation command's run on the default branch
+ * (#1103, validationLoop commandsBase) is ordered the same way, `run` naming the command and `ask` triage.mjs commandBase.
  */
 export async function probeDeferral({ run, seen = [], ask = null }) {
   if (!ask || seen.some((red) => red?.jobs?.some((j) => j.name === run.name))) return null;
@@ -4870,7 +4882,8 @@ export async function queueFailureLines(repo, { prNumber, base, since, actionsTo
 /**
  * The Block's words and cause for drops that reached the queue's bound, from what the review stage recorded of the red
  * ones (queueRedRecords `kind`, the newest counted one): GitHub's side (`infra`, `not-started`) is an outage, the default
- * branch's own failure (`base`) and a flake read twice (`flaky`) are named as such, a base failure the decision model
+ * branch's own failure (`base`) and a flake read twice (`flaky`) are named as such and are Pendulum's, never the work's
+ * (#1103: Pendulum read the red as not the change's, and it is Pendulum that stopped at the queue's bound), a base failure the decision model
  * could not judge (`unjudged`) is Pendulum's, or the outage's (`unjudged-outage`), and anything else, with the failed jobs' first lines (`lines`,
  * queueFailureLines), is the work's. Null when nothing was recorded and no line was read.
  */
@@ -4879,9 +4892,9 @@ export function queueDropBlock({ drops, codes, kinds = [], lines = "" }) {
   const failed = lines ? `; its run on the queue's commit failed: ${lines}` : "";
   const kind = kinds.at(-1) ?? null;
   if (kind === "infra" || kind === "not-started") return { cause: "outage", reason: `${head}${failed}. Triage read the failure as GitHub's side (${kind}); rerun the queue's jobs or wait for GitHub, then resume through Draft` };
-  if (kind === "base") return { cause: "work", reason: `${head}${failed}. The default branch fails the same way: fix it there, then resume through Draft` };
+  if (kind === "base") return { cause: "pendulum", reason: `${head}${failed}. The default branch fails the same way, so this is Pendulum's Block, not the work's: fix it there, then resume through Draft` };
   if (kind === "unjudged" || kind === "unjudged-outage") return { cause: kind === "unjudged-outage" ? "outage" : "pendulum", reason: `${head}${failed}. Whether the default branch fails the same way could not be judged (the decision model gave no answer${kind === "unjudged-outage" ? ": its vendor's outage" : ""}); check the default branch's runs of the failing jobs, then resume through Draft` };
-  if (kind === "flaky") return { cause: "work", reason: `${head}${failed}. Triage read the failure as a flake each time: fix or steady that test on the branch or the default branch, then resume through Draft` };
+  if (kind === "flaky") return { cause: "pendulum", reason: `${head}${failed}. Triage read the failure as a flake each time, so this is Pendulum's Block, not the work's: fix or steady that test on the branch or the default branch, then resume through Draft` };
   if (!lines) return null;
   return { cause: "work", reason: `${head}${failed}. Fix that on the branch (a job the PR's checks do not run, such as another OS, fails only there), then resume through Draft` };
 }

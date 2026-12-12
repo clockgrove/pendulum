@@ -396,7 +396,20 @@ const undecidedOf = (match) => {
  */
 export function commandRun(r) {
   if (r.ok) return { ok: true, code: r.code ?? 0, timedOut: false };
-  return { ok: false, code: r.code ?? null, timedOut: !!r.timedOut, window: withFailureLines(r.lines || [], String(r.output || ""), FAILURE_WINDOW), lines: failureSignature(r.command, r.full || r.output || "").lines };
+  return { ok: false, code: r.code ?? null, timedOut: !!r.timedOut, window: commandWindow(r), lines: failureSignature(r.command, r.full || r.output || "").lines };
+}
+
+/** What a decision question shows of one failed validation command (runValidation's result for it): its output's end, its failure lines first. */
+export const commandWindow = (r) => withFailureLines(r.lines || [], String(r.output || ""), FAILURE_WINDOW);
+
+/**
+ * The lines of a failed validation command that mark and locate its failure: the runner's own marks (`lines`,
+ * failure-lines.mjs failureLines) and its failure signature's lines and stack frames. What the change's files are
+ * looked up in (triage.mjs changeMentions), never a verdict.
+ */
+export function commandNames(r) {
+  const sig = failureSignature(r.command, r.full || r.output || "");
+  return [...(r.lines || []), ...sig.lines, ...sig.context];
 }
 
 /** A command's failed run (commandRun) as the same-failure check takes a side: the command as the job; a command has no failed step and no annotation. */

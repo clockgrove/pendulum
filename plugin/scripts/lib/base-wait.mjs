@@ -18,6 +18,7 @@ import { addLabels, checkRuns, listComments, markReady, objectiveLabeledAt, rest
 import { log } from "./inputs.mjs";
 import { REVIEW_LABEL, isSelf, trustedAuthor } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
+import { outageMet } from "./network.mjs";
 import { waitEnd } from "./third-party-review.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${Number(issue)}:base-wait `;
@@ -70,7 +71,8 @@ export function baseWaitRecord(comments, issue) {
  * A stage's end on a base failure (decideExit `waiting`, its `baseWait`: reds.mjs baseWaitOf): the record on the PR (this
  * process's own record rewritten, else a new one), the review label off and the Objective In review (third-party-review.mjs
  * waitEnd; `labels`, the issue's as the stage read them), the PR marked ready and the card moved when the work stage
- * ends so (`work`). {ok} when the stage may end waiting; else {ok: false, why}, and the stage Blocks as before.
+ * ends so (`work`). {ok} when the stage may end waiting; else {ok: false, why, outage}, `outage` the outage the failed
+ * step met, if any (network.mjs outageMet), and the stage Blocks (baseWaitBlock).
  */
 export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], work = false, token }) {
   const opts = { token };
@@ -80,13 +82,13 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
     if (mine?.own) await rest(`repos/${repo.full}/issues/comments/${mine.id}`, { ...opts, method: "PATCH", body: { body } });
     else await rest(`repos/${repo.full}/issues/${pr.number}/comments`, { ...opts, method: "POST", body: { body } });
   } catch (e) {
-    return { ok: false, why: `the wait could not be recorded on PR #${pr.number} (${String(e?.message || e).slice(0, 80)})` };
+    return { ok: false, why: `the wait could not be recorded on PR #${pr.number} (${String(e?.message || e).slice(0, 80)})`, outage: outageMet(e) };
   }
   if (work) {
     try {
       await markReady(repo, pr, opts);
     } catch (e) {
-      return { ok: false, why: `PR #${pr.number} could not be marked ready (${String(e?.message || e).slice(0, 80)})` };
+      return { ok: false, why: `PR #${pr.number} could not be marked ready (${String(e?.message || e).slice(0, 80)})`, outage: outageMet(e) };
     }
   }
   const end = await waitEnd({ repo, issue, prNumber: pr.number, labels, token });
@@ -94,6 +96,15 @@ export async function baseWaitEnd({ repo, issue, pr, head, wait, labels = [], wo
   if (work) await project(repo, issue, "In review", opts, { note: log }).catch((e) => log(`state: ${String(e?.message || e).slice(0, 120)}`));
   return { ok: true };
 }
+
+/**
+ * The Block of a stage whose base wait could not be put in place (`end`, baseWaitEnd's {ok: false}), set on its exit
+ * decision `d` (logic.mjs decideExit `waiting`). The red is the default branch's, so the Block is never the work's
+ * (#1103): the outage's when the failed step met one (`d.outage`, for session.mjs outageFirst where the stage ends on
+ * it), else Pendulum's, which could not record the wait. The reason names which.
+ */
+export const baseWaitBlock = (d, end) =>
+  Object.assign(d, { exit: "blocked", cause: end.outage ? "outage" : "pendulum", reason: `${d.reason}; ${end.outage ? "an outage's" : "Pendulum's"} Block, not the work's: ${end.why}`, ...(end.outage ? { outage: end.outage } : {}) });
 
 /**
  * A wait for local validation commands (#1103), read against the default branch's newest commit `tip`: over

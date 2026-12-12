@@ -12,7 +12,8 @@ import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSig
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
-import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, queueDropBlock, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { baseWaitBlock } from "../scripts/lib/base-wait.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/red-logs/${name}`, import.meta.url), "utf8");
@@ -1002,7 +1003,7 @@ test("#727: red the same way on the base's probe, the stage ends waiting for the
   assert.equal(reason, "base failure: quality fails the same way on main@ccccccc (quality: same_failure 0.90, on its rerun there now); not this change");
   const wait = baseWaitOf(detail);
   assert.deepEqual(wait, { branch: "main", sha: "c".repeat(40), jobs: ["quality"] });
-  assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait, cause: "work" });
+  assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait });
   // validationLoop: the base's red ends the pass with its wait, before any fix pass; a red of the commands is read
   // against the default branch's head for that same decision (#1103).
   assert.match(SESSION, /const based = detail \?\? \(await commandsBase\(v\)\);[\s\S]{0,400}?if \(allOnBase\(based\)\) \{\s*const reason = baseFailureReason\(based\);\s*const wait = baseWaitOf\(based\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
@@ -1122,6 +1123,46 @@ test("#1103: a worker's own Question or Block stands over the default branch's r
   const wait = { branch: "main", sha: "c".repeat(40), jobs: ["npm test"], commands: true };
   const end = (record) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, record, validation: { passes: 1, green: false, baseFailure: "base failure", baseWait: wait } }).exit;
   assert.deepEqual([end({ exit: "question", questions: ["Which format?"] }), end({ exit: "blocked", reason: "the host is denied" }), end({ exit: "delivered" })], ["question", "blocked", "waiting"]);
+});
+
+test("#1103: a command's red read as the change's, or as in a file the PR changes, gets one fix pass before the default branch is run for it; the red after that pass is run there at once", async () => {
+  // An Objective that is fixing the default branch's red edits the failing test, which still fails as it does there:
+  // read against the default branch first, it would wait on the branch it is fixing, and never get a fix pass.
+  const red = { sha: "a".repeat(40), command: "npm test", window: fixture("node-test-assert.txt"), lines: [] };
+  const site = (verdict, confidence) => ({ verdict, confidence });
+  const first = async (answers, seen = []) => {
+    const decider = byQuestion(answers);
+    const t = triage({ decider });
+    const why = await probeDeferral({ run: { name: red.command }, seen, ask: async () => (await on(t.commandBase(red), github({ prFiles: ["test/sum.test.mjs"] }))).value });
+    return [why === null ? "base" : "fix", decider.asked.map((a) => a.q)];
+  };
+  // Neither the change's nor in it (the red of 2026-12-12): the default branch is run now.
+  assert.deepEqual(await first({ red_cause: flaky(0.9), red_site: site("elsewhere", 0.9) }), ["base", ["red_cause", "red_site"]]);
+  // In a file the PR changes, whatever its cause reads as (an edited test that fails on its timing): the fix pass first.
+  assert.deepEqual(await first({ red_cause: flaky(0.6), red_site: site("in_change", 0.99) }), ["fix", ["red_cause", "red_site"]]);
+  // Caused by the change at the floor: the fix pass first, and where it is goes unasked.
+  assert.deepEqual(await first({ red_cause: change(0.8) }), ["fix", ["red_cause"]]);
+  // Under the floor, or no answer: nothing is put off.
+  assert.equal((await first({ red_cause: change(0.5), red_site: site("in_change", 0.3) }))[0], "base");
+  assert.equal((await first({}))[0], "base");
+  // The red after that fix pass (the stage saw the command fail before): run on the default branch now, nothing asked.
+  assert.deepEqual(await first({ red_cause: change(0.9) }, [{ jobs: [{ name: red.command }] }]), ["base", []]);
+});
+
+test("#1103: a red read as the default branch's, or as a flake, never Blocks as the work's: Pendulum's when it could not wait, the outage's when recording the wait met one", () => {
+  const wait = { branch: "main", sha: "c".repeat(40), jobs: ["npm test"], commands: true };
+  // Nothing to wait for on the default branch.
+  assert.equal(exitOf({ baseFailure: "base failure" }).cause, "pendulum");
+  // The wait could not be put in place (base-wait.mjs baseWaitEnd): Pendulum's; the step met an outage: the outage's,
+  // kept on the Block for the stage to end on (session.mjs outageFirst).
+  const waiting = () => exitOf({ baseFailure: "base failure", baseWait: wait }, false);
+  const mine = baseWaitBlock(waiting(), { ok: false, why: "not recorded", outage: null });
+  assert.deepEqual([mine.exit, mine.cause, mine.outage], ["blocked", "pendulum", undefined]);
+  const lost = new Error("down");
+  const theirs = baseWaitBlock(waiting(), { ok: false, why: "not recorded", outage: lost });
+  assert.deepEqual([theirs.exit, theirs.cause, theirs.outage], ["blocked", "outage", lost]);
+  // The merge queue's bound, on drops whose red was read as the default branch's or as a flake.
+  assert.deepEqual(["base", "flaky"].map((kind) => queueDropBlock({ drops: 3, codes: ["checks failed"], kinds: [kind] }).cause), ["pendulum", "pendulum"]);
 });
 
 test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {

@@ -1410,14 +1410,15 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (validation && !validation.green) {
     // Every failing job fails the same way on the default branch (reds.mjs): the base's, not this change's. The stage ends
     // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
-    // caller records the wait (base-wait.mjs) and Blocks as before only when it cannot.
+    // caller records the wait (base-wait.mjs) and Blocks only when it cannot (base-wait.mjs baseWaitBlock). A red read
+    // as the default branch's is never the work's (#1103): with nothing to wait for there, the Block is Pendulum's.
     // The worker's own Block or Question, and unproven entries (#792), hold first: a wait marks the PR ready and hands
     // it to review once the base moves on, past that record (#1103: every stage that runs the commands can meet the
     // default branch's red, so a worker that stopped to ask would never be answered).
     if (validation.baseFailure) {
-      if (!validation.baseWait) return { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+      if (!validation.baseWait) return { exit: "blocked", reason: `${validation.baseFailure}; Pendulum's Block, not the work's: it has no job to wait for there`, cause: "pendulum" };
       const own = record?.exit === "blocked" ? workerBlocked(record) : (unprovenBlocked(record, ciChecks) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
-      return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" };
+      return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait };
     }
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };

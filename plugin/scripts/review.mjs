@@ -130,7 +130,7 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
-import { baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
+import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { plannedFiles } from "./lib/overlap.mjs";
@@ -2048,12 +2048,13 @@ async function main() {
 
   // A base failure's end (decideExit `waiting`, #727): the wait recorded on the PR, the label off, the Objective In review,
   // and the stage ends `waiting`; the dispatcher puts the label back once the jobs pass on the default branch's head. True
-  // when the stage has ended; false when the wait could not be recorded, and `d` is then the Block it was before.
+  // when the stage has ended; false when the wait could not be recorded, and `d` is then a Block, Pendulum's or the
+  // outage's it met, never the work's (base-wait.mjs baseWaitBlock).
   const baseWaited = async (d) => {
     const end = await baseWaitEnd({ repo, issue, pr, head: outbox.expected() || pr.head.sha, wait: d.baseWait, labels: issueData.labels, token: token.token });
     if (!end.ok) {
       log(`${end.why}; Blocking instead`);
-      Object.assign(d, { exit: "blocked", reason: `${d.reason}; ${end.why}` });
+      baseWaitBlock(d, end);
       return false;
     }
     const reason = `${d.reason}; waiting for ${baseWaitFor(d.baseWait)}`;
