@@ -84,9 +84,9 @@
       }
     },
     "pendulum-prove-acceptance": {
-      "sha256": "d17c907955c4c51f3099adb8d09b4218e943000780eec52de909edc902124152",
+      "sha256": "19fd41bd97a819ae4810471a1cc2f8c8b3da0d66d0095b95881922e750c07da5",
       "lines": 42,
-      "words": 677,
+      "words": 680,
       "files": {
         "agents/openai.yaml": {
           "sha256": "1547cc657528cab6dd0ccfc3ec669c9bdb22d5ca1e2bd716f9577cd8cf049136",

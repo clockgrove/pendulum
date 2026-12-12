@@ -4,10 +4,10 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PENDULUM_PROTECTED, acceptanceEntries, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
 import { judgedAnswers } from "../scripts/lib/plan-answer.mjs";
-import { askKey, decidedEntries, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
+import { askKey, decidedEntries, lateQuestion, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads a report of each test file's seconds." }, { id: "2", text: "A script compares two such reports." }, { id: "3", text: "The existing tests pass with the new name." }];
 // The Action route with a required check: Pendulum runs no validation command itself, whatever the list holds.
@@ -72,6 +72,26 @@ test("an answer belongs to the entry's text, not its place: an entry moved by an
   const items = [{ id: "i1", text: "x", acceptance: after.map((e) => e.id) }];
   const proofs = after.map((e) => ({ entry: e.id, by: "after-merge" }));
   assert.deepEqual(asked(proofs, facts, after, items), [["1", "after-merge"], ["2", "after-merge"], ["4", "after-merge"]]);
+  // A label is no part of the words: relabelled, the entry keeps its answer; reworded, it has none.
+  const [relabelled, reworded] = ["- **A3:** Default-branch runs upload a timing report.", "- **A2:** Default-branch runs upload a timing summary."].map((l) => acceptanceEntries(`## Acceptance\n\n${l}\n`)[0]);
+  const labelled = acceptanceEntries("## Acceptance\n\n- **A2:** Default-branch runs upload a timing report.\n")[0];
+  assert.deepEqual([relabelled.id, askKey(relabelled) === askKey(labelled), askKey(labelled) === askKey(before[1]), askKey(reworded) === askKey(labelled)], ["A3", true, true, false]);
+});
+
+test("an entry a maintainer decision answered holds nothing at delivery when the worker lists it unproven, by its id; any other still Blocks", () => {
+  const record = parseExitRecord(JSON.stringify({ exit: "delivered", reason: "", unproven: [{ entry: "1", command: "npm run upload", why: "other" }] }));
+  const decide = (answered) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record, answered });
+  assert.deepEqual([decide(["1"]).exit, decide(["2"]).exit, decide([]).exit], ["delivered", "blocked", "blocked"]);
+  assert.deepEqual(decide([]).unprovenEntries, ["1"]);
+});
+
+test("an entry the exit's re-ask left unprovable is the plan-time Question even when the worker's own unproven list Blocked on it; a Block on anything else stands", () => {
+  const late = [{ entry: "1", text: ENTRIES[0].text, proof: { entry: "1", by: "after-merge" }, why: "after-merge" }];
+  const exitOf = (unproven, exit = "delivered") => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record: parseExitRecord(JSON.stringify({ exit, reason: "", questions: exit === "question" ? [{ question: "q", test: "decision", existing: "x" }] : [], unproven })) });
+  const on = (unproven) => lateQuestion(exitOf(unproven), late, LOCAL_ROUTE)?.exit ?? null;
+  assert.deepEqual([on([{ entry: "1", why: "other" }]), on([{ entry: "1", why: "other" }, { entry: "2", why: "other" }]), on([])], ["question", null, "question"]);
+  assert.equal(lateQuestion({ exit: "blocked", reason: "red checks", cause: "work" }, late, LOCAL_ROUTE), null);
+  assert.equal(lateQuestion(exitOf([]), [], LOCAL_ROUTE), null);
 });
 
 test("a plan the exit's re-ask made stand is checked again: a proof it added that no stage here can run is the plan-time Question, not a delivery", async () => {

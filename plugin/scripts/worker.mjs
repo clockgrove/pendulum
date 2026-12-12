@@ -45,7 +45,7 @@ import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, planProofsIn } from "./lib/ledger.mjs";
-import { askKey, decidedEntries, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
+import { askKey, decidedEntries, lateQuestion, proofFacts, proofQuestion, reaskedUnprovable, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1589,6 +1589,7 @@ async function main() {
     planNeeds,
     sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
     ciChecks: inputs.ciChecks,
+    answered: decided.map((d) => d.entry),
     handoverRefused: handover.refused(),
     handoverOnly: !pr && !delta.count && !!handoverLeft,
   });
@@ -1610,6 +1611,7 @@ async function main() {
   // the checkout Blocks, and nothing of it is pushed.
   let planEnd = null;
   let lateUnproved = [];
+  let lateAsked = false;
   if (pr && !(rebaseMode && !rebaseConflict) && !planNeeds) {
     const read = await exitStep(decision, PLAN_LEDGER_FAILED, async () => {
       const comments = await listComments(repo, issue, token);
@@ -1651,11 +1653,17 @@ async function main() {
         log(changed);
         Object.assign(decision, { exit: "blocked", reason: changed, cause: "work" });
       } else if (end?.fault && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: end.fault, cause: end.fix ? "pendulum" : "work", ...(end.fix ? { fix: end.fix, next: "replan" } : {}) });
-      else if (lateUnproved.length && decision.exit !== "blocked") {
-        log("plan-time Question: the plan the re-ask fixed states an acceptance entry's proof no stage here can run");
-        Object.assign(decision, { exit: "question", reason: proofQuestion(lateUnproved, facts) });
+      else {
+        const late = lateQuestion(decision, lateUnproved, facts);
+        if (late) {
+          log("plan-time Question: the plan the re-ask fixed states an acceptance entry's proof no stage here can run");
+          for (const k of ["cause", "fix", "next", "deniedHosts", "unprovenEntries"]) delete decision[k];
+          Object.assign(decision, late);
+          lateAsked = true;
+        }
       }
-      if (end && !changed && !lateUnproved.length) planEnd = { ...end, exits };
+      // A Block for another cause still writes the ledger; only the late Question leaves it to the next plan.
+      if (end && !changed && !lateAsked) planEnd = { ...end, exits };
     }
   }
   // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no ready
@@ -1752,9 +1760,9 @@ async function main() {
     decision.reason = stageBlockReason(decision.reason, relay.totals());
     decision.cause = stageBlockCause(decision.cause, relay.totals());
   }
-  const askedAtPlan = decision.exit === "question" && (!!planNeeds || lateUnproved.length > 0);
+  const askedAtPlan = decision.exit === "question" && (!!planNeeds || lateAsked);
   // Recorded with the ask, so the rerun knows which answer is to it (plan-answer.mjs judgedAnswers).
-  const askedKeys = [...(needs.repos ?? []), ...[...unprovedList, ...lateUnproved].map((u) => askKey(u))];
+  const askedKeys = [...(needs.repos ?? []), ...[...unprovedList, ...(lateAsked ? lateUnproved : [])].map((u) => askKey(u))];
   if (askedAtPlan && askedKeys.length) await progress.planAsked(askedKeys);
   // Hosts the worker's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS). Variables
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.

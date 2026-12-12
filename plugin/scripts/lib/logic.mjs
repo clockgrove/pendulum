@@ -1185,7 +1185,7 @@ export const UNPROVEN_MAX = 10;
 
 /**
  * An exit record's `unproven` (#792): each acceptance entry the worker could not prove through its stated path, as
- * {entry, command, why, hosts, check?}. Absent, null or [] is none. `check` (#811) is the required check the worker names as
+ * {entry, command, why, hosts, check?}, `entry` its id (acceptance.json's, as plan.json names it). Absent, null or [] is none. `check` (#811) is the required check the worker names as
  * running the entry's command, kept as written (trimmed); unprovenBlocked decides whether it is one the repository lists. A string item is an entry with no command; an object needs
  * `entry` or `command` text; any other item is dropped. `why` outside UNPROVEN_WHY is "other"; `hosts` keeps host names
  * only (deniedHostsOf). Fails closed: a value that is not a list, or a list of which no item could be read, is one
@@ -1219,11 +1219,14 @@ const UNPROVEN_CLIP = 100;
  * (backend.mjs deniedFix, deniedHostsFix: the host label or the setting). Cause `work`. Null for any other record.
  * An entry whose `check` is one of `ciChecks` (PENDULUM_CI_CHECKS) is proven by that required check, which the merge
  * already waits for (#811): it holds nothing. One naming a check the repository does not list still holds, and says so.
+ * So does an entry in `answered` (ids: proofs.mjs decidedEntries), whose proof a maintainer decision placed elsewhere.
+ * The Block's `unprovenEntries` names the entries it holds on (proofs.mjs lateQuestion reads it).
  */
-export function unprovenBlocked(record, ciChecks = []) {
+export function unprovenBlocked(record, ciChecks = [], answered = []) {
   if (!record || record.exit === "blocked" || !record.unproven?.length) return null;
   const listed = (ciChecks || []).filter(Boolean);
-  const list = record.unproven.filter((u) => !(u.check && listed.includes(u.check)));
+  const settled = new Set((answered || []).map(entryKey));
+  const list = record.unproven.filter((u) => !(u.check && listed.includes(u.check)) && !settled.has(entryKey(u.entry)));
   if (!list.length) return null;
   const checksNote = listed.length ? `the required checks are ${listed.map((c) => `\`${c}\``).join(", ")}` : "the repository lists no required checks";
   const tick = (h) => `\`${h}\``;
@@ -1242,7 +1245,7 @@ export function unprovenBlocked(record, ciChecks = []) {
   const n = list.length === 1 ? "1 acceptance entry" : `${list.length} acceptance entries`;
   const qs = record.exit === "question" ? record.questions || [] : [];
   const asked = qs.length ? `. It also asks: ${qs.slice(0, UNPROVEN_NAMED).map((q) => `"${clip(q, UNPROVEN_CLIP)}"`).join("; ")}${more(qs)}` : "";
-  return { exit: "blocked", reason: `${record.exit === "question" ? "a Question" : "delivered"} with ${n} not proven through its stated path: ${list.slice(0, UNPROVEN_NAMED).map(one).join("; ")}${more(list)}${asked}`, cause: "work", ...(deniedHosts.length ? { deniedHosts } : {}) };
+  return { exit: "blocked", reason: `${record.exit === "question" ? "a Question" : "delivered"} with ${n} not proven through its stated path: ${list.slice(0, UNPROVEN_NAMED).map(one).join("; ")}${more(list)}${asked}`, cause: "work", unprovenEntries: list.map((u) => u.entry), ...(deniedHosts.length ? { deniedHosts } : {}) };
 }
 
 /** Whether `host` is on a sandbox allow list: named exactly, or under a `*.` entry. */
@@ -1305,6 +1308,7 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *  sessionCap: string, sessionCapNote: the sandbox vendor's session cut this stage's wall clock; a time cap names it
  *  handoverRefused: string, why the worker's hand-over could not go out (handover.mjs handoverRefusedReason)
  *  ciChecks:   string[], the required checks (PENDULUM_CI_CHECKS): an unproven entry naming one as its `check` holds nothing (#811)
+ *  answered:   string[], the ids of the entries a maintainer decision answered (proofs.mjs decidedEntries): unproven, they hold nothing
  *  handoverOnly: boolean, the run left a hand-over Pendulum accepted and nothing to push; it Blocks as the
  *              hand-over (`handoverOnly: true` on the result) only when the harness ended ok and the record is delivered
  * Nothing here reads prose: the record is JSON the harness wrote (or answered with), the
@@ -1315,7 +1319,7 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
  */
-export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, ciChecks = [] }) {
+export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, ciChecks = [], answered = [] }) {
   // Git LFS first: the branch on GitHub lacks the work (a refused upload) or carries a binary LFS should hold.
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
@@ -1361,7 +1365,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
     // caller records the wait (base-wait.mjs) and Blocks as before only when it cannot.
     // Unproven entries hold first (#792): a wait would hand the PR to review once the base is green, past this record.
-    if (validation.baseFailure) return validation.baseWait ? unprovenBlocked(record, ciChecks) ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+    if (validation.baseFailure) return validation.baseWait ? unprovenBlocked(record, ciChecks, answered) ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };
     // A wait that ended with no required check failed (triage.mjs checksNotStarted): no red at all, so never "validation red".
@@ -1390,7 +1394,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (reviewUnaddressed > 0 && !open) return { exit: "blocked", reason: `${reviewUnaddressed} reviewer finding(s) still open after the answer pass`, cause: "work", findingsOpen: true };
   if (record?.exit === "blocked") return workerBlocked(record);
   // An exit naming acceptance entries it could not prove (unprovenOf) holds before review and merge (#792), a Question's too.
-  const unproven = unprovenBlocked(record, ciChecks);
+  const unproven = unprovenBlocked(record, ciChecks, answered);
   if (unproven) return unproven;
   if (open) return openQuestion(record);
   if (harness && !harness.ok) return { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
@@ -2246,6 +2250,16 @@ export const entryKey = (id) =>
  * dropped; a position a label or an earlier entry took gives way to the next free one); nested items and continuation lines join their
  * entry's text. [] when the issue has no such section: the reviewer then names the entries from the issue text itself.
  */
+/**
+ * An acceptance list item's own label (`**A2:**`, `B.`, `3)`), or null, and its words after the label: the entry as
+ * written, whatever it is labelled (proofs.mjs askKey keys an entry's answer on these).
+ */
+export function entryLabel(text) {
+  const t = String(text ?? "").trim();
+  const m = /^\*\*([A-Za-z0-9]{1,3})[:.)]?\*\*:?\s*|^([A-Z]|\d{1,2})[:.)]\s+/.exec(t);
+  return { label: m ? m[1] || m[2] : null, words: m ? t.slice(m[0].length).trim() : t };
+}
+
 export function acceptanceEntries(body) {
   const entries = [];
   // The section's heading level while inside it, else 0.
@@ -2268,8 +2282,7 @@ export function acceptanceEntries(body) {
     if (!level) continue;
     const item = /^\s{0,1}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(raw);
     if (item) {
-      const label = /^\*\*([A-Za-z0-9]{1,3})[:.)]?\*\*:?\s*|^([A-Z]|\d{1,2})[:.)]\s+/.exec(item[1]);
-      current = { id: label ? label[1] || label[2] : null, text: item[1].trim() };
+      current = { id: entryLabel(item[1]).label, text: item[1].trim() };
       entries.push(current);
     } else if (current && raw.trim()) {
       current.text += ` ${raw.trim()}`;

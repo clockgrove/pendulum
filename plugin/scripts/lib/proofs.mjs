@@ -8,7 +8,7 @@
 // plan-answer check (plan-answer.mjs), as a repository's is. Whether a stated proof is faithful to the entry's words is
 // the reviewer's to judge; nothing here reads them. Pure: no read, no write.
 import { createHash } from "node:crypto";
-import { clip, commandText, entryKey, protectedTouched } from "./logic.mjs";
+import { clip, commandText, entryKey, entryLabel, protectedTouched } from "./logic.mjs";
 import { noDecider } from "./one-repo.mjs";
 
 /** How many unprovable entries a Question names before "and N more", each clipped to NAMED_CLIP, so it fits a notice (applyExit's 2000 characters). */
@@ -18,11 +18,11 @@ const NAMED_CLIP = 100;
 /**
  * The key a plan-time Question about an entry is recorded under (logic.mjs planAskedMarker and planDecidedMarker)
  * beside the repositories one-repo.mjs asks about, and its answer is judged under (plan-answer.mjs judgedAnswers): the
- * entry's text, hashed (white space collapsed), never its id. An unlabelled entry's id is its place in the list, so an
- * edit that moves it keeps its answer, and an entry new to that place or rewritten has none. No repository name has a
- * colon.
+ * entry's words after its label (logic.mjs entryLabel), hashed with white space collapsed, never its id or label. An
+ * unlabelled entry's id is its place in the list, so an edit that moves or relabels it keeps its answer, and an entry
+ * new to that place or reworded has none; two entries of the same words share one. No repository name has a colon.
  */
-export const askKey = (entry) => `entry:${createHash("sha256").update(String(entry?.text ?? "").replace(/\s+/g, " ").trim()).digest("hex").slice(0, 16)}`;
+export const askKey = (entry) => `entry:${createHash("sha256").update(entryLabel(entry?.text).words.replace(/\s+/g, " ")).digest("hex").slice(0, 16)}`;
 
 /** Pendulum's question about one entry, as the plan-answer check is given it: the entry, and the ways on. */
 export const entryQuestion = (entry) => `no stage here can prove acceptance entry ${entry.id} ("${clip(entry.text, NAMED_CLIP)}") as its plan states the proof; rewrite the entry so its pull request can prove it, or answer in a comment where its proof is accepted (after the merge, by hand, or not at all)`;
@@ -130,6 +130,21 @@ export function proofQuestion(list, facts) {
  * check, so they are checked once more here; [] when the re-ask did not run or the plan still cannot stand.
  */
 export const reaskedUnprovable = ({ reasked, end, plan, entries, facts }) => (reasked && end && !end.fault ? unprovable(plan, entries, facts) : []);
+
+/**
+ * The exit a plan the re-ask made stand turns `decision` (decideExit's) into when it leaves entries unprovable (`late`,
+ * reaskedUnprovable's), or null to keep it: the plan-time Question, asked on the issue. A Block stands, unless it is
+ * only the unproven-entry hold (logic.mjs unprovenBlocked, its `unprovenEntries`) on entries all among `late`: those
+ * are the Question's. A question the harness asked itself is kept beside it, the reasons joined as the plan-time path
+ * joins them.
+ */
+export function lateQuestion(decision, late, facts) {
+  if (!late?.length) return null;
+  const keys = new Set(late.map((u) => entryKey(u.entry)));
+  const held = decision.unprovenEntries ?? [];
+  if (decision.exit === "blocked" && !(held.length && held.every((e) => keys.has(entryKey(e))))) return null;
+  return { exit: "question", reason: [decision.exit === "question" ? decision.reason : "", proofQuestion(late, facts)].filter(Boolean).join("; ") };
+}
 
 /** The plan-time Question for a plan (planProofsIn) against the issue's `entries` and `facts`, or "": every route asks it so. */
 export const planQuestion = (plan, entries, facts) => proofQuestion(unprovable(plan, entries, facts), facts);

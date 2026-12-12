@@ -5577,7 +5577,7 @@ async function deliver(issue, flags) {
   // own to fix here, as the worker's harness gets one re-ask (#858), so nothing is delivered and the fault is printed with
   // the ids; only one with a `fix` (Pendulum's own) Blocks. One listing of the issue's comments decides it; a read that
   // fails ends the command, never "no ledger" or "no merged part".
-  let end = deliverExit(record, inputs.ciChecks);
+  let end = deliverExit(record, inputs.ciChecks, facts.decided.map((d) => d.entry));
   const entries = acceptanceEntries(issueData.body);
   const comments = await listComments(repo, issue, opts);
   const priorExits = exitsOf(comments, issue).records ?? [];
@@ -5645,7 +5645,7 @@ async function deliver(issue, flags) {
  * The exit `pendulum deliver` applies from the session's exit record: its own, except that one naming unproven
  * acceptance entries Blocks instead (logic.mjs unprovenBlocked, #792), so it never gets the ready mark or review label.
  */
-export const deliverExit = (record, ciChecks = []) => unprovenBlocked(record, ciChecks) ?? { exit: record.exit, reason: record.exit === "question" ? `question: ${clip(record.questions[0] || "")}` : record.reason, cause: "work" };
+export const deliverExit = (record, ciChecks = [], answered = []) => unprovenBlocked(record, ciChecks, answered) ?? { exit: record.exit, reason: record.exit === "question" ? `question: ${clip(record.questions[0] || "")}` : record.reason, cause: "work" };
 
 /**
  * The session's replies (replies.json) on delivery, posted as the review stage's answer pass posts them: only to the open
