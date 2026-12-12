@@ -146,6 +146,9 @@ inputs:
   cross_os_wait_minutes:
     description: How long, in minutes, the work stage waits for the cross-OS legs on one head, from its first wait there (a rerun included), before it Blocks; 60 when empty, at most 1440 (24 hours), and a larger value reads as 60. The stage's own wall clock bounds it too. Set in the workflow file only.
     required: false
+  path_checks:
+    description: 'Checks the repository runs only after merge, which the work and review stages run before delivery when the change touches the paths they cover. YAML, one check per key, each name mapped to a command (`slow: pnpm run test:slow`), run from the repository root as a validation command is, or to a workflow and its jobs'' check names (`nightly: {workflow: nightly.yml, checks: [db tests]}`), dispatched on the branch and waited for as `cross_os_checks` are, within the stage''s own time; Pendulum refuses one whose `permissions:` grant write. The paths are the default branch''s: `.gitattributes` there gives each the checks it needs (`src/server/** pendulum-check=slow`, several comma-separated; `!pendulum-check` clears it). Once the stage''s other validation is green, the checks a path the change touches names run; a red goes to the fix pass like any validation red. A path that names a check this setting does not declare, or gives a value that names none, or a setting that cannot be read, Blocks the stage. Set in the workflow file only. Empty: none.'
+    required: false
   harness_version:
     description: 'The harness CLI versions to install, per harness: `claude=2.1.331,codex=0.172.0` pins each harness it names, and one value (`2.1.331`) pins the harness the workflow''s env block names (PENDULUM_HARNESS). Each version is exact, or `latest`. A harness with no pin, the workflow''s or one an Objective''s label, a run''s override or a repository variable chooses, installs `latest`: the newest release at least `harness_min_age_days` old, read from the npm registry; when the registry cannot be read, the stage Blocks naming the fix (pin a version), never installing the newest release. The job log and doctor name the version each harness resolved to, and why. Set in the workflow file only.'
     required: false
@@ -576,6 +579,7 @@ runs:
         PENDULUM_INPUT_REVIEW_POLICY: ${{ inputs.review_policy }}
         PENDULUM_INPUT_CROSS_OS_WORKFLOW: ${{ inputs.cross_os_workflow }}
         PENDULUM_INPUT_CROSS_OS_CHECKS: ${{ inputs.cross_os_checks }}
+        PENDULUM_INPUT_PATH_CHECKS: ${{ inputs.path_checks }}
         PENDULUM_INPUT_CROSS_OS_WAIT_MINUTES: ${{ inputs.cross_os_wait_minutes }}
         PENDULUM_INPUT_APP_ID: ${{ inputs.app_id }}
         PENDULUM_INPUT_APP_PRIVATE_KEY: ${{ inputs.app_private_key }}

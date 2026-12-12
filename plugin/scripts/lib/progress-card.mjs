@@ -31,6 +31,7 @@ export const ROWS = Object.freeze({
   ci: ["Waited for CI", "waiting for CI"],
   commands: ["Ran your checks", "running your checks"],
   crossOs: ["Waited for cross-OS CI", "waiting for cross-OS CI"],
+  pathChecks: ["Ran path checks", "running path checks"],
   flake: ["Flake check", "checking for a flake"],
   fix: ["Fixed CI", "fixing CI"],
   handoff: ["Handed CI to the review", "handing CI to the review"],
@@ -50,9 +51,11 @@ const AI = new Set(["build", "rebased", "conflict", "review", "answer", "fix", "
 /** A line's step (the stage's `step` code) to its row's kind. */
 export const ROW_OF = Object.freeze({ setup: "setup", edit: "edit", work: "build", conflict: "conflict", rebase: "rebased", drift: "drift", ci: "ci", commands: "commands", triage: "flake", fix: "fix", handoff: "handoff", scope: "scope", review: "review", queue: "queue", thirdParty: "outside", answer: "answer", check: "check", comments: "comments", note: "note" });
 /** Rows whose count shows (×N) when more than one of their steps happened. */
-const COUNTED = new Set(["build", "rebased", "conflict", "ci", "commands", "crossOs", "flake", "fix", "review", "answer"]);
+const COUNTED = new Set(["build", "rebased", "conflict", "ci", "commands", "crossOs", "pathChecks", "flake", "fix", "review", "answer"]);
 /** The CI waits' rows: each wait runs from the line that began its round, and its chart section says how it ended. */
-const WAITS = new Set(["ci", "crossOs"]);
+const WAITS = new Set(["ci", "crossOs", "pathChecks"]);
+/** A waits row's name in the timeline chart, by its kind. */
+const WAIT_NAMES = Object.freeze({ ci: "CI", crossOs: "Cross-OS CI", pathChecks: "Path checks" });
 /** A step cell's detail clause, in characters (Step-cell details are cut to SHORT_DETAIL when the comment is near the limit). */
 export const DETAIL_MAX = 140;
 export const SHORT_DETAIL = 60;
@@ -105,7 +108,8 @@ const baseWaitFields = (s) => (Array.isArray(s.waitJobs) ? { waitJobs: s.waitJob
  */
 export function stepOf(step, t, line = "") {
   const s = step && typeof step === "object" && Object.hasOwn(ROW_OF, step.step) ? step : { step: "note" };
-  const kind = s.step === "ci" && s.crossOs === true ? "crossOs" : s.step === "work" && s.rebase === true ? "rebased" : ROW_OF[s.step];
+  // A CI step of checks the stage ran itself (session.mjs validationLoop's `dispatched` flag, workValidation's path checks).
+  const kind = s.step === "ci" && s.crossOs === true ? "crossOs" : s.step === "ci" && s.pathCheck === true ? "pathChecks" : s.step === "work" && s.rebase === true ? "rebased" : ROW_OF[s.step];
   // `aside`: a line the stage wrote beside a step that runs (a drift advisory mid-pass, a CI result while the reviewer
   // runs), never the Now row itself.
   const e = { kind, t, start: time(s.start) ?? t, end: time(s.end), sha: sha7(s.sha), pass: s.pass !== false, aside: s.aside === true };
@@ -360,7 +364,8 @@ function rowDetail(r, { at, max, data }) {
       if (ev.some((e) => e.kept)) w.push("wording only, plan kept");
       break;
     case "ci":
-    case "crossOs": {
+    case "crossOs":
+    case "pathChecks": {
       const wait = ev.findLastIndex((e) => e.wait);
       const red = ev.findLastIndex((e) => e.red);
       const sha = last((e) => e.sha)?.sha;
@@ -372,7 +377,7 @@ function rowDetail(r, { at, max, data }) {
         const answered = following("answer") < following("fix");
         const words = { "late-start": `CI had not started; waited up to ${e.minutes} min`, "held-answer": `failed: ${codeSpan(e.check)}; ${answered ? "fixed while answering the review" : "fixed in the next step"}`, "held-next": `failed: ${codeSpan(e.check)}; fixed in the next step`, stuck: `CI did not finish: ${firstClause(e.clause)}`, "not-started": "CI did not start (GitHub's side)", base: BASE_RED(e), unjudged: UNJUDGED_RED, setting: `setting problem: ${e.clause}` }[e.red];
         if (words) w.push(words);
-      } else if (result && r.kind === "crossOs") w.push(result);
+      } else if (result && r.kind !== "ci") w.push(result);
       else {
         const outcome = last((e) => e.outcome)?.outcome;
         // A failed round's failing check, from the fix that followed it.
@@ -534,7 +539,7 @@ function merged(spans) {
  */
 function chartRow(r) {
   const end = WAITS.has(r.kind) ? waitEnd(r) : null;
-  const name = WAITS.has(r.kind) ? (r.kind === "crossOs" ? "Cross-OS CI" : "CI") : `${ROWS[r.kind][0]}${COUNTED.has(r.kind) && r.count > 1 ? ` ×${r.count}` : ""}`;
+  const name = WAITS.has(r.kind) ? WAIT_NAMES[r.kind] : `${ROWS[r.kind][0]}${COUNTED.has(r.kind) && r.count > 1 ? ` ×${r.count}` : ""}`;
   const tail = WAITS.has(r.kind) ? (end ? ` · ${end}` : "") : r.model && AI.has(r.kind) ? ` · ${clip(modelName(r.model), SECTION_MODEL_MAX)}` : "";
   let bars;
   if (r.passes.length) {
@@ -593,7 +598,7 @@ function nowWords(d) {
   // snapshot is never the Now row's: its step is closed. A turn that ended on background work names what it waits on (#920).
   const state = (x) => (x.waiting ? `waiting on ${clean(waitingText(x), 300)}` : x.idleMin === 0 || x.idleMin === null ? "active now" : `last activity ${x.idleMin} min ago`);
   const activity = s ? `${s.elapsedMin} min, ${many(s.turns, "turn")}, ${many(s.toolCalls, "tool call")}, ${state(s)}` : minutesText(Math.max(0, d.now - c.since));
-  const where = (c.kind === "ci" || c.kind === "crossOs") && c.sha ? ` on \`${c.sha}\`` : "";
+  const where = WAITS.has(c.kind) && c.sha ? ` on \`${c.sha}\`` : "";
   return `${doing}${where}${model ? ` · ${model}` : ""} · ${activity}`;
 }
 

@@ -159,7 +159,7 @@ With `PENDULUM_SANDBOX` set (setup `--sandbox vercel`), launch jobs replace the 
 | `pendulum:review` label, or PR marked ready | `launch gate`, `launch (<n>)` | `review` |
 | A third-party App's review (`pull_request_review`) | `dispatch` | `pendulum:review` back on once that reviewer reviewed the head |
 | Stage asks for tokens (`repository_dispatch` `pendulum-stage`, `want: token`) | `launch gate`, `launch (<n>)` | fresh tokens; the session is not extended |
-| Work stage asks for cross-OS CI (`want: cross-os`) | `launch gate`, `launch (<n>)` | `cross_os_workflow` dispatched on `pendulum/<n>` at that head, the run id handed over (INSTALL.md, Cross-OS CI) |
+| Work or review stage asks for cross-OS CI or a path check's workflow (`want: cross-os`) | `launch gate`, `launch (<n>)` | that workflow, if `cross_os_workflow` or `path_checks` names it, dispatched on `pendulum/<n>` at that head, the run id handed over (INSTALL.md, Cross-OS CI, Path checks) |
 | Stage ended (`want: ended`) | `launch gate`, `launch (<n>)` | usage uploaded, sandbox stopped, the next stage started fresh |
 | Stop: `pendulum:objective` removed, `pendulum:draft` applied, issue closed | none; the stage polls its issue each minute | the stage records spend, leaves its PR a draft and ends; the launcher stops the sandbox, or destroys it on a closed issue |
 | `pendulum:restart` | none; the label ticks the dispatcher | the stage stops; the dispatcher restarts the Objective in the same sandbox from the default branch |

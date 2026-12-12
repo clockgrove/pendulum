@@ -128,7 +128,8 @@ test("#538: a sandbox stage's ask goes to its launcher naming the head; the laun
   const deliver = (answer, claim = CLAIM) => promisify(execFile)(process.execPath, [STAGE, "--deliver"], { env: { PATH: process.env.PATH, HOME: home, TMPDIR: process.env.TMPDIR, PENDULUM_STAGE_CLAIM: claim, PENDULUM_STAGE_CROSS_OS: JSON.stringify(answer) } });
   const asks = [];
   // Per ask, the claim and the answer the launcher hands over: another claim's, one that names no suite, then the run's.
-  const answers = [["ffffffffffff", { sha: SHA, run: 99, suite: 990 }], [CLAIM, { sha: SHA, run: 41, suite: null }], [CLAIM, { sha: SHA, run: 41, suite: 410, reused: true }]];
+  // An answer for another workflow on the head is another ask's (#1106: a path check's workflow beside cross-OS CI's).
+  const answers = [["ffffffffffff", { sha: SHA, workflow: "ci.yml", run: 99, suite: 990 }], [CLAIM, { sha: SHA, workflow: "ci.yml", run: 41, suite: null }], [CLAIM, { sha: SHA, workflow: "nightly.yml", run: 52, suite: 520 }], [CLAIM, { sha: SHA, workflow: "ci.yml", run: 41, suite: 410, reused: true }]];
   // Each answer handed over in turn, as one launcher after another would.
   let delivered = Promise.resolve();
   const send = (m) => {
@@ -139,13 +140,13 @@ test("#538: a sandbox stage's ask goes to its launcher naming the head; the laun
   };
   try {
     const relay = launcherRelay({ send, on, retryMs: 500, againMs: 1 });
-    assert.deepEqual(await relay({ workflow: "ci.yml", ref: "pendulum/4", sha: SHA, boundMs: 20_000 }), { sha: SHA, run: 41, suite: 410, reused: true });
+    assert.deepEqual(await relay({ workflow: "ci.yml", ref: "pendulum/4", sha: SHA, boundMs: 20_000 }), { sha: SHA, workflow: "ci.yml", run: 41, suite: 410, reused: true });
     await delivered;
     assert.equal(handed[0], null, "another claim's hand-over gives the stage nothing");
     assert.ok(asks.length >= 3, "asked again with no answer, and after one that named no suite");
     for (const a of asks) assert.deepEqual({ ...a, client_payload: { ...a.client_payload, ask: 0 } }, stageDispatchBody({ issue: 4, claim: CLAIM, want: "cross-os", more: { ask: 0, sha: SHA, workflow: "ci.yml", ref: "pendulum/4" } }), "each ask names the workflow, the branch and the head");
     // A refusal's cause is one Pendulum knows, else its own.
-    assert.deepEqual(readHandOver(JSON.stringify({ claim: CLAIM, crossOs: { sha: SHA, refused: { reason: "cross-OS CI: no", cause: "anything" } } }), CLAIM).messages, [{ type: "pendulum-cross-os", sha: SHA, refused: { reason: "cross-OS CI: no", cause: "pendulum" } }]);
+    assert.deepEqual(readHandOver(JSON.stringify({ claim: CLAIM, crossOs: { sha: SHA, workflow: "ci.yml", refused: { reason: "cross-OS CI: no", cause: "anything" } } }), CLAIM).messages, [{ type: "pendulum-cross-os", sha: SHA, workflow: "ci.yml", refused: { reason: "cross-OS CI: no", cause: "pendulum" } }]);
   } finally {
     server.close();
     rmSync(home, { recursive: true, force: true });
