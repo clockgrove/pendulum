@@ -127,7 +127,7 @@ import {
   redLines,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -135,6 +135,7 @@ import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { plannedFiles } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
+import { faultsMarker, openSandboxCheck, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { GATEWAY } from "./lib/adapters/decider.mjs";
 
@@ -1358,6 +1359,9 @@ async function main() {
   let stopLease = async () => {};
   // A stage on another route than the Objective's (act.mjs startVerdict `quiet`): its end writes nothing on the issue.
   let quiet = false;
+  // The stage's sandbox check (faults.mjs openSandboxCheck), once its decision calls' stage is known: a stage that ends before
+  // then has no decider for its faults, and records any failed command's fault as unjudged.
+  let sandboxCheck = null;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null) => {
     watch?.stop();
@@ -1376,13 +1380,21 @@ async function main() {
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
     const maskedLog = maskFile(join(usageDir, CALL_LOG), [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
-    // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
-    // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
-    await settleDecisionCosts();
-    await flushDecisionSpend(repo, token, { role: "review" });
     let usage;
     try {
-      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
+      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
+      // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
+      // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), issue, repo }).catch((e) => {
+        log(`faults: ${String(e?.message || e).slice(0, 120)}`);
+        return null;
+      });
+      // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
+      // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
+      await settleDecisionCosts();
+      await flushDecisionSpend(repo, token, { role: "review" });
+      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1399,7 +1411,7 @@ async function main() {
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
     if (spendInProgress() && !quiet) {
       const line = stageSpendLine(usage);
-      progress.spend(line.usd, line.parts, line.ledger);
+      progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
     }
     const lastStep = endStep({ issue, exit, reason, applied: lastApplied, resetAt: usageLimit?.reset ?? null });
     if (!quiet) await progress(`exit: ${exit}${reason ? ` (${reason})` : ""}; usd ${usdText(usage)}${copilotCount(usage)}${costByPhase(records)}`, lastStep);
@@ -1719,6 +1731,7 @@ async function main() {
   let decisionEnv = null;
   // On the work harness whatever harness the reviewer runs on (#1050): its own reviewer model then.
   const decisionStage = { harness: inputs.harness, model: (split ? inputs.workReviewerModel : inputs.reviewerModel) || inputs.model, env: () => decisionEnv, record: (r) => records.push(r) };
+  sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
   // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
   const editCheck = async () => {
     if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
