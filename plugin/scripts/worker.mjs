@@ -1486,6 +1486,7 @@ async function main() {
       ? { problem: crossSet.problem, checks: crossSet.setting ? crossOsChecks({ setting: crossSet.setting, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) : null }
       : null;
     validation = await workValidation({
+      usageDir,
       regeneration,
       onPhase: progress,
       progress,

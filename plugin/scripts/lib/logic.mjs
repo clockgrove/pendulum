@@ -1367,7 +1367,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // Its cause is the wait's own when it has one (a run that ended startup_failure: outage), else Pendulum's.
     if (validation.stuck) return { exit: "blocked", reason: validation.stuck, cause: Object.hasOwn(BLOCK_CAUSES, validation.stuckCause ?? "") ? validation.stuckCause : "pendulum" };
     // A fix pass that committed nothing left the same red (session.mjs unchangedBlock): said as such, never a second red.
-    if (validation.unchanged) return { exit: "blocked", reason: validation.unchanged.reason, cause: validation.unchanged.cause };
+    // A failed command's whole output, kept in the stage's usage directory (checkout.mjs keepOutput), is named in the Block.
+    const whole = validation.kept?.length ? `; whole output: ${validation.kept.join(", ")}` : "";
+    if (validation.unchanged) return { exit: "blocked", reason: `${validation.unchanged.reason}${whole}`, cause: validation.unchanged.cause };
     // A fix pass kept toolchain changes its scope does not reach (fixScopeRefused): nothing of it was pushed.
     // Its cause is `pendulum` or `outage` when the fence check gave no answer on every file still refused (scopeCause).
     if (validation.scope) return { exit: "blocked", reason: validation.scope, cause: Object.hasOwn(BLOCK_CAUSES, validation.scopeCause ?? "") ? validation.scopeCause : "work" };
@@ -1379,7 +1381,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // The last red's triage read it as a flake and GitHub refused the rerun (triage.mjs refusedRerunText): said, with the remedy.
     // A progress judgement the decider could not make is Pendulum's (or its vendor's outage), never the work's.
     const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : "work";
-    return { exit: "blocked", reason: validation.triageRefused ? `${red}; ${validation.triageRefused}` : red, cause };
+    return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause };
   }
   const open = question !== undefined ? question : record?.exit === "question";
   // A Question the answer pass raised stands with findings still open: it carries them to a maintainer. Otherwise

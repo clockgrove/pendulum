@@ -438,11 +438,11 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_TOKEN_PROBE_MAX`:** the most other public repositories the token check probes; 1 to 1000, default 100.
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
-**Validation order.** Local mode runs the validation commands itself.
-- With required checks configured, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands on that head.
-- Commands run at the same time, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
-  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`), because an unquoted `: ` breaks the workflow.
-- A failed group gives the fix run each failed command's output tail and full-output path.
+**Validation order.** Local mode runs validation commands.
+- With required checks configured, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands.
+- Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
+  Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
+- A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
 
 ## Accounts
 

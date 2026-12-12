@@ -1,0 +1,202 @@
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test:  set_config 
+@clockgrove/testkit:test: ------------
+@clockgrove/testkit:test:  
+@clockgrove/testkit:test: (1 row)
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test:  set_config 
+@clockgrove/testkit:test: ------------
+@clockgrove/testkit:test:  
+@clockgrove/testkit:test: (1 row)
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test:  set_config 
+@clockgrove/testkit:test: ------------
+@clockgrove/testkit:test:  
+@clockgrove/testkit:test: (1 row)
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test:  set_config 
+@clockgrove/testkit:test: ------------
+@clockgrove/testkit:test:  
+@clockgrove/testkit:test: (1 row)
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test:  set_config 
+@clockgrove/testkit:test: ------------
+@clockgrove/testkit:test:  
+@clockgrove/testkit:test: (1 row)
+@clockgrove/testkit:test: 
+@clockgrove/simulator:test:  [32m✓[39m test/cli/diff.test.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 2445[2mms[22m[39m
+@clockgrove/simulator:test:    [32m✓[39m simulate diff [2m(4)[22m
+@clockgrove/simulator:test:      [33m[2m✓[22m[39m exits 1 for two different scenario bundles[33m 1821[2mms[22m[39m
+@clockgrove/testkit:test:  [32m✓[39m ../../tests/ci/qualify-wave1.test.mjs [2m([22m[2m2 tests[22m[2m)[22m[33m 583[2mms[22m[39m
+@clockgrove/testkit:test:    [33m[2m✓[22m[39m passes only what receipts show and refuses an upgraded disposition or exit decision[33m 326[2mms[22m[39m
+@clockgrove/testkit:test: DROP DATABASE
+@clockgrove/testkit:test: waiting for server to shut down.... done
+@clockgrove/testkit:test: server stopped
+@clockgrove/testkit:test:  [31m❯[39m ../../tests/ci/postgres-failure-log.postgres.test.mjs [2m([22m[2m2 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 7701[2mms[22m[39m
+@clockgrove/testkit:test: [31m   [31m×[31m prints only this failed borrower's server timeout and function context[39m[33m 7687[2mms[22m[39m
+@clockgrove/testkit:test:    [32m✓[39m rejects forged log prefixes and payload continuations while isolating owned copies[32m 7[2mms[22m[39m
+@clockgrove/testkit:test: • turbo 2.11.13
+@clockgrove/testkit:test: • turbo 2.11.13
+@clockgrove/testkit:test:  [32m✓[39m ../../tests/ci/qualify-wave1-long-runs.test.mjs [2m([22m[2m28 tests[22m[2m)[22m[33m 10635[2mms[22m[39m
+@clockgrove/testkit:test:    [33m[2m✓[22m[39m fails a long run whose reference differs or is missing and keeps its actual reference[33m 3333[2mms[22m[39m
+@clockgrove/testkit:test:    [33m[2m✓[22m[39m dead-actors-inactive refuses an event the engine attributes to an actor after its death[33m 410[2mms[22m[39m
+@clockgrove/testkit:test: • turbo 2.11.13
+@clockgrove/simulator:test: [90mstdout[2m | test/conformance/negative-controls.test.ts[2m > [22m[2mconformance negative controls[2m > [22m[2mfails a mismatched reference, naming the run and part, and keeps both outputs for review
+@clockgrove/simulator:test: [22m[39mconformance-run {"pack":"mismatch-pack","scenario":"hall-day","bundleHash":"63973a91dc11b6c7f16042cd67d8c6388bb4bba17ba5730c188f3b90ecbb8f17","runtime":"node/v24.21.0","durationMs":452.7098800000001,"peakMemoryBytes":179912704,"peakMemoryNullReason":null}
+@clockgrove/simulator:test: 
+@clockgrove/testkit:test:  [32m✓[39m ../../tests/ci/red-tier-report.test.mjs [2m([22m[2m2 tests[22m[2m)[22m[33m 530[2mms[22m[39m
+@clockgrove/testkit:test:    [33m[2m✓[22m[39m opens a labelled P0 issue when none is open and comments on the open one otherwise[33m 477[2mms[22m[39m
+@clockgrove/testkit:test:  [32m✓[39m ../../tests/ci/runtime-timings.test.mjs [2m([22m[2m1 test[22m[2m)[22m[32m 47[2mms[22m[39m
+@clockgrove/testkit:test: • turbo 2.11.13
+@clockgrove/testkit:test:  [32m✓[39m ../../tests/ci/affected.test.mjs [2m([22m[2m2 tests[22m[2m)[22m[33m 824[2mms[22m[39m
+@clockgrove/testkit:test:    [33m[2m✓[22m[39m runs no uncached suite for a docs-only change and the runtime's for a runtime change[33m 551[2mms[22m[39m
+@clockgrove/simulator:test: [90mstdout[2m | test/conformance/negative-controls.test.ts[2m > [22m[2mconformance negative controls[2m > [22m[2mnames the first differing event, with and without the expected output on the machine
+@clockgrove/simulator:test: [22m[39mconformance-run {"pack":"first-event-pack","scenario":"hall-day","bundleHash":"63973a91dc11b6c7f16042cd67d8c6388bb4bba17ba5730c188f3b90ecbb8f17","runtime":"node/v24.21.0","durationMs":504.7693339999996,"peakMemoryBytes":189452288,"peakMemoryNullReason":null}
+@clockgrove/simulator:test: 
+@clockgrove/simulator:test: [90mstdout[2m | test/conformance/negative-controls.test.ts[2m > [22m[2mconformance negative controls[2m > [22m[2mnames the first differing event, with and without the expected output on the machine
+@clockgrove/simulator:test: [22m[39mconformance-run {"pack":"first-event-pack","scenario":"hall-day","bundleHash":"c99d7d1e4cc5764a916d5309cced7d8d16c7f1f565e915e94b12cbc71b4fefa0","runtime":"node/v24.21.0","durationMs":208.99043699999993,"peakMemoryBytes":192745472,"peakMemoryNullReason":null}
+@clockgrove/simulator:test: 
+@clockgrove/simulator:test: [90mstdout[2m | test/conformance/negative-controls.test.ts[2m > [22m[2mconformance negative controls[2m > [22m[2mnames the first differing event, with and without the expected output on the machine
+@clockgrove/simulator:test: [22m[39mconformance-run {"pack":"first-event-pack","scenario":"hall-day","bundleHash":"63973a91dc11b6c7f16042cd67d8c6388bb4bba17ba5730c188f3b90ecbb8f17","runtime":"node/v24.21.0","durationMs":273.6594049999999,"peakMemoryBytes":197349376,"peakMemoryNullReason":null}
+@clockgrove/simulator:test: 
+@clockgrove/testkit:test: [90mstderr[2m | test/proposal-authority.test.mjs[2m > [22m[2mruns a model proposal through ordinary authorization, command validation and epoch checks
+@clockgrove/testkit:test: [22m[39m{
+@clockgrove/testkit:test:   schemaVersion: [33m6[39m,
+@clockgrove/testkit:test:   level: [32m'warn'[39m,
+@clockgrove/testkit:test:   event: [32m'noop_command_answered'[39m,
+@clockgrove/testkit:test:   timestamp: [32m'2026-12-12T12:27:39.272Z'[39m,
+@clockgrove/testkit:test:   tenantId: [32m'tenant-runtime'[39m,
+@clockgrove/testkit:test:   worldId: [32m'world-runtime'[39m,
+@clockgrove/testkit:test:   timelineId: [32m'timeline-runtime'[39m,
+@clockgrove/testkit:test:   spaceId: [32m'space-runtime'[39m,
+@clockgrove/testkit:test:   correlationId: [32m'correlation-runtime'[39m,
+@clockgrove/testkit:test:   requestId: [32m'request-runtime'[39m,
+@clockgrove/testkit:test:   commandId: [32m'refused'[39m,
+@clockgrove/testkit:test:   authorization: [32m'denied'[39m,
+@clockgrove/testkit:test:   outcome: [32m'rejected'[39m,
+@clockgrove/testkit:test:   code: [32m'authorization_refused'[39m,
+@clockgrove/testkit:test:   status: [33m403[39m,
+@clockgrove/testkit:test:   routingEpoch: [33m7[39m
+@clockgrove/testkit:test: }
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [90mstderr[2m | test/proposal-authority.test.mjs[2m > [22m[2mruns a model proposal through ordinary authorization, command validation and epoch checks
+@clockgrove/testkit:test: [22m[39m{
+@clockgrove/testkit:test:   schemaVersion: [33m6[39m,
+@clockgrove/testkit:test:   level: [32m'warn'[39m,
+@clockgrove/testkit:test:   event: [32m'noop_command_answered'[39m,
+@clockgrove/testkit:test:   timestamp: [32m'2026-12-12T12:27:39.277Z'[39m,
+@clockgrove/testkit:test:   authorization: [32m'not_evaluated'[39m,
+@clockgrove/testkit:test:   outcome: [32m'refused'[39m,
+@clockgrove/testkit:test:   code: [32m'invalid_noop_command'[39m,
+@clockgrove/testkit:test:   status: [33m400[39m
+@clockgrove/testkit:test: }
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [90mstderr[2m | test/proposal-authority.test.mjs[2m > [22m[2mruns a model proposal through ordinary authorization, command validation and epoch checks
+@clockgrove/testkit:test: [22m[39m{
+@clockgrove/testkit:test:   schemaVersion: [33m6[39m,
+@clockgrove/testkit:test:   level: [32m'warn'[39m,
+@clockgrove/testkit:test:   event: [32m'noop_command_answered'[39m,
+@clockgrove/testkit:test:   timestamp: [32m'2026-12-12T12:27:39.282Z'[39m,
+@clockgrove/testkit:test:   tenantId: [32m'tenant-runtime'[39m,
+@clockgrove/testkit:test:   worldId: [32m'world-runtime'[39m,
+@clockgrove/testkit:test:   timelineId: [32m'timeline-runtime'[39m,
+@clockgrove/testkit:test:   spaceId: [32m'space-runtime'[39m,
+@clockgrove/testkit:test:   correlationId: [32m'correlation-runtime'[39m,
+@clockgrove/testkit:test:   requestId: [32m'request-runtime'[39m,
+@clockgrove/testkit:test:   commandId: [32m'command-runtime-no-op'[39m,
+@clockgrove/testkit:test:   authorization: [32m'authorized'[39m,
+@clockgrove/testkit:test:   outcome: [32m'conflict'[39m,
+@clockgrove/testkit:test:   code: [32m'stale_epoch'[39m,
+@clockgrove/testkit:test:   failureClass: [32m'epoch_conflict'[39m,
+@clockgrove/testkit:test:   status: [33m409[39m,
+@clockgrove/testkit:test:   routingEpoch: [33m7[39m,
+@clockgrove/testkit:test:   retryable: [33mtrue[39m
+@clockgrove/testkit:test: }
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [90mstderr[2m | test/proposal-authority.test.mjs[2m > [22m[2mruns a model proposal through ordinary authorization, command validation and epoch checks
+@clockgrove/testkit:test: [22m[39m{
+@clockgrove/testkit:test:   schemaVersion: [33m6[39m,
+@clockgrove/testkit:test:   level: [32m'warn'[39m,
+@clockgrove/testkit:test:   event: [32m'noop_command_answered'[39m,
+@clockgrove/testkit:test:   timestamp: [32m'2026-12-12T12:27:39.284Z'[39m,
+@clockgrove/testkit:test:   tenantId: [32m'tenant-runtime'[39m,
+@clockgrove/testkit:test:   worldId: [32m'world-other'[39m,
+@clockgrove/testkit:test:   timelineId: [32m'timeline-runtime'[39m,
+@clockgrove/testkit:test:   spaceId: [32m'space-runtime'[39m,
+@clockgrove/testkit:test:   correlationId: [32m'correlation-runtime'[39m,
+@clockgrove/testkit:test:   requestId: [32m'request-runtime'[39m,
+@clockgrove/testkit:test:   commandId: [32m'command-runtime-no-op'[39m,
+@clockgrove/testkit:test:   authorization: [32m'denied'[39m,
+@clockgrove/testkit:test:   outcome: [32m'refused'[39m,
+@clockgrove/testkit:test:   code: [32m'authorization_refused'[39m,
+@clockgrove/testkit:test:   status: [33m403[39m,
+@clockgrove/testkit:test:   routingEpoch: [33m7[39m
+@clockgrove/testkit:test: }
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [90mstderr[2m | test/proposal-authority.test.mjs[2m > [22m[2mruns a model proposal through ordinary authorization, command validation and epoch checks
+@clockgrove/testkit:test: [22m[39m{
+@clockgrove/testkit:test:   schemaVersion: [33m6[39m,
+@clockgrove/testkit:test:   level: [32m'warn'[39m,
+@clockgrove/testkit:test:   event: [32m'noop_command_answered'[39m,
+@clockgrove/testkit:test:   timestamp: [32m'2026-12-12T12:27:39.285Z'[39m,
+@clockgrove/testkit:test:   authorization: [32m'unauthenticated'[39m,
+@clockgrove/testkit:test:   outcome: [32m'refused'[39m,
+@clockgrove/testkit:test:   code: [32m'authentication_refused'[39m,
+@clockgrove/testkit:test:   status: [33m401[39m
+@clockgrove/testkit:test: }
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [90mstdout[2m | test/proposal-authority.test.mjs[2m > [22m[2mruns a model proposal through ordinary authorization, command validation and epoch checks
+@clockgrove/testkit:test: [22m[39m{
+@clockgrove/testkit:test:   schemaVersion: [33m6[39m,
+@clockgrove/testkit:test:   level: [32m'info'[39m,
+@clockgrove/testkit:test:   event: [32m'noop_command_answered'[39m,
+@clockgrove/testkit:test:   timestamp: [32m'2026-12-12T12:27:39.288Z'[39m,
+@clockgrove/testkit:test:   tenantId: [32m'tenant-runtime'[39m,
+@clockgrove/testkit:test:   worldId: [32m'world-runtime'[39m,
+@clockgrove/testkit:test:   timelineId: [32m'timeline-runtime'[39m,
+@clockgrove/testkit:test:   spaceId: [32m'space-runtime'[39m,
+@clockgrove/testkit:test:   correlationId: [32m'correlation-runtime'[39m,
+@clockgrove/testkit:test:   requestId: [32m'request-runtime'[39m,
+@clockgrove/testkit:test:   commandId: [32m'command-runtime-no-op'[39m,
+@clockgrove/testkit:test:   authorization: [32m'authorized'[39m,
+@clockgrove/testkit:test:   outcome: [32m'committed'[39m,
+@clockgrove/testkit:test:   status: [33m200[39m,
+@clockgrove/testkit:test:   routingEpoch: [33m7[39m
+@clockgrove/testkit:test: }
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test:  [32m✓[39m test/proposal-authority.test.mjs [2m([22m[2m1 test[22m[2m)[22m[32m 46[2mms[22m[39m
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [41m[1m FAIL [22m[49m ../../tests/ci/postgres-failure-log.postgres.test.mjs[2m > [22mprints only this failed borrower's server timeout and function context
+@clockgrove/testkit:test: [31m[1mAssertionError[22m: expected "error" to be called 4 times, but got 3 times[39m
+@clockgrove/testkit:test: [36m [2m❯[22m ../../tests/ci/postgres-failure-log.postgres.test.mjs:[2m85:22[22m[39m
+@clockgrove/testkit:test:     [90m 83|[39m         )[33m,[39m
+@clockgrove/testkit:test:     [90m 84|[39m       )[33m.[39mrejects[33m.[39m[34mtoThrow[39m()[33m;[39m
+@clockgrove/testkit:test:     [90m 85|[39m       [34mexpect[39m(output)[33m.[39m[34mtoHaveBeenCalledTimes[39m([34m4[39m)[33m;[39m
+@clockgrove/testkit:test:     [90m   |[39m                      [31m^[39m
+@clockgrove/testkit:test:     [90m 86|[39m       [35mfor[39m ([35mconst[39m [text] [35mof[39m output[33m.[39mmock[33m.[39mcalls) {
+@clockgrove/testkit:test:     [90m 87|[39m         expect(text).toContain("ERROR:  canceling statement due to sta…
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m17 passed[39m[22m[90m (18)[39m
+@clockgrove/testkit:test: [2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m129 passed[39m[22m[90m (130)[39m
+@clockgrove/testkit:test: [2m   Start at [22m 04:27:21
+@clockgrove/testkit:test: [2m   Duration [22m 18.27s[2m (tests 77%, transform 17%, import 5%, setup 1%)[22m
+@clockgrove/testkit:test: 
+@clockgrove/testkit:test: [ELIFECYCLE] Test failed. See above for more details.
+@clockgrove/simulator:test: [90mstdout[2m | test/conformance/negative-controls.test.ts[2m > [22m[2mconformance negative controls[2m > [22m[2mwrites the full output of a miss in a checkout pack under .scenario-outputs/, the directory CI uploads
+@clockgrove/simulator:test: [22m[39mconformance-run {"pack":"uploaded-pack","scenario":"hall-day","bundleHash":"63973a91dc11b6c7f16042cd67d8c6388bb4bba17ba5730c188f3b90ecbb8f17","runtime":"node/v24.21.0","durationMs":313.9577360000003,"peakMemoryBytes":268906496,"peakMemoryNullReason":null}
+@clockgrove/simulator:test: 
+@clockgrove/simulator:test: [ELIFECYCLE] Command failed with signal SIGINT.
+@clockgrove/testkit#test:  ERROR  command (/work/clockgrove/packages/testkit) /usr/local/bin/pnpm run test exited (1)
+
+ Tasks:    20 successful, 22 total
+Cached:    0 cached, 22 total
+  Time:    29.894s 
+Failed:    @clockgrove/testkit#test
+
+ ERROR  run failed: command  exited (1)
+[ELIFECYCLE] Test failed. See above for more details.
