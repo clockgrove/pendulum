@@ -288,3 +288,13 @@ test("#1101: a one-shot local process (run --wait), which tends no queue, trusts
     assert.equal((await mergeOf({ queue: false }, ahead)).value, "merged");
   });
 });
+
+test("#1101: a base wait for local validation commands (#1103) that resumes as the default branch moves asks the merge order before GitHub's update-branch: held, or the order unread, it keeps its wait", async () => {
+  const wait = { sha: sha("b"), branch: "main", jobs: [] };
+  const moved = { resume: "moved", tip: sha("c") };
+  // No repository to call: an update-branch would throw, so a result means no call was made.
+  const resume = (answer) => resumeBaseWait({ repo: null, pr: prFor(70), wait, state: moved, opts: {}, ordered: async () => answer });
+  assert.equal((await resume({ action: "wait", held: { on: 40, pr: 41, why: "turn" } })).resumed, false);
+  // The order could not be read: the wait stays for the next tick, never an update past a sibling.
+  assert.equal((await resume({ action: "wait", retry: "merge order" })).resumed, false);
+});

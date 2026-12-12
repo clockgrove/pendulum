@@ -1,6 +1,6 @@
 ---
 name: pendulum-report
-description: "Report what Pendulum's Objectives cost and how many tokens they used, over a period or a set of Objectives, from `pendulum report --json`: totals by billing kind, runs of unknown cost with their reasons, breakdowns by stage, pass, model, harness and Pendulum version, per-Objective rows, review findings and their outcomes, and hot spots, every figure precomputed; presented as a table, chart, page or document as the user asks; on request, model-usage proposals. Use when the user asks what Pendulum cost, where its spend or tokens went, which model to try where, or for a cost report, chart or dashboard of its runs. Not for one Objective's walk-away scorecard row (pendulum-score) or what is running now (pendulum-status)."
+description: "Report what Pendulum's Objectives cost and how many tokens they used, over a period or a set of Objectives, from `pendulum report --json`: totals by billing kind, runs of unknown cost with their reasons, breakdowns by stage, pass, model, harness and Pendulum version, per-Objective rows, review findings and their outcomes, hot spots and repeated faults, every figure precomputed; presented as a table, chart, page or document as the user asks; on request, model-usage proposals. Use when the user asks what Pendulum cost, where its spend or tokens went, which model to try where, or for a cost report, chart or dashboard of its runs. Not for one Objective's walk-away scorecard row (pendulum-score) or what is running now (pendulum-status)."
 ---
 
 # /pendulum:pendulum-report [scope]
@@ -23,7 +23,7 @@ Shape it as asked (table, chart, page, doc). The schema is in [reference.md](ref
 - **Always show the unknown count** (`unknown.runs`), even at 0, with its reasons (`unknown.reasons[].text`). Never show unknown spend as $0 or as a number.
 - **Say what was read and what was missing**, from `source`: the calls made, the comments, artifacts and records read, and each `source.missing` entry's text. A row with `legacyStages` above 0 is partial: say so beside it, and name `legacy-records`' issues.
 - **A comparison** (`comparison` set): the two `arms` side by side, each measure's median, p25..p75, n and `leftOut` as given. No difference or ratio between arms, no "better", no significance. Show each arm's `objectives` rows. Name `untrusted`, `unverifiable`, `unchecked`, `legacy` and `inBoth` issues. No `totals` figure is an arm's.
-- **Hot spots** are lists ranked by exact counts (`rankBy`); show them as ranked, calling none too high: there is no threshold.
+- **Hot spots** and **faults** are lists ranked by exact counts (`rankBy`); show them as ranked, calling none too high: there is no threshold.
 - Show no account unless `--by account` was asked for. The JSON holds no reasons, Block text, transcripts or credentials; add none from elsewhere.
 
 ## After

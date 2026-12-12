@@ -9,6 +9,9 @@ import { decideExit } from "../scripts/lib/logic.mjs";
 import { PROGRESS_QUESTION, exactJudge, linesMatch, openProgressCheck, progressInput, redProgress } from "../scripts/lib/fix-progress.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { validationLoop } from "../scripts/lib/session.mjs";
+import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
+import { drive } from "../scripts/lib/steps.mjs";
+import { triageSteps } from "../scripts/lib/triage.mjs";
 
 const sig = (id, line = `not ok 1 - ${id}`) => ({ id, line, lines: [line] });
 const red = (head, ...jobs) => ({ head, jobs: jobs.map(([name, s = null]) => ({ name, sig: s })) });
@@ -61,11 +64,12 @@ test("the progress question: closer at the confidence floor or more is progress;
  * writes its `write` files, deletes its `remove` files and, with `commit`, commits everything (git add -A). `base`: files
  * the first commit holds. `before(git, work)`: a loop of the same stage, with the same `progressCheck` (and so the same
  * seen reds)
- * first, its first red held for the stage's next pass (holdRed), then `before` (that pass's commit). Returns the result
+ * first, its first red held for the stage's next pass (holdRed), then `before` (that pass's commit). `more`: other
+ * arguments of the loop (its triage, its reading of the default branch). Returns the result
  * (or the error it rejected with, as `error`), the earlier loop's result (`held`), the harness calls made and the phase
  * lines.
  */
-async function commandsLoop({ commands, steps, progressCheck = null, base = {}, before = null }) {
+async function commandsLoop({ commands, steps, progressCheck = null, base = {}, before = null, more = {} }) {
   const root = mkdtempSync(join(tmpdir(), "fix-progress-"));
   const work = join(root, "work");
   mkdirSync(work);
@@ -113,7 +117,7 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
   const phases = [];
   try {
     let error = null;
-    const args = { checkout: work, commands, harness: "codex", model: "gpt-6.1-sol", maxUsd: 0, session: { id: null, canResume: false }, taskCard: "card", env, deadlineAt: Date.now() + 120_000, eventsFile: join(root, "events.jsonl"), progressCheck, onPhase: async (l) => phases.push(l) };
+    const args = { checkout: work, commands, harness: "codex", model: "gpt-6.1-sol", maxUsd: 0, session: { id: null, canResume: false }, taskCard: "card", env, deadlineAt: Date.now() + 120_000, eventsFile: join(root, "events.jsonl"), progressCheck, onPhase: async (l) => phases.push(l), ...more };
     let held = null;
     if (before) {
       held = await validationLoop({ ...args, label: "pre-review-validation", holdRed: () => true });
@@ -145,6 +149,30 @@ test("validation loop: a fix pass that committed, with the same command failing 
   assert.deepEqual(exitOf(r.result), { exit: "blocked", reason: `validation red on Pendulum's pass 2 (${cmd}): ${r.result.stalled}`, cause: "work" });
   const unjudged = await commandsLoop({ commands: [needs("fixed")], steps });
   assert.deepEqual([unjudged.calls, unjudged.result.green], [2, true], "progress unknown: the second pass runs");
+});
+
+test("#1103: an Objective fixing a red the default branch shares keeps its fix passes after a partial fix, and Blocks when they stall: its command, read as the change's own, is never run on the default branch", async () => {
+  // The default branch fails the command the same way (the run there and the same-failure check both say so): read
+  // against it, the red after the first fix pass would end the stage waiting for the branch this Objective is fixing.
+  const onBase = [];
+  const baseRuns = openBaseRuns({ checkout: null, branch: "main", head: () => "c".repeat(40), run: async (_, { commands }) => (onBase.push(commands), { results: commands.map((command) => ({ command, ok: false, code: 1, output: "not ok 1 - fixed is missing its fix: none", lines: [] })) }) });
+  const t = triageSteps({ inputs: {}, env: {}, repo: { full: "acme/app" }, issue: 1, prNumber: 2, decider: { name: "fake", decide: async (input, q) => (q.name === "red_site" ? { verdict: "in_goal", confidence: 0.9 } : { verdict: "flaky_or_infra", confidence: 0.6 }) } });
+  const github = async (s) => (s.read === "files" || s.read === "comments" ? [] : null);
+  const triage = { same: async () => ({ same: true, different: false, exact: false, said: "same_failure 0.90" }), commandBase: (a) => drive(t.commandBase(a), github), commandOwn: (c) => drive(t.commandOwn(c), github) };
+  const judged = [{ verdict: "closer", confidence: 0.9 }, { verdict: "not_closer", confidence: 0.9 }];
+  const check = openProgressCheck({ inputs: {}, decider: { name: "fake", decide: async () => judged.shift() } });
+  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{ write: { other: "x\n" }, commit: true }, { write: { more: "x\n" }, commit: true }], progressCheck: check, more: { triage, baseRuns } });
+  assert.deepEqual([r.calls, onBase.length, r.result.baseWait ?? null, r.result.passes], [2, 0, null, 3]);
+  assert.deepEqual([exitOf(r.result).exit, exitOf(r.result).cause], ["blocked", "work"]);
+});
+
+test("#1103: with Git LFS on the default branch a command's red goes to its fix pass with nothing asked of triage and nothing run there", async () => {
+  const asked = [];
+  const note = (name, answer) => async () => (asked.push(name), answer);
+  const triage = { same: note("same", { same: true }), commandOwn: note("commandOwn", []), commandBase: note("commandBase", { ok: true, why: "" }) };
+  const baseRuns = openBaseRuns({ checkout: null, branch: "main", head: () => "c".repeat(40), routed: async () => true, run: note("run", { results: [] }) });
+  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{ write: { fixed: "ok\n" }, commit: true }], more: { triage, baseRuns } });
+  assert.deepEqual([r.result.green, r.calls, asked], [true, 1, []]);
 });
 
 test("#964: a time or dollar cap the fix passes reach while their progress is unknown names why, and the red", () => {

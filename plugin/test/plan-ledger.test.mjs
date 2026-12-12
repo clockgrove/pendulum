@@ -7,7 +7,7 @@ import { ITEMS_MAX, NO_LEDGER, NO_LEDGER_FIX, book, ledgerIn, ledgerLine, partBr
 import { COMMENT_MAX, inFiles, planEdits, planOf, planWrite, withLedger } from "../scripts/lib/handoff.mjs";
 import { USAGE_LIMIT } from "../scripts/lib/harness.mjs";
 import { planCheckAtExit, planFixChanged } from "../scripts/lib/session.mjs";
-import { acceptanceEntries, mergeChecked, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
+import { acceptanceEntries, entryKey, mergeChecked, setPendulumApp, setSelf, taskCardValues } from "../scripts/lib/logic.mjs";
 import { ledgerOf } from "../scripts/lib/reconcile.mjs";
 import { mergeOf } from "./fixtures/merge-steps.mjs";
 import { splitPartBrief } from "../scripts/review.mjs";
@@ -15,7 +15,8 @@ import { splitPartBrief } from "../scripts/review.mjs";
 const ENTRIES = [{ id: "1", text: "a" }, { id: "2", text: "b" }, { id: "B", text: "c" }];
 const item = (id, acceptance) => ({ id, text: `do ${id}`, acceptance });
 const PLAN = { items: [item("i1", ["1"]), item("i2", ["2"]), item("i3", ["B"])] };
-const text = (plan) => JSON.stringify(plan);
+/** plan.json's text; a plan with no `proofs` states each entry its items name as proved by the diff, once by key. */
+const text = (plan) => JSON.stringify({ proofs: [...new Map(plan.items.flatMap((i) => i.acceptance).map((a) => [entryKey(a), a])).values()].map((entry) => ({ entry, by: "diff" })), ...plan });
 const exitOf = (more) => planExit({ ledger: null, planText: text(PLAN), entries: ENTRIES, claim: ["i1"], exit: "delivered", at: "2026-12-04T00:00:00Z", pr: 40, ...more });
 /** The ledger the first stage leaves, with i1 booked to #40 by its merge. */
 const first = () => book(exitOf().ledger, 40, ["i1"]);
@@ -48,6 +49,17 @@ test("a plan that cannot stand Blocks the exit: malformed, an item that serves n
   const none = planExit({ ledger: null, planText: text(PLAN), entries: ENTRIES, claim: ["i1"], exit: "delivered", parts: 1 });
   assert.equal(none.fault, NO_LEDGER);
   assert.match(none.fix, /pendulum:restart/);
+});
+
+test("#1107: every acceptance entry has one proof in plan.json, by its id; none, a second, one the issue lacks or one missing its field cannot stand; the ledger keeps them", () => {
+  const proofs = (list) => exitOf({ planText: JSON.stringify({ items: PLAN.items, proofs: list }) });
+  const all = [{ entry: "b", by: "command", command: "npm test" }, { entry: "1", by: "diff" }, { entry: "2", by: "check", check: "quality" }];
+  const ok = proofs(all);
+  assert.equal(ok.fault, "");
+  assert.deepEqual(ok.ledger.proofs.map((p) => [p.entry, p.by]), [["1", "diff"], ["2", "check"], ["B", "command"]]);
+  assert.deepEqual(ledgerIn(ledgerLine(ok.ledger)).proofs, ok.ledger.proofs);
+  const bad = [all.slice(1), [...all, { entry: "B", by: "diff" }], [...all, { entry: "7", by: "diff" }], [...all.slice(1), { entry: "B", by: "command" }], [...all.slice(1), { entry: "B", by: "elsewhere" }]];
+  assert.deepEqual(bad.map((list) => proofs(list).kind), bad.map(() => "plan"));
 });
 
 test("plan revision: a part adds items and drops open ones with a reason; a booked item never changes; each revision is recorded", () => {

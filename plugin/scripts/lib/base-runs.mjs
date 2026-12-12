@@ -1,0 +1,107 @@
+// Whether a local validation command's red is the default branch's (#1103). A test that fails on the default branch
+// fails in every Objective's stage that runs it: each spent a fix pass on a red no change of its own could fix, and often
+// Blocked as the work's. So a failing command is run once on the default branch's head (checkout.mjs runOnBase), and
+// how it ended there is kept by that head: in the stage (every red the stage sees on that head reads it) and, in local
+// mode, in one file beside the Objectives' directories (PENDULUM_LOCAL_BASE_RUNS, which `pendulum serve` hands every
+// stage on the machine), so another Objective's stage that meets the red reads the record and runs nothing on the base.
+// The file holds one head: a run on another head replaces it. It is a cache of what a run would say, never a state:
+// GitHub holds the wait itself (base-wait.mjs), and a lost file costs one more run. Whether a red there is the same
+// failure is reds.mjs commandsDetail's decision; nothing here reads a command's output.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { runOnBase } from "./checkout.mjs";
+import { log, redactSecrets } from "./inputs.mjs";
+import { commandRun } from "./reds.mjs";
+
+/** The machine's record of the commands' runs on `sha` (`file`: {sha, commands}), by command; empty for another head, no file or one that does not parse. */
+export function readBaseRuns(file, sha) {
+  try {
+    const d = JSON.parse(readFileSync(file, "utf8"));
+    if (d?.sha !== sha || !d.commands || typeof d.commands !== "object") return new Map();
+    return new Map(Object.entries(d.commands).filter(([, r]) => typeof r?.ok === "boolean"));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Add `runs` (by command) to the machine's record of `sha`: the file's own commands are kept when it holds that head,
+ * and replaced whole when it holds another (the record of a head the default branch has left is no use). Written beside
+ * and renamed, so a reader never sees half a file. A record that cannot be written costs the next stage a run.
+ */
+export function keepBaseRuns(file, sha, runs) {
+  try {
+    const commands = { ...Object.fromEntries(readBaseRuns(file, sha)), ...Object.fromEntries(runs) };
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ sha, commands }));
+    renameSync(tmp, file);
+  } catch (e) {
+    log(`base runs: the record of ${String(sha).slice(0, 7)} could not be written (${String(e?.message || e).slice(0, 120)})`);
+  }
+}
+
+/**
+ * How `commands` ran on the default branch's head `sha`: {sha, runs, ran, skipped}. `runs`: by command, what is known of
+ * its run there (reds.mjs commandRun), from this stage's own results (`memo`, a Map the stage keeps), else the machine's
+ * record (`file`; `recorded` on those), else `run(missing)` now: the commands neither holds, run there once together
+ * (resolving {results} as checkout.mjs runValidation gives them, or {skipped} with why it could not run them), said
+ * first (`onRun(missing, sha)`). `ran`: the commands run now. A run that finished (passed, or failed with its exit) is
+ * kept in both. One its bound ended says nothing of the commit: the stage keeps it, so its next red does not run it
+ * again, and the machine's record does not. A default branch that could not be run (`skipped`) is kept by the stage too.
+ */
+export async function baseRunsOf({ sha, commands, memo = new Map(), file = null, run, onRun = null }) {
+  const key = (c) => `${sha}\n${c}`;
+  const recorded = file ? readBaseRuns(file, sha) : new Map();
+  const runs = new Map();
+  for (const c of commands) {
+    const known = memo.get(key(c)) ?? (recorded.has(c) ? { ...recorded.get(c), recorded: true } : null);
+    if (known) runs.set(c, known);
+  }
+  const missing = commands.filter((c) => !runs.has(c));
+  if (!missing.length) return { sha, runs, ran: [], skipped: null };
+  const unrun = `${sha}\n`;
+  if (memo.has(unrun)) return { sha, runs, ran: [], skipped: memo.get(unrun) };
+  if (onRun) await onRun(missing, sha);
+  const made = await run(missing);
+  if (made.skipped) {
+    memo.set(unrun, made.skipped);
+    return { sha, runs, ran: [], skipped: made.skipped };
+  }
+  // What the file keeps of a failure is what a question would show of it: with the secrets Pendulum knows redacted.
+  const finished = new Map();
+  for (const r of made.results || []) {
+    const kept = commandRun(r);
+    runs.set(r.command, kept);
+    memo.set(key(r.command), kept);
+    if (!kept.timedOut) finished.set(r.command, redactSecrets(kept));
+  }
+  if (file && finished.size) keepBaseRuns(file, sha, finished);
+  return { sha, runs, ran: missing, skipped: null };
+}
+
+/**
+ * A stage's reading of the default branch for its local validation reds (validationLoop `baseRuns`): `branch`, the
+ * default branch's name, and `of({commands, env, timeoutMs, onRun})`, baseRunsOf on the default branch's head as Pendulum's
+ * mirror has it now (`head()`: outbox.mjs box.base), with the stage's install (`install`, `tools`: checkout.mjs
+ * installCommand, installTools) and the machine's record (`file`, null where no stage shares a disk: each stage runs the
+ * base itself). Null from `of` when the mirror names no commit. A head that routes any path through Git LFS
+ * (`routed(sha)`: outbox.mjs box.routed) is not run, and nothing is said of it (`skipped`): its scratch tree holds
+ * pointers where the branch's checkout holds the media, so a red there need not be the default branch's.
+ * `unread()`: that reason, or null, before anything is asked or run for a red (validationLoop commandsBase).
+ */
+export function openBaseRuns({ checkout, branch, head, install = null, tools = [], file = null, routed = null, run = runOnBase }) {
+  const memo = new Map();
+  const unread = async (sha = head()) => (sha && routed && (await routed(sha)) ? `${branch}@${sha.slice(0, 7)} routes files through Git LFS, which a scratch tree of it holds as pointers` : null);
+  return {
+    branch,
+    unread,
+    of: async ({ commands, env, timeoutMs, onRun = null }) => {
+      const sha = head();
+      if (!sha) return null;
+      const skipped = await unread(sha);
+      if (skipped) return { sha, runs: new Map(), ran: [], skipped };
+      return baseRunsOf({ sha, commands, memo, file, onRun, run: (missing) => run(checkout, { sha, commands: missing, install, tools, env, timeoutMs }) });
+    },
+  };
+}

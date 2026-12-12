@@ -14,6 +14,7 @@ import { addLabels, listComments, listReviews, objectiveLabeledAt, removeLabel, 
 import { sanitize } from "./handoff.mjs";
 import { THIRD_PARTY_WAIT_MAX_MINUTES, log } from "./inputs.mjs";
 import { clockText } from "./clock.mjs";
+import { outageMet } from "./network.mjs";
 import { drive } from "./steps.mjs";
 import { CODE_SCANNING, REVIEW_LABEL, isSelf, selfLogin, trustedAuthor } from "./logic.mjs";
 
@@ -149,7 +150,8 @@ const dropWait = (repo, wait, opts) => (wait ? rest(`repos/${repo.full}/issues/c
  * label left on would start nothing again), and the Objective is In review, the only state the dispatcher resumes: an
  * Objective whose Question a person answered by marking its PR ready still carries `pendulum:question`, which goes now,
  * as the review's own exit would take it off (`labels`, the issue's as the stage read them). {ok} when the stage may
- * end; otherwise {ok: false, why}, with the review label back on, and the stage goes on without the wait.
+ * end; otherwise {ok: false, why, outage} (`outage`: the outage the failed step met, if any, network.mjs outageMet),
+ * with the review label back on, and the stage goes on without the wait.
  */
 export async function waitEnd({ repo, issue, prNumber, labels = [], token }) {
   const opts = { token };
@@ -157,7 +159,7 @@ export async function waitEnd({ repo, issue, prNumber, labels = [], token }) {
     await removeLabel(repo, prNumber, REVIEW_LABEL, opts);
   } catch (e) {
     log(`review label: ${String(e?.message || e).slice(0, 120)}`);
-    return { ok: false, why: "the review label could not be taken off" };
+    return { ok: false, why: "the review label could not be taken off", outage: outageMet(e) };
   }
   try {
     await project(repo, issue, "In review", opts, { labels });
@@ -165,7 +167,7 @@ export async function waitEnd({ repo, issue, prNumber, labels = [], token }) {
   } catch (e) {
     log(`state label: ${String(e?.message || e).slice(0, 120)}`);
     await addLabels(repo, prNumber, [REVIEW_LABEL], opts).catch((x) => log(`review label: ${String(x?.message || x).slice(0, 120)}`));
-    return { ok: false, why: "the Objective could not be moved to In review" };
+    return { ok: false, why: "the Objective could not be moved to In review", outage: outageMet(e) };
   }
 }
 

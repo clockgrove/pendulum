@@ -108,6 +108,12 @@ export function repliedRepos(asked, decisions, { off = null } = {}) {
 }
 
 /**
+ * A plan-time Question's words when no decision model can judge a reply (`off`, openPlanAnswerCheck's code: route-off
+ * or the key's), naming the cause.
+ */
+export const noDecider = (off) => `no decision model can judge a reply to this Question (${off === "route-off" ? "decision_route is off" : `Pendulum has no ${GATEWAY.label} key (${off})`}), so a comment cannot answer it`;
+
+/**
  * The plan-time Question, or {}: {reason, repos} when the plan (plannedRepos) needs a change in a repository other than
  * this one (`source`) that the owner has not answered about since it was asked (`answered`, plan-answer.mjs
  * judgedAnswers). `reason` is
@@ -122,8 +128,7 @@ export function planNeeds(plan, { source, answered = new Set(), off = null }) {
   if (!missing.length) return {};
   const head = `the plan needs a change in ${missing.join(", ")}, and ${ONE_REPO}`;
   if (off) {
-    const why = off === "route-off" ? "decision_route is off" : `Pendulum has no ${GATEWAY.label} key (${off})`;
-    return { repos: missing, reason: `${head}; no decision model can judge a reply to this Question (${why}), so a comment cannot answer it: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume through Draft; or give Pendulum a decision model (the workflow's vercel_ai_gateway_key input, or ~/.config/pendulum/vercel-ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
+    return { repos: missing, reason: `${head}; ${noDecider(off)}: split it into one Objective per repository, so its plan has no Needs-Repository line for another, and resume through Draft; or give Pendulum a decision model (the workflow's vercel_ai_gateway_key input, or ~/.config/pendulum/vercel-ai-gateway-key in local mode, with decision_route not off), then answer in a comment how to do the work in ${source.full} alone` };
   }
   return { repos: missing, reason: `${head}; split it into one Objective per repository and resume through Draft, or answer in a comment how to do the work in ${source.full} alone` };
 }
