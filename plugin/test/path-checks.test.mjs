@@ -13,7 +13,7 @@ import { stepOf } from "../scripts/lib/progress-card.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { pathCheckAttrRows, pathCheckRow } from "../scripts/doctor.mjs";
-import { besideGreen, reviewOverlap, reviewValidation } from "../scripts/review.mjs";
+import { besideGreen, capOrOwedExit, reviewOverlap, reviewValidation } from "../scripts/review.mjs";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { prTextOf, withPathChecksLine } from "../scripts/lib/handoff.mjs";
 import { handoverLineMarker } from "../scripts/lib/handover.mjs";
@@ -292,12 +292,16 @@ test("#1106: a review stage parks only on the required checks: waiting for a pat
   assert.deepEqual([await waitingOn({ step: "ci", sha: SHA, wait: true }), await waitingOn({ step: "ci", sha: SHA, wait: true, pathCheck: true })], [true, false]);
 });
 
-test("#1106: the head the answer pass ran beside is marked validated only on the wait's own green end when path checks are set, never on the required checks alone", async () => {
+test("#1106: the head the answer pass ran beside is marked validated only on the wait's own green end when path checks are set, and owed rounds hold a merge only after the cap's own Block", async () => {
   const checks = async () => ({ green: true });
   assert.deepEqual(
     [await besideGreen({ end: null, paths: true, checks }), await besideGreen({ end: null, paths: false, checks }), await besideGreen({ end: { green: true, owed: { head: SHA } }, paths: true, checks }), await besideGreen({ end: { green: true }, paths: true, checks })],
     [false, true, false, true],
   );
+  // Rounds still owed hold a merge; with max_usd spent the cap's own Block and cause stand.
+  const cap = () => ({ reason: "max_usd spent", cause: "budget" });
+  const exit = (overBudget, applyingDecisions = false) => capOrOwedExit({ exit: "delivered" }, { overBudget, cap, owed: { head: SHA }, applyingDecisions });
+  assert.deepEqual([exit(true).cause, exit(false).cause, exit(false, true).exit], ["budget", "pendulum", "delivered"]);
 });
 
 test("#1106: a command red held for the caller's own pass names the head it failed on", async () => {

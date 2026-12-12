@@ -443,6 +443,17 @@ export function reviewValidation({ inputs, outbox, dispatch }) {
 }
 
 /**
+ * The review stage's last holds on its exit `decision`, in order: a spent max_usd (`overBudget`) Blocks with the cap's
+ * own reason and cause (`cap()`); then path checks' commands still owed (`owed`, never run beside a harness) hold a
+ * delivered exit, unless it applied maintainers' decisions, whose next review validates the head (#1106).
+ */
+export function capOrOwedExit(decision, { overBudget, cap, owed, applyingDecisions }) {
+  if (overBudget && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", ...cap() });
+  if (owed && decision.exit === "delivered" && !applyingDecisions) Object.assign(decision, { exit: "blocked", reason: `the path checks' commands on ${String(owed.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
+  return decision;
+}
+
+/**
  * Whether the head the answer pass ran beside gets the validated marker (besideMarker): the wait's own end (`end`) green
  * with nothing owed; with no end read, the required checks (`checks()`, checksOn) green, unless path checks are set
  * (`paths`), which only the wait's end covers (#1106).
@@ -3021,6 +3032,10 @@ async function main() {
     await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
     // The path checks the answer pass's head was validated with, named in the PR body (#1106).
     if ((validating || owing) && validation.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
+    // The owed rounds alone, green on the head they were owed on with no commit since: that head is validated, and the
+    // marker says so, so a later stage on it runs none of them again (#1106).
+    const owedHead = owedNow.owed?.head;
+    if (owedHead && validation.green && !outbox.failed && (outbox.expected() || pr.head.sha) === owedHead) await postValidated(repo, pr.number, issue, owedHead, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
 
     // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
     // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
@@ -3084,10 +3099,7 @@ async function main() {
     };
     const decision = decideExit(exitArgs);
     if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
-    // Path checks' commands still owed (owedRounds, never run beside a harness) hold any merge: only an exit whose next
-    // review validates the head (maintainers' decisions applied) goes on without them (#1106).
-    if (owedRounds && decision.exit === "delivered" && !applyingDecisions) Object.assign(decision, { exit: "blocked", reason: `the path checks' commands on ${String(owedRounds.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
-    if (overBudget && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: capReason(), cause: capCause() });
+    capOrOwedExit(decision, { overBudget, cap: () => ({ reason: capReason(), cause: capCause() }), owed: owedRounds, applyingDecisions });
     // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
     // merge, no ready mark, no label); the stop's end stands.
     await holdIfStopped();
