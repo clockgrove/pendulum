@@ -568,23 +568,30 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
-   * The `paths` that `rev`'s tree (the default branch's as fetched, by default) declares generated: those whose
-   * GENERATED_ATTR attribute is set there, read by git itself (`git check-attr --source`, git 2.40) in Pendulum's mirror,
-   * so no .gitattributes of the branch or setting of the agent's checkout counts. A Set; empty when git cannot read it.
+   * The `paths` that `rev`'s tree (the default branch's as fetched, by default) gives attribute `attr`, each with its
+   * value there (`set` for a bare one, `unset` for `-<attr>`), read by git itself (`git check-attr --source`, git 2.40)
+   * in Pendulum's mirror, so no .gitattributes of the branch or setting of the agent's checkout counts. A Map; a path
+   * whose attribute is unspecified is not in it. Null when git cannot read it; an empty Map for no paths, or no commit `rev`.
    */
-  box.generated = async (paths, rev = base) => {
+  box.attributes = async (paths, attr, rev = base) => {
     const list = [...new Set(paths)].filter(Boolean);
-    if (!list.length || !SHA.test(String(rev || ""))) return new Set();
-    const r = await git(["check-attr", `--source=${rev}`, "-z", "--stdin", GENERATED_ATTR], { input: list.map((p) => `${p}\0`).join("") });
+    if (!list.length || !SHA.test(String(rev || ""))) return new Map();
+    const r = await git(["check-attr", `--source=${rev}`, "-z", "--stdin", attr], { input: list.map((p) => `${p}\0`).join("") });
     if (r.code !== 0) {
-      log(`generated paths: git check-attr exited ${r.code}; none counted`);
-      return new Set();
+      log(`${attr} paths: git check-attr exited ${r.code}`);
+      return null;
     }
-    // `<path> NUL <attribute> NUL <value> NUL` each: set, or given a value, is declared; unspecified or unset is not.
+    // `<path> NUL <attribute> NUL <value> NUL` each.
     const f = r.stdout.split("\0");
-    const out = new Set();
-    for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified" && f[i + 2] !== "unset") out.add(f[i]);
+    const out = new Map();
+    for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified") out.set(f[i], f[i + 2]);
     return out;
+  };
+
+  /** The `paths` that `rev`'s tree declares generated (box.attributes, GENERATED_ATTR set or given a value): a Set; empty when git cannot read it. */
+  box.generated = async (paths, rev = base) => {
+    const declared = await box.attributes(paths, GENERATED_ATTR, rev);
+    return new Set([...(declared ?? [])].filter(([, v]) => v !== "unset").map(([p]) => p));
   };
 
   /**
