@@ -8,8 +8,8 @@ What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [US
 - A public repository, or a private one on GitHub Pro, Team or Enterprise Cloud: Pendulum needs a required check, and GitHub Free has branch rules on public repositories only.
 - The `gh` CLI, logged in, and Node 22.19 or newer where you run setup.
 - A model credential for Claude Code, Codex or Copilot CLI ([Install footprint](#install-footprint)).
-- A merge queue is used where GitHub offers one: organization-owned repositories that are public or on Enterprise Cloud. Elsewhere Pendulum runs on strict required checks.
-- On a private repository, every Pendulum job on Actions uses your Actions minutes, including the ten-minute scheduled tick.
+- A merge queue where GitHub offers one (organization-owned, public or on Enterprise Cloud); elsewhere, strict required checks.
+- On a private repository, every Pendulum job on Actions, the ten-minute tick included, uses your Actions minutes.
 
 ## Where Pendulum runs
 
@@ -41,7 +41,7 @@ What each credential can do:
 
 ## Set it up
 
-In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pendulum-setup`). It runs the steps below, asks before each change, and opens the PR with the workflow file. Without the plugin:
+In a session in your repository's clone, ask to set up Pendulum (`/pendulum:pendulum-setup`). It runs the steps below, asking before each change. Without the plugin:
 
 1. **Workflow file and GitHub settings.** In your repository's clone:
 
@@ -102,7 +102,7 @@ A check CI runs only after merge can run before delivery on a change to the path
     nightly: {workflow: nightly.yml, checks: [db tests]}
 ```
 
-Once a head's other validation passes, the work stage runs the checks its changed paths name, a command as a validation command and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment names each check, passed or not needed. An undeclared name on a path, or an unreadable setting, Blocks; doctor flags both, and checks no path names.
+Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment names each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which post-merge workflows often hold and PR CI does not. An undeclared name on a path, or an unreadable setting, Blocks; doctor flags both, and checks no path names.
 
 ## Claude on your subscription
 
@@ -266,15 +266,15 @@ env:
     test (windows-2025, 1/1)
 ```
 
-- **Legs:** one check name per line, exactly as GitHub reports it. Setting one of the two settings without the other Blocks the stage.
+- **Legs:** one check name per line, exactly as GitHub reports it. Setting only one of the two Blocks.
 - **Run:** the workflow needs a `workflow_dispatch:` trigger. Once a head's other validation passes, Pendulum dispatches it on `pendulum/<issue>` and waits for the legs in that run.
-- **Results:** a red leg goes to the fix pass. A skipped or neutral leg Blocks. A red that returns after a fix Blocks. The progress comment names each leg's result.
+- **Results:** a red leg goes to the fix pass; a skipped or neutral leg, or a red that returns after a fix, Blocks. The progress comment names each leg's result.
 - **Wait:** at most `PENDULUM_CROSS_OS_WAIT_MINUTES` (60, at most 1440) per head, within the stage's wall clock.
 - **OIDC:** the run's `github.ref` is `refs/heads/pendulum/<issue>`, so a cloud role trusting only `pull_request` subjects does not match.
-- **No write permissions:** the branch's code runs in it, so Pendulum refuses to dispatch, and doctor FAILs, if the workflow's `permissions:` grant any write.
+- **No write permissions:** the branch's code runs in it, so Pendulum refuses to dispatch, and doctor FAILs, a workflow whose `permissions:` grant any write.
 - **Token:** dispatching needs Actions write. Local mode's token needs Actions read and write; a cloud sandbox stage asks its launcher ([ADAPTERS.md](ADAPTERS.md#launcher-mode-launch)).
 - **Not run** on Pendulum's own conflict-free rebases or on answer-pass commits; the merge queue covers those.
-- **Cost:** macOS and Windows minutes cost more than Linux, and the legs run on every validated head.
+- **Cost:** macOS and Windows minutes cost more than Linux, on every validated head.
 
 ## Several accounts
 

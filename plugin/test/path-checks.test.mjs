@@ -13,6 +13,7 @@ import { stepOf } from "../scripts/lib/progress-card.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { pathCheckAttrRows, pathCheckRow } from "../scripts/doctor.mjs";
+import { reviewValidation } from "../scripts/review.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 // #1106: a check the repository runs only after merge, declared with the paths it covers, runs in the work stage on a
@@ -23,6 +24,38 @@ import { open, quiet, repos } from "./fixtures/outbox.mjs";
 const SLOW = "pnpm run test:slow";
 const SETTING = `slow: ${SLOW}\nnightly:\n  workflow: .github/workflows/nightly.yml\n  checks: [db tests (1/2), db tests (2/2)]\n`;
 const SHA = "a".repeat(40);
+
+/**
+ * A fake Codex on PATH for a stage's fix passes: each call is counted in `calls` (its length), and the calls `commits`
+ * lists (1-based) commit `fixed` in the checkout. With `env`, the environment the passes take; `done()` puts PATH back.
+ */
+function fakeCodex(root, commits) {
+  mkdirSync(join(root, "bin"), { recursive: true });
+  const calls = join(root, "calls");
+  writeFileSync(
+    join(root, "bin", "codex"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+fs.appendFileSync(${JSON.stringify(calls)}, "x");
+if (${JSON.stringify(commits)}.includes(fs.readFileSync(${JSON.stringify(calls)}, "utf8").length)) {
+  fs.writeFileSync("fixed", "ok\\n");
+  execFileSync("git", ["add", "-A"]);
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix"]);
+}
+console.log(JSON.stringify({ type: "thread.started", thread_id: "t-1" }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } }));
+`,
+    { mode: 0o755 },
+  );
+  const env = { HOME: process.env.HOME, PATH: `${join(root, "bin")}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR, CODEX_HOME: join(root, "codex"), ...quiet };
+  const path = process.env.PATH;
+  process.env.PATH = env.PATH;
+  return { env, calls: () => (existsSync(calls) ? readFileSync(calls, "utf8").length : 0), reset: () => rmSync(calls, { force: true }), done: () => (process.env.PATH = path) };
+}
+
+/** validationLoop's args for a stage validating `checkout` with `commands`, its fix passes on `codex`. */
+const stageArgs = (root, checkout, codex, commands, onPhase = async () => {}) => ({ checkout, commands, harness: "codex", model: "gpt-6.1-sol", maxUsd: 0, session: { id: null, canResume: false }, taskCard: "card", env: codex.env, deadlineAt: Date.now() + 120_000, eventsFile: join(root, "events.jsonl"), onPhase });
 
 test("#1106: path_checks maps each name to a command or to a workflow and its check names; any other shape is a setting problem", () => {
   const inputs = resolveInputs({ env: { PENDULUM_PATH_CHECKS: SETTING } });
@@ -89,36 +122,17 @@ test("#1106: a path check's red goes to the fix pass, the head it leaves is vali
   writeFileSync(join(work, "README"), "x\n");
   g("add", "-A");
   g("commit", "-q", "-m", "base");
-  // A fake Codex whose one fix pass commits the file the path check needs.
-  mkdirSync(join(root, "bin"));
-  const calls = join(root, "calls");
-  writeFileSync(
-    join(root, "bin", "codex"),
-    `#!${process.execPath}
-const fs = require("node:fs");
-const { execFileSync } = require("node:child_process");
-fs.appendFileSync(${JSON.stringify(calls)}, "x");
-fs.writeFileSync("fixed", "ok\\n");
-execFileSync("git", ["add", "-A"]);
-execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix"]);
-console.log(JSON.stringify({ type: "thread.started", thread_id: "t-1" }));
-console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } }));
-`,
-    { mode: 0o755 },
-  );
+  // Its one fix pass commits the file the path check needs.
+  const codex = fakeCodex(root, [1]);
   const ran = join(root, "ran");
-  const env = { HOME: process.env.HOME, PATH: `${join(root, "bin")}:${process.env.PATH}`, TMPDIR: process.env.TMPDIR, CODEX_HOME: join(root, "codex") };
-  const path = process.env.PATH;
-  process.env.PATH = env.PATH;
   const setting = pathChecks({ pathChecks: `slow: echo slow >> ${ran}; test -f fixed || { echo "not ok 1 - slow suite"; exit 1; }\nnightly: echo nightly >> ${ran}\n` });
   const run = async (attrs) => {
     rmSync(ran, { force: true });
-    rmSync(calls, { force: true });
+    codex.reset();
     const steps = [];
     const paths = openPathChecks({ setting, touched: async () => ({ head: g("rev-parse", "HEAD"), paths: [...attrs.keys()] }), attributes: async () => attrs, dispatch: () => null });
-    const args = { checkout: work, commands: [`echo validation >> ${ran}`], harness: "codex", model: "gpt-6.1-sol", maxUsd: 0, session: { id: null, canResume: false }, taskCard: "card", env, deadlineAt: Date.now() + 120_000, eventsFile: join(root, "events.jsonl"), onPhase: async (line, step) => steps.push(step) };
-    const v = await workValidation(args, { paths });
-    return { v, ran: readFileSync(ran, "utf8").split("\n").filter(Boolean), calls: existsSync(calls) ? readFileSync(calls, "utf8").length : 0, steps };
+    const v = await workValidation(stageArgs(root, work, codex, [`echo validation >> ${ran}`], async (line, step) => steps.push(step)), { paths });
+    return { v, ran: readFileSync(ran, "utf8").split("\n").filter(Boolean), calls: codex.calls(), steps };
   };
   try {
     const touched = await run(new Map([["server/a.txt", "slow"]]));
@@ -132,7 +146,56 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, 
     const elsewhere = await run(new Map());
     assert.deepEqual([elsewhere.v.green, elsewhere.calls, elsewhere.ran], [true, 0, ["validation"]]);
   } finally {
-    process.env.PATH = path;
+    codex.done();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#1106: a round that ends green after a fix pass that committed nothing hands the next round no red, so the next round's red gets its own fix pass", async () => {
+  const root = mkdtempSync(join(tmpdir(), "path-checks-"));
+  const work = join(root, "work");
+  mkdirSync(work);
+  const g = (...a) => execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  writeFileSync(join(work, "README"), "x\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "base");
+  // The first fix pass commits nothing (its red was a flake); the second commits what the second round needs.
+  const codex = fakeCodex(root, [2]);
+  const flag = join(root, "flaked");
+  const paths = {
+    rounds: async () => ({ head: g("rev-parse", "HEAD"), run: ["flaky", "slow"], idle: [], rounds: [{ label: PATH_CHECK_LABEL, commands: [`test -f ${flag} || { touch ${flag}; echo "not ok 1 - flaky"; exit 1; }`] }, { label: PATH_CHECK_LABEL, commands: [`test -f fixed || { echo "not ok 1 - slow suite"; exit 1; }`] }] }),
+    line: () => "path checks",
+  };
+  try {
+    const v = await workValidation(stageArgs(root, work, codex, ["true"]), { paths });
+    assert.deepEqual([v.green, v.stalled, codex.calls()], [true, undefined, 2]);
+  } finally {
+    codex.done();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#1106: the review stage runs the path checks on the head it validates: a red while the reviewer runs is held for the answer pass, and after it the red gets its fix pass", async () => {
+  const r = repos();
+  r.put(r.work, ".gitattributes", `server/** ${CHECK_ATTR}=slow\n`);
+  r.put(r.work, "server/a.txt", "0\n");
+  r.run(r.work, "commit", "-q", "-m", "attributes");
+  r.run(r.work, "push", "-q", "origin", "HEAD:main");
+  r.put(r.work, "server/a.txt", "1\n");
+  r.run(r.work, "commit", "-q", "-m", "the answer pass's commit");
+  const codex = fakeCodex(r.root, [1]);
+  const ran = join(r.root, "ran");
+  const validate = reviewValidation({ inputs: { pathChecks: `slow: echo slow >> ${ran}; test -f fixed || { echo "not ok 1 - slow suite"; exit 1; }\n` }, outbox: await open(r), dispatch: () => null });
+  const args = stageArgs(r.root, r.work, codex, [`echo validation >> ${ran}`]);
+  try {
+    const beside = await validate({ ...args, holdRed: () => "handed to the answer pass" });
+    assert.deepEqual([beside.held?.command.length > 0, codex.calls(), readFileSync(ran, "utf8").split("\n").filter(Boolean)], [true, 0, ["validation", "slow"]]);
+    rmSync(ran);
+    const after = await validate(args);
+    assert.deepEqual([after.green, codex.calls(), readFileSync(ran, "utf8").split("\n").filter(Boolean)], [true, 1, ["validation", "slow", "validation", "slow"]]);
+  } finally {
+    codex.done();
+    rmSync(r.root, { recursive: true, force: true });
   }
 });

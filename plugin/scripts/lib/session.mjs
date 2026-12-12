@@ -2449,9 +2449,10 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
 }
 
 /**
- * The work stage's validation (worker.mjs): validationLoop with `args`, then, on the head it left once it is green or
- * handed off, a loop per round after it, each never handed off: the path checks the change needs (`paths`,
- * path-checks.mjs openPathChecks: its command checks, then a dispatched workflow's checks per workflow), then cross-OS CI
+ * The work stage's validation (worker.mjs), and the review stage's on each head it validates (review.mjs, path checks
+ * only): validationLoop with `args`, then, on the head it left once it is green or handed off, a loop per round after
+ * it, each never handed off: the path checks the change needs (`paths`, path-checks.mjs openPathChecks: its command
+ * checks, then a dispatched workflow's checks per workflow), then cross-OS CI
  * (`cross`, cross-os.mjs: {checks} from crossOsChecks, or {problem} for a setting that cannot run), its legs asked for
  * and awaited on that head, no commands. A red there goes to that loop's fix pass like any red; once a fix pass there
  * commits, that loop ends (`fixed`) and the first loop validates the new head (or hands it off) before the rounds run
@@ -2462,18 +2463,23 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * (Linux, Windows, Linux again) is no progress, and any other red goes to its fix pass. Every round spends from the same
  * max_usd and wall clock. Every round green on the head the first loop left ends the stage's validation with that loop's
  * end (a hand-off included), the path checks' line (`paths.line`) said first; any other end of any loop ends it there.
- * Returns the deciding loop's result, with every loop's passes and usage summed. A setting problem, or path checks that
- * cannot be chosen, Blocks once the first loop is green.
+ * A red the caller holds for its own pass (`args.holdRed`, review.mjs reviewOverlap) is held in every loop. `recurFirst`
+ * false (the review stage) gives the first loop's first red, on its first run, its fix pass as validationLoop alone does.
+ * Returns the deciding loop's result, with every loop's passes, usage and `given` summed. A setting problem, or path
+ * checks that cannot be chosen, Blocks once the first loop is green.
  */
-export async function workValidation(args, { cross = null, paths = null } = {}) {
+export async function workValidation(args, { cross = null, paths = null, recurFirst = true } = {}) {
   const usage = [];
   let passes = 0;
+  // Every loop's fix passes' failures (validationLoop `given`): what review.mjs's answer gate reads.
+  const given = [];
   let handed = args.handed ?? null;
   const add = (r) => {
     usage.push(...(r.usage || []));
     passes += r.passes || 0;
+    given.push(...(r.given ?? []));
     if (r.handed !== undefined) handed = r.handed;
-    return { ...r, passes, usage: [...usage] };
+    return { ...r, passes, usage: [...usage], given: [...given] };
   };
   const spent = () => (args.spentUsd || 0) + sumSpend(usage).usd;
   const after = !!(cross || paths);
@@ -2486,7 +2492,7 @@ export async function workValidation(args, { cross = null, paths = null } = {}) 
   // with a round after the first loop, the exact checks' own.
   if (after && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [], probes: new Map() } };
   next: for (;;) {
-    const v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: after }));
+    const v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: after && recurFirst }));
     if (!after || v.aborted || !(v.green || v.handedOff)) return v;
     // Green, or handed off: the red its fix passes were handed is fixed, and judges nothing after it.
     handed = null;
@@ -2495,16 +2501,18 @@ export async function workValidation(args, { cross = null, paths = null } = {}) 
     if (chosen?.stuck) return stuck("path-check-validation", chosen.stuck.reason, chosen.stuck.cause, { pathCheck: true });
     const rounds = [...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
     for (const r of rounds) {
-      const c = add(await validationLoop({ ...args, spentUsd: spent(), commands: r.commands ?? [], checks: r.checks ?? null, label: r.label, handOff: false, checksOnlyFirst: false, holdRed: null, handed, returnAfterFix: true, recurOnFirst: true }));
+      const c = add(await validationLoop({ ...args, spentUsd: spent(), commands: r.commands ?? [], checks: r.checks ?? null, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;
+      // Green: whatever red its fix passes were handed is fixed, and judges nothing in the next round.
+      handed = null;
     }
     if (chosen && (chosen.run.length || chosen.idle.length) && args.onPhase) {
       const line = paths.line(chosen);
       log(line);
       await args.onPhase(line, { step: "ci", pathCheck: true, sha: chosen.head, result: line });
     }
-    return { ...v, passes, usage: [...usage] };
+    return { ...v, passes, usage: [...usage], given: [...given] };
   }
 }
 

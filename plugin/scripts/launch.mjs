@@ -14,7 +14,7 @@
 //           one, bring Pendulum's plugin and the harness CLI up to date in it, and start the stage (stage.mjs) detached
 //           with the App's write token, a read-only token and the harness's credential in its start environment
 //   token   hand a running stage fresh tokens before the hour is out (it asked: repository_dispatch)
-//   cross-os dispatch a workflow the settings name (cross-OS CI's, a path check's) on a running work stage's branch and
+//   cross-os dispatch a workflow the settings name (cross-OS CI's, a path check's) on a running work or review stage's branch and
 //           head with this job's token, and hand the run's id to the stage (it asked: repository_dispatch;
 //           lib/cross-os.mjs launcherDispatch)
 //   ended   a stage ended (it said so): its usage directory comes out for the artifact, then the next stage due starts
@@ -1043,7 +1043,7 @@ function handOver(run, ctx) {
 }
 
 /**
- * A running work stage's cross-OS request (lib/cross-os.mjs launcherDispatch): a workflow the settings name (cross-OS
+ * A running work or review stage's cross-OS request (lib/cross-os.mjs launcherDispatch): a workflow the settings name (cross-OS
  * CI's, a path check's: path-checks.mjs dispatchable) dispatched on its own branch and head with this job's token (the stage's App token has no Actions write), or the refusal, handed into
  * the stage's memory over its socket (stage.mjs --deliver), as fresh tokens are. Once per request.
  */
