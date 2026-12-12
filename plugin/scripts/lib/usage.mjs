@@ -762,6 +762,25 @@ function codexError(events) {
 }
 
 /**
+ * A failed Codex run that gave up on a request it was still retrying, read from the order of its stream's events alone:
+ * {harness, status: null, type: "retries_exhausted", code: null, message, reset: null, retryAt: null} (providerError's
+ * shape, so harness.mjs outageCut reads it as any harness's provider or network failure), else null. `codex exec --json`
+ * prints an `error` event for every error a turn reports (codex-rs exec, event_processor_with_jsonl_output.rs, 0.177):
+ * each one Codex retries after (the errors its own retry policy backs off on: a dropped stream, a connection it could
+ * not make, a timeout, a server error) and the one the turn ends on alike, and `turn.failed` after the latter only. So
+ * where the run's last turn failed, the `error` before `turn.failed` is the turn's own, and an `error` right before
+ * that one is a retry of the same request: Codex was retrying when it gave up, which is its provider's or the network's
+ * failure and nothing the work did. Any other event right before the turn's own error (an item: the request it last
+ * retried got through), or none, leaves the failure the turn's own: null. The parser asks only for a run with no
+ * provider answer of its own (no refusal, no busy answer, no JSON error body).
+ */
+function codexGaveUp(events) {
+  const at = events.findLastIndex((e) => e?.type === "turn.failed" || e?.type === "turn.completed");
+  if (at < 2 || events[at].type !== "turn.failed" || events[at - 1]?.type !== "error" || events[at - 2]?.type !== "error") return null;
+  return { harness: "codex", status: null, type: "retries_exhausted", code: null, message: str(events[at].error?.message), reset: null, retryAt: null };
+}
+
+/**
  * The `rate_limit_reached_type`s of a workspace's credits or spend cap (codex-rs protocol RateLimitReachedType): an
  * owner refills or raises them, so no window's reset ends them.
  */
@@ -1314,10 +1333,13 @@ export const priceCodex = (model, tokens, opts = {}) => priceTokens(CODEX_PRICES
  * share). `input_tokens` already includes the cached and the written parts and `output_tokens` the reasoning
  * part, so neither is added again. Sub-agent threads (`spawn_agent`) are threads of their own, in
  * neither: runHarness adds them from their rollouts (codex-threads.mjs). Dollars come from the price table. An `item.completed` of type `error` followed by a completed
- * turn is a warning (Codex 0.167 reports a resumed thread's model change that way), not a failure. A stream `error` or
- * `turn.failed` event (a dropped stream Codex reconnects, a failed request) may be a request the provider billed whose
- * tokens Codex never reports: the run then has unknown spend (UNKNOWN_WHY `failed-request`) beside what its turns
- * reported. No turn completed is `unreported`; a model with no price row, `no-price`. `rollout` (the thread's rollout text)
+ * turn is a warning (Codex 0.167 reports a resumed thread's model change that way), not a failure. Nor is a stream
+ * `error` event a completed turn follows: Codex prints one for each error it retries after (a dropped stream it
+ * reconnects) as for the one a turn ends on, and `turn.completed` only for a turn that ended well (codex-rs exec,
+ * event_processor_with_jsonl_output.rs, 0.177), so the run is judged by how its last turn ended, and by its exit code
+ * (harness.mjs runPass). A stream `error` or `turn.failed` event (a dropped stream Codex reconnects, a failed request)
+ * may be a request the provider billed whose tokens Codex never reports: the run then has unknown spend (UNKNOWN_WHY
+ * `failed-request`) beside what its turns reported. No turn completed is `unreported`; a model with no price row, `no-price`. `rollout` (the thread's rollout text)
  * and `since` (the pass's start, ISO) let a failed run's usage limit be read (providerRefusal). `requests` (the thread's
  * rollout text, its `token_count` lines; `rollout` when not given) prices a run past the long-context threshold per
  * request (rolloutLong, kept as `tokens.long`); without it such a run is of unknown cost (`long-context`). `at` dates
@@ -1343,8 +1365,9 @@ export function parseCodex(stdout, model, { rollout = null, since = null, reques
     if (e.type === "thread.started" && e.thread_id) rec.sessionId = e.thread_id;
     if (e.type === "turn.completed") {
       turns += 1;
-      // An item error the turn completed after was a warning.
+      // An item error the turn completed after was a warning, and a stream error one Codex retried through.
       itemError = null;
+      failed = null;
       const u = e.usage || {};
       // Codex reports usage per turn, not per request; cache writes where the provider bills them (the Vercel AI Gateway does).
       if (!first) first = { unit: "turn", input: num(u.input_tokens), cached: num(u.cached_input_tokens), written: num(u.cache_write_input_tokens) };
@@ -1378,6 +1401,9 @@ export function parseCodex(stdout, model, { rollout = null, since = null, reques
   const failure = rec.ok || refusal || busy ? null : providerError("codex", events);
   if (failure) rec.providerError = failure;
   if (outageError(failure)) rec.providerOutage = failure;
+  // No provider answer at all, and Codex gave up while it was retrying the request (codexGaveUp): that failure too.
+  const gaveUp = rec.ok || refusal || busy || failure ? null : codexGaveUp(events);
+  if (gaveUp) rec.providerOutage = gaveUp;
   // A resume the provider refused because the thread was written through another credential: runHarness runs it fresh.
   if (!rec.ok && rotatedPin("codex", events)) rec.pinRotated = true;
   // The part of the thread's running total from requests over the long-context threshold, per request from its rollout;

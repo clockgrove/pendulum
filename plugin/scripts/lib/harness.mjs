@@ -1040,7 +1040,8 @@ export const passesRunning = () => RUNNING;
  * provider answered busy is no death: it waits and runs again (runBusy). Only with a `freshPrompt`: a resumed prompt
  * alone (the exit-record ask's) would start a fresh thread with no context, so without one the refusal stands and the
  * stage Blocks with it. `reviewer: true` marks a reviewer call: it gets no worker secret (worker-secrets.mjs
- * harnessShell). A pass this machine's network cut off runs again once the network is back (runCutOff), as one record.
+ * harnessShell). A pass its provider or this machine's network cut off runs again once the provider answers (runCutOff),
+ * as one record.
  * A pass that ended on its subscription's usage limit (usage.mjs usageLimited) is no death, and no other model runs it,
  * since every model of the subscription draws on the same limit. In a stage (a process that waits outages out) whose
  * harness reported the reset, the pass waits for it in place when the reset (plus LIMIT.slackMs) falls within the stage's
@@ -1338,7 +1339,7 @@ const probeLaunchFailed = (err) => {
 /** What a pass whose provider was busy is told when its session runs again. */
 export const BUSY_PASS_PROMPT = "Your previous run stopped because the model provider was busy. Continue the same task from where it stopped; do not redo finished steps.";
 
-/** runHarness's pass with its reruns after this machine's network cut it off. */
+/** runHarness's pass with its reruns after its provider or this machine's network cut it off. */
 async function runCutOff(opts) {
   const startedAt = Date.now();
   const lost = [];
@@ -1395,10 +1396,11 @@ export function providerOrigin(harness, env = {}) {
  * Whether a pass was cut off by its provider or this machine's network, in a process that waits outages out. Only a pass
  * that failed (no answer, no cap, no stop, no provider refusal, and no busy answer: a 5xx or 429 with its status is
  * runBusy's) is asked, on its harness's structured error (usage.mjs providerError): a provider or network failure with
- * no status (`providerOutage`: a connection it could not make, a timeout) is a cut, and the provider's API is probed only
- * to know whether to wait for it before the pass runs again; a 4xx (the provider answered and said why: answeredError) is
- * no cut, and nothing probes. Any other pass (no structured error at all: a harness that prints a 5xx or a lost
- * connection as prose only, a crash; or one with no status that names no outage) is a cut exactly when, while it ran,
+ * no status (`providerOutage`: a connection it could not make, a timeout; for Codex, whose stream words these as prose,
+ * a turn that failed while Codex was retrying its request, usage.mjs codexGaveUp) is a cut, and the provider's API is
+ * probed only to know whether to wait for it before the pass runs again; a 4xx (the provider answered and said why:
+ * answeredError) is no cut, and nothing probes. Any other pass (no structured error at all: a failure printed as prose
+ * with no retry before it, a crash; or one with no status that names no outage) is a cut exactly when, while it ran,
  * this process met an outage on its provider's host or lost a host to this machine's network, or when its provider's API
  * does not answer a probe now (network.mjs passCutOff). In a process that gave up waiting (stoppedWaiting), such a pass
  * while a host it gave up on still does not answer (network.mjs givenUp) runs no more: it throws that outage, which the

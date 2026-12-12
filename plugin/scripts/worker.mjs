@@ -23,11 +23,11 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue,
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, exitValidation, validationOutweighs, decisionsRead, marker, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, diedRetry, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
-import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective } from "./lib/stop.mjs";
+import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { GENERATED_ATTR, openOutbox } from "./lib/outbox.mjs";
 import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
@@ -64,6 +64,7 @@ import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos 
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPassStart, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
+import { faultsMarker, openSandboxCheck, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { keepSeed, seedOf, seedable } from "./lib/seed.mjs";
@@ -391,6 +392,9 @@ async function main() {
   let stopLease = async () => {};
   // A stage on another route than the Objective's (act.mjs startVerdict `quiet`): its end writes nothing on the issue.
   let quiet = false;
+  // The stage's sandbox check (faults.mjs openSandboxCheck), once its decision calls' stage is known: a stage that ends before
+  // then has no decider for its faults, and records any failed command's fault as unjudged.
+  let sandboxCheck = null;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
     watch?.stop();
@@ -418,12 +422,20 @@ async function main() {
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
     const maskedLog = maskFile(join(usageDir, CALL_LOG), [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
-    // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
-    // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
-    await settleDecisionCosts();
-    await flushDecisionSpend(repo, token, { role: "worker" });
     let usage;
     try {
+      // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
+      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
+      // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
+      // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), issue, repo }).catch((e) => {
+        log(`faults: ${String(e?.message || e).slice(0, 120)}`);
+        return null;
+      });
+      // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
+      // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
+      await settleDecisionCosts();
+      await flushDecisionSpend(repo, token, { role: "worker" });
       // The stage's wall time in parts (#686), from its harness stream, read once the stream is masked.
       let events = "";
       try {
@@ -439,7 +451,7 @@ async function main() {
         // A stream it cannot split leaves the stage with no time record, never without its usage record.
         log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
       }
-      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -454,7 +466,7 @@ async function main() {
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
     if (spendInProgress() && !quiet) {
       const line = stageSpendLine(usage);
-      progress.spend(line.usd, line.parts, line.ledger);
+      progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
     }
     // A rebase's dollars on every route, with the spend line's bound marks: 0 when no harness pass ran, else its passes'
     // (a conflict pass, fix passes).
@@ -725,6 +737,7 @@ async function main() {
   // starts from with a credential read of their own (readyDecisionEnv), only when one asks the harness.
   let decisionEnv = null;
   const decisionStage = { harness: inputs.harness, model: inputs.model, env: () => decisionEnv ?? {}, record: (r) => records.push(r) };
+  sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
   // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
   // answer here; every pass cap below is `passCap()`, max_usd less what the reserve has not spent.
   carveDriftReserve(inputs.maxUsd, { on: deciderKind({ inputs }).name !== "off" });
@@ -1177,7 +1190,13 @@ async function main() {
     await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
   }
   const budgetLeft = () => (passCap() > 0 ? Math.max(0, passCap() - sumSpend(records).usd) : 0);
+  // The passes that died, each one's record as decideExit names it; `died` is their count.
+  const deaths = [];
   let died = 0;
+  const death = (r) => {
+    deaths.push({ error: r?.error ?? null, providerOutage: r?.providerOutage, lostToOutage: r?.lostToOutage });
+    died = deaths.length;
+  };
   let rec = null;
   // Whether the work run has been recorded as reading the decisions. Only the work run is told to apply them: a
   // conflict pass is told only to rebase (even with the full card), and a fix pass only to make validation green.
@@ -1348,6 +1367,13 @@ async function main() {
       }
     }
     if (rec.budgetExceeded || !crashed(rec)) break;
+    // A pass still cut off by its provider or the network after runHarness ran it again (session.mjs diedRetry) is one
+    // death and runs no further time: the stage goes on to what the branch holds.
+    if (!diedRetry(rec)) {
+      death(rec);
+      log(`harness process died (${rec.error}), cut off by its provider or the network after its reruns; no further run`);
+      break;
+    }
     // A resumed session the CLI could not continue falls back to a fresh run with the full prompt.
     if (attempt === 1 && restored?.id) {
       log(`resumed session ${restored.id.slice(0, 8)} failed (${rec.error}); running fresh`);
@@ -1356,7 +1382,7 @@ async function main() {
       reentry = { ...reentry, resumed: false, from: restored.from ?? null, reason: "resume failed" };
       session.id = null;
     }
-    died += 1;
+    death(rec);
     log(`harness process died (${rec.error}); ${died < 2 ? "retrying once" : "second death"}`);
     if (died >= 2) break;
   }
@@ -1395,7 +1421,7 @@ async function main() {
     const g = await validationLoop({ onPhase: progress, progress, outbox, checkout, commands: [], checks: null, regeneration, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }) });
     records.push(...g.usage);
     passes += g.passes || 0;
-    if (g.died) died += 1;
+    if (g.died) death(g.harness);
     if (g.harness?.timedOut) rec.timedOut = true;
     if (g.harness?.budgetExceeded) rec.budgetExceeded = true;
     if (g.harness?.refusal) rec.refusal = g.harness.refusal;
@@ -1421,7 +1447,7 @@ async function main() {
     if (pass.timedOut) rec.timedOut = true;
     if (pass.budgetExceeded || (passCap() > 0 && sumSpend(records).usd >= passCap())) rec.budgetExceeded = true;
     if (pass.refusal) rec.refusal = pass.refusal;
-    if (crashed(pass)) died += 1;
+    if (crashed(pass)) death(pass);
     await io.collect();
     return true;
   };
@@ -1542,7 +1568,7 @@ async function main() {
     }, cross);
     records.push(...validation.usage);
     passes += validation.passes;
-    if (validation.died) died += 1;
+    if (validation.died) death(validation.harness);
     if (validation.usage.length) {
       await outbox.push();
       ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr?.number }, token));
@@ -1563,20 +1589,21 @@ async function main() {
     await io.collect();
     if (pr) pr = await publish(pr);
   }
-  // Green validation on an open PR outweighs a harness error code (max turns, a late tool failure);
-  // with no validation commands at all, the harness's own verdict stands. A validation fix run that
-  // died is a death, not a red pass; a deadline or budget reached during it is that cap.
-  const evidenceOk = !!(validation?.green && inputs.validation.length && pr);
+  // Green validation on an open PR outweighs a harness error code (max turns, a late tool failure, a pass its provider
+  // cut off), as do its commands passed on the head a conflict then ended the checks of (logic.mjs validationOutweighs);
+  // with no validation commands at all, the harness's own verdict stands. A validation fix run that died is a death
+  // that leaves its red standing (exitValidation); a deadline or budget reached during it is that cap.
+  const evidenceOk = !!pr && validationOutweighs(validation, inputs.validation.length);
   // A PR that started conflicting during validation is not red: every other gate still decides, and a delivered exit
   // goes to In review for the dispatcher's send-back (a rebase onto the default branch first), not to the reviewer.
   const conflict = !!validation?.conflict;
   // With nothing pushed there is no PR to carry the hand-over: it goes on the issue (handoff.mjs handoverOnIssue).
   const handoverLeft = !pr && !delta.count ? await handoverNow() : undefined;
   const decision = decideExit({
-    harness: { ...rec, ok: rec.ok || evidenceOk, died, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
+    harness: { ...rec, ok: rec.ok || evidenceOk, died, deaths, refusal, timedOut: rec.timedOut || validation?.harness?.timedOut, budgetExceeded: rec.budgetExceeded || validation?.harness?.budgetExceeded, progressUnknown: validation?.harness?.progressUnknown },
     pr: pr ? { exists: true, draft: pr.draft, body: pr.body } : null,
     commits: delta.count,
-    validation: validation?.handedOff ? { passes: validation.passes, green: true } : validation && !validation.died && !validation.harness && !validation.question && !conflict ? { passes: validation.passes, green: validation.green, lastOutput: validation.lastOutput, command: validation.command, baseFailure: validation.baseFailure, baseWait: validation.baseWait, notStarted: validation.notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused: validation.triageRefused, scope: validation.scope, unchanged: validation.unchanged, freshPass: validation.freshPass, stalled: validation.stalled, stalledCause: validation.stalledCause } : undefined,
+    validation: exitValidation(validation),
     protectedHits: protectedTouched(delta.files, protectedList),
     unresolved,
     record: asked.record,

@@ -1274,8 +1274,50 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
 }
 
 /**
+ * The Block of a failed pass whose harness reported its provider or the network cut it off (a record's `providerOutage`,
+ * usage.mjs), which stands after the pass's reruns (harness.mjs runCutOff; `lostToOutage` counts the earlier runs it cut
+ * off too): the provider's stop, cause `outage`, naming every run and the last one's error. Null for any other record.
+ */
+function cutOffStop(harness) {
+  if (!harness?.providerOutage) return null;
+  const runs = 1 + (Number.isInteger(harness.lostToOutage) ? harness.lostToOutage : 0);
+  return { exit: "blocked", reason: `the harness was cut off by its provider or the network in ${runs === 1 ? "its run" : `each of the pass's ${runs} runs`}: ${harness.error || "no error reported"}`, cause: "outage" };
+}
+
+/** A dead pass named in a Block, from its record: its cut-off (cutOffStop), else the error its harness ended on. */
+const deathOf = (rec) => cutOffStop(rec)?.reason ?? `the harness died (${rec?.error || "no error reported"})`;
+
+/**
+ * Whether Pendulum's own validation outweighs a harness error (max turns, a late tool failure, a pass its provider cut
+ * off), where the repository has validation commands (`commands`, their count): the stage's validation (session.mjs
+ * validationLoop's end) is green, or its commands passed on the head whose checks the PR's conflict with the default
+ * branch then ended (`conflict` with `commandsGreen`). That stage ends for the dispatcher's send-back, and the rebased
+ * head is validated again.
+ */
+export const validationOutweighs = (validation, commands) => commands > 0 && !!(validation?.green || (validation?.conflict && validation?.commandsGreen));
+
+/**
+ * decideExit's `validation` for the work stage, from its validation's end (session.mjs workValidation). Undefined when
+ * that end decides nothing here: a Question, a PR that conflicts with the default branch (no red), or a fix pass a cap
+ * or a refusal ended (`harness` without `died`: the caller hands those to decideExit as the harness's own). Handed to
+ * the review stage, it is green as far as this stage reads. A fix pass that died (`died`) leaves its red standing: the
+ * red is given with the dead pass's record (`fixDied`), so the stage Blocks on it and never ends as if nothing was red.
+ */
+export function exitValidation(validation) {
+  if (!validation) return undefined;
+  if (validation.handedOff) return { passes: validation.passes, green: true };
+  const fixDied = !!validation.died && !validation.green && !validation.conflict;
+  if (validation.question || validation.conflict || (!fixDied && (validation.died || validation.harness))) return undefined;
+  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, scope, unchanged, freshPass, stalled, stalledCause } = validation;
+  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
+}
+
+/**
  * The worker's exit, from what the run left behind.
  *  harness:    {ok: boolean, error?: string, budgetExceeded?: boolean, timedOut?: boolean, died?: number, refusal?: object,
+ *              providerOutage?: object and lostToOutage?: number (a pass cut off by its provider or the network: cutOffStop),
+ *              deaths?: object[] (each dead pass's record, {error, providerOutage?, lostToOutage?}: two of them Block
+ *              naming both, as an outage only when each was cut off),
  *              progressUnknown?: string (why the fix passes' progress was unknown, and the red: session.mjs validationLoop)}
  *  pr:        {exists, draft, body} | null
  *  commits:    number of commits on the branch beyond the base
@@ -1286,7 +1328,8 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *              committed nothing on a red head: session.mjs unchangedBlock), freshPass?: string (the head a fresh worker
  *              pass was given after a fix pass changed nothing on it, when the red after it is the last), stalled?: string
  *              (why the fix pass before the last red made no progress, or could not be judged, naming that red: session.mjs
- *              validationLoop), stalledCause?: its Block's cause (`work`; `pendulum` or `outage` when the judgement was not made)}
+ *              validationLoop), stalledCause?: its Block's cause (`work`; `pendulum` or `outage` when the judgement was not made),
+ *              fixDied?: object (the record of the fix pass that died on the last red: exitValidation)}
  *  protectedHits: string[]
  *  record:     the harness's exit record {exit, reason, questions, deniedHosts?, missingSecrets?, unproven?} (parseExitRecord), or null
  *  recordBasis: where the record came from (session.mjs exitRecord `basis`); "none" when Pendulum filled it in because
@@ -1328,7 +1371,15 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (pushRejected) return { exit: "blocked", reason: /^push rejected/.test(pushRejected) ? pushRejected : `push refused: ${pushRejected}`, cause: Object.hasOwn(BLOCK_CAUSES, pushCause ?? "") ? pushCause : "work" };
   // A provider's refusal (usage.mjs providerRefusal) is never retried: it Blocks at once, naming the refusal.
   if (harness?.refusal) return { exit: "blocked", reason: refusalReason(harness.refusal), cause: refusalCause(harness.refusal) };
-  if (harness?.died >= 2) return { exit: "blocked", reason: "worker process died twice", cause: "pendulum" };
+  // Two deaths, each named when the caller kept their records (`deaths`): the provider's stop only when every one was a
+  // pass still cut off after its reruns (cutOffStop); one that died on its own (killed, out of memory) keeps it Pendulum's.
+  if (harness?.died >= 2) {
+    const deaths = Array.isArray(harness.deaths) ? harness.deaths : [];
+    return { exit: "blocked", reason: `worker process died twice${deaths.length ? `: ${deaths.map(deathOf).join("; then ")}` : ""}`, cause: deaths.length >= 2 && deaths.every(cutOffStop) ? "outage" : "pendulum" };
+  }
+  // A pass still cut off by its provider or the network after its reruns is the provider's stop where, below, nothing
+  // else carries the stage.
+  const cutOff = cutOffStop(harness);
   // In a sandbox whose vendor session cut the stage's wall clock (sessionCapNote), the reason names that cap.
   // A cap the fix passes reached while their progress was unknown (`progressUnknown`, session.mjs validationLoop: no
   // decider for a red back by its folded lines) says so, and which red.
@@ -1355,6 +1406,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       const own = record && recordBasis !== "none";
       if (own && record.exit === "blocked" && record.reason) return workerBlocked(record);
       if (own && record.exit === "question") return openQuestion(record);
+      if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
       const why = harness?.error ? `worker ended without commits: ${harness.error}` : "worker ended without commits or a PR";
       return { exit: "blocked", reason: record?.exit === "blocked" && !own && record.reason ? `${why}; ${clip(record.reason)}` : why, cause: "pendulum" };
     }
@@ -1385,6 +1437,9 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       : `validation red after Pendulum's ${["first", "second", "third"][Math.min(Math.max(validation.passes, 1), 3) - 1]} pass${validation.command ? ` (${validation.command})` : ""}${fresh}`;
     // The last red's triage read it as a flake and GitHub refused the rerun (triage.mjs refusedRerunText): said, with the remedy.
     // A progress judgement the decider could not make is Pendulum's (or its vendor's outage), never the work's.
+    // The fix pass for this red died (exitValidation `fixDied`): the red stands unfixed, and the stop is the death's, the
+    // provider's when it was a pass still cut off after its reruns, else Pendulum's as any death is.
+    if (validation.fixDied) return { exit: "blocked", reason: `${red}; its fix pass did not finish: ${deathOf(validation.fixDied)}${whole}`, cause: cutOffStop(validation.fixDied) ? "outage" : "pendulum" };
     const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : "work";
     return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause };
   }
@@ -1397,7 +1452,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   const unproven = unprovenBlocked(record, ciChecks, answered);
   if (unproven) return unproven;
   if (open) return openQuestion(record);
-  if (harness && !harness.ok) return { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
+  if (harness && !harness.ok) return cutOff ?? { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
   return { exit: "delivered", reason: "" };
 }
 
