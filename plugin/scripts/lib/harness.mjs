@@ -195,6 +195,23 @@ export function childBilling(harness, env = {}) {
   return "unknown";
 }
 
+/**
+ * Whether a harness child's credential is a subscription login (#1050), from the environment it starts with (`env`: the
+ * scrubbed parent's plus its credential, credentialEnv): a positive signal only (childBilling's `subscription`), and for
+ * Codex with no key (the CLI's own stored login) its login file's auth mode (codexKeyBilling over `$CODEX_HOME/auth.json`,
+ * else ~/.codex's). An API key, a gateway key, Copilot's credits or anything unknown is no subscription: Pendulum's
+ * default reviewer harness runs only on one, so it never moves spend onto an API key.
+ */
+export function subscriptionCredential(harness, env = {}, home = homedir()) {
+  const billing = childBilling(harness, env);
+  if (billing !== "unknown" || harness !== "codex" || env[CODEX_VERCEL_GATEWAY_ENV] || env.CODEX_API_KEY || env.OPENAI_API_KEY) return billing === "subscription";
+  try {
+    return codexKeyBilling(readFileSync(join(env.CODEX_HOME || join(home, ".codex"), "auth.json"), "utf8")) === "subscription";
+  } catch {
+    return false;
+  }
+}
+
 /** credentialEnv with `billing`: what the child's dollars are, from the environment it gets (childBilling). */
 export async function credentialEnv(args) {
   const c = await credentialOf(args);
@@ -561,14 +578,18 @@ const RUNNING_TOTALS = new Set(["claude", "codex", "copilot"]);
 // cost (`unknown`, usage.mjs UNKNOWN_WHY), and the passes still running (`open`), each with the session it resumed. What
 // the progress comment's spend line carries until the stage records its final figure. `dir` and `harness`: the stage's
 // usage directory and harness, from its first pass.
-const STAGE_SPEND = { done: 0, unknown: 0, open: new Map(), dir: null, harness: null, decisions: 0, billing: null, doneBy: {}, capped: false, reserve: 0, reserved: 0 };
+const STAGE_SPEND = { done: 0, unknown: 0, open: new Map(), dir: null, harness: null, decisions: 0, billing: null, billingOf: {}, doneBy: {}, capped: false, reserve: 0, reserved: 0 };
 
 /**
  * The stage credential's billing (usage.mjs BILLING, credentialEnv's), set by the stage once it reads its credential:
- * each pass's record is stamped with its own (usage.mjs passBilling) as it ends, and its dollars are booked by it.
+ * each pass's record is stamped with its own (usage.mjs passBilling) as it ends, and its dollars are booked by it. With
+ * `harness`, the billing of that harness's passes alone: a review stage's reviewer on another harness, on its own
+ * credential (#1050).
  */
-export function setStageBilling(kind) {
-  STAGE_SPEND.billing = BILLING.includes(kind) ? kind : null;
+export function setStageBilling(kind, harness = null) {
+  const k = BILLING.includes(kind) ? kind : null;
+  if (harness) STAGE_SPEND.billingOf[harness] = k;
+  else STAGE_SPEND.billing = k;
 }
 
 /**
@@ -663,7 +684,8 @@ export function meterPass({ session = null, label = "run", harness = null, model
     end: (rec) => {
       if (!STAGE_SPEND.open.delete(token)) return;
       // Stamped with its billing once the stage has read its credential (setStageBilling); a record with none names none.
-      if (rec && STAGE_SPEND.billing) rec.billing = passBilling(STAGE_SPEND.billing, rec);
+      const billing = harness && Object.hasOwn(STAGE_SPEND.billingOf, harness) ? STAGE_SPEND.billingOf[harness] : STAGE_SPEND.billing;
+      if (rec && billing) rec.billing = passBilling(billing, rec);
       if (typeof rec?.usd === "number" && Number.isFinite(rec.usd)) {
         STAGE_SPEND.done += Math.max(0, rec.usd);
         if (decision) STAGE_SPEND.decisions += Math.max(0, rec.usd);
@@ -1090,7 +1112,7 @@ async function runLimited(opts) {
   for (;;) {
     const r = rec.refusal;
     // No reset to wait for: the stage ends here, and its route moves the Objective to a free account or Blocks (#332).
-    if (noResetLimit(r) && waitingOutages() && LIMIT.moves) throw new UsageLimitReached(r, { since: OUTAGE.now(), label: opts.label || "run" });
+    if (noResetLimit(r) && waitingOutages() && limitMoves(r)) throw new UsageLimitReached(r, { since: OUTAGE.now(), label: opts.label || "run" });
     if (!usageLimited(r) || !Number.isFinite(r.resetAt) || !waitingOutages()) break;
     const now = OUTAGE.now();
     const end = Math.max(r.resetAt, now) + LIMIT.slackMs;
@@ -1131,9 +1153,14 @@ async function runLimited(opts) {
  * or Block naming every account's hold (local.mjs spentPaused, route-holds.mjs routeLimits `limit`). `hold`: null, or,
  * set beside `elsewhere`, an async write of the stage's account's hold until a refusal's `resetAt` (route-holds.mjs
  * routeLimits `hold`), for a busy provider's time the stage waits out in place past `movePastMs` (runBusy), so no other
- * Objective starts on that account meanwhile.
+ * Objective starts on that account meanwhile. `only`: null, or the one harness whose refusals `moves` is for (a route
+ * account's own harness, where a review's reviewer may run on another, #1050): a no-reset limit of any other harness
+ * ends its pass as on a stage with no accounts declared, never the stage (limitMoves).
  */
-export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false };
+export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false, only: null };
+
+/** Whether a no-reset usage limit (`r`, a refusal) ends the stage at once for its route to move the Objective (LIMIT.moves, LIMIT.only). */
+export const limitMoves = (r) => !!LIMIT.moves && (!LIMIT.only || !r?.harness || r.harness === LIMIT.only);
 
 /**
  * A stage's waits from the repository's settings (inputs.mjs resolveInputs), set once when the stage starts: LIMIT.waits

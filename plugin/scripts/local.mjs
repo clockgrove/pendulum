@@ -51,7 +51,7 @@ import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
-import { PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -69,9 +69,9 @@ import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handover
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
-import { childBilling, runDecision, scrubbedEnv } from "./lib/harness.mjs";
+import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
 import { modelFamily, passBilling, refusalCause, refusalFields, unknownOf, windowFamily } from "./lib/usage.mjs";
-import { choiceOf } from "./lib/choice.mjs";
+import { REVIEWER_STAGE_ENV, choiceOf, reviewerOverlay } from "./lib/choice.mjs";
 import { bwrapShim, claudeEnvText, localTools, stageCommands } from "./lib/copilot-runner.mjs";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appIdOf, appIdSetLine, appIdWhyText, learnAppId, primePendulumApp, readLocalAppId } from "./lib/app-id.mjs";
@@ -113,9 +113,10 @@ export const UNREADY_RETRY_MS = 10 * 60_000;
 /**
  * The models a `stage` runs (objective-trust.mjs objectiveInputs' inputs), whose quota windows automatic choice weighs
  * (usage.mjs quotaWindowApplies): a work stage's worker and sub-agent models; a review stage's reviewer and, for its fix
- * passes, the worker's.
+ * passes, the worker's. A reviewer on its own harness (#1050) runs on another account: the work harness's reviewer model
+ * (its decision calls') stands in for it.
  */
-export const stageModels = (inputs, stage) => (stage === "review" ? [inputs?.reviewerModel, inputs?.model] : [inputs?.model, inputs?.subagentModel]).map((m) => m || null);
+export const stageModels = (inputs, stage) => (stage === "review" ? [inputs?.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? inputs.workReviewerModel : inputs?.reviewerModel, inputs?.model] : [inputs?.model, inputs?.subagentModel]).map((m) => m || null);
 
 /** How long an account automatic choice picked counts as just started in this loop before its stage's start is recorded. */
 const PICK_MS = 60_000;
@@ -1551,7 +1552,10 @@ export class Local {
    * then the one its last stage here ran on while that stage's prompt cache is warm (warmOn), its quota ranked for the
    * models `stage` runs (stageModels);
    * with none of its harness's accounts ready, it Blocks naming them.
-   * {ok, harness, hosts, account, pinned, pin, auto} or {ok: false, reason, fix} or {ok: false, wait}.
+   * A review stage whose reviewer runs on another harness (#1050, choice.mjs reviewerHarnessOf) gets `reviewer`
+   * ({harness, account}, reviewerAccount): Pendulum's default reviewer harness only where one of its accounts can run here
+   * now, else the reviewer stays on the work harness; one a label or setting names that cannot run here Blocks.
+   * {ok, harness, hosts, account, pinned, pin, auto, reviewer} or {ok: false, reason, fix} or {ok: false, wait}.
    */
   async harnessFor(issue, { own = null, stage = "work" } = {}) {
     const env = this.baseEnv();
@@ -1559,9 +1563,24 @@ export class Local {
     // `trustRead` (a test's): the issue, labeler and permission reads as plain answers (objective-trust.mjs `gh`), and the writers' priming.
     const read = this.trustRead ?? {};
     await (read.prime ?? primeWriters)(this.repo, this.opts, { maintainers: resolveInputs({ args, env }).maintainers });
-    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read });
+    // The reviewer's account, read once for whichever reviewer harness the choice asks about (reviewerAccount).
+    const seen = new Map();
+    const reviewerOn = (h) => (seen.has(h) ? seen.get(h) : seen.set(h, this.reviewerAccount(h)).get(h));
+    // Pendulum's default reviewer harness only on an account that is ready, not held and a subscription login (#1050).
+    const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
     if (!chosen.ok) return chosen;
     const harness = chosen.inputs.harness;
+    let reviewer = null;
+    if (stage === "review" && chosen.inputs.reviewerHarness !== harness) {
+      const h = chosen.inputs.reviewerHarness;
+      const r = reviewerOn(h);
+      if (!r.account) {
+        log(`#${issue}: ${h} cannot run here for the reviewer: ${r.problem}`);
+        return { ok: false, reason: `local mode on this machine cannot run ${h}, which this Objective's reviewer harness asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume through Draft, or set the reviewer harness to one this machine runs." };
+      }
+      reviewer = { harness: h, account: r.account };
+    }
+    if (stage === "review" && chosen.note) log(`#${issue}: ${chosen.note}`);
     let account;
     let pin;
     let auto = false;
@@ -1596,10 +1615,34 @@ export class Local {
     }
     if (pin.account) account = pin.account;
     const problems = this.harnessReady(harness, account);
-    if (!problems.length) return { ok: true, harness, hosts: chosen.hosts, account, ...(pin.account ? { pinned: true, pin: pin.label } : {}), ...(auto ? { auto } : {}) };
+    if (!problems.length) return { ok: true, harness, hosts: chosen.hosts, account, ...(pin.account ? { pinned: true, pin: pin.label } : {}), ...(auto ? { auto } : {}), ...(reviewer ? { reviewer } : {}) };
     // What is missing stays in this machine's log: a path or a probe's output never reaches GitHub (block()).
     log(`#${issue}: ${harness} cannot run here: ${problems.join("; ")}`);
     return { ok: false, reason: `local mode on this machine cannot run ${harness}, which this Objective's harness label asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume through Draft, or run the Objective where that harness is set up." };
+  }
+
+  /**
+   * The account a review stage's reviewer runs on when its harness is another than the work's (#1050): with automatic
+   * account choice on, the one autoAccount picks for it, else its harness's default (accountFor), checked as a stage's
+   * own (harnessReady). No account label pins it: those name the work harness's accounts. {account, held, subscription}
+   * (`held`: its usage-limit hold's end, else null; `subscription`: its credential is a subscription login,
+   * harness.mjs subscriptionCredential) or {problem}, a line for this machine's log alone.
+   */
+  reviewerAccount(harness) {
+    try {
+      let account = this.accountFor(harness);
+      if (this.auto) {
+        const pick = this.autoAccount(harness, { models: [MODEL_DEFAULTS[harness]?.reviewer_model].filter(Boolean) });
+        if (!pick.account) return { problem: `none of its accounts is ready (${pick.unready.map((u) => u.name).join(", ")})` };
+        account = pick.account;
+      }
+      const problems = this.harnessReady(harness, account);
+      if (problems.length) return { problem: problems.join("; ") };
+      return { account, held: this.limitUntil(this.holdOf(account), { guess: !!this.auto }), subscription: subscriptionCredential(harness, accountEnv(process.env, account)) };
+    } catch (e) {
+      if (e?.code !== "account" || typeof e.reason !== "string") throw e;
+      return { problem: e.message };
+    }
   }
 
   /**
@@ -1929,7 +1972,7 @@ export class Local {
    * `stageTmp` is the stage's own temp directory (stage() makes it and removes it on every path). `script`: the stage's.
    * `account`: the one it runs on (harnessFor), else its harness's default (accountFor, which throws code `account`).
    */
-  stageEnv(issue, usageDir, clone, stageTmp, script = null, harness = this.harness, hosts = [], account = null) {
+  stageEnv(issue, usageDir, clone, stageTmp, script = null, harness = this.harness, hosts = [], account = null, role = "") {
     account ??= this.accountFor(harness);
     // This machine's env with the account's login set explicitly (lib/accounts.mjs accountEnv): every check and setting
     // below is made for that login, and serve's own environment never picks it.
@@ -1957,7 +2000,9 @@ export class Local {
     // the model could loosen the sandbox its own validation runs in.
     const sandboxDir = join(ws, ".sandbox");
     mkdirSync(sandboxDir, { recursive: true });
-    const srtFile = join(sandboxDir, `srt-${basename(usageDir)}.json`);
+    // A review stage's reviewer on another harness (`role` "reviewer", #1050) has files of its own beside the stage's.
+    const tag = role ? `-${role}` : "";
+    const srtFile = join(sandboxDir, `srt${tag}-${basename(usageDir)}.json`);
     // The stage's usage directory is Pendulum's (its record, the event log, the transcript copy): every sandbox may read
     // it (pendulum-db is in its bin), none may write it.
     // Linux: the ripgrep srt and Claude Code's sandbox scan with, which leaves a nested checkout's .git writable, so a resumed
@@ -1975,7 +2020,7 @@ export class Local {
     const credentials = credentialPaths(homedir(), host, { own: harness === "copilot" ? null : stageLogin(harness, host) });
     writeFileSync(srtFile, JSON.stringify(srtSettings({ domains, writable: [clone, ...caches, stageTmp], clone, credentials, readOnly: [usageDir], ripgrep }), null, 2));
     // Pendulum's own git work on the clone (backend.mjs sandbox.git): the clone writable, its .git included; no network.
-    const srtGitFile = join(sandboxDir, `srt-git-${basename(usageDir)}.json`);
+    const srtGitFile = join(sandboxDir, `srt-git${tag}-${basename(usageDir)}.json`);
     writeFileSync(srtGitFile, JSON.stringify(srtSettings({ domains: [], writable: [clone, stageTmp], credentials, readOnly: [usageDir] }), null, 2));
     // Pendulum's helpers (pendulum-db) are copied into the stage's usage directory and lead PATH: Claude Code's sandbox
     // shows nothing under the home directory beyond the working and added directories, so plugin/bin is out of its sight.
@@ -2028,7 +2073,7 @@ export class Local {
     const extra = this.harnessEnv(issue, addDirs, clone, usageDir, tools, harness, domains, account);
     // Linux: the harness process itself runs in srt too (lib/local.mjs harnessOuterSettings), writing only the clone, the
     // stage's directories, its own state and the usage directory's `harness` folder (Copilot's usage file).
-    const outerFile = join(sandboxDir, `srt-harness-${basename(usageDir)}.json`);
+    const outerFile = join(sandboxDir, `srt-harness${tag}-${basename(usageDir)}.json`);
     // Whether the harness runs in it on this host: Claude Code on Linux, Codex where its own sandbox starts inside it (probed
     // once per host and version, lib/local.mjs outerProbe), Copilot where its sandbox's network starts inside it (probed the
     // same way). Said once when it does not.
@@ -2241,7 +2286,17 @@ export class Local {
       this.saidLimit(runs.harness, account, hold, until, guessed);
       return { code: null, exit: "paused", usd: null, usageDir: null, stage: name, account, hold, pinned: !!runs.pinned, pin: runs.pin ?? null, usageLimit: { harness: runs.harness, reset: new Date(until).toISOString(), since: new Date((this.clock ?? Date.now)()).toISOString(), held: true, ...(guessed ? { guessed: true } : {}) } };
     }
+    // The reviewer's account (#1050), when the reviewer runs on another harness: held by its usage limit, the stage pauses
+    // on it as on the work's (a reviewer harness a label or setting names; Pendulum's default one gave way already).
+    const reviewerHold = runs.reviewer ? this.holdOf(runs.reviewer.account) : null;
+    const reviewerUntil = reviewerHold ? this.limitUntil(reviewerHold) : null;
+    if (reviewerUntil !== null) {
+      rmSync(usageDir, { recursive: true, force: true });
+      this.saidLimit(runs.reviewer.harness, runs.reviewer.account.name, reviewerHold, reviewerUntil, false);
+      return { code: null, exit: "paused", usd: null, usageDir: null, stage: name, account: runs.reviewer.account.name, hold: reviewerHold, pinned: false, pin: null, usageLimit: { harness: runs.reviewer.harness, reset: new Date(reviewerUntil).toISOString(), since: new Date((this.clock ?? Date.now)()).toISOString(), held: true } };
+    }
     if (runs.auto) log(`#${issue}: the ${name} stage runs on ${limitName(runs.harness, account)}, chosen automatically`);
+    if (runs.reviewer) log(`#${issue}: the ${name} stage's reviewer runs on ${limitName(runs.reviewer.harness, runs.reviewer.account.name)}`);
     // The stage's own temp directory, short (srt's sockets live there; a socket path has a 108-byte limit) and the
     // only temp space any sandbox may write: with /tmp itself writable, sandboxed code could swap this directory for
     // a symlink into the home directory before the next sandbox opens it. Removed when the stage ends or fails to
@@ -2260,6 +2315,14 @@ export class Local {
     let env;
     try {
       env = this.stageEnv(issue, usageDir, clone, stageTmp, script, runs.harness, runs.hosts || [], runs.account ?? null);
+      // The reviewer on its own harness (#1050): that harness's sandbox, login and outer sandbox, made as a stage's own
+      // (stageEnv, its files apart), handed to the stage as what its reviewer calls' env changes (reviewerOverlay); the
+      // stage is prepared for both harnesses (PENDULUM_STAGE_HARNESS, choiceGate).
+      if (runs.reviewer) {
+        const reviewerEnv = this.stageEnv(issue, usageDir, clone, stageTmp, null, runs.reviewer.harness, runs.hosts || [], runs.reviewer.account, "reviewer");
+        env[REVIEWER_STAGE_ENV] = JSON.stringify(reviewerOverlay(env, reviewerEnv));
+        env.PENDULUM_STAGE_HARNESS = `${runs.harness},${runs.reviewer.harness}`;
+      }
       // Its account chosen automatically (no pin): a usage limit or quota with no reset pauses the stage for this loop to
       // move the Objective (limitPaused), where it would otherwise Block (#332).
       if (runs.auto) env[STAGE_AUTO_ENV] = "1";
@@ -2371,7 +2434,9 @@ export class Local {
           }
           // `served`: a harness pass the provider served in this stage (writeUsage's servedPasses, which leaves the stage's
           // decision calls out), the progress outagePaused reads between pauses.
-          done({ code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: name, log: logFile, served: Number(result?.servedPasses) > 0, ...(runs.account ? { account, hold, pinned: !!runs.pinned, pin: runs.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}) });
+          // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.
+          const reviewerLimit = runs.reviewer && result?.usageLimit?.harness === runs.reviewer.harness && runs.reviewer.harness !== runs.harness;
+          done({ code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: name, log: logFile, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: runs.reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : runs.account ? { account, hold, pinned: !!runs.pinned, pin: runs.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}) });
         });
       } catch (e) {
         throw Object.assign(e instanceof Error ? e : new Error(String(e)), { stageStarted: true });

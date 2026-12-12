@@ -48,6 +48,7 @@ export const harnessMinAgeDays = (v) => (/^\s*\d+\s*$/.test(String(v ?? "")) && 
 
 export const DEFAULTS = {
   harness: "claude",
+  reviewer_harness: "", // empty: REVIEWER_HARNESS_DEFAULT where it can run, else the work harness (choice.mjs reviewerHarnessOf, #1050)
   model: "", // empty: MODEL_DEFAULTS for the harness
   effort: "", // empty: MODEL_DEFAULTS for the harness (the worker's effort)
   compaction_window: "", // empty: the CLI default (Claude and Codex; Copilot has no such setting)
@@ -358,6 +359,7 @@ const VALUE_RULES = (() => {
   const oneOf = (...xs) => [(v) => xs.includes(v.trim().toLowerCase()), xs.join(", ")];
   return {
     PENDULUM_HARNESS: oneOf("claude", "codex", "copilot"),
+    PENDULUM_REVIEWER_HARNESS: oneOf("claude", "codex", "copilot"),
     PENDULUM_MAX_CONCURRENT: whole,
     PENDULUM_REBASE_LIMIT: whole,
     PENDULUM_LOCAL_MAX_CONCURRENT: whole,
@@ -602,7 +604,7 @@ export const GITHUB_TOKEN_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOK
  * given to (from process.env), never by a child, so scrubbedEnv (harness.mjs) removes them from every child, and a local
  * stage's base env never takes one from PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
  */
-export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD"];
+export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV"];
 
 /** A name that carries one of Pendulum's own service keys: its workflow-level name, or the input's PENDULUM_INPUT_ one. */
 export const isPendulumSecret = (k) => PENDULUM_SECRET_KEYS.some((n) => k === n || k === n.replace(/^PENDULUM_/, "PENDULUM_INPUT_"));
@@ -721,6 +723,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
   const own = envHarness && harness !== envHarness ? (n) => input(n, { args, env: Object.fromEntries(Object.entries(env).filter(([k]) => !/^PENDULUM_(MODEL|SUBAGENT_MODEL|REVIEWER_MODEL|REVIEWER_EFFORT|EFFORT)$/.test(k))), defaults: { ...DEFAULTS } }) : get;
   return {
     harness,
+    // The reviewer's harness as the repository sets it (#1050): empty for Pendulum's default (choice.mjs reviewerHarnessOf).
+    reviewerHarness: get("reviewer_harness").trim().toLowerCase(),
     model: own("model") || md.model || "",
     effort: own("effort") || md.effort || "",
     compactionWindow: get("compaction_window").trim(),

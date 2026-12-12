@@ -648,7 +648,8 @@ function pendulumStages(collected, { app = null } = {}) {
 
 /**
  * The harness and models an Objective ran on: the worker's model as its harness reported it (the cost row's), else as
- * its last work stage recorded it; that stage's sub-agent model; its last review stage's reviewer model; and the
+ * its last work stage recorded it; that stage's sub-agent model; its last review stage's reviewer model, and its
+ * harness where it was not the work's (`reviewerHarness`, #1050, null otherwise); and the
  * harness and model labels that chose them, none when it ran on the repository's defaults. Each from a usage record's
  * `ran` (plugin choice.mjs ranWith: the usage artifact's result.json, or a local stage's progress line); null where no
  * record names one (an older stage, or a harness's own default).
@@ -657,7 +658,7 @@ export function objectiveModels(usage, cost) {
   const last = (stage) => (usage || []).filter((r) => r?.ran && stageOf(r) === stage).at(-1)?.ran ?? null;
   const work = last("work");
   const review = last("review");
-  return { worker: cost?.model ?? work?.worker ?? null, subagent: work?.subagent ?? review?.subagent ?? null, reviewer: review?.reviewer ?? work?.reviewer ?? null, labels: [...new Set([...(work?.labels || []), ...(review?.labels || [])])].sort() };
+  return { worker: cost?.model ?? work?.worker ?? null, subagent: work?.subagent ?? review?.subagent ?? null, reviewer: review?.reviewer ?? work?.reviewer ?? null, reviewerHarness: (review ?? work)?.reviewerHarness ?? null, labels: [...new Set([...(work?.labels || []), ...(review?.labels || [])])].sort() };
 }
 
 /**
@@ -674,7 +675,7 @@ export function harnessCell(r) {
   const m = r.models || {};
   const parts = [`${r.harness ?? "?"}${(m.worker ?? r.model) ? ` ${m.worker ?? r.model}` : ""}`];
   if (m.subagent) parts.push(`sub-agents ${m.subagent}`);
-  if (m.reviewer) parts.push(`reviewer ${m.reviewer}`);
+  if (m.reviewer) parts.push(`reviewer ${m.reviewer}${m.reviewerHarness && m.reviewerHarness !== r.harness ? ` on ${m.reviewerHarness}` : ""}`);
   if (r.accountUse?.length) parts.push(`account${r.accountUse.length > 1 ? "s" : ""} ${r.accountUse.map(useText).join(", ")}`);
   else if (r.accounts?.length) parts.push(`account${r.accounts.length > 1 ? "s" : ""} ${r.accounts.join(", ")}`);
   return `${parts.join("; ")}${m.labels?.length ? ` (by label: ${m.labels.join(", ")})` : ""}`;

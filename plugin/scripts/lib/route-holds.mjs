@@ -502,6 +502,9 @@ export function limitVerdict({ store, others, pinned, noReset, t, until, harness
  *   `{harness, silent: true}` when its provider served it and reported none (session.mjs servedSilent), pinned or not:
  *   kept on the holds issue (writeReading) for automatic choice, with until when its prompt cache stays warm
  *   (`warmUntil`, the usage record's `cacheWarmUntil`); one of another harness, or none, writes nothing.
+ * A refusal of another harness than `harness` (a review's reviewer on its own harness, #1050: `r.harness`,
+ * `e.refusal.harness`, `limitRefused.harness`) is not this account's: `elsewhere` answers no, and `limit`, `hold` and
+ * `spent` write nothing, decided before any read, so the stage ends on that limit as one with no accounts declared.
  */
 export function routeLimits({ repo, issue, stage, pr = null, harness, account, pinned = false, env = process.env, opts, now = () => Date.now() }) {
   const names = routeAutoAccounts(env, harness);
@@ -511,9 +514,12 @@ export function routeLimits({ repo, issue, stage, pr = null, harness, account, p
   const others = names.filter((n) => n !== account);
   const free = (store, t) => others.filter((n) => store.avoidUntil(n, t) === null);
   const who = HARNESS_NAMES[harness] || harness;
+  // Whether a refusal is this account's harness's (one that names no harness is taken as the stage's own).
+  const own = (r) => !r?.harness || r.harness === harness;
   return {
-    async elsewhere() {
+    async elsewhere(r) {
       if (pinned) return false;
+      if (!own(r)) return false;
       try {
         const t = now();
         return free((await readHolds(repo, opts, { now: t })).store, t).length > 0;
@@ -523,6 +529,7 @@ export function routeLimits({ repo, issue, stage, pr = null, harness, account, p
       }
     },
     async limit(e) {
+      if (!own(e?.refusal)) return {};
       const t = now();
       const noReset = !Number.isFinite(e.resetAt);
       const { until, store } = await writeHold(repo, { kind: noReset ? "spent" : "limit", harness, account, reset: e.resetAt, window: e.refusal?.limitType ?? null, now: t, steps }, opts);
@@ -538,10 +545,12 @@ export function routeLimits({ repo, issue, stage, pr = null, harness, account, p
       return v.note ? { note: v.note } : {};
     },
     async hold(r) {
+      if (!own(r)) return;
       const { until } = await writeHold(repo, { kind: "limit", harness, account, reset: r.resetAt, window: r.limitType ?? null, now: now() }, opts);
       log(`${who} account ${account} is busy until ${logTime(r.resetAt)}; held until ${logTime(until)} while this stage waits for it`);
     },
     async spent(limitRefused) {
+      if (!own(limitRefused)) return;
       const { until } = await writeHold(repo, { kind: "spent", harness, account, window: limitRefused?.limitType ?? null, now: now(), steps }, opts);
       log(`${who} account ${account} reached its usage limit with no reset reported; automatic account choice passes it over until ${logTime(until)}`);
     },

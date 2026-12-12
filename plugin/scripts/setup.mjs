@@ -680,6 +680,7 @@ export function workflowText({ template, inputs, args, explicit = args, before =
     model: inputs.model,
     subagent_model: inputs.subagentModel,
     reviewer_model: inputs.reviewerModel,
+    reviewer_harness: inputs.reviewerHarness,
     max_concurrent: String(inputs.maxConcurrent),
     daily_usd: String(inputs.dailyUsd),
     max_usd: String(inputs.maxUsd),

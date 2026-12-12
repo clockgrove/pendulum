@@ -59,6 +59,7 @@ env:
   PENDULUM_MODEL: {{model}}
   PENDULUM_SUBAGENT_MODEL: {{subagent_model}}
   PENDULUM_REVIEWER_MODEL: {{reviewer_model}}
+  PENDULUM_REVIEWER_HARNESS: {{reviewer_harness}} # the reviewer's harness; empty: codex on a ChatGPT login (local mode; never an API key), else PENDULUM_HARNESS
   PENDULUM_CREDENTIAL: {{credential}} # api; plan only for your own repository
   PENDULUM_MAX_CONCURRENT: {{max_concurrent}}
   PENDULUM_DAILY_USD: {{daily_usd}}

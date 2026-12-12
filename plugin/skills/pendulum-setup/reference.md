@@ -10,7 +10,8 @@ A first setup asks only the harness and its credential, the caps and auto-merge 
 | `--credential` | `api` | no | `api`, or `plan` for Claude on a subscription (Claude on a subscription, below). |
 | `--model` | the harness's | `PENDULUM_MODEL` | The worker's model; an Objective's `pendulum:model:<id>` label overrides it. |
 | `--subagent-model` | the harness's | `PENDULUM_SUBAGENT_MODEL` | The implementer sub-agents' model. |
-| `--reviewer-model` | `--model`'s | `PENDULUM_REVIEWER_MODEL` | The reviewer's model. |
+| `--reviewer-model` | `--model`'s | `PENDULUM_REVIEWER_MODEL` | The reviewer's model on `--harness`; a reviewer on another harness takes that harness's. |
+| `--reviewer-harness` | none: `codex` on a Codex ChatGPT login (local mode; never on an API key), else `--harness` | `PENDULUM_REVIEWER_HARNESS` | The harness the reviewer's calls run on; fix and answer passes stay on `--harness`. |
 | `--max-usd` | `25` | `PENDULUM_MAX_USD` | The per-job dollar cap. |
 | `--max-objective-usd` | none | `PENDULUM_MAX_OBJECTIVE_USD` | The dollar cap on one Objective across all its stages and parts; unset or 0 is no cap. |
 | `--daily-usd` | `100` | `PENDULUM_DAILY_USD` | Nothing starts once today's spend passes it (UTC day). |

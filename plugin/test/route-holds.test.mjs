@@ -250,7 +250,7 @@ test("a pinned stage never moves off its account: its limit is held for others, 
   const until = store.limit({ harness: "claude", account: "claude-2", reset: t + 3 * H, now: t });
   assert.deepEqual(limitVerdict({ store, others: ["claude"], pinned: true, noReset: false, t, until, harness: "claude", account: "claude-2" }), {}, "claude is free, but a pinned stage is not sent on");
   // A pinned stage waits out a limit in place: routeLimits' elsewhere answers no before any holds read.
-  assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "route-holds.mjs"), "utf8"), /async elsewhere\(\) \{\n\s+if \(pinned\) return false;/);
+  assert.match(readFileSync(join(import.meta.dirname, "..", "scripts", "lib", "route-holds.mjs"), "utf8"), /async elsewhere\(r\) \{\n\s+if \(pinned\) return false;/);
   const { ends, blocks } = await exitWith(limitError(t + 3 * H), async () => ({}));
   assert.equal(ends[0][0], "blocked");
   assert.equal(blocks[0][1], "provider-quota");
