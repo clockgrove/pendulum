@@ -28,7 +28,7 @@ import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials } from "./lib/overlap.mjs";
+import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
 import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
@@ -1673,7 +1673,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           if (dryRun) continue;
           try {
             // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
-            const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
+            const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
             const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
@@ -1793,7 +1793,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           const head = pr.head?.sha;
           const held =
             ["update branch", "send back"].includes(d.action) && inputs.autoMerge && head
-              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, trials: trialsOfPr, memo, write: false }, opts).catch(() => ({ why: "unread" }))
+              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, trials: trialsOfPr, memo, tends: tendedHere, write: false }, opts).catch(() => ({ why: "unread" }))
               : null;
           if (held) orderHeld.push(n);
           else if (d.action === "update branch") updated.push(n);
@@ -1812,7 +1812,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           queueTimeout = await queueTimeoutMin(repo, opts);
           hungMs = queueHungMs(queueTimeout);
         }
-        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
+        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
         // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
         // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
         const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;

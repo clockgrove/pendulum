@@ -30,7 +30,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
-import { objectiveOfPr } from "./lib/overlap.mjs";
+import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
@@ -4199,7 +4199,8 @@ export class Local {
     const seen = pr?.state === "open" ? await rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts) : {};
     if (seen.unread) return { action: "wait" };
     const facts = await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { pr, label: inputs.objectiveLabel, holder: this.stageOf(issue), queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
-    const merge = { queue: s.queue, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    // Only a serve tends the queue: a one-shot `run --wait` trusts no note or label, so only a live lease holds it.
+    const merge = { queue: s.queue, tends: this.serving ? tendedHere : undefined, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
     return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
   }
 

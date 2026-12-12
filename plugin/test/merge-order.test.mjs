@@ -8,7 +8,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt } from "../scripts/lib/overlap.mjs";
+import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt, tendedHere } from "../scripts/lib/overlap.mjs";
 import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
 import { baseRefresh, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
@@ -67,8 +67,11 @@ const world = ({ open = [40, 50, 60, 70], issues = {}, ready = {}, trial = CONFL
   }
   throw new Error(`unexpected step ${JSON.stringify(s)}`);
 };
-/** The merge order's answer for Objective n's PR at its head (`turns`: required up-to-date branches, no queue). */
-const order = async (n, w = {}, { turns = false, head = SIBLINGS[n].head } = {}) => (await stepsOf(orderSteps({ issue: n, prNumber: SIBLINGS[n].pr, head, turns, now: NOW }), world(w))).value;
+/**
+ * The merge order's answer for Objective n's PR at its head (`turns`: required up-to-date branches, no queue), as the
+ * Actions dispatcher's tick asks it (`tends`: the Objectives its route tends; none for a one-shot local process).
+ */
+const order = async (n, w = {}, { turns = false, head = SIBLINGS[n].head, ...o } = {}) => (await stepsOf(orderSteps({ issue: n, prNumber: SIBLINGS[n].pr, head, turns, now: NOW, tends: "tends" in o ? o.tends : tendedHere }), world(w))).value;
 const holder = (h) => (h ? [h.on, h.why] : null);
 /** Run `fn` as Pendulum (SELF): its reviews and notes are its own. */
 async function asSelf(fn) {
@@ -129,10 +132,10 @@ test("#1101: the same order with and without a merge queue: the merge pass holds
   const noteKind = (r) => r.asked.find((s) => s.write === "overlap")?.kind.split("-")[0];
   await asSelf(async () => {
     for (const queue of [true, false]) {
-      const held = await mergeOf({ queue }, answers);
+      const held = await mergeOf({ queue, tends: tendedHere }, answers);
       assert.deepEqual([held.value, held.names.includes("merge"), noteKind(held)], ["order-wait", false, "mergewait"], `queue ${queue}`);
       // The sibling was reviewed after it: PR #12 goes first, and its note says Pendulum is merging it at its head.
-      const first = await mergeOf({ queue }, { ...answers, ready: () => T("2026-01-02T00:00:00Z") });
+      const first = await mergeOf({ queue, tends: tendedHere }, { ...answers, ready: () => T("2026-01-02T00:00:00Z") });
       assert.deepEqual([first.value, noteKind(first), first.asked.find((s) => s.write === "overlap").kind.endsWith(`-12-${HEAD}`)], [queue ? "queued" : "merged", "merging", true], `queue ${queue}`);
     }
     // Behind the default branch with no queue and nothing ahead: GitHub's update brings it up to date (#744), its turn kept.
@@ -249,7 +252,7 @@ test("#1101: the turn-holder still holds after GitHub's update of its branch: Pe
       if (s.read === "sibling-on-default") return true;
       throw new Error(JSON.stringify(s));
     };
-    const turn = (commit) => stepsOf(orderSteps({ issue: 50, prNumber: 51, head: SIBLINGS[50].head, turns: true, now: NOW }), later(commit));
+    const turn = (commit) => stepsOf(orderSteps({ issue: 50, prNumber: 51, head: SIBLINGS[50].head, turns: true, now: NOW, tends: tendedHere }), later(commit));
     assert.deepEqual(holder((await turn(update)).value), [2, "turn"]);
     // Someone pushed H2 instead: the note is stale, and 2 holds nothing until a pass decides its new head.
     assert.equal((await turn({ ...update, committer: { login: "kirk" } })).value, null);
@@ -270,5 +273,18 @@ test("#1101: a review waiting on two account labels ends Pendulum's note that it
   await asSelf(async () => {
     const ended = await stepsOf(endDriveSteps(40), (s) => (s.read === "order-comments" ? [noteOf(40)] : null));
     assert.deepEqual(ended.asked.filter((s) => s.write).map((s) => s.kind), ["cleared-40"]);
+  });
+});
+
+test("#1101: a one-shot local process (run --wait), which tends no queue, trusts no note or review label: only a sibling's live lease holds it", async () => {
+  await asSelf(async () => {
+    const none = { tends: undefined };
+    // A stopped local sibling's merging note and its review label, with no serve to end them: no hold, so its follow never waits on them.
+    assert.equal(await order(50, { open: [40, 50] }, none), null);
+    assert.equal(await order(50, { open: [{ n: 40, pr: prFor(40, { labels: [{ name: "pendulum:review" }] }) }, 50], comments: { 40: [] } }, none), null);
+    assert.deepEqual(holder(await order(50, { open: [40, 50], comments: { 40: [leaseOf_(40, "2026-12-12T14:58:00Z")] } }, none)), [40, "conflict"]);
+    // The merge pass with no `tends` given reads the same way: it merges past a sibling's note.
+    const ahead = { "open-prs": [[{ issue: 40, pr: prFor(40) }]], ready: () => T("2025-12-31T00:00:00Z"), sibling: issueFor(40), "sibling-comments": [[noteOf(40)]], trial: { conflict: true, files: [] }, overlap: null };
+    assert.equal((await mergeOf({ queue: false }, ahead)).value, "merged");
   });
 });

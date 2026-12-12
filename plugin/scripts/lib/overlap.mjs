@@ -400,14 +400,20 @@ export function moving({ pr, issue }, objectiveLabel = "pendulum:objective") {
 /** Whether `last` (the Objective's newest exit record) ended what Pendulum drove at or after `since` (ms): a stage that ended paused, waiting, blocked or the like. */
 const endedSince = (last, since) => !!last && !GOING_EXITS.has(last.kind) && !(Date.parse(last.at) < since);
 
-/** Whether this process's route tends Objective `issue` (backend.mjs `trigger.routes`): its own ticks keep that Objective's note and review label current. */
+/**
+ * Whether a queue-tending loop of this route tends Objective `issue` (backend.mjs `trigger.routes`): its ticks keep
+ * that Objective's note and review label current. Only such a loop passes it as `tends` (the Actions dispatcher, a
+ * serve, an Actions review stage, whose route's dispatcher always ticks); a one-shot local process (`run --wait`, a
+ * local stage) gives none, so only a live lease holds it.
+ */
 export const tendedHere = (issue) => backend().trigger.routes(issue);
+const tendsNone = () => false;
 
 /**
  * Whether Pendulum drives sibling Objective `issue`'s open PR `pr` now, on positive, current evidence only. It must be
  * able to move (moving), and one of these must hold, from the issue's `comments` (null: unread) at `now` (GitHub's clock):
  * - a stage runs on it: the Objective's live lease (reconcile.mjs leaseOf), on any route;
- * - on an Objective this route tends (`tends`, tendedHere: its own ticks end what stops being true), Pendulum's order
+ * - on an Objective the caller's loop tends (`tends`, tendedHere; none by default: its ticks end what stops being true), Pendulum's order
  *   note (overlapOf) of a DRIVE_KINDS kind names the PR's current head, or the head `updatedFrom` is GitHub's
  *   update-branch merge of (orderSteps reads that), and no stage ended otherwise than delivered since it was written
  *   (endedSince);
@@ -417,7 +423,7 @@ export const tendedHere = (issue) => backend().trigger.routes(issue);
  * limit, a third-party reviewer), a merge waiting on a person, a note or label another route wrote and may have left
  * behind. Such a sibling holds nothing.
  */
-export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective", tends = tendedHere, updatedFrom = null }) {
+export function driving({ pr, issue, comments, now = githubNow(), objectiveLabel = "pendulum:objective", tends = tendsNone, updatedFrom = null }) {
   if (!comments || !moving({ pr, issue }, objectiveLabel)) return false;
   const n = issue.number;
   if (leaseOf(comments, n, now)?.live) return true;
@@ -465,7 +471,7 @@ function* updateOfSteps(head, from) {
  * holds nothing, and so does one whose ready time cannot be read; only this PR's own reads ("open-prs", its "ready")
  * throw, for the caller to wait on. A sibling that is a draft or has no review yet is ahead of nothing.
  */
-export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = undefined, tends = tendedHere }) {
+export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective", now = undefined, tends = tendsNone }) {
   const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
   if (!others.length) return null;
   const me = { issue, ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };

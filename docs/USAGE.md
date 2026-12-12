@@ -236,7 +236,7 @@ An Objective's known files are its open PR's changed files and its plan's `Files
 
 ### The merge order
 
-With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, on the same route, its review is owed or Pendulum's note says it is merging or rebasing at its current head, or GitHub's update of it. Anything else holds nothing. Other PRs are outside the order.
+With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging or rebasing at its current head, or GitHub's update of it. Anything else holds nothing. Other PRs are outside the order.
 
 - **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
 - **Turns:** if a ruleset requires up-to-date branches and there is no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.

@@ -5711,7 +5711,7 @@ export function* mergeSteps(args) {
   return how;
 }
 
-function* mergeAnswerSteps({ issue, prNumber, queue, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
+function* mergeAnswerSteps({ issue, prNumber, queue, tends = undefined, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   report.prHead = pr.head?.sha ?? null;
@@ -6040,7 +6040,7 @@ function* mergeAnswerSteps({ issue, prNumber, queue, strict = undefined, checkNa
   // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
   // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
   const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
-  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, ready: readyAt(reviews, issue), turns, objectiveLabel, kind: "merge", log });
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, prHead: pr.head?.sha, ready: readyAt(reviews, issue), turns, objectiveLabel, tends, kind: "merge", log });
   report.gate = true;
   if (ahead) {
     report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;
