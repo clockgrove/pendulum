@@ -646,7 +646,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   const handoff = src("lib/handoff.mjs");
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
   assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
-  assert.match(review, /handoverRefused: handover\.refused\(\) \|\| heldRefusal\(handover, \{ validated: validating && validation\.green \}\),/);
+  assert.match(review, /handoverRefused: handover\.refused\(\) \|\| heldRefusal\(handover, \{ validated: \(validating \|\| owing\) && validation\.green \}\),/);
   assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy, generated \}\)/g) || []).length, 2, "the reviewer gets the published patch");
   const local = src("local.mjs");
   const deliver = local.slice(local.indexOf("async function deliver("));
