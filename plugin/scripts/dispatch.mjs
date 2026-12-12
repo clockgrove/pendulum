@@ -26,6 +26,7 @@ import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCa
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
 import { baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
+import { endUpdates } from "./lib/updates.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
@@ -1675,7 +1676,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           try {
             // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
             const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
-            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
+            const back = await resumeBaseWait({ repo, issue: issue.number, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
               // Held by the merge order: a holder that stops later this tick wakes it (orderReleases); unread, a retry.
@@ -2158,6 +2159,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         };
         const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
         if (r.finished) finished.push(number);
+        // A PR the merge queue merged closes its issue with no pass of Pendulum's on it: its line on Pendulum's updates says it merged (updates.mjs).
+        if (due) await endUpdates(repo, number, { comments: closedComments.get(number) ?? null }, opts, { log });
         // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
         if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));
         if (r.done) done.push(number);

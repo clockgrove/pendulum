@@ -4528,10 +4528,13 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
 /**
  * The send-back's notice on the PR: its marker (naming the head it saw), why the worker rebases it, and which of the
  * `limit` send-backs in 24 h (rebase_limit) this is (`recent`, rebaseMarkers: the ones before it that pushed), also as
- * its `sendback` record `{n, limit}` (sendBackOf), which `pendulum status` reads.
+ * its `sendback` record `{n, limit, on, from, after}` (`on` what the PR waited on: "conflict" or "behind"; `from` its
+ * head; `after` the sibling the merge order held it for until now, `{issue, pr}`, overlap.mjs orderWaitOn), which
+ * `pendulum status` and the count of Pendulum's updates of the PR read (updates.mjs sendBacksOf).
  */
-export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT) {
-  return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${pr.mergeable_state === "dirty" ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (rebase ${recent + 1} of at most ${limit} in 24 h; the issue's progress comments show each rebase's cost).\n${recordLine("sendback", { n: recent + 1, limit })}`;
+export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT, after = null) {
+  const dirty = pr.mergeable_state === "dirty";
+  return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${dirty ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (rebase ${recent + 1} of at most ${limit} in 24 h; the issue's progress comments show each rebase's cost).\n${recordLine("sendback", { n: recent + 1, limit, on: dirty ? "conflict" : "behind", from: pr.head.sha, ...(after ? { after } : {}) })}`;
 }
 
 /**

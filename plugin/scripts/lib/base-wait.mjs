@@ -20,6 +20,7 @@ import { REVIEW_LABEL, isSelf, trustedAuthor } from "./logic.mjs";
 import { BASE_LOOKBACK } from "./reds.mjs";
 import { outageMet } from "./network.mjs";
 import { waitEnd } from "./third-party-review.mjs";
+import { noteUpdate } from "./updates.mjs";
 
 const MARK = (issue) => `<!-- pendulum:${Number(issue)}:base-wait `;
 const JOBS_MAX = 10;
@@ -189,8 +190,10 @@ export const baseRefresh = ({ state, wait, held = null }) => (state.tip === wait
  * holds (a sibling ahead conflicts, or it is not its turn), or whose order could not be read, is neither updated nor
  * rerun, and the result is {resumed: false, why, order} (`order` that answer: orderWaitOf): the wait and its record
  * stay, the review label stays off (baseRefresh).
+ * Each update it makes is counted with Pendulum's other updates of Objective `issue`'s PR (updates.mjs noteUpdate).
  */
-export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken = opts.token, ordered = async () => null }) {
+export async function resumeBaseWait({ repo, issue, pr, wait, state, opts, actionsToken = opts.token, ordered = async () => null }) {
+  const counted = () => noteUpdate(repo, issue, { prNumber: pr.number, branch: wait.branch, branchUpdate: { on: "base", from: pr.head?.sha ?? null } }, opts, { log });
   if (state.resume === "moved") {
     const order = await ordered();
     if (order) return { resumed: false, why: order.why ?? `the merge order could not be read, so its update with ${wait.branch} waits`, order };
@@ -204,6 +207,7 @@ export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken
       return { resumed: false, why };
     }
     log(`PR #${pr.number}: ${wait.branch}'s head moved from ${wait.sha.slice(0, 7)} to ${state.tip.slice(0, 7)}; ${updated.ok ? `PR #${pr.number} updated with it` : `GitHub refused to update the PR's branch (${updated.status})`}`);
+    if (updated.ok) await counted();
   }
   if (state.resume === "green") {
     let refreshed = "";
@@ -217,6 +221,7 @@ export async function resumeBaseWait({ repo, pr, wait, state, opts, actionsToken
         () => `PR #${pr.number} updated with ${wait.branch}`,
         (e) => (log(`PR #${pr.number}: update-branch refused (${e?.status || "error"}); rerunning its failed jobs instead`), ""),
       );
+      if (refreshed) await counted();
     }
     if (!refreshed) {
       const runs = await checkRuns(repo, pr.head.sha, opts).catch(() => []);

@@ -10,13 +10,13 @@ pendulum report [--since DATE] [--until DATE] [--issue N[,N...] | --label NAME |
 - **Reads.** Every marker the report needs is in issue comments. `--issue` reads each issue's comments; otherwise one paged repository-wide read. An Objective whose issue predates the period also has its own thread read back to the period's start, so consecutive periods add up. The issues and the PRs on `pendulum/<n>` branches give outcomes. Nothing is written.
 - **Summaries.** A merged Objective is read from its finish card's summary alone when four things hold. The card is Pendulum's own, every stage in it has per-pass figures, its run lies in the period, and no stage comment changed after the card. With `--by account` or `--rates`, stages are always read.
 - **Usage artifacts** are read only for a stage whose comment lacks its dollars (no spend line), its ledger, or its model. A spend line's dollars always win, so nothing counts twice. An artifact from a fork's run, or naming no repository id, is never read (`artifact-foreign`). Downloads use `gh run download` and are cached by artifact id under `$XDG_CACHE_HOME` (else `~/.cache`; `~/Library/Caches` on macOS), in `pendulum/artifacts/<API host>/<owner>/<name>/`. Run in a clone, the report also reads local mode's records in `<clone>/.pendulum/<n>/`.
-- **Budget.** The command prints its planned GitHub API calls to stderr before reading. It stops at `--max-calls` (300 by default), prints what it read with `source.complete` false, and exits 3. What it did not read is runs of unknown cost for `stopped`, and an Objective with unread PRs has outcome null.
-- **Token.** Local mode's saved token, else your `gh` login; the report shows what it can read.
+- **Budget.** It prints its planned GitHub API calls to stderr first. It stops at `--max-calls` (300 by default), prints what it read with `source.complete` false, and exits 3. What it did not read is runs of unknown cost for `stopped`, and an Objective with unread PRs has outcome null.
+- **Token.** Local mode's saved token, else your `gh` login.
 - **Trust.** A marker counts only from Pendulum's own login (the token's), a `--self` login on a comment by someone who can push, or Pendulum's App. The App id comes from `--app`, else the repository variable `PENDULUM_APP_ID`, else its local copy (`~/.config/pendulum/repos/OWNER/NAME.json`), else `PENDULUM_LOCAL_APP_ID`. No name or slug stands in for the id. Without one, `source.missing` says `app-unreadable` or `app-not-given`; set it with `gh variable set PENDULUM_APP_ID --repo OWNER/NAME --body <id>`.
   - Someone who can push is the owner, or a member or collaborator whose permission reads write, maintain or admin (one call per login). A permission not read (`author-unchecked`) or unreadable (`author-unverifiable`) is never trusted.
   - A stage comment by another login that can push, or through another App, is a stage of unknown cost (`unattributed`); its decision-spend lines are decision calls of unknown cost. Anyone else's markers, `github-actions[bot]`'s included, count nothing.
   - `source.trusted` lists the trusted logins and App, and the `--self` logins refused, with why.
-- **Before the rename.** A stage recorded before Clockgrove Factory became Pendulum has a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and an issue labelled then has `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events). The report reads none of them: no dollars, tokens, passes or start of the clock.
+- **Before the rename.** A stage recorded before Clockgrove Factory became Pendulum has a progress comment headed `<!-- factory:<n>:progress:<work|review>:<key> -->`, and an issue labelled then has `factory:objective` or `factory:running` label events (GitHub keeps a renamed label's old name on its events). The report reads none of them.
   Each such comment in scope is listed under `legacy-records` in `source.missing`, and each Objective row counts them in `legacyStages`. The report is then partial (`source.complete` false) but exits 0.
 
 ## Compare two arms
@@ -50,11 +50,11 @@ pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 - **Unreported spend** is a count of runs of unknown cost with reasons, never $0.
 - **Runs still in flight** read `running` while the Objective carries `pendulum:running` and the spend line is on its newest stage comment; afterwards, `unreported`.
 - **Hot spots** and **faults** are ranked by exact counts and their ratios; nothing is flagged against a threshold.
-- **Privacy:** no reason, Block text, task card, transcript or credential is in the report, nor any account without `--by account`.
+- **Privacy:** no reason, Block text, task card, transcript or credential is in the report, nor an account without `--by account`.
 
 ## Schema
 
-The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a field, or changing what it measures, makes a new version; adding a field does not. Dollars are US dollars, rounded to a millionth.
+The JSON's `schema` is `pendulum-report/2`. Renaming, removing or retyping a field, or changing what it measures, makes a new version; adding one does not. Dollars are US dollars, rounded to a millionth.
 
 - A **cost** is `{usd: {api, subscription, credits, unknown, sandbox}, unknownRuns, unknownDecisionCalls, unknownUnsplitRuns, unknownWhy}`: known dollars per kind (0 for none), runs of unknown cost, the decision calls among them (`unknownDecisionCalls`), the runs no record classes either way (`unknownUnsplitRuns`), and reason codes.
 - A **pass** is a harness pass (work, review, answer, fix or conflict). A decision record (a stage's decision calls, one ledger entry) is no pass; `decisionRecords` counts them.
@@ -118,7 +118,7 @@ Each `objectives` row holds:
 
 ## Where the dollars went
 
-Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md](USAGE.md#the-finish-card)), by the card's own rules (`plugin/scripts/lib/finish-card.mjs`). Each stage's figures come from its spend line and rebase line. A stage with no spend line stays whole under its own kind, so a merged Objective reads the same from its summary as from its stages.
+Each Objective's `asked` and `churn` are its finish card's breakdown ([USAGE.md](USAGE.md#the-finish-card)), by the card's rules. Each stage's figures come from its spend and rebase lines. A stage with no spend line stays whole under its own kind, so a merged Objective reads the same from its summary as from its stages.
 
 - `asked`: `{what, usd, unknownRuns}`, `what` one of `work`, `review`, `answer`, `fix`, `decision` (decision calls inside a stage) or `sandbox` (the cloud sandbox vendor).
 - `churn`: the overhead Pendulum caused, `{row, stages, usd, unknownRuns}`, `row` one of `rebase-conflict`, `rebase-clean`, `catch-up`, `judge`, `block`.
@@ -231,6 +231,7 @@ At its end a stage records its faults in its usage record (`faults`) and progres
 - `reds`: in more than one Objective.
 - `pendulumBlocks`: Blocks in the period with exit cause `pendulum`; `uncaused`: with none.
 - `rebases`: Objectives rebased more than once.
+- `updates`: PRs Pendulum updated again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), last update in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`.
 
 ## The context report
 

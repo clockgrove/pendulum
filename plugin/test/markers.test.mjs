@@ -11,6 +11,7 @@ import { test } from "node:test";
 const OWNERS = {
   "asked-again": ["lib/answer-check.mjs"],
   block: ["lib/logic.mjs"],
+  "branch-updates": ["lib/updates.mjs"],
   "decision-spend": ["lib/logic.mjs"],
   "decisions-read": ["lib/logic.mjs"],
   exits: ["lib/reconcile.mjs"],
@@ -38,11 +39,12 @@ const OWNERS = {
   restart: ["lib/logic.mjs", "lib/stop.mjs"],
   "review-finding": ["lib/logic.mjs"],
   sandbox: ["lib/logic.mjs"],
-  sendback: ["lib/session.mjs", "lib/status.mjs"],
+  sendback: ["lib/session.mjs", "lib/updates.mjs"],
   spend: ["lib/cost-join.mjs", "lib/logic.mjs"],
   stage: ["lib/progress-card.mjs", "lib/status.mjs"],
   triage: ["lib/triage.mjs"],
   tz: ["lib/clock.mjs", "local.mjs"],
+  updated: ["lib/updates.mjs"],
 };
 
 test("every fixed hidden marker is used only by its owners", () => {

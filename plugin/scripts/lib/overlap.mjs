@@ -339,6 +339,16 @@ const readFiles = (repo, issue, opts, prOf, log) =>
 export const WAIT_KINDS = Object.freeze(["rebasewait", "mergewait", "turnwait"]);
 
 /**
+ * The sibling Objective `issue`'s own overlap note among `comments` says it waits for in the merge order (WAIT_KINDS):
+ * `{issue, pr}` (that sibling and its PR), or null. Read before an update the order lets go (act.mjs), it is what the
+ * PR waited for until then (updates.mjs).
+ */
+export const orderWaitOn = (comments, issue) => {
+  const w = overlapOf(comments, issue);
+  return WAIT_KINDS.includes(w?.kind) && w.on ? { issue: w.on, pr: w.pr ?? null } : null;
+};
+
+/**
  * The overlap note's kinds that record Pendulum driving the Objective's PR at the head the note names (orderNote):
  * merging it (`merging`: the merge pass, with nothing ahead, or in the queue, or waiting on its checks), sending it
  * back for a rebase (`rebasing`), or keeping it in the order behind a sibling (WAIT_KINDS). The merge pass ends it when

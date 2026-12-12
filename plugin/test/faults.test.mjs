@@ -11,6 +11,7 @@ import { FINDINGS_MAX, harnessMarker, rebaseCostMarker, spendMarker } from "../s
 import { exitsBody, exitsRetire } from "../scripts/lib/reconcile.mjs";
 import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaults, stageStreams } from "../scripts/lib/faults.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
+import { updateLineBody } from "../scripts/lib/updates.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { reportOf } from "./fixtures/report-read.mjs";
 
@@ -203,4 +204,27 @@ test("faults: the stage's record is in its usage record and its progress comment
   const dir = mkdtempSync(join(tmpdir(), "usage-faults-"));
   writeUsage(dir, { harness: "codex", model: "gpt-6.1-sol", records: [], passes: 0, exit: "delivered", reason: "", credentialBasis: "none", faults: rec });
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).faults, rec);
+});
+
+test("faults: a PR Pendulum updated again with no merge between is listed from its line on the issue, with its count and its merge", async () => {
+  const updates = [
+    { at: "2026-12-11T15:02:00Z", how: "rebase", on: "conflict" },
+    { at: "2026-12-11T18:10:00Z", how: "update", on: "behind" },
+    { at: "2026-12-12T09:30:00Z", how: "rebase", on: "conflict" },
+  ];
+  const ready = Date.parse("2026-12-11T13:48:41Z");
+  const comments = [
+    stage(40, "work", "w1", "2026-12-11T01:00:00Z"),
+    comment(40, updateLineBody(40, { pr: 41, ready, updates, merged: "2026-12-12T22:00:00Z" }), "2026-12-11T18:10:00Z"),
+    stage(42, "work", "w2", "2026-12-11T02:00:00Z"),
+    comment(42, updateLineBody(42, { pr: 43, ready, updates: updates.slice(0, 2) }), "2026-12-11T18:10:00Z"),
+  ];
+  const { json: r } = await report(world(comments, [40, 42]), "2026-12-11", "2026-12-13");
+  assert.deepEqual(r.faults.updates, {
+    rankBy: "updates",
+    items: [
+      { issue: 40, pr: 41, updates: 3, first: "2026-12-11T15:02:00Z", last: "2026-12-12T09:30:00Z", merged: "2026-12-12T22:00:00Z" },
+      { issue: 42, pr: 43, updates: 2, first: "2026-12-11T15:02:00Z", last: "2026-12-11T18:10:00Z", merged: null },
+    ],
+  });
 });

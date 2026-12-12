@@ -263,9 +263,11 @@ const byTime = (a, b) => Date.parse(a) - Date.parse(b);
  * `repeated`: each fault kind with the stages and Objectives that recorded it, first and last, and the stages that could
  * not judge it; `unrecorded` the stages with no faults record. `reds`: each red identity recorded in more than one
  * Objective. `pendulumBlocks`: Blocks whose recorded cause is `pendulum`, and `uncaused` those that record none.
- * `rebases`: Objectives with more than one rebase stage. Each list largest first.
+ * `rebases`: Objectives with more than one rebase stage. `updates`: from each Objective's lines on Pendulum's updates
+ * of a PR (`updates`, `{issue, record}`: updates.mjs updateLineRecord), the PRs Pendulum updated again with no merge
+ * between, whose last update was in the period: `{issue, pr, updates, first, last, merged}`. Each list largest first.
  */
-export function faultsSection({ stages = [], exits = [], objectives = [], inPeriod = () => true } = {}) {
+export function faultsSection({ stages = [], exits = [], objectives = [], updates = [], inPeriod = () => true } = {}) {
   const kinds = new Map(FAULT_KINDS.map((k) => [k, { kind: k, stages: 0, objectives: new Set(), first: null, last: null, unjudged: 0 }]));
   const reds = new Map();
   let unrecorded = 0;
@@ -302,5 +304,6 @@ export function faultsSection({ stages = [], exits = [], objectives = [], inPeri
     reds: { rankBy: "objectives", items: [...reds.values()].filter((r) => r.objectives.size > 1).map(out).sort((a, b) => b.objectives.length - a.objectives.length || b.stages - a.stages) },
     pendulumBlocks: { rankBy: "at", items: blocks.filter((b) => b.cause === "pendulum").map(({ cause, ...b }) => b).sort((a, b) => byTime(a.at, b.at)), uncaused: blocks.filter((b) => b.cause === null).length },
     rebases: { rankBy: "rebases", items: objectives.filter((o) => (o.stages?.rebase ?? 0) > 1).map((o) => ({ issue: o.issue, rebases: o.stages.rebase })).sort((a, b) => b.rebases - a.rebases) },
+    updates: { rankBy: "updates", items: updates.filter(({ record }) => record.count > 1 && inPeriod(record.last)).map(({ issue, record }) => ({ issue, pr: record.pr, updates: record.count, first: record.first, last: record.last, merged: record.merged })).sort((a, b) => b.updates - a.updates || byTime(a.last, b.last)) },
   };
 }
