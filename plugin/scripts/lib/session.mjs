@@ -10,6 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
 import { runValidation } from "./checkout.mjs";
+import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
 import { STOP_EXIT_MS, STOP_SETTLE_MS, STOP_TIDY_MS, applyStop, claimExit, exitCommitted, readDraftActivationHold, readRecoveryEpoch, requestStageStop, stopCause, stopText, stoppedRecords } from "./stop.mjs";
@@ -1828,7 +1829,14 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  * `regeneration` (checkout.mjs openRegeneration, with a `regenerate` command): the regeneration check, first on every
  *   pass, before the commands and before any push for the checks: its red is the pass's red, like a failed command's.
  */
-export async function validationLoop({ checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null }) {
+export async function validationLoop(args) {
+  const kept = { paths: [] };
+  const out = await validationPasses({ ...args, kept });
+  return !out.green && kept.paths.length ? { ...out, kept: kept.paths } : out;
+}
+
+/** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -1920,8 +1928,9 @@ export async function validationLoop({ checkout, commands, harness, model, effor
       const back = [...put.restored, ...put.unstaged];
       if (back.length) log(`${label}: ${back.length} read-only path(s) put back as HEAD has them before validation: ${back.slice(0, 5).join(", ")}${back.length > 5 ? ` and ${back.length - 5} more` : ""}`);
     }
-    // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output stays in
-    // memory and reaches the fix run in $PENDULUM_IN/checks/; the prompt carries each one's tail.
+    // A spent deadline is a 1 s cap, never 0 (exec reads 0 as no limit at all). A failed command's output reaches the
+    // fix run in $PENDULUM_IN/checks/ and is kept whole in `usageDir` (checkout.mjs keepOutput); the prompt carries
+    // each one's tail, its failure lines first (failure-lines.mjs).
     if (!byChecks || commandsNow) await begin();
     // The regeneration check (checkout.mjs openRegeneration): on a head whose change touches a declared generated path
     // and that it has not passed yet; null when it has nothing to check.
@@ -1932,14 +1941,14 @@ export async function validationLoop({ checkout, commands, harness, model, effor
         return g;
       }
     }
-    if (!byChecks) return runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
+    if (!byChecks) return runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
     // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks. The
     // push comes before the commands (#907), so CI runs on the head while they do: a pass takes the longer of the two,
     // not both. A red from the commands goes to the fix pass at once; the checks are read once they are green.
     if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
     const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
-      const local = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env });
+      const local = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
       if (!local.green) return local;
     }
     // Handed off: the checks on this head are the review stage's to wait for, beside its reviewer.
@@ -2339,7 +2348,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
       }
       log(`${label}: ${block.reason}`);
       if (onPhase) await onPhase(`${label}: ${block.reason}`, { step: "fix", why: "unchanged", pass: false });
-      return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || ""), command: v.command, usage, unchanged: block };
+      return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: v.command, usage, unchanged: block };
     }
     if (v.pushRefused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: v.pushRefused };
     // Not a failure in the code: no fix run. The stage ends for the dispatcher's send-back, which rebases first.
@@ -2365,6 +2374,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     // `sha`: the head the required checks were green on (the caller's validated marker goes on it), when they were read.
     if (v.green) return { green: true, passes, lastOutput: "", usage, sha: v.sha ?? null, given, handed };
     const failed = v.failed;
+    kept.paths = (v.failures || []).map((f) => f.kept).filter(Boolean);
     const { detail, failures, lead, tail } = await redOf(v);
     // Every failing job fails the same way on the default branch: not this change's, so no fix pass; the stage ends
     // waiting for those jobs to pass there (`baseWait`, #727), not Blocked.
@@ -2425,7 +2435,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     const scope = io?.scope?.() ?? { plan: "", decisions: [] };
     // The failing checks' lead lines and the maintainers' decisions go to the fence check's question (fence-check.mjs); a
     // command's red with no job lines, its output's end.
-    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${String(f.output || "").slice(-2000)}`).join("\n") };
+    const fenced = { plan: scope.plan, planFiles: plannedFiles(scope.plan), decisions: scope.decisions ?? [], lead: lead || failures.map((f) => `--- ${f.command}\n${withFailureLines(f.lines, f.output, 2000)}`).join("\n") };
     if (outbox?.fence) await outbox.fence(fenced).catch((e) => log(`fix-pass scope not set: ${String(e?.message || e).slice(0, 160)}`));
     lastFix = { passes, sha: v.sha, failures, detail, tail, command: failed.command, checksMs: v.waitedMs ?? 0, rec: null };
     given.push(tail);
@@ -2433,7 +2443,7 @@ export async function validationLoop({ checkout, commands, harness, model, effor
     if (ended) return ended;
     if (returnAfterFix && (await moved(v.sha))) return { green: false, fixed: true, passes, lastOutput: "", command: failed.command, usage, handed };
   }
-  return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || ""), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
+  return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
 }
 
 /**
@@ -2496,7 +2506,7 @@ export function redOfDetail(detail, { failures = null, failed = null, refusal = 
       ? failures
       : [failed];
   const lead = failureLead(leadJobs(detail?.jobs)) || failureLead(refusal?.jobs);
-  return { failures: out, lead, tail: leadDetail(lead, failed?.output ?? "") };
+  return { failures: out, lead, tail: leadDetail(lead, failed?.output ?? "", failed?.lines) };
 }
 
 /**
@@ -2517,7 +2527,7 @@ export function redLines({ failures, detail }, { files = true } = {}) {
       ...(f.evidence ? [f.evidence] : []),
       "Output (tail):",
       "```",
-      String(f.output ?? "").slice(-share),
+      withFailureLines(f.lines, f.output, share),
       "```",
     ]),
     ...(detail && files && detail.diff !== null ? ["", `What changed since this PR's last green head (${detail.green.slice(0, 7)}): $PENDULUM_IN/${DIFF_FILE}`] : []),
@@ -2611,10 +2621,13 @@ export function failureLead(jobs) {
     });
   return blocks.join("\n").slice(0, 1200);
 }
-/** A Block's quoted output: `lead` (failureLead) first, then the tail of `output`, together within DETAIL_CHARS; no lead keeps the tail. */
-export function leadDetail(lead, output) {
+/**
+ * A Block's quoted output: `lead` (failureLead) first, then the tail of `output`, together within DETAIL_CHARS; with no
+ * lead, the tail with a failed command's own lines before it (`lines`, failure-lines.mjs withFailureLines).
+ */
+export function leadDetail(lead, output, lines = null) {
   const out = String(output || "");
-  if (!lead) return out.slice(-6000);
+  if (!lead) return withFailureLines(lines, out, 6000);
   const room = Math.max(0, DETAIL_CHARS - lead.length - 2);
   return room ? `${lead}\n\n${out.slice(-room)}` : lead;
 }

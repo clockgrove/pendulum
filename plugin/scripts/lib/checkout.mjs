@@ -14,6 +14,7 @@ import { AGENT_MODELS, validationGroups } from "./logic.mjs";
 import { noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log } from "./inputs.mjs";
+import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
@@ -324,10 +325,37 @@ export function runnerFileEnv(env = process.env) {
 }
 
 /**
+ * The cap on a failed validation command's kept output (keepOutput): a whole turbo test run of a large monorepo is a few
+ * hundred KB (clockgrove's `pnpm test`, 2026-12-12: 154 KB), so 4 MiB keeps any real run whole, while a command that
+ * loops printing cannot fill the disk or the usage directory a stage uploads.
+ */
+export const KEPT_OUTPUT_CHARS = 4 * 1024 * 1024;
+
+/**
+ * Keep a failed validation command's whole output in `dir`, as validation-<command>.log; returns its path, or null when
+ * it cannot be written. Output past KEPT_OUTPUT_CHARS keeps its end, under a line that says how much was cut.
+ */
+export function keepOutput(dir, command, output) {
+  const file = join(dir, `validation-${String(command).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+/, "").slice(0, 80) || "command"}.log`);
+  const cut = output.length - KEPT_OUTPUT_CHARS;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, cut > 0 ? `[pendulum] the first ${cut} characters are cut (KEPT_OUTPUT_CHARS)\n${output.slice(-KEPT_OUTPUT_CHARS)}` : output);
+    return file;
+  } catch (e) {
+    log(`validation output of ${command} not kept: ${String(e?.message || e).slice(0, 160)}`);
+    return null;
+  }
+}
+
+/**
  * Run the validation commands in order, each group of unmarked ones at once (validationGroups: a `serial:` one alone); stop after the
  * first group with a failure. Every failure of that group is reported (`failures`, `failed` the first), each with the
- * tail of its output for the prompt (`output`) and up to 256 KB of it (`full`), which the fix run reads in
- * $PENDULUM_IN/checks/; Pendulum writes no log file of its own. GITHUB_SHA is the HEAD under test.
+ * tail of its output for the prompt (`output`), up to 256 KB of it (`full`, which the fix run reads in
+ * $PENDULUM_IN/checks/) and the failure's own lines picked from the whole output (`lines`, failure-lines.mjs), which
+ * `full` and the log carry before the tail. With `keepDir` (the stage's usage directory) a failure's whole output, up to
+ * KEPT_OUTPUT_CHARS, is kept there in a file named for the command (`kept`, its path); the log names it. GITHUB_SHA is the
+ * HEAD under test.
  */
 export async function runValidation(checkout, commands, opts = {}) {
   const results = [];
@@ -344,8 +372,15 @@ export async function runValidation(checkout, commands, opts = {}) {
     // Commands of one group run side by side: the agent's leftovers are reaped once the whole group is done.
     const runs = await Promise.all(group.map((command) => sh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1, reap: false })));
     await backend(shOpts.env || process.env).sandbox.reap();
-    const done = runs.map((r, i) => ({ command: group[i], ...r, output: r.output.slice(-20_000), full: r.ok ? "" : r.output.slice(-256 * 1024) }));
-    if (group.length > 1) for (const r of done) process.stdout.write(`[pendulum] ${r.ok ? "passed" : r.timedOut ? "timed out" : `failed (exit ${r.code})`}: ${r.command}\n`);
+    const done = runs.map((r, i) => {
+      if (r.ok) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "" };
+      const lines = failureLines(r.output);
+      return { command: group[i], ...r, output: r.output.slice(-20_000), full: withFailureLines(lines, r.output, 256 * 1024), lines, kept: opts.keepDir ? keepOutput(opts.keepDir, group[i], r.output) : null };
+    });
+    for (const r of done) {
+      if (group.length > 1 || !r.ok) process.stdout.write(`[pendulum] ${r.ok ? "passed" : r.timedOut ? "timed out" : `failed (exit ${r.code})`}: ${r.command}${r.kept ? `; whole output: ${r.kept}` : ""}\n`);
+      if (r.lines?.length) process.stdout.write(`[pendulum] its failure lines:\n${r.lines.map((l) => `  ${l}`).join("\n")}\n`);
+    }
     results.push(...done);
     const failures = done.filter((r) => !r.ok);
     if (failures.length) return { green: false, results, failed: failures[0], failures, head };
