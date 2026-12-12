@@ -1131,9 +1131,12 @@ export const unfinishedBlock = (record, { commits, carried = [] }) => selfStoppe
  * The note the pass after an unfinishedBlock gets below its task card: what the passes before it did and said, the plan
  * items not yet delivered on the branch (`planText`, plan.json; ledger.mjs parsePlan), and that its `delivers` names every
  * item the PR delivers, earlier passes' included. `carried`: the items earlier passes claimed; `commits`: theirs, in all.
- * Returns {text, open}: the note, and the ids of the items it lists as left (none when plan.json cannot be read).
+ * Returns {text, open, plan}: the note, the ids of the items it lists as left (none when plan.json cannot be read), and
+ * the hand-off folder it sends the pass to for the plan. `paused` (#1078): the pass continues a stage a usage limit
+ * paused during a further pass, on its kept checkout with new hand-off folders (continue.mjs keptPrompt), so the plan
+ * it goes on from is $PENDULUM_IN's (`plan: "in"`), and $PENDULUM_OUT holds none to read yet.
  */
-export function continueBrief({ why, carried = [], commits = 0, planText = null, parse }) {
+export function continueBrief({ why, carried = [], commits = 0, planText = null, parse, paused = false }) {
   const plan = parse ? parse(planText) : null;
   const dropped = new Set((plan?.drop || []).map((d) => d.id));
   const open = (plan?.items || []).filter((i) => !i.done && !dropped.has(i.id) && !carried.includes(i.id));
@@ -1141,15 +1144,15 @@ export function continueBrief({ why, carried = [], commits = 0, planText = null,
   const text = [
     "---",
     "",
-    `An earlier work pass of this stage made progress (${did || "progress"}) and then stopped short of the acceptance, naming no cause a person must act on. Pendulum started this pass to continue it. It said: ${clip(why || "no reason given")}`,
+    `An earlier work pass of this stage made progress (${did || "progress"}) and then stopped short of the acceptance, naming no cause a person must act on. ${paused ? "The pass the usage limit stopped was continuing it, and this pass goes on from there" : "Pendulum started this pass to continue it"}. It said: ${clip(why || "no reason given")}`,
     "",
-    "Continue from where the branch and $PENDULUM_OUT/plan.md stand; do not redo or revert finished items.",
-    open.length ? `Plan items not yet delivered on this branch:\n${open.map((i) => `- ${i.id}: ${clip(i.text)}`).join("\n")}` : "Read $PENDULUM_OUT/plan.json for the plan items not yet delivered on this branch.",
+    paused ? "Continue from where the branch and $PENDULUM_IN/plan.md stand; do not redo or revert finished items." : "Continue from where the branch and $PENDULUM_OUT/plan.md stand; do not redo or revert finished items.",
+    open.length ? `Plan items not yet delivered on this branch:\n${open.map((i) => `- ${i.id}: ${clip(i.text)}`).join("\n")}` : paused ? "" : "Read $PENDULUM_OUT/plan.json for the plan items not yet delivered on this branch.",
     carried.length ? `Your exit record's \`delivers\` names every item this PR delivers, ${carried.join(", ")} included.` : "",
   ]
     .filter((l, n, all) => l !== "" || all[n - 1] !== "")
     .join("\n");
-  return { text, open: open.map((i) => i.id) };
+  return { text, open: open.map((i) => i.id), plan: paused ? "in" : "out" };
 }
 
 /** The reason a second Block with nothing done adds (causelessBlock): the pass before it stopped the same way, and why. */

@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CONTINUE_GUARDS, checkoutHolds, continueDecision, continuePrompt, enterStage, inheritSourceAttempt, interruptedSource, keptPrompt, lastStage, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "../scripts/lib/continue.mjs";
+import { CONTINUE_GUARDS, checkoutHolds, continueDecision, continuePrompt, enterStage, furtherOf, inheritSourceAttempt, interruptedSource, keptPrompt, lastStage, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "../scripts/lib/continue.mjs";
 import { UsageLimitReached, runHarness } from "../scripts/lib/harness.mjs";
 import { claudeProject, gitPinFile, pinGitDir, prepareClone } from "../scripts/lib/local.mjs";
 import { exec } from "../scripts/lib/proc.mjs";
@@ -269,3 +269,42 @@ test("any guard changed since the pause: the stage starts fresh, says which, and
   assert.equal(d.reason, "the newest restart record and the Objective's text changed since the pause");
 });
 
+
+test("#1078: a pause that met a further pass keeps the earlier passes' claims in the stage's own record, through a second pause too; a fresh start carries none", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cont-claims-"));
+  const { clone, pushed } = pausedClone(root);
+  const now = guardsNow({ branch: pushed });
+  const enter = (n, over = {}) =>
+    enterStage({
+      ws: root,
+      own: join(root, `usage-work-${STAMP(n)}`),
+      now: async () => ({ ...now, ...over }),
+      holds: (pause) => checkoutHolds((args) => exec("git", ["-C", clone, ...args], { env: GIT_ENV }), "pendulum/7", pause),
+      putOn: async () => putOn(clone, pushed),
+      clean: async () => {},
+      restore: async () => ({ id: null, reason: "no session was saved" }),
+    });
+  const kept = (entry) => (entry.continue ? furtherOf(entry.pause?.further) : null);
+  // The worker's own state when the limit met its third pass: two passes claimed i1 and i2 over three commits. An id no
+  // plan could hold and a repeat are not carried.
+  const left = { carried: ["i1", "i2", "i1", "not an id"], commits: 3, why: "i3 is not proven yet" };
+  await pausedStage(root, 1, { pause: pauseRecord({ ...now, further: left }) });
+  const second = await enter(2);
+  assert.equal(second.continue, true);
+  assert.deepEqual(kept(second), { carried: ["i1", "i2"], commits: 3, why: "i3 is not proven yet" });
+  // The continued stage pauses again after one more pass claimed i3: the record it writes holds all three.
+  const more = { carried: [...kept(second).carried, "i3"], commits: kept(second).commits + 1, why: "i4 is left" };
+  await pausedStage(root, 2, { pause: pauseRecord({ ...now, further: more }) });
+  const third = await enter(3);
+  assert.deepEqual(kept(third), { carried: ["i1", "i2", "i3"], commits: 4, why: "i4 is left" });
+  // A guard that changed starts the stage fresh from the branch on GitHub, which holds none of those passes' commits.
+  await pausedStage(root, 3, { pause: pauseRecord({ ...now, further: more }) });
+  const fresh = await enter(4, { text: "e".repeat(64) });
+  assert.equal(fresh.continue, false);
+  assert.equal(kept(fresh), null);
+  // A pause in a stage's first pass names nothing to carry, and neither does a record of another shape.
+  assert.equal("further" in pauseRecord({ ...now }), false);
+  assert.equal("further" in pauseRecord({ ...now, further: { carried: [], commits: 0, why: "nothing yet" } }), false);
+  for (const junk of [undefined, null, "i1", ["i1"], { carried: "i1" }, { carried: [7, {}], commits: -2 }, { commits: 1.5 }]) assert.equal(furtherOf(junk), null);
+  assert.deepEqual(furtherOf({ commits: 2 }), { carried: [], commits: 2, why: "" });
+});

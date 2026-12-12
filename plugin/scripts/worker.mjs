@@ -60,7 +60,7 @@ import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
-import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
+import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
@@ -1186,7 +1186,19 @@ async function main() {
   // The work pass's pause, while it runs (not a send-back's conflict pass): the four guards as they stand when it ends on
   // its usage limit, which the next work stage here weighs (lib/continue.mjs).
   if (local && !rebaseMode && inputs.harness === "codex") recordSourceAttempt(join(usageDir, ".."), usageDir, await sourceGuards());
-  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness });
+  // A pass that stopped blocked after progress (logic.mjs unfinishedBlock) gets another pass on the same branch, briefed
+  // on what is left (#1047), for as long as passes keep making progress. `granted`: the passes either rule added; `carried`: the plan items
+  // the passes before claimed; `doneCommits`: their commits; `lastWhy`: the last one's reason; `brief`: the note below
+  // the next pass's task card. A stage continuing a pause that met a further pass starts with what that stage's record
+  // kept (continue.mjs furtherOf, #1078): the kept checkout holds those passes' commits, so the PR still claims their items.
+  const kept = continued ? furtherOf(continued.pause?.further) : null;
+  let granted = 0;
+  let carried = kept?.carried ?? [];
+  let doneCommits = kept?.commits ?? 0;
+  let lastWhy = kept?.why ?? "";
+  let brief = kept ? continueBrief({ why: lastWhy, carried, commits: doneCommits, planText: io.files()[PLAN_FILE], parse: parsePlan, paused: true }).text : "";
+  if (kept) log(`the paused stage's earlier passes left ${doneCommits} commit(s)${carried.length ? ` and claimed items ${carried.join(", ")}` : ""}: this stage's claim keeps them`);
+  if (local && !rebaseMode) pauseNow = async () => pauseRecord({ branch: outbox.expected(), ...(await runGuards()), text: planText, harness: inputs.harness, further: { carried, commits: doneCommits, why: lastWhy } });
   if (rebaseMode && !rebaseConflict) rec = { ok: true, noRun: true, timedOut: false, budgetExceeded: false, error: null, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no harness run: clean rebase", harness: inputs.harness, model: inputs.model };
   // A pass that stopped blocked with nothing done (logic.mjs causelessBlock) gets one more pass (#926, #1031). `firstWhy`:
   // that first pass's reason, which the second's Block quotes when it stops the same way; `firstNote`: its note.md, which
@@ -1195,13 +1207,6 @@ async function main() {
   let stoppedTwice = false;
   let firstWhy = null;
   let firstNote = "";
-  // A pass that stopped blocked after progress (logic.mjs unfinishedBlock) gets another pass on the same branch, briefed
-  // on what is left (#1047), for as long as passes keep making progress. `granted`: the passes either rule added; `carried`: the plan items
-  // the passes before claimed; `doneCommits`: their commits; `brief`: the note below the next pass's task card.
-  let granted = 0;
-  let carried = [];
-  let doneCommits = 0;
-  let brief = "";
   for (let attempt = 1; attempt <= 2 + granted && !(rebaseMode && !rebaseConflict); attempt += 1) {
     const startHead = (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
@@ -1292,6 +1297,7 @@ async function main() {
         carried = [...new Set([...carried, ...(record.delivers || [])])];
         doneCommits += Math.max(0, commits || 0);
         const why = sanitize(record.reason || "", { max: 400 });
+        lastWhy = why;
         brief = continueBrief({ why, carried, commits: doneCommits, planText: io.files()[PLAN_FILE], parse: parsePlan }).text;
         log(`the work pass stopped blocked after progress (${commits || 0} commit(s)${carried.length ? `; items ${carried.join(", ")} claimed so far` : ""}): another pass on the same branch; it said: ${why || "no reason"}`);
         await progress(`work pass stopped with plan items open after progress; another pass on the same branch. It said: ${why || "no reason given"}`, { step: "work", continuedAfterProgress: true, pass: false });

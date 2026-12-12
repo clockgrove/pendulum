@@ -10,6 +10,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSy
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { decisionsShown } from "./logic.mjs";
+import { ITEM_ID } from "./ledger.mjs";
 import { writeNew } from "./fsafe.mjs";
 
 /** Why a fresh work stage Blocks (cause setup) when its clone's untracked leftovers could not be removed: no local path. */
@@ -39,10 +40,27 @@ export function loginOf(harness, env = process.env, home = homedir()) {
  * limit: the four guards as they stood at the pause, and the harness and login the session ran on. `branch` is the head
  * on GitHub the kept checkout builds on ("" when the branch did not exist), `restart` the newest restart record's time,
  * `running` when the Objective's run of stages began (reconcile.mjs epochOf: its last restart, or the exit record
- * that ended the run before), `text` the Objective's text (objective-trust.mjs objectiveSha).
+ * that ended the run before), `text` the Objective's text (objective-trust.mjs objectiveSha). `further` (furtherOf)
+ * is what the stage's earlier passes left when the limit met a further pass (#1078); absent with none.
  */
-export function pauseRecord({ branch, restart, running, text, harness, env = process.env }) {
-  return { stage: "work", branch: branch || "", restart: restart ?? null, running: running ?? null, text: text ?? null, harness, login: loginOf(harness, env) };
+export function pauseRecord({ branch, restart, running, text, harness, further = null, env = process.env }) {
+  const kept = furtherOf(further);
+  return { stage: "work", branch: branch || "", restart: restart ?? null, running: running ?? null, text: text ?? null, harness, login: loginOf(harness, env), ...(kept ? { further: kept } : {}) };
+}
+
+/**
+ * What a stage's earlier work passes left for the passes after them (worker.mjs, #1047), as a pause's record carries
+ * it (#1078): `carried` the plan items they claimed (ledger.mjs ITEM_ID, each once), `commits` how many they made, `why`
+ * the last one's reason for stopping. Kept in the paused stage's result.json, Pendulum's own record in a directory no
+ * sandbox may write, so a continued stage's claims never depend on what the model repeats. null when `v` is no such
+ * record or holds neither a claim nor a commit: a stage whose pause names none carries none.
+ */
+export function furtherOf(v) {
+  if (!v || typeof v !== "object") return null;
+  const carried = Array.isArray(v.carried) ? [...new Set(v.carried.filter((id) => typeof id === "string" && ITEM_ID.test(id)))] : [];
+  const commits = Number.isSafeInteger(v.commits) && v.commits > 0 ? v.commits : 0;
+  if (!carried.length && !commits) return null;
+  return { carried, commits, why: typeof v.why === "string" ? v.why.slice(0, 400) : "" };
 }
 
 /** A stage directory's start, from its name (local.mjs startStage: `usage-<stage>-<ISO time with - for : and .>`). */
