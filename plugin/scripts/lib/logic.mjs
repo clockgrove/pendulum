@@ -2131,8 +2131,12 @@ export function filesDiff(files) {
 /** The files the API lists with changes but no patch (too large for it): a diff made from them never shows those. */
 export const unpatchedFiles = (files) => (files || []).filter((f) => !(typeof f?.patch === "string" && f.patch) && Number(f?.changes) > 0).length;
 
-/** The most of a PR's diff the reviewer's prompt carries (about what GitHub's own diff media type served: 20,000 lines). */
-export const REVIEW_DIFF_CAP = 1_000_000;
+/**
+ * The most of a PR's diff the reviewer's prompt carries: about 50,000 tokens, the rest read in the checkout. A whole
+ * diff of a million characters made one ~511,000-token first call at the long-context rate, which Codex then compacted
+ * away (clockgrove #955: about $8 of a $14.79 review on gpt-6.3-astra).
+ */
+export const REVIEW_DIFF_CAP = 200_000;
 
 /**
  * The diff as the reviewer's prompt shows it: whole up to `cap` characters; past that, cut before the first file that
