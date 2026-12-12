@@ -14,6 +14,7 @@ const OWNERS = {
   "decision-spend": ["lib/logic.mjs"],
   "decisions-read": ["lib/logic.mjs"],
   exits: ["lib/reconcile.mjs"],
+  faults: ["lib/faults.mjs"],
   finding: ["lib/logic.mjs"],
   findings: ["lib/logic.mjs"],
   harness: ["lib/cost-join.mjs", "lib/finish-card.mjs", "lib/logic.mjs", "lib/route-holds.mjs"],

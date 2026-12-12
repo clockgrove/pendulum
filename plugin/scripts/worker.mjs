@@ -63,6 +63,7 @@ import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos 
 import { judgedAnswers, openPlanAnswerCheck } from "./lib/plan-answer.mjs";
 import { CLEAN_REFUSED, checkoutHolds, continuePrompt, decisionsFed, enterStage, installEnd, interruptedSource, furtherOf, keptPassStart, keptPrompt, loginOf, pauseRecord, recordSourceAttempt, restoreWorkSource } from "./lib/continue.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
+import { faultsMarker, openSandboxCheck, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { deciderKind, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { keepSeed, seedOf, seedable } from "./lib/seed.mjs";
@@ -390,6 +391,9 @@ async function main() {
   let stopLease = async () => {};
   // A stage on another route than the Objective's (act.mjs startVerdict `quiet`): its end writes nothing on the issue.
   let quiet = false;
+  // The stage's sandbox check (faults.mjs openSandboxCheck), once its decision calls' stage is known: a stage that ends before
+  // then has no decider for its faults, and records any failed command's fault as unjudged.
+  let sandboxCheck = null;
   // The stage's end is written once: by this finish, or by the stop's (stopNow), whichever claims it first.
   const finish = async (exit, reason, outage = null, usageLimit = null, wait = null, delivers = null) => {
     watch?.stop();
@@ -417,12 +421,20 @@ async function main() {
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
     const maskedLog = maskFile(join(usageDir, CALL_LOG), [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
-    // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
-    // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
-    await settleDecisionCosts();
-    await flushDecisionSpend(repo, token, { role: "worker" });
     let usage;
     try {
+      // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
+      const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
+      // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
+      // it is in this record.
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir), check: sandboxCheck, outage: !!outage, reds: stageReds(), issue, repo }).catch((e) => {
+        log(`faults: ${String(e?.message || e).slice(0, 120)}`);
+        return null;
+      });
+      // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
+      // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
+      await settleDecisionCosts();
+      await flushDecisionSpend(repo, token, { role: "worker" });
       // The stage's wall time in parts (#686), from its harness stream, read once the stream is masked.
       let events = "";
       try {
@@ -438,7 +450,7 @@ async function main() {
         // A stream it cannot split leaves the stage with no time record, never without its usage record.
         log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
       }
-      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session, faults });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -453,7 +465,7 @@ async function main() {
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
     if (spendInProgress() && !quiet) {
       const line = stageSpendLine(usage);
-      progress.spend(line.usd, line.parts, line.ledger);
+      progress.spend(line.usd, line.parts, line.ledger, usage.faults ? faultsMarker(usage.faults) : null);
     }
     // A rebase's dollars on every route, with the spend line's bound marks: 0 when no harness pass ran, else its passes'
     // (a conflict pass, fix passes).
@@ -724,6 +736,7 @@ async function main() {
   // starts from with a credential read of their own (readyDecisionEnv), only when one asks the harness.
   let decisionEnv = null;
   const decisionStage = { harness: inputs.harness, model: inputs.model, env: () => decisionEnv ?? {}, record: (r) => records.push(r) };
+  sandboxCheck = openSandboxCheck({ inputs, stage: decisionStage });
   // The drift reserve (harness.mjs carveDriftReserve): carved out of max_usd before any pass runs, when a decider can
   // answer here; every pass cap below is `passCap()`, max_usd less what the reserve has not spent.
   carveDriftReserve(inputs.maxUsd, { on: deciderKind({ inputs }).name !== "off" });

@@ -448,11 +448,16 @@ export function exitsOf(comments, issue, { writersKnown = true } = {}) {
   const { ours, unread } = recordsOf(sinceRestartOf(comments), EXITS(issue), { writersKnown });
   if (unread) return { unread: true };
   const c = ours[0];
-  const list = c ? jsonLine(c.body, "exits") : null;
-  const records = (Array.isArray(list) ? list : []).filter((r) => r && EXIT_KINDS.includes(r.kind));
+  const records = c ? exitRecordsIn(c.body) : [];
   if (records.length && c.updated_at) records[records.length - 1] = { ...records.at(-1), at: c.updated_at };
   return { records, commentId: c?.id ?? null };
 }
+
+/** The exit records an exits comment's body holds (exitsBody), oldest first; none when it holds no readable list. */
+export const exitRecordsIn = (body) => {
+  const list = jsonLine(body, "exits");
+  return (Array.isArray(list) ? list : []).filter((r) => r && EXIT_KINDS.includes(r.kind));
+};
 
 export const exitsBody = (issue, records) => {
   let kept = records;

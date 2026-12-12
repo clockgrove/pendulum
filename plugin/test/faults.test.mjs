@@ -1,0 +1,161 @@
+// #1110: each stage records its faults at its end (faults.mjs), and `pendulum report` names what repeats across stages
+// and Objectives from those records and the exit records: a sandbox that failed to start commands, a validation red in
+// several Objectives, Blocks whose recorded cause is Pendulum's, and Objectives rebased more than once.
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { FINDINGS_MAX, harnessMarker, rebaseCostMarker, spendMarker } from "../scripts/lib/logic.mjs";
+import { exitsBody, exitsRetire } from "../scripts/lib/reconcile.mjs";
+import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaults } from "../scripts/lib/faults.mjs";
+import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
+import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
+import { reportOf } from "./fixtures/report-read.mjs";
+
+const REPO = { owner: "acme", name: "app", full: "acme/app" };
+const APP = { id: 2271, slug: "acme-pendulum" };
+const BOT = { login: `${APP.slug}[bot]`, type: "Bot" };
+const NOW = Date.parse("2026-12-13T00:00:00Z");
+let nextId = 100;
+const comment = (n, body, at) => ({ id: (nextId += 1), issue_url: `https://api.github.com/repos/${REPO.full}/issues/${n}`, user: BOT, author_association: "CONTRIBUTOR", performed_via_github_app: { id: APP.id, slug: APP.slug }, created_at: at, updated_at: at, body });
+/** A stage's progress comment as the stage leaves it: its head, harness line, final spend line and faults line. */
+const stage = (n, kind, key, at, { faults = null, rebase = null } = {}) =>
+  comment(n, [`<!-- pendulum:${n}:progress:${kind}:${key} -->`, `Pendulum ${kind}: started.`, harnessMarker("codex", "gpt-6.1-sol", { worker: "gpt-6.1-sol", subagent: null, reviewer: null, labels: [] }), progressTail({ spend: 0.5, spendParts: { usdByBilling: { subscription: 0.5 }, billing: "subscription", exit: "delivered" }, faults: faults ? faultsMarker(faults) : null }).trim(), ...(rebase ? [rebaseCostMarker(rebase)] : [])].join("\n"), at);
+const issue = (number) => ({ number, title: `Objective ${number}`, state: "open", labels: [{ name: "pendulum:objective" }], created_at: "2026-12-09T00:00:00Z", user: { login: "owner" } });
+const world = (comments, numbers) => ({ comments, issues: numbers.map(issue), pulls: [], artifacts: {} });
+const report = (w, since, until) => reportOf(w, ["--app", String(APP.id), "--since", since, "--until", until], { repo: REPO, login: "owner", now: NOW });
+
+/** A decider standing in for the decision model: one verdict at one confidence (or an error), counting its questions. */
+const decider = (verdict, confidence = 0.95, error = null) => {
+  const asked = [];
+  return { asked, check: openSandboxCheck({ decider: { name: "fake", decide: async (input) => (asked.push(input), error ? { verdict: null, confidence: null, error } : { verdict, confidence }) } }) };
+};
+
+// The shapes of a Codex stage's records: its exec stream's command items, and a sub-agent's rollout in its saved sessions.
+const SANDBOX_OUT = "error building bubblewrap command: No such file or directory (os error 2)\n";
+const execItem = (command, output, exit) => JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: `/bin/bash -lc '${command}'`, aggregated_output: output, exit_code: exit, status: exit === 0 ? "completed" : "failed" } });
+const rolloutItem = (command, output, exit) => JSON.stringify({ timestamp: "2026-12-10T22:35:22.722Z", type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", command: ["/bin/bash", "-lc", command], source: "unified_exec_startup", status: exit === 0 ? "completed" : "failed", aggregated_output: output, exit_code: exit } } });
+
+test("faults: a sandbox that fails to start commands is named from the stages' records on the day it begins, before any Objective Blocks on it", async () => {
+  // Four stages of two Objectives on the first day: three whose sandbox failed (two seen in the exec stream, one only in a
+  // sub-agent's saved session), one whose only failed command is a failing test. Each stage's record is what its end writes.
+  const sandbox = decider("sandbox_failed");
+  const ran = decider("commands_ran");
+  const day1 = [
+    [40, "work", "a1", "2026-12-10T20:18:01Z", [execItem("git status", "", 0), execItem("git worktree add x", SANDBOX_OUT, 1), execItem("ls", SANDBOX_OUT, 1)], sandbox],
+    [40, "review", "a2", "2026-12-10T22:39:56Z", [execItem("npm test", "bwrap: Can't get type of source /w/.git/config: No such file or directory\n", 1)], sandbox],
+    [41, "work", "b1", "2026-12-10T22:31:59Z", ["", rolloutItem("git worktree add y", SANDBOX_OUT, 1)], sandbox],
+    [41, "work", "b2", "2026-12-10T23:06:52Z", [execItem("npm test", "1 failing\n  sums: expected 3, got 4\n", 1)], ran],
+  ];
+  const comments = [];
+  for (const [n, kind, key, at, streams, d] of day1) comments.push(stage(n, kind, key, at, { faults: await stageFaults({ streams, check: d.check }) }));
+  // Two days later one of them Blocks: its exit record names the worker's own cause, as that Block's did.
+  comments.push(comment(41, exitsBody(41, [{ kind: "blocked", stage: "work", at: "2026-12-12T19:04:33Z", cause: "work" }]), "2026-12-12T19:04:33Z"));
+  const { json: r } = await report(world(comments, [40, 41]), "2026-12-10", "2026-12-11");
+  assert.deepEqual(r.faults.repeated, { rankBy: "stages", items: [{ kind: "sandbox-start", stages: 3, objectives: [40, 41], first: "2026-12-10T20:18:01Z", last: "2026-12-10T22:39:56Z", unjudged: 0 }], unrecorded: 0 });
+  // One question per stage with a failed command; the stage whose test failed records no sandbox fault.
+  assert.equal(sandbox.asked.length, 3);
+  assert.equal(ran.asked.length, 1);
+  // The Block is after the period: none is counted in it.
+  assert.deepEqual(r.faults.pendulumBlocks.items, []);
+});
+
+test("faults: each harness's failed commands are read from its own fields, never from their text", () => {
+  const lines = [
+    // Claude Code: a Bash call whose result is an error; a Read that failed and a Bash call that passed are not commands that failed.
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make" } }, { type: "tool_use", id: "t2", name: "Read", input: { file_path: "x" } }, { type: "tool_use", id: "t3", name: "Bash", input: { command: "ls" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: [{ type: "text", text: "claude out" }] }, { type: "tool_result", tool_use_id: "t2", is_error: true, content: "no file" }, { type: "tool_result", tool_use_id: "t3", content: "ok" }] } },
+    // Copilot: a shell call that did not succeed, and one that exited non-zero; a passing one.
+    { type: "tool.execution_start", data: { toolCallId: "c1", toolName: "bash", arguments: { command: "make" } } },
+    { type: "tool.execution_complete", data: { toolCallId: "c1", success: false, error: { message: "copilot out" } } },
+    { type: "tool.execution_start", data: { toolCallId: "c2", toolName: "bash", arguments: { command: "test" } } },
+    { type: "tool.execution_complete", data: { toolCallId: "c2", success: true, shellExecution: { exitCode: 2 }, result: { content: "exit two" } } },
+    { type: "tool.execution_start", data: { toolCallId: "c3", toolName: "bash", arguments: { command: "ok" } } },
+    { type: "tool.execution_complete", data: { toolCallId: "c3", success: true, shellExecution: { exitCode: 0 } } },
+  ].map((e) => JSON.stringify(e));
+  const codex = [execItem("make", "codex out", 1), execItem("ok", "", 0), rolloutItem("make", "rollout out", 1), "not json"];
+  assert.deepEqual(failedCommands([lines.join("\n"), codex.join("\n")]), [
+    { command: "make", output: "claude out" },
+    { command: "make", output: "copilot out" },
+    { command: "test", output: "exit two" },
+    { command: "/bin/bash -lc 'make'", output: "codex out" },
+    { command: "make", output: "rollout out" },
+  ]);
+});
+
+test("faults: the sandbox fault is recorded only on the decision model's answer at the floor; any other end of a stage with a failed command is unjudged", async () => {
+  const failed = [execItem("make", SANDBOX_OUT, 1)];
+  const passed = [execItem("make", "", 0)];
+  const none = decider("sandbox_failed");
+  assert.deepEqual(await stageFaults({ streams: passed, check: none.check }), { kinds: [], unjudged: [], failed: 0, reds: [] });
+  assert.equal(none.asked.length, 0);
+  const of = async (d, more = {}) => {
+    const f = await stageFaults({ streams: failed, check: d.check, ...more });
+    return [...f.kinds, ...f.unjudged.map((k) => `unjudged ${k}`)];
+  };
+  assert.deepEqual(await of(decider("sandbox_failed", MIN_CONFIDENCE)), ["sandbox-start"]);
+  assert.deepEqual(await of(decider("sandbox_failed", MIN_CONFIDENCE - 0.01)), ["unjudged sandbox-start"]);
+  assert.deepEqual(await of(decider("commands_ran", 0.2)), []);
+  assert.deepEqual(await of(decider(null, null, "vendor")), ["unjudged sandbox-start"]);
+  // A stage ending on an outage asks nothing.
+  const outage = decider("sandbox_failed");
+  assert.deepEqual(await of(outage, { outage: true }), ["unjudged sandbox-start"]);
+  assert.equal(outage.asked.length, 0);
+  // No decider (the route off): unjudged.
+  assert.deepEqual(await of({ check: openSandboxCheck({ inputs: { decisionRoute: "off" } }) }), ["unjudged sandbox-start"]);
+});
+
+test("faults: a validation red in several Objectives is named by its check, failed step and annotated test, and a different test is another red", async () => {
+  const annotation = (path, title, level = "failure") => ({ path, title, annotation_level: level, message: "any text" });
+  const redOf = (notes) => checkReds([{ id: 1, name: "tests" }], { stepOf: () => "Run the tests", annotationsOf: () => notes });
+  const slow = [annotation("scripts/file-limit.mjs", "test/slow.journey.test.ts"), annotation(".github", null), annotation("src/a.ts", "a warning", "warning")];
+  // The same slow test fails three Objectives (with other messages each time); a fourth fails another test; a fifth's check has no annotation.
+  const comments = [
+    stage(50, "work", "c1", "2026-12-11T05:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf(slow) } }),
+    stage(50, "work", "c2", "2026-12-11T06:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf(slow) } }),
+    stage(51, "work", "d1", "2026-12-11T07:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf(slow) } }),
+    stage(52, "work", "e1", "2026-12-11T09:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf(slow) } }),
+    stage(53, "work", "f1", "2026-12-11T10:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf([annotation("test/other.test.ts", "other")]) } }),
+    stage(54, "work", "g1", "2026-12-11T11:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf([]) } }),
+    stage(55, "work", "h1", "2026-12-11T12:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: await redOf(null) } }),
+  ];
+  const { json: r } = await report(world(comments, [50, 51, 52, 53, 54, 55]), "2026-12-11", "2026-12-12");
+  assert.deepEqual(r.faults.reds.items, [
+    { command: null, check: "tests", step: "Run the tests", path: "scripts/file-limit.mjs", title: "test/slow.journey.test.ts", objectives: [50, 51, 52], stages: 4, first: "2026-12-11T05:00:00Z", last: "2026-12-11T09:00:00Z" },
+    { command: null, check: "tests", step: "Run the tests", path: null, title: null, objectives: [54, 55], stages: 2, first: "2026-12-11T11:00:00Z", last: "2026-12-11T12:00:00Z" },
+  ]);
+});
+
+test("faults: Blocks whose exit record names Pendulum's cause, and Objectives rebased more than once, are listed with their counts", async () => {
+  const comments = [
+    stage(60, "work", "w1", "2026-12-11T01:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: [] } }),
+    ...["r1", "r2", "r3"].map((k, i) => stage(60, "work", k, `2026-12-11T0${2 + i}:00:00Z`, { rebase: { usd: 0.1, conflict: i === 0, usdByBilling: { subscription: 0.1 }, billing: "subscription" } })),
+    stage(61, "work", "r4", "2026-12-11T06:00:00Z", { rebase: { usd: 0.1, conflict: false, usdByBilling: { subscription: 0.1 }, billing: "subscription" } }),
+    // A restart kept the earlier records under its renamed head: they still count.
+    comment(60, exitsBody(60, [{ kind: "blocked", stage: "work", at: "2026-12-11T05:00:00Z", pr: 7, cause: "pendulum" }]).replace(...exitsRetire(60)), "2026-12-11T05:00:00Z"),
+    comment(61, exitsBody(61, [{ kind: "blocked", stage: "review", at: "2026-12-10T05:00:00Z", cause: "pendulum" }, { kind: "blocked", stage: "work", at: "2026-12-11T07:00:00Z", cause: "work" }, { kind: "blocked", stage: "work", at: "2026-12-11T08:00:00Z" }, { kind: "blocked", stage: "review", at: "2026-12-11T09:00:00Z", cause: "pendulum" }]), "2026-12-11T09:00:00Z"),
+  ];
+  const { json: r } = await report(world(comments, [60, 61]), "2026-12-11", "2026-12-12");
+  assert.deepEqual(r.faults.pendulumBlocks, { rankBy: "at", items: [{ issue: 60, stage: "work", at: "2026-12-11T05:00:00Z", pr: 7 }, { issue: 61, stage: "review", at: "2026-12-11T09:00:00Z", pr: null }], uncaused: 1 });
+  assert.deepEqual(r.faults.rebases, { rankBy: "rebases", items: [{ issue: 60, rebases: 3 }] });
+  // The stages that wrote no faults line are counted, never read as faultless.
+  assert.equal(r.faults.repeated.unrecorded, 4);
+});
+
+test("faults: the stage's record is in its usage record and its progress comment's line, which keeps the reds that fit and counts the rest", () => {
+  const reds = Array.from({ length: 400 }, (_, i) => ({ check: "tests", step: "Run the tests", path: `test/file-${i}.test.ts`, title: `case ${i} --> <b>` }));
+  const rec = { kinds: ["sandbox-start"], unjudged: [], failed: 9, reds };
+  const line = faultsMarker(rec);
+  assert.ok(line.length <= FINDINGS_MAX);
+  const back = faultsOf(`head\n${line}\nmore`);
+  assert.deepEqual(back.kinds, ["sandbox-start"]);
+  assert.equal(back.failed, 9);
+  assert.ok(back.reds.length > 0 && back.reds.length < reds.length);
+  assert.equal(back.reds.length + back.more, reds.length);
+  assert.deepEqual(back.reds[0], { command: null, ...reds[0] });
+  const dir = mkdtempSync(join(tmpdir(), "usage-faults-"));
+  writeUsage(dir, { harness: "codex", model: "gpt-6.1-sol", records: [], passes: 0, exit: "delivered", reason: "", credentialBasis: "none", faults: rec });
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).faults, rec);
+});

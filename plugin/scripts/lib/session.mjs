@@ -64,7 +64,9 @@ import {
   transientError,
   RETRY,
   processCalls,
+  failedStep,
 } from "./github.mjs";
+import { checkReds, commandReds, noteRed } from "./faults.mjs";
 import { input, log, redactSecrets, secretForms, setOutput, commandFailed } from "./inputs.mjs";
 import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { endCard } from "./finish-card.mjs";
@@ -103,7 +105,7 @@ import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
 import { cacheSummary, clampTotal, copilotSessionTotal, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
-import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunText, triageMarker } from "./triage.mjs";
+import { CANCELLED, ENDED_EARLY, cachedAnnotations, cachedJob, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitRecord } from "./base-wait.mjs";
@@ -1093,8 +1095,8 @@ export const stageProgressRun = (env = process.env) => (/^[A-Za-z0-9-]{1,60}$/.t
  * logic.mjs ledgerMarker: written only beside a spend line), rebase, decisions read, triage, plan-time asks and, on a
  * review stage, its findings record (logic.mjs findingsMarker, #546).
  */
-export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, rebase = null, read = null, triage = null, asked = null, findings = null } = {}) =>
-  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
+export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, read = null, triage = null, asked = null, findings = null } = {}) =>
+  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
 /** The progress comment's line naming the hosts an Objective's host labels open (choice.mjs ranWith `hosts`), or "". */
 export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ? `Network: this Objective's sandboxes also reach ${hosts.map((h) => `\`${h}\``).join(", ")} (its \`pendulum:host:\` labels).` : "");
 /**
@@ -1243,6 +1245,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let spendParts = null;
   // The per-pass ledger line written beside the final spend line (progress.spend; logic.mjs ledgerMarker), never beside a figure so far.
   let ledger = null;
+  // The stage's faults line (faults.mjs faultsMarker), written with the final spend line (progress.spend).
+  let faults = null;
   let read = null;
   let triage = null;
   let asked = null;
@@ -1347,7 +1351,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       return `Pendulum ${stage} ${where}: started ${clock(started)}, ${Math.round((now - started) / 60000)} min at the last line.\n${hosts ? `${hosts}\n` : ""}${kept.join("\n")}`;
     };
     // The marker lines after Run details, unchanged, then the carried decision-spend text.
-    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, rebase, read, triage, asked, findings })}${carried}`;
+    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, read, triage, asked, findings })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
@@ -1664,11 +1668,12 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   /** Whether the rebase line is set (progress.rebase). */
   progress.rebased = () => rebase !== null;
   /** The stage's final spend line (logic.mjs stageSpendLine) and, beside it, its per-pass ledger line (`ledgerLine`). */
-  progress.spend = (usd, parts = null, ledgerLine = null) => {
+  progress.spend = (usd, parts = null, ledgerLine = null, faultsLine = null) => {
     if (Number.isFinite(usd)) {
       spend = usd;
       spendParts = parts;
       ledger = typeof ledgerLine === "string" && ledgerLine ? ledgerLine : null;
+      faults = typeof faultsLine === "string" && faultsLine ? faultsLine : null;
     }
   };
   /**
@@ -2386,6 +2391,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const failed = v.failed;
     kept.paths = (v.failures || []).map((f) => f.kept).filter(Boolean);
     const { detail, failures, lead, tail } = await redOf(v);
+    // The red's identities for the stage's faults record (#1110, faults.mjs): its failing commands, or its failing checks
+    // with their failed steps and annotated tests, as GitHub gives them (read once per loop: the cache triage shares).
+    noteRed(v.fromChecks ? await checkReds((v.failedRuns || []).filter((r) => !(detail?.jobs || []).find((j) => j.id === r.id)?.aggregate), { stepOf: async (r) => failedStep(await cachedJob(checks.repo, r.id, { actionsToken: checks.actionsToken || checks.token, cache: cancelReads }))?.name ?? null, annotationsOf: (r) => cachedAnnotations(checks.repo, r.id, { token: checks.token, cache: cancelReads }) }) : commandReds(failures));
     // Every failing job fails the same way on the default branch: not this change's, so no fix pass; the stage ends
     // waiting for those jobs to pass there (`baseWait`, #727), not Blocked.
     if (allOnBase(detail)) {
@@ -2967,7 +2975,7 @@ export function gatewayDecisionFields(records) {
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };
 }
 
-export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, reviewer = null, lfsRequests = [], env = process.env }) {
+export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, faults = null, reviewer = null, lfsRequests = [], env = process.env }) {
   mkdirSync(usageDir, { recursive: true });
   // Each pass's dollars to the millionth, as its ledger entry has them: every figure below is summed from these (#617).
   records = passMillionths(records);
@@ -3070,6 +3078,9 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // sub-agent waiting, idle and other time in it from the harness stream's own times (null parts: its stream has none);
     // absent for a stage that ran no harness pass. Its spend line carries it to the finish card and the report.
     ...(time ? { time } : {}),
+    // The stage's faults (#1110, faults.mjs stageFaults): the fault kinds it met, those no decider could judge, its failed
+    // commands' count and its validation reds' identities. Its progress comment's faults line carries it to the report.
+    ...(faults ? { faults } : {}),
     cache: cacheSummary(records),
     // Copilot: the premium requests and AI credits the stage used (the dollars are the credits at copilot_credit_usd).
     premiumRequests: merged.premiumRequests ?? null,
