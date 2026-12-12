@@ -96,10 +96,15 @@
       }
     },
     "pendulum-report": {
-      "sha256": "2e79e21197e6ae7dd45cb424a4d8b6a7ad7793c2e9f5d9ebca1ac5db78ee5f47",
+      "sha256": "fd22e034711780a119d7f503f30de8c24a33c0d2adc99b1924b8bb92053646a4",
       "lines": 32,
-      "words": 699,
+      "words": 695,
       "files": {
+        "context.md": {
+          "sha256": "8b844ea92fb7c86c86543f7378fda74741f4b4a4f15a5c9b7bb0b143e87f312c",
+          "lines": 20,
+          "words": 698
+        },
         "proposals.md": {
           "sha256": "0f8bc9c0efff6c2fe4ef7e39f857b154753ac1b4f9017e64b04c6453020b7db3",
           "lines": 48,

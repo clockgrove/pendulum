@@ -2507,17 +2507,26 @@ export function localSpendOf(comments, dateIso) {
   return { usd, unknown, byBilling: addBilling(...lines) };
 }
 
-/** One artifact's result.json, or null when it has none; `gh run download` unpacks it, so nothing beyond gh is needed. */
-export async function downloadArtifactResult(repo, artifact, token) {
+/**
+ * One artifact downloaded into a folder of its own, which `read(dir)` reads before it is removed; `gh run download`
+ * unpacks it, so nothing beyond gh is needed. Returns `read`'s value.
+ */
+export async function downloadArtifact(repo, artifact, token, read, { timeoutMs = 120_000 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pendulum-usage-"));
   try {
-    await run("gh", ["run", "download", String(artifact.workflow_run?.id), "-n", artifact.name, "-D", dir, "-R", repo.full], { env: env(token), timeoutMs: 120_000 });
-    const file = [join(dir, "result.json"), join(dir, "usage", "result.json")].find(existsSync);
-    return file ? JSON.parse(readFileSync(file, "utf8")) : null;
+    await run("gh", ["run", "download", String(artifact.workflow_run?.id), "-n", artifact.name, "-D", dir, "-R", repo.full], { env: env(token), timeoutMs });
+    return await read(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/** An artifact's usage record (its result.json, or usage/result.json), or null when it holds none (downloadArtifact). */
+export const downloadArtifactResult = (repo, artifact, token) =>
+  downloadArtifact(repo, artifact, token, (dir) => {
+    const file = [join(dir, "result.json"), join(dir, "usage", "result.json")].find(existsSync);
+    return file ? JSON.parse(readFileSync(file, "utf8")) : null;
+  });
 
 // ------------------------------------------------------------------- jobs
 
