@@ -2,7 +2,7 @@
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { putFiles, readAgentTree } from "./handoff.mjs";
 import { shellQuote } from "./handover.mjs";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import { noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { log } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
+import { noteFault } from "./faults.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
@@ -273,17 +274,27 @@ export async function stageChanges(checkout, start, env = process.env) {
 /**
  * Run one shell command in the checkout with the model secrets scrubbed from its env, in the backend's sandbox (on
  * Actions, as the agent uid). `asRunner`: the repository's `setup`, which may need sudo, runs as the runner uid on a
- * clean default-branch tree Pendulum made, never on branch code.
+ * clean default-branch tree Pendulum made, never on branch code. `started`: whether the command started in its sandbox,
+ * read from the mark its sandbox's first process makes (backend.mjs startMark), so a sandbox that failed to start is
+ * told from a command that failed; null where nothing marks it.
  */
 export async function sh(checkout, command, { timeoutMs, env = process.env, extraEnv = {}, echo = true, asRunner = false, reap = true, probe = null, signal = null } = {}) {
   // A stopped stage starts no command (stop.mjs holdIfStopped): one left running would outlive the stage on a local box.
   await holdIfStopped();
   const childEnv = scrubbedEnv(env, extraEnv);
+  const mark = asRunner ? null : backend(childEnv).sandbox.startMark(childEnv);
   // `probe`: the sandbox probe's file for the violations srt records (lib/probe.mjs); local mode only.
-  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, probe ? { probe } : undefined);
+  const [cmd, args] = asRunner ? ["bash", ["-eo", "pipefail", "-c", command]] : backend(childEnv).sandbox.command(["bash", "-eo", "pipefail", "-c", command], childEnv, { probe, started: mark });
   const r = await exec(cmd, args, { cwd: checkout, env: childEnv, timeoutMs, echo, ...(signal ? { signal } : {}) });
   if (!asRunner && reap) await backend(childEnv).sandbox.reap();
-  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim() };
+  return { ok: r.code === 0 && !r.timedOut, code: r.code, timedOut: r.timedOut, output: `${r.stdout}\n${r.stderr}`.trim(), started: mark ? startedBy(mark) : null };
+}
+
+/** Whether `mark` is there (its own entry, never followed), which it then is not. */
+function startedBy(mark) {
+  const there = !!lstatSync(mark, { throwIfNoEntry: false });
+  rmSync(mark, { force: true });
+  return there;
 }
 
 /**
@@ -370,24 +381,43 @@ export async function runValidation(checkout, commands, opts = {}) {
   const extraEnv = { ...(opts.extraEnv || {}), ...(head ? { GITHUB_SHA: head } : {}), PENDULUM_DB_WRAP: "1" };
   const shOpts = opts;
   for (const group of validationGroups(commands)) {
+    // Commands of one group start side by side, so the paths their sandboxes protect are made first (#1133); where they
+    // cannot be, the group runs all the same, and a sandbox that then fails to start is no command's red (below).
+    if (group.length > 1) await backend(gitEnv).sandbox.beforeGroup(checkout, gitEnv).catch((e) => log(`validation: the sandboxes' protected paths were not made before the group: ${String(e?.message || e).slice(0, 200)}`));
     // Interleaved live output from several commands helps no one; a group's commands report as each ends.
     // Commands of one group run side by side: the agent's leftovers are reaped once the whole group is done.
     const runs = await Promise.all(group.map((command) => sh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false })));
     await backend(shOpts.env || process.env).sandbox.reap();
     const done = runs.map((r, i) => {
       if (r.ok) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "" };
+      // Its sandbox failed before the command started (sh `started`): the stage's sandbox-start fault, never a red.
+      if (r.started === false) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "", sandboxStart: true };
       const lines = failureLines(r.output);
       return { command: group[i], ...r, output: r.output.slice(-20_000), full: withFailureLines(lines, r.output, 256 * 1024), lines, kept: opts.keepDir ? keepOutput(opts.keepDir, group[i], r.output) : null };
     });
     for (const r of done) {
-      if (group.length > 1 || !r.ok) process.stdout.write(`[pendulum] ${r.ok ? "passed" : r.timedOut ? "timed out" : `failed (exit ${r.code})`}: ${r.command}${r.kept ? `; whole output: ${r.kept}` : ""}\n`);
+      if (group.length > 1 || !r.ok) process.stdout.write(`[pendulum] ${r.ok ? "passed" : r.sandboxStart ? "its sandbox did not start" : r.timedOut ? "timed out" : `failed (exit ${r.code})`}: ${r.command}${r.kept ? `; whole output: ${r.kept}` : ""}\n`);
+      if (r.sandboxStart && r.output) process.stdout.write(`[pendulum] the sandbox's own output:\n${r.output.split("\n").slice(-5).map((l) => `  ${l}`).join("\n")}\n`);
       if (r.lines?.length) process.stdout.write(`[pendulum] its failure lines:\n${r.lines.map((l) => `  ${l}`).join("\n")}\n`);
     }
     results.push(...done);
-    const failures = done.filter((r) => !r.ok);
-    if (failures.length) return { green: false, results, failed: failures[0], failures, head };
+    const unstarted = done.filter((r) => r.sandboxStart).map((r) => r.command);
+    if (unstarted.length) noteFault("sandbox-start");
+    const failures = done.filter((r) => !r.ok && !r.sandboxStart);
+    if (failures.length || unstarted.length) return { green: false, results, failed: failures[0] ?? null, failures, head, sandboxStart: unstarted };
   }
-  return { green: true, results, failed: null, failures: [], head };
+  return { green: true, results, failed: null, failures: [], head, sandboxStart: [] };
+}
+
+/**
+ * A validation run whose only failures are sandboxes that did not start (runValidation `sandboxStart`, and no command's
+ * own red) as the stuck end it is: no red of the work's, so no fix pass, and the stage Blocks on Pendulum's cause. Any
+ * other run as it is.
+ */
+export function sandboxStartStuck(v) {
+  if (!v || v.green || !v.sandboxStart?.length || v.failures?.length) return v;
+  const named = v.sandboxStart.map((c) => `\`${c}\``).join(", ");
+  return { ...v, stuck: { reason: `the sandbox did not start ${named}, so ${v.sandboxStart.length > 1 ? "they" : "it"} never ran: Pendulum's sandbox, not the work`, cause: "pendulum", step: "commands" }, command: v.sandboxStart[0], sha: v.head || null };
 }
 
 /**
@@ -416,7 +446,10 @@ export async function runOnBase(checkout, { sha, commands, install = null, tools
       const i = await installDeps(tree, install, { env, timeoutMs: left(), tools });
       if (!i.ok) return { skipped: `the install failed on ${at}` };
     }
-    return { results: (await runValidation(tree, commands, { env, timeoutMs: left(), quiet: true })).results };
+    const v = await runValidation(tree, commands, { env, timeoutMs: left(), quiet: true });
+    // A command whose sandbox did not start says nothing of the commit, nor do the others of its run.
+    if (v.sandboxStart.length) return { skipped: `the sandbox did not start ${v.sandboxStart.map((c) => `\`${c}\``).join(", ")} on ${at}` };
+    return { results: v.results };
   } finally {
     await sh(checkout, `rm -rf ${shellQuote(tree)}`, { env, timeoutMs: left(), echo: false }).catch(() => null);
   }
@@ -468,6 +501,10 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const missing = (unwritten || []).filter((p) => paths.includes(p));
   // No Git LFS smudge (lfs.mjs noSmudge): a media file comes back as its pointer, as Pendulum's other moves leave it.
   const restored = missing.length ? await inBox(noSmudge(["sh", "-c", 'cd "$1" && xargs -0 git checkout -q HEAD --', "sh", checkout]), nul(missing)) : { code: 0 };
+  if (!r.ok && r.started === false) {
+    noteFault("sandbox-start");
+    return { green: false, results: [{ command, ...r, full: "", sandboxStart: true }], failed: null, failures: [], head: start, sandboxStart: [command] };
+  }
   if (!r.ok) return red(r, `regeneration: the command ${r.timedOut ? "timed out" : `exited ${r.code}`}, so the generated files are not regenerated`);
   const wrote = after ? await names(before, after) : null;
   const uncommitted = after ? await names("HEAD", after) : null;

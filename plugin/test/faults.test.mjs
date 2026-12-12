@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { FINDINGS_MAX, harnessMarker, rebaseCostMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { exitsBody, exitsRetire } from "../scripts/lib/reconcile.mjs";
-import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaults, stageStreams } from "../scripts/lib/faults.mjs";
+import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaultKinds, stageFaults, stageStreams } from "../scripts/lib/faults.mjs";
+import { runValidation, sandboxStartStuck } from "../scripts/lib/checkout.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { reportOf } from "./fixtures/report-read.mjs";
@@ -150,6 +151,30 @@ test("faults: the sandbox fault is recorded only on the decision model's answer 
   assert.equal(outage.asked.length, 0);
   // No decider (the route off): unjudged.
   assert.deepEqual(await of({ check: openSandboxCheck({ inputs: { decisionRoute: "off" } }) }), ["unjudged sandbox-start"]);
+});
+
+test("faults: a validation command whose sandbox fails to start is the stage's sandbox-start fault, never a red (#1133)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-start-"));
+  // Two stand-ins for srt on PATH: one whose sandbox never starts (bubblewrap's exit 1 before the command), one that runs it.
+  const srt = (name, body) => {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, "srt"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return { PATH: `${join(dir, name)}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, PENDULUM_LOCAL_SRT: join(dir, "srt.json"), PENDULUM_LOCAL_SRT_GIT: join(dir, "srt-git.json") };
+  };
+  const broken = srt("broken", "exit 1");
+  const working = srt("working", 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"');
+  assert.deepEqual(stageFaultKinds(), []);
+  const v = await runValidation(dir, ["true", "true"], { env: broken, timeoutMs: 60_000, quiet: true });
+  assert.deepEqual([v.green, v.failures, v.failed, v.sandboxStart], [false, [], null, ["true", "true"]]);
+  assert.deepEqual([sandboxStartStuck(v).stuck.cause, sandboxStartStuck(v).stuck.step], ["pendulum", "commands"], "no fix pass: the stage Blocks on Pendulum's cause");
+  // The same exit from a command that started is its red.
+  const red = await runValidation(dir, ["exit 1", "true"], { env: working, timeoutMs: 60_000, quiet: true });
+  assert.deepEqual([red.failures.map((f) => f.command), red.sandboxStart], [["exit 1"], []]);
+  assert.equal(sandboxStartStuck(red), red);
+  // Recorded from structure as it happened: the stage's record has the kind, and the decision model is not asked.
+  const asked = decider("commands_ran");
+  const f = await stageFaults({ streams: [execItem("make", SANDBOX_OUT, 1)], check: asked.check, seen: stageFaultKinds() });
+  assert.deepEqual([f.kinds, f.unjudged, asked.asked.length], [["sandbox-start"], [], 0]);
 });
 
 test("faults: a validation red in several Objectives is named by its check, failed step and annotated test, and a different test is another red", async () => {

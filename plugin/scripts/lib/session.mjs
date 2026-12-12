@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { backend, spendInProgress, stageRoute } from "./backend.mjs";
-import { runValidation } from "./checkout.mjs";
+import { runValidation, sandboxStartStuck } from "./checkout.mjs";
 import { withFailureLines } from "./failure-lines.mjs";
 import { planExitAsked } from "./ledger.mjs";
 import { EXIT_ASK_MIN_MS, SESSION_TOTALS_FILE, copilotCreditUsd, decisionSpend, finalText, reservedSpend, openPasses, passesRunning, runHarness, seedSessionTotal, setStageBilling, stagePasses, stageSpendNow, stageSpendSoFar, UsageLimitReached } from "./harness.mjs";
@@ -2355,7 +2355,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   };
   for (;;) {
     passes += 1;
-    const v = await validate();
+    // A pass whose only failures are sandboxes that did not start ends stuck (#1133): no red of the work's.
+    const v = sandboxStartStuck(await validate());
     if (v.aborted || signal?.aborted) return { green: false, aborted: true, passes: passes - 1, lastOutput: "", usage };
     // Each check's result on the head, as the checks name it (cross-os.mjs legsLine), once per pass that read them.
     if (lastRead && checks?.resultLine && onPhase) await onPhase(checks.resultLine(lastRead.sha, lastRead.runs), { step: "ci", sha: lastRead.sha, [checks.flag || "crossOs"]: true, result: checks.resultLine(lastRead.sha, lastRead.runs) });

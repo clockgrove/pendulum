@@ -138,7 +138,7 @@ import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { plannedFiles, stageTends } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
-import { faultsMarker, openSandboxCheck, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
+import { faultsMarker, openSandboxCheck, stageFaultKinds, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { GATEWAY } from "./lib/adapters/decider.mjs";
 import { crossOsChecks } from "./lib/cross-os.mjs";
@@ -1478,7 +1478,7 @@ async function main() {
       const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
       // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
       // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
-      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), issue, repo }).catch((e) => {
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), seen: stageFaultKinds(), issue, repo }).catch((e) => {
         log(`faults: ${String(e?.message || e).slice(0, 120)}`);
         return null;
       });

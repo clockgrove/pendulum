@@ -4,6 +4,8 @@
 //   Copilot's sandbox). No harness reports it as structure: each gives the failed command an exit code and its output
 //   (Codex `exit_code` 1 and `status` failed, the same as any failing command; Claude Code `is_error`; Copilot `success`
 //   false), so the decision model classifies the failed commands' outputs once, at the stage's end (openSandboxCheck).
+//   Pendulum's own validation commands mark their start in their sandbox (checkout.mjs sh), so one whose sandbox did
+//   not start is noted as it happens (noteFault), never asked about and never a red.
 // - the validation reds the stage saw, each by its structured identity: a failing command as the repository configures
 //   it, or a failing check, its failed step and each failing test the runner annotated (path and title), never by the
 //   failure's text.
@@ -177,6 +179,15 @@ export function openSandboxCheck({ inputs = {}, env = process.env, home = homedi
 
 // ------------------------------------------------------------------ validation reds
 
+/** The fault kinds this stage met that Pendulum read from structure itself (noteFault), each once. */
+const SEEN = new Set();
+/** Record that the stage met fault `kind` (FAULT_KINDS), as Pendulum read it: a validation command's sandbox that did not start. */
+export const noteFault = (kind) => {
+  if (FAULT_KINDS.includes(kind)) SEEN.add(kind);
+};
+/** The fault kinds noted so far. */
+export const stageFaultKinds = () => [...SEEN];
+
 /** The reds this stage's validation saw (noteRed), each identity once, in the order first seen. */
 const REDS = new Map();
 /** One red's identity as a key: its command, or its check, failed step and test (path, title). */
@@ -212,16 +223,17 @@ export async function checkReds(runs, { stepOf, annotationsOf }) {
 // ------------------------------------------------------------------ the record
 
 /**
- * The stage's faults record: `kinds` (FAULT_KINDS the stage met), `unjudged` (those a decider could not judge: none
- * answering, a failed call, an answer below the floor, a stage ending on an outage or stopped), `failed` (the commands
- * its harness reported failed) and `reds` (its validation reds' identities). The sandbox question is asked only when a
- * command failed, never through an outage nor once the stage was stopped (`stopped`): a stop's end is bounded
- * (stop.mjs STOP_EXIT_MS), so it waits on no decision call. `signal`, the stage's stop, ends a call in flight.
+ * The stage's faults record: `kinds` (FAULT_KINDS the stage met: those Pendulum noted itself, `seen`, and the decider's),
+ * `unjudged` (those a decider could not judge: none answering, a failed call, an answer below the floor, a stage ending
+ * on an outage or stopped), `failed` (the commands its harness reported failed) and `reds` (its validation reds'
+ * identities). The sandbox question is asked only when a command failed and the kind is not already seen, never through
+ * an outage nor once the stage was stopped (`stopped`): a stop's end is bounded (stop.mjs STOP_EXIT_MS), so it waits on
+ * no decision call. `signal`, the stage's stop, ends a call in flight.
  */
-export async function stageFaults({ streams = [], check = null, outage = false, stopped = false, signal = null, reds = [], issue = null, repo = null } = {}) {
+export async function stageFaults({ streams = [], check = null, outage = false, stopped = false, signal = null, reds = [], seen = [], issue = null, repo = null } = {}) {
   const failed = failedCommands(streams);
-  const record = { kinds: [], unjudged: [], failed: failed.length, reds };
-  if (!failed.length) return record;
+  const record = { kinds: FAULT_KINDS.filter((k) => seen.includes(k)), unjudged: [], failed: failed.length, reds };
+  if (!failed.length || record.kinds.includes("sandbox-start")) return record;
   const a = outage || stopped || signal?.aborted || !check?.judge ? null : await check.judge(failed, { issue, repo, signal });
   if (a?.verdict === "sandbox_failed") record.kinds.push("sandbox-start");
   else if (a?.verdict !== "commands_ran") record.unjudged.push("sandbox-start");

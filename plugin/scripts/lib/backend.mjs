@@ -3,7 +3,9 @@
 // Two backends implement them: `actions`, a hosted runner (the default), and `local`, a developer's box
 // (lib/local.mjs). A stage asks backend() rather than testing for local mode itself, so a third backend is one
 // more entry here.
-import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, srtConfined } from "./local.mjs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { GitRefusal, checkGitState, clearHarnessConfig, gitDirChanged, pinGitState, hasLocalLabel, isLocal, localSandbox, protectTrees, restoreCwd, srtConfined } from "./local.mjs";
 import { agentUser, asAgent, exec, reapAgent } from "./proc.mjs";
 import { ROUTES, deniedHostsFix } from "./logic.mjs";
 import { input } from "./inputs.mjs";
@@ -81,6 +83,10 @@ const ACTIONS = {
     },
     /** After an agent run, every process the agent uid left behind is killed. */
     reap: () => reapAgent(),
+    /** No command's start is marked here (checkout.mjs sh): the agent uid's commands start as any process does. */
+    startMark: () => null,
+    /** Nothing is made before commands run side by side: no sandbox here makes a mount point per command. */
+    beforeGroup: async () => {},
     /**
      * Not every agent run of a stage ends alone: the reap after a run in the main lane kills the main lane's runs (proc.mjs
      * laneReap), so the install never runs beside the reviewer here (review.mjs).
@@ -138,12 +144,14 @@ const LOCAL = {
      * with PENDULUM_LOCAL_DB=1 validation gets a fresh Postgres inside it (plugin/bin/pendulum-db). `--` ends srt's own
      * options (srt has a -c of its own). A writable directory swapped for a symlink is refused first.
      */
-    command: (inner, env, { probe = null } = {}) => {
+    command: (inner, env, { probe = null, started = null } = {}) => {
       if (!env.PENDULUM_LOCAL_SRT) return [inner[0], inner.slice(1)];
       localSandbox(env);
       // srt points TMPDIR at /tmp/claude, writable in every srt sandbox on the box; the stage's own one goes back in.
       const tmp = env.TMPDIR ? ["env", `TMPDIR=${env.TMPDIR}`] : [];
-      const rest = [...tmp, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
+      // `started` (startMark): the sandbox's first process makes it, then runs the command.
+      const mark = started ? ["sh", "-c", ': > "$0" && exec "$@"', started] : [];
+      const rest = [...tmp, ...mark, ...(env.PENDULUM_LOCAL_DB === "1" && env.PENDULUM_DB_WRAP === "1" ? ["pendulum-db"] : []), ...inner];
       // The sandbox probe (lib/probe.mjs): the same settings through srt's library, its violations written to `probe`.
       if (probe) return [process.execPath, [PROBE_SRT, env.PENDULUM_LOCAL_SRT, probe, "--", ...rest]];
       return ["srt", ["-s", env.PENDULUM_LOCAL_SRT, "--", ...rest]];
@@ -187,6 +195,23 @@ const LOCAL = {
     outer: (env) => env.PENDULUM_LOCAL_SRT_HARNESS || null,
     /** The harness's process group is killed when it exits (proc.mjs exec `group`); nothing else is left to reap. */
     reap: async () => {},
+    /**
+     * Where a sandboxed command (`command`'s `started`) marks that it started, a fresh name in the stage's temp directory,
+     * which its sandbox may write; null without srt. srt exits with the command's own status, and as bubblewrap's 1 when
+     * the sandbox fails to start, so the status cannot tell the two apart; the mark can (checkout.mjs sh).
+     */
+    startMark: (env) => (env.PENDULUM_LOCAL_SRT && env.TMPDIR ? join(env.TMPDIR, `.pendulum-started-${randomBytes(8).toString("hex")}`) : null),
+    /**
+     * Before commands start side by side in `tree` (checkout.mjs runValidation, #1133): every absent path their sandboxes
+     * write-protect there and in the clone made first (local.mjs protectTrees), so no srt makes a mount point that another
+     * srt's sandbox could lose as it starts. In Pendulum's git sandbox, started outside both (restoreCwd): srt's own denies
+     * are relative to its working directory, and would cover the paths it makes.
+     */
+    beforeGroup: async (tree, env) => {
+      if (!env.PENDULUM_LOCAL_SRT) return;
+      const trees = [...new Set([tree, localSandbox(env)?.clone].filter(Boolean))];
+      await protectTrees(trees, (inner) => exec(...LOCAL.sandbox.git(inner, env), { env, cwd: restoreCwd(trees, env) }));
+    },
     /** Each harness run ends alone (its own process group) and nothing is reaped after it: two may overlap (#906). */
     apart: true,
     /** A foundation Objective's two review passes run at once (#906): every run here is apart. */
