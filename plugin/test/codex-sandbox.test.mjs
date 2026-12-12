@@ -39,7 +39,7 @@ test("Codex on a runner: its own sandbox with local mode's profile fitted to the
   for (const root of [CLONE, AGENT.tmp, ...["/.npm", "/.cache", "/.local/share/pnpm", "/.bun", "/.yarn"].map((p) => AGENT.home + p)]) assert.ok(profile.includes(`"${root}"=true`), `${root}: a writable root`);
   assert.ok(!profile.includes(`"${AGENT.home}"=true`), "never the agent's home: its start-up files and Codex's own state stay unwritable");
   assert.ok(!profile.includes('"/proc"'), "no /proc deny on a runner: the PID namespace hides every process outside the sandbox, and the probe checks it");
-  assert.ok(profile.includes('".git/config"="read"') && profile.includes('".git/hooks"="read"'));
+  assert.ok(profile.includes(`"${CLONE}/.git/config"="read"`) && profile.includes(`"${CLONE}/.git/hooks"="read"`) && profile.includes(`"${CLONE}/.git"="write"`));
   assert.ok(profile.includes(`"${CLONE}/.codex"="read"`) && profile.includes(`"${CLONE}/.git/commondir"="read"`));
   assert.ok(profile.includes(`"${CLONE}/.git/info"="read"`), "no command renames .git/info to put an attributes file of its own there");
   assert.ok(!profile.includes(`"${CLONE}/.claude"`), "an absent path is left out: Codex's sandbox refuses one");
@@ -64,6 +64,15 @@ test("local mode's Codex profile is unchanged: credential stores denied under th
   assert.ok(c["permissions.pendulum"].includes('"/h/.ssh"="deny"') && c["permissions.pendulum"].includes('"/h/.codex/auth.json*"="deny"'));
   assert.ok(!c["permissions.pendulum"].includes("/nope-clone/.codex"), "absent here");
   assert.equal(c["shell_environment_policy.set"], undefined);
+});
+
+test("Codex's .git rules name the clone's .git only; no rule is relative to every workspace root (#1098)", () => {
+  const profile = configOf(codexLocalConfig({ clone: "/c", home: "/h", addDirs: ["/stage-tmp", "/npm-cache"] }))["permissions.pendulum"];
+  // Relative to the workspace roots a rule reaches the temp directory and the caches, where Codex's passing .git mount point races it.
+  const pairs = (text) => Object.fromEntries([...text.matchAll(/"([^"]*)"="(\w+)"/g)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(pairs(profile.slice(profile.indexOf('":workspace_roots"={')).split("}")[0]), { ".": "write" });
+  const rules = Object.fromEntries(Object.entries(pairs(profile)).filter(([p]) => p.split("/").includes(".git")));
+  assert.deepEqual(rules, { "/c/.git": "write", "/c/.git/hooks": "read", "/c/.git/config": "read" });
 });
 
 test("a ~/.bashrc planted in the agent's home never runs at the next Codex start; Codex's state is made afresh", async () => {

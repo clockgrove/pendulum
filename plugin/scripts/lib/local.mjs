@@ -1537,10 +1537,12 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
   // that has no .git.
   // `exists`: on a runner the checkout is the agent's (700), so what is there is listed as the agent (codex-runner.mjs).
   const ro = [...(clone ? codexReadOnly(clone).filter(exists) : []), ...readOnly, ...pendulumCodeDirs(home)].map((p) => `${tq(p)}="read"`);
+  // The clone's .git writable for commits, its hooks and config not: by absolute path, on the clone only (codexGitRules).
+  const git = clone ? codexGitRules(clone) : [];
   const roots = addDirs.map((d) => `${tq(d)}=true`);
   // Host names only (sandboxHosts): Codex's proxy ignores an entry's port, so `127.0.0.1:N` would admit every port (#108).
   const net = sandboxHosts(domains).map((d) => `${tq(d)}="allow"`);
-  const profile = `{extends=":read-only",workspace_roots={${roots.join(",")}},filesystem={${[...deny, ...ro, `":workspace_roots"={"."="write",".git"="write",".git/hooks"="read",".git/config"="read"}`].join(",")}},network={enabled=true,mode="full",allow_local_binding=true,domains={${net.join(",")}}}}`;
+  const profile = `{extends=":read-only",workspace_roots={${roots.join(",")}},filesystem={${[...deny, ...git, ...ro, `":workspace_roots"={"."="write"}`].join(",")}},network={enabled=true,mode="full",allow_local_binding=true,domains={${net.join(",")}}}}`;
   // allow_local_binding: the repository's own test servers on 127.0.0.1 (a loopback Postgres). Codex's sandbox has its own
   // network namespace, so the host's loopback services stay out of reach (checked: a host server refused).
   return [
@@ -1559,6 +1561,16 @@ export function codexLocalConfig({ domains = LOCAL_DOMAINS, clone = null, addDir
     ...(commandEnv ? [`shell_environment_policy.set={${Object.entries(commandEnv).map(([k, v]) => `${k}=${tq(v)}`).join(",")}}`] : []),
   ].flatMap((c) => ["-c", c]);
 }
+
+/**
+ * Codex's rules for the clone's .git: writable, its hooks and config read-only. Never relative to the workspace roots
+ * (#1098): there they apply to the stage's temp directory and the package caches too, which have no .git, and Codex
+ * makes a `.git` mount point in each of those for the length of every command. A command started meanwhile sees that
+ * `.git`, is given its absent `.git/config` and `.git/hooks` to mount, and bubblewrap fails before it runs ("Can't get
+ * type of source <stage temp>/.git/config"). The main thread and its sub-agents run commands at once, so a work stage
+ * met this at random. An absent hooks or config is still covered: Codex masks an absent read-only path.
+ */
+const codexGitRules = (clone) => [`${tq(join(clone, ".git"))}="write"`, ...[join(clone, ".git", "hooks"), join(clone, ".git", "config")].map((p) => `${tq(p)}="read"`)];
 
 /** The checkout's paths Codex's sandbox keeps read-only where they exist: its harness configuration and git's own. */
 // .git/info itself too: a command that could rename it would put an attributes file of its own in its place.
