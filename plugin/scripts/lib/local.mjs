@@ -19,17 +19,19 @@ import { exec } from "./proc.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { releasesDir } from "./release.mjs";
 import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
+import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
 
 /**
  * Pendulum's own code on this machine that a serve may run (lib/release.mjs releasesDir), and the adapters' SDKs a
- * Pendulum process imports with a vendor's credentials (lib/adapters/vercel-sdk.mjs): no sandbox may write either. Every
+ * Pendulum process imports with a vendor's credentials (lib/adapters/vercel-sdk.mjs), and the Git LFS objects every
+ * stage's checkout is given (lib/lfs-store.mjs): no sandbox may write any of them. Every
  * sandbox only writes where it is told to, so this is already out of reach; it is named in each one's write denials too,
  * so a later widening of what a sandbox may write cannot take it in. Named only when it is there: a sandbox cannot bind
  * a path that does not exist, and none can create it (none may write ~/.cache/pendulum).
  */
-export const pendulumCodeDirs = (home = homedir()) => [releasesDir(home), dirname(sdkCacheDir(home))].filter((d) => existsSync(d));
+export const pendulumCodeDirs = (home = homedir()) => [releasesDir(home), dirname(sdkCacheDir(home)), lfsStoreRoot(home)].filter((d) => existsSync(d));
 
 /** The routing label: an Objective carrying it belongs to a developer's local loop, and the Actions path leaves it alone. */
 export const LOCAL_LABEL = "pendulum:local";

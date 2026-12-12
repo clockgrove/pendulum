@@ -597,11 +597,10 @@ A first setup runs the probe once at its end.
 Work starts meanwhile; on a sandbox gap, that work is stopped and Blocked naming it, and new work waits until the inputs change.
 Reviews never wait; resumed work meets a found gap too.
 
-### Git LFS media is uploaded by Pendulum, not the sandbox
+### Pendulum moves Git LFS media
 
-The sandbox cannot reach LFS storage, so the harness only commits media.
-Pendulum's push checks each new object against its pointer and uploads it to the repository's own GitHub LFS endpoint, whatever `.lfsconfig` says.
-It Blocks when the branch's media exceeds `PENDULUM_LOCAL_MEDIA_MAX_MB` (500).
+- **Download:** what the commit's `.lfsconfig` includes (`lfs.fetchinclude`, `lfs.fetchexclude`); others stay pointers. `~/.cache/pendulum/lfs` keeps them for every stage, safe to delete.
+- **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's own LFS endpoint, whatever `.lfsconfig` says.
 
 ### No harness loads code-running configuration from the clone
 

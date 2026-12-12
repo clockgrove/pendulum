@@ -27,6 +27,34 @@ export async function lfsVersion(env = process.env) {
 }
 
 /**
+ * What the `.lfsconfig` at commit `rev` declares for a default fetch (#1074): {include, exclude}, the values of
+ * `lfs.fetchinclude` and `lfs.fetchexclude`, "" for one it does not set. Read by git from the commit (`git config
+ * --blob`), never from a working tree, and only those two keys. `git(args)` runs git in the repository.
+ */
+export async function fetchDeclaration(git, rev) {
+  const declared = async (key) => {
+    const r = await git(["config", "--blob", `${rev}:.lfsconfig`, "--get", key]);
+    return r.code === 0 ? String(r.stdout).trim() : "";
+  };
+  return { include: await declared("lfs.fetchinclude"), exclude: await declared("lfs.fetchexclude") };
+}
+
+/**
+ * The Git LFS files in `rev`'s tree that `include` and `exclude` keep, matched by git-lfs itself (`git lfs ls-files
+ * --json --include --exclude`, git-lfs 3.2 or later; it applies no fetch setting by itself and downloads nothing):
+ * [{name, oid, size}], every file when both are "". null when git-lfs could not list them.
+ */
+export async function fetchListed(git, rev, { include = "", exclude = "" } = {}) {
+  const r = await git(["lfs", "ls-files", "--json", ...(include ? [`--include=${include}`] : []), ...(exclude ? [`--exclude=${exclude}`] : []), rev]);
+  if (r.code !== 0 || r.truncated) return null;
+  try {
+    return (JSON.parse(r.stdout).files || []).map((f) => ({ name: f.name, oid: f.oid, size: Number(f.size) || 0 }));
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The Git LFS files a default fetch of `rev` brings (#1074): the pointers in its tree that the `.lfsconfig` at that
  * commit includes (`lfs.fetchinclude`, `lfs.fetchexclude`; neither set: all of them). Read from the tree alone, with
  * nothing downloaded: the declaration by git (`git config --blob`, so a working tree's own copy never counts), the
@@ -37,30 +65,20 @@ export async function lfsVersion(env = process.env) {
  */
 export async function defaultFetch(checkout, rev = "HEAD", { env = process.env } = {}) {
   const git = (args) => exec("git", ["-C", checkout, ...args], { env, maxBytes: 256 * 1024 * 1024 }).catch(() => ({ code: 1, stdout: "" }));
-  const declared = async (key) => {
-    const r = await git(["config", "--blob", `${rev}:.lfsconfig`, "--get", key]);
-    return r.code === 0 ? String(r.stdout).trim() : "";
-  };
   const listed = async (filters) => {
-    const r = await git(["lfs", "ls-files", "--json", ...filters, rev]);
-    if (r.code !== 0 || r.truncated) return null;
-    let files;
-    try {
-      files = JSON.parse(r.stdout).files || [];
-    } catch {
-      return null;
-    }
+    const files = await fetchListed(git, rev, filters);
+    if (!files) return null;
     const sizes = new Map();
-    for (const f of files) sizes.set(f.oid, Number(f.size) || 0);
+    for (const f of files) sizes.set(f.oid, f.size);
     let bytes = 0;
     for (const n of sizes.values()) bytes += n;
     return { files: files.length, bytes };
   };
-  const [include, exclude] = [await declared("lfs.fetchinclude"), await declared("lfs.fetchexclude")];
-  const all = await listed([]);
+  const { include, exclude } = await fetchDeclaration(git, rev);
+  const all = await listed({});
   if (!all) return null;
   if (!include && !exclude) return { ...all, include, exclude, all };
-  const kept = await listed([...(include ? [`--include=${include}`] : []), ...(exclude ? [`--exclude=${exclude}`] : [])]);
+  const kept = await listed({ include, exclude });
   return kept ? { ...kept, include, exclude, all } : null;
 }
 
