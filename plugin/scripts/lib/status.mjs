@@ -9,12 +9,12 @@
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
-import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, openBlockersOf, setSelf, spendParts } from "./logic.mjs";
+import { STATE_LABELS, blockCauseOf, blockReasonOf, dependenciesRefused, evaluateChecks, issueRepo, lastRecord, latestByName, marker as pendulumMarker, openBlockersOf, rebaseTally, setSelf, spendParts } from "./logic.mjs";
 import { pendulumOwn } from "./finish-card.mjs";
 import { DRAFT_LABEL } from "./stop.mjs";
 import { LOCAL_LABEL, workflowEnv } from "./local.mjs";
 import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
-import { overlapOf } from "./overlap.mjs";
+import { WAIT_KINDS, overlapOf } from "./overlap.mjs";
 import { labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
 import { HANDOVER_LABEL } from "./handover.mjs";
@@ -140,11 +140,17 @@ export function blockedReasonOf(comments, number, own) {
 /** The newest of `comments` that is Pendulum's own (`own`) and whose body starts with `prefix`. */
 const newestOwn = (comments, own, test) => (comments || []).filter((c) => own(c) && test(String(c.body || ""))).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)).at(-1) ?? null;
 
+/** The stage kinds a progress comment's `stage` record names (progress-card.mjs stageRecord). */
+const STAGE_KINDS = new Set(["work", "rebase", "review", "merge"]);
+
 /**
- * Objective `number`'s stage as its newest progress comment of Pendulum's own (`own`) records it: {stage, ended (the
- * final spend line's exit; null while it runs), step (the Now row's words, from its record: progress-card.mjs nowRecord;
- * null between steps), since (the step's start, ISO; null when unrecorded), asOf (the comment's last write), url}; null
- * when there is none.
+ * Objective `number`'s stage as its newest progress comment of Pendulum's own (`own`) records it: {stage, kind (the
+ * running stage's kind as its headline names it: work, rebase, review or merge, from its record: progress-card.mjs
+ * stageRecord; null when ended or unrecorded), rebase (for a running rebase: `{number}`, which send-back rebase of the
+ * Objective it is, from the ended ones' rebase lines before it: logic.mjs rebaseTally), ended (the final spend line's
+ * exit; null while it runs), step (the Now row's words, from its record: progress-card.mjs nowRecord; null between
+ * steps), since (the step's start, ISO; null when unrecorded), asOf (the comment's last write), url}; null when there is
+ * none.
  */
 export function progressNowOf(comments, number, own) {
   const marker = new RegExp(`^<!-- pendulum:${number}:progress:(work|review):[^\\n]* -->`);
@@ -152,7 +158,23 @@ export function progressNowOf(comments, number, own) {
   if (!c) return null;
   const parts = spendParts(c.body);
   const now = lastRecord(c.body, "now");
-  return { stage: marker.exec(c.body)[1], ended: parts && !parts.running ? (parts.exit ?? null) : null, step: typeof now?.step === "string" ? plain(now.step, 300) : null, since: typeof now?.since === "string" ? now.since : null, asOf: c.updated_at ?? c.created_at ?? null, url: c.html_url ?? null };
+  const ended = parts && !parts.running ? (parts.exit ?? null) : null;
+  const recorded = lastRecord(c.body, "stage")?.kind;
+  const kind = !ended && STAGE_KINDS.has(recorded) ? recorded : null;
+  const rebase = kind === "rebase" ? { number: rebaseTally((comments || []).filter((x) => x !== c), number, own).count + 1 } : null;
+  return { stage: marker.exec(c.body)[1], kind, rebase, ended, step: typeof now?.step === "string" ? plain(now.step, 300) : null, since: typeof now?.since === "string" ? now.since : null, asOf: c.updated_at ?? c.created_at ?? null, url: c.html_url ?? null };
+}
+
+/**
+ * The newest send-back's count on a PR, from its notice of Pendulum's own (`own`) among the PR's `comments`
+ * (session.mjs rebaseNotice's `sendback` record): `{n, limit}`, the n-th send-back of the `rebase_limit` window; null
+ * when none records it.
+ */
+export function sendBackOf(comments, number, own) {
+  const prefix = pendulumMarker(number, "rebase").replace(/ -->$/, ":");
+  const c = newestOwn(comments, own, (b) => b.startsWith(prefix) && !!lastRecord(b, "sendback"));
+  const r = c ? lastRecord(c.body, "sendback") : null;
+  return Number.isInteger(r?.n) && Number.isInteger(r?.limit) ? { n: r.n, limit: r.limit } : null;
 }
 
 /** The label of the Question state (logic.mjs STATE_LABELS); its last `labeled` event dates the current Question. */
@@ -201,9 +223,11 @@ const unknownNow = (why) => ({ kind: "unknown", why });
  * issues that block it, each `#n`, or `owner/name#n` in another repository: logic.mjs blockerName), running (the
  * repository's Running Objectives), max (max_concurrent)}; a fact that could not be read is `{unknown: why}`, and a
  * decision that needs it is unknown too, never a guess. Returns one of:
- * - `running`: {stage, step, since, asOf, url, ended} (ended: the stage's exit, no stage has posted since);
- * - `waiting-on`: {issue, issues, why, since, url}: a sibling's merge Pendulum's overlap note records, or an open
- *   dependency (blocked by); each issue named as blockers are;
+ * - `running`: {stage, kind, rebase, step, since, asOf, url, ended} (ended: the stage's exit, no stage has posted since;
+ *   kind and rebase: progressNowOf's, a rebase's `sendBack` the PR's newest send-back count, sendBackOf: `f.sendBack`);
+ * - `waiting-on`: {issue, issues, why, since, url, wait, on}: a sibling's PR ahead in the merge order that Pendulum's
+ *   overlap note records (`wait` its kind: rebasewait, mergewait or turnwait, overlap.mjs WAIT_KINDS; `on` the sibling's
+ *   PR), or an open dependency (blocked by); each issue named as blockers are;
  * - `check-waiting`: {check, sha, since, reported, pr}: a required check pending (since its oldest pending run's start),
  *   or not reported yet while a workflow run on the head goes on (since that run's creation);
  * - `check-no-run`: {check, checks, sha, pushedAt, pr}: a required check with no check run or status on the head, and no
@@ -224,16 +248,27 @@ export function nowOf(f) {
     const p = f.progress;
     if (unread(p)) return unknownNow(`the progress comment: ${unread(p)}`);
     if (!p) return unknownNow("no progress comment of Pendulum's own on the issue");
-    return { kind: "running", stage: p.stage, step: p.ended ? null : p.step, since: p.ended ? null : p.since, asOf: p.asOf, url: p.url, ended: p.ended };
+    const rebase = p.rebase ? { ...p.rebase, sendBack: unread(f.sendBack) ? null : (f.sendBack ?? null) } : null;
+    return { kind: "running", stage: p.stage, stageKind: p.kind ?? null, rebase, step: p.ended ? null : p.step, since: p.ended ? null : p.since, asOf: p.asOf, url: p.url, ended: p.ended };
   }
   if (f.state === "In review") return reviewNow(f);
   return queuedNow(f);
 }
 
+/** Whether the overlap note `w` (overlapOf) says the Objective waits in the merge order (overlap.mjs WAIT_KINDS). */
+const orderWait = (w) => WAIT_KINDS.includes(w?.kind) && !!w.on;
+const sibling = (w) => `#${w.on}${w.pr ? ` (PR #${w.pr})` : ""}`;
+/** What each merge-order wait holds, in words (Pendulum's overlap note records it). */
+const ORDER_WHY = {
+  rebasewait: (w) => `its rebase waits for ${sibling(w)}, ready first, which its change conflicts with (Pendulum's overlap note)`,
+  mergewait: (w) => `its merge waits for ${sibling(w)}, ready first, which its change conflicts with (Pendulum's overlap note)`,
+  turnwait: (w) => `it waits its turn behind ${sibling(w)}, ready first: the default branch requires up-to-date branches and has no merge queue (Pendulum's overlap note)`,
+};
+
 function reviewNow(f) {
   if (unread(f.wait)) return unknownNow(`Pendulum's overlap note: ${unread(f.wait)}`);
   const w = f.wait;
-  if ((w?.kind === "waits" || w?.kind === "rebasewait") && w.on) return { kind: "waiting-on", issue: `#${w.on}`, issues: [`#${w.on}`], why: w.kind === "waits" ? `its review waits for #${w.on} to merge (Pendulum's overlap note)` : `its rebase waits for #${w.on} to merge first (Pendulum's overlap note)`, since: iso(w.since), url: w.url ?? null };
+  if (orderWait(w)) return { kind: "waiting-on", issue: `#${w.on}`, issues: [`#${w.on}`], why: ORDER_WHY[w.kind](w), since: iso(w.since), url: w.url ?? null, wait: w.kind, on: w.pr ?? null };
   for (const [k, what] of [["pr", "its PR"], ["required", "the required checks"]]) if (unread(f[k])) return unknownNow(`${what}: ${unread(f[k])}`);
   if (!f.pr) return unknownNow(`no open PR from pendulum/${f.number}`);
   const pr = f.pr.number;
@@ -453,8 +488,9 @@ function* getPages(budget, read, path, extra = {}) {
 
 /**
  * The facts each Objective's now line needs (nowOf), read in the order its state decides on them, and nothing it does
- * not: Pendulum's own comments for a Running, Question or In-review one; for an In-review one with no sibling wait, its
- * PR (the open one from `pendulum/<n>`), its base's required checks (once per base), the check runs and statuses on its
+ * not: Pendulum's own comments for a Running, Question or In-review one; for any but a Queued one, its open PR (from
+ * `pendulum/<n>`: its opening time is the row's `openPr`); for a running rebase, that PR's comments (its send-back
+ * count, sendBackOf); for an In-review one with no sibling wait, its base's required checks (once per base), the check runs and statuses on its
  * head, then only when a required check has none, the head's workflow runs and, with none going, the head's push (the
  * branch's activity); for a Queued one, its open dependencies, then the repository's max_concurrent (once: the default
  * branch's workflow, under the repository variable). Sets each row's `now`.
@@ -476,11 +512,21 @@ function* nowReads(repo, objectives, open, { budget, own, commentsOf }) {
       if (o.state === "Question") f.question = !ok ? cs : unread(events) ? events : questionOf(cs, n, own, labeledAtIn(events, QUESTION_LABEL));
       if (o.state === "In review") f.wait = ok ? overlapOf(cs, n, own) : cs;
     }
-    // In review, no sibling wait recorded: its PR and the required checks on its head.
-    if (o.state === "In review" && !unread(f.wait) && !(f.wait?.kind === "waits" || f.wait?.kind === "rebasewait")) {
+    // Its open PR (from pendulum/<n>), in any state but Queued: when it was opened, on the now line.
+    let p = null;
+    if (o.state !== "Queued") {
       const prs = yield* getPages(budget, "pulls", `repos/${repo.full}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:pendulum/${n}`)}`, { issue: n });
-      const p = Array.isArray(prs) ? prs.find((x) => x?.head?.ref === `pendulum/${n}` && x.state !== "closed") : null;
+      p = Array.isArray(prs) ? (prs.find((x) => x?.head?.ref === `pendulum/${n}` && x.state !== "closed") ?? null) : null;
       f.pr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, sha: p.head.sha, base: p.base?.ref } : null) : prs;
+      o.openPr = Array.isArray(prs) ? (p ? { number: p.number, url: p.html_url ?? null, openedAt: p.created_at ?? null } : null) : prs;
+    }
+    // A running rebase: the PR's newest send-back notice, for its count in the rebase_limit window.
+    if (p && f.progress?.kind === "rebase") {
+      const pcs = yield* getPages(budget, "pr-comments", `repos/${repo.full}/issues/${p.number}/comments`, { issue: p.number });
+      f.sendBack = Array.isArray(pcs) ? sendBackOf(pcs, n, own) : pcs;
+    }
+    // In review, no sibling wait recorded: the required checks on its PR's head.
+    if (o.state === "In review" && !unread(f.wait) && !orderWait(f.wait)) {
       if (p) {
         if (!required.has(p.base.ref)) {
           const branch = encodeURIComponent(p.base.ref);
@@ -572,14 +618,27 @@ function reasonText(r) {
 }
 const at = (t, none = "an unknown time") => t ?? none;
 const short = (sha) => codeSpan(String(sha).slice(0, 7));
-/** An Objective's now line (nowOf's value) in words; `o` its row (a Blocked one's reason, its route). */
+/** An Objective's now line (nowOf's value) in words, with its open PR's opening time; `o` its row (a Blocked one's reason, its route, its `openPr`). */
 export function nowText(o) {
+  const opened = o.openPr && !unread(o.openPr) ? `; PR #${o.openPr.number} opened ${at(o.openPr.openedAt)}` : "";
+  return `${nowWords(o)}${opened}`;
+}
+
+/** A running stage's kind in words: a rebase with which of the Objective's it is and its send-back's count. */
+function stageWords(n) {
+  if (!n.stageKind) return `${n.stage} stage`;
+  if (n.stageKind !== "rebase") return `${n.stageKind} stage`;
+  const sent = n.rebase?.sendBack ? `, send-back ${n.rebase.sendBack.n} of ${n.rebase.sendBack.limit} in the rebase_limit window` : "";
+  return `rebase stage (rebase ${n.rebase?.number ?? "?"} of this Objective${sent})`;
+}
+
+function nowWords(o) {
   const n = o.now ?? { kind: "unknown", why: "not read" };
   const pr = n.pr ? ` (PR #${n.pr})` : "";
   switch (n.kind) {
     case "running":
       if (n.ended) return `its ${n.stage} stage ended (${n.ended}); no stage has posted since (progress comment as of ${at(n.asOf)}, ${n.url})`;
-      return `${n.stage} stage, ${n.step ? `${codeSpan(n.step)} since ${at(n.since)}` : "between steps"} (progress comment as of ${at(n.asOf)}, ${n.url})`;
+      return `${stageWords(n)}, ${n.step ? `${codeSpan(n.step)} since ${at(n.since)}` : "between steps"} (progress comment as of ${at(n.asOf)}, ${n.url})`;
     case "waiting-on":
       return `waiting on ${n.issues.join(", ")}: ${n.why}${n.since ? ` since ${n.since}` : ""}${n.url ? ` (${n.url})` : ""}`;
     case "check-waiting":

@@ -66,8 +66,8 @@ Each Objective's **now** line is the one fact it is on, from Pendulum's own reco
 
 | `kind` | State | What it says | Read from |
 | --- | --- | --- | --- |
-| `running` | Running | the stage, the **Now** row's words and the step's start (`since`); `ended` when the newest progress comment is final and no stage has posted since | Pendulum's newest progress comment on the issue (its Now row's hidden UTC stamp, its spend line) |
-| `waiting-on` | In review, Queued | the issue that must merge or close first (`#n`, or `owner/name#n` in another repository), and why | Pendulum's overlap note on the issue (`waits`, `rebasewait`: a sibling it conflicts with), or the issue's open blocked-by relations (GitHub's issue dependencies) |
+| `running` | Running | the stage; its kind (`stageKind`: `work`, `rebase`, `review` or `merge`, as the progress comment's headline names it); for a rebase, which rebase of the Objective it is (`rebase.number`) and its send-back's place in the `rebase_limit` window (`rebase.sendBack`: `n` of `limit`); the **Now** row's words and the step's start (`since`); `ended` when the newest progress comment is final and no stage has posted since | Pendulum's newest progress comment on the issue (its hidden stage and Now records, its spend line), the earlier rebase stages' rebase lines, and the newest send-back notice on the PR |
+| `waiting-on` | In review, Queued | the issue that must merge or close first (`#n`, or `owner/name#n` in another repository), and why; for a sibling ahead in the merge order, the wait's kind (`wait`: `mergewait`, `rebasewait` or `turnwait`) and the sibling's PR (`on`) | Pendulum's overlap note on the issue, or the issue's open blocked-by relations (GitHub's issue dependencies) |
 | `check-waiting` | In review | a required check pending on the PR's head, since its oldest pending run started; `reported: false` when it has no run yet but a workflow run on the head is going (since that run's creation) | the default branch's rules, else its protection; the head's check runs, commit statuses and workflow runs |
 | `check-no-run` | In review | a required check with no check run or status on the head and no workflow run going there; the commit and when it was pushed | as above, and the branch's activity for the push |
 | `checks-done` | In review | every required check reported on the head, and those that failed | as above |
@@ -75,6 +75,8 @@ Each Objective's **now** line is the one fact it is on, from Pendulum's own reco
 | `queued` | Queued | `holds: "max_concurrent"` when the repository's Running Objectives fill it, with `running` and `max` | the labels, and `PENDULUM_MAX_CONCURRENT` (the repository variable over the default branch's workflow) |
 | `draft` | Draft | held until Draft is removed | the label |
 | `unknown` | any | why it could not be read | |
+
+Every Objective but a Queued one with an open PR from `pendulum/<n>` also shows when that PR was opened; `--json` gives it as the row's `openPr` (`number`, `url`, `openedAt`).
 
 A local Objective also waits for its machine's stage budget, which is not on GitHub: the line says so and never reads it.
 

@@ -169,7 +169,6 @@ The caps count every figure whatever its billing.
 | `effort` | The worker's effort level. Claude Code is pinned to `medium` so a CLI default change cannot move cost. |
 | `reviewer_effort` | The reviewer's effort. Codex defaults to `high`; Claude Code and Copilot to the CLI's default. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
-| `sibling_hold` | `on`: a reviewed PR waits to enter the merge queue while a sibling's PR in it conflicts with it ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: the queue takes it out on conflict. |
 | `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses the fixed rule [ADAPTERS.md](ADAPTERS.md#decision-model) lists: a fix pass's toolchain change outside its plan's `Files:` lines is refused, and a plan-time Question about another repository is answered by no comment (it says so and names the split). A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when the plan's `Files:` lines or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. |
@@ -177,7 +176,6 @@ The caps count every figure whatever its billing.
 | `usage_limit_waits` | `2`: times a pass waits for its usage limit to reset before the stage ends. 0 to 10. |
 | `usage_limit_move_minutes` | `60`: with automatic account choice, a reset further off than this moves the Objective to a free account. At most 1440. |
 | `claim_pause_hours` | `24`: how long a local loop may stay away from its paused Objective before the dispatcher Blocks it ([LOCAL.md](LOCAL.md#the-lease-and-deadlines)). 2 to 720; keep it above `PENDULUM_LOCAL_OUTAGE_HOURS`. |
-| `sibling_wait_hours` | `6`: the longest a rebase waits for a sibling. At most 168. |
 | `max_parts` | `6`: the most sequential PRs one Objective splits into. A plan that needs more Blocks before any is built. Each part's jobs get their own `max_usd`. 1 to 50. |
 | `step_stall_factor`, `step_stall_floor_minutes` | `3` and `15`: a required check's step has hung once it runs past the factor times its longest recent green duration and past that duration plus the floor. On the queue, Pendulum then requeues the PR once. |
 | `queue_stall_minutes` | `10`: how long a queue commit may wait with no CI started before Pendulum requeues the PR once. |

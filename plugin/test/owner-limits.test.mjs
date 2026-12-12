@@ -6,7 +6,6 @@ import { localLimits, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { LIMIT } from "../scripts/lib/harness.mjs";
 import { OUTAGE } from "../scripts/lib/network.mjs";
 import { LEASE_PAUSE_MS as CLAIM_PAUSE_MS } from "../scripts/lib/reconcile.mjs";
-import { WAIT_MAX_MS } from "../scripts/lib/overlap.mjs";
 import { MAX_PARTS } from "../scripts/lib/handoff.mjs";
 import { STALL_DEFAULTS } from "../scripts/lib/logic.mjs";
 import { inOrder, refusal, stepsOf } from "./fixtures/steps.mjs";
@@ -20,8 +19,8 @@ const MIN = 60_000;
 test("#423: every owner limit is a setting whose default is today's value; a value out of its rule reads as the default", () => {
   const d = resolveInputs({ env: {} });
   assert.deepEqual(
-    [d.usageLimitWaits, d.usageLimitMoveMs, d.claimPauseMs, d.siblingWaitMs, d.maxParts, d.stall, d.relay],
-    [LIMIT.waits, LIMIT.movePastMs, CLAIM_PAUSE_MS, WAIT_MAX_MS, MAX_PARTS, { ...STALL_DEFAULTS }, undefined],
+    [d.usageLimitWaits, d.usageLimitMoveMs, d.claimPauseMs, d.maxParts, d.stall, d.relay],
+    [LIMIT.waits, LIMIT.movePastMs, CLAIM_PAUSE_MS, MAX_PARTS, { ...STALL_DEFAULTS }, undefined],
   );
   assert.deepEqual(localLimits({}), { waitMs: OUTAGE.stageWaitMs, outageMs: OUTAGE.blockMs });
 
@@ -30,7 +29,6 @@ test("#423: every owner limit is a setting whose default is today's value; a val
       PENDULUM_USAGE_LIMIT_WAITS: "0",
       PENDULUM_USAGE_LIMIT_MOVE_MINUTES: "30",
       PENDULUM_CLAIM_PAUSE_HOURS: "48",
-      PENDULUM_SIBLING_WAIT_HOURS: "1.5",
       PENDULUM_MAX_PARTS: "10",
       PENDULUM_STEP_STALL_FACTOR: "2",
       PENDULUM_STEP_STALL_FLOOR_MINUTES: "5",
@@ -38,14 +36,14 @@ test("#423: every owner limit is a setting whose default is today's value; a val
     },
   });
   assert.deepEqual(
-    [set.usageLimitWaits, set.usageLimitMoveMs, set.claimPauseMs, set.siblingWaitMs, set.maxParts, set.stall],
-    [0, 30 * MIN, 48 * HOUR, 1.5 * HOUR, 10, { factor: 2, floorMs: 5 * MIN, queueMs: 20 * MIN }],
+    [set.usageLimitWaits, set.usageLimitMoveMs, set.claimPauseMs, set.maxParts, set.stall],
+    [0, 30 * MIN, 48 * HOUR, 10, { factor: 2, floorMs: 5 * MIN, queueMs: 20 * MIN }],
   );
   assert.deepEqual(localLimits({ PENDULUM_LOCAL_WAIT_MINUTES: "45", PENDULUM_LOCAL_OUTAGE_HOURS: "6" }), { waitMs: 45 * MIN, outageMs: 6 * HOUR });
 
   // Past its bound, under its least, not a number, or a fraction where a whole number is asked: the default.
-  const bad = resolveInputs({ env: { PENDULUM_CLAIM_PAUSE_HOURS: "1e12", PENDULUM_SIBLING_WAIT_HOURS: "-1", PENDULUM_MAX_PARTS: "2.5", PENDULUM_USAGE_LIMIT_WAITS: "many", PENDULUM_STEP_STALL_FACTOR: "0.5" } });
-  assert.deepEqual([bad.claimPauseMs, bad.siblingWaitMs, bad.maxParts, bad.usageLimitWaits, bad.stall.factor], [CLAIM_PAUSE_MS, WAIT_MAX_MS, MAX_PARTS, LIMIT.waits, STALL_DEFAULTS.factor]);
+  const bad = resolveInputs({ env: { PENDULUM_CLAIM_PAUSE_HOURS: "1e12", PENDULUM_MAX_PARTS: "2.5", PENDULUM_USAGE_LIMIT_WAITS: "many", PENDULUM_STEP_STALL_FACTOR: "0.5" } });
+  assert.deepEqual([bad.claimPauseMs, bad.maxParts, bad.usageLimitWaits, bad.stall.factor], [CLAIM_PAUSE_MS, MAX_PARTS, LIMIT.waits, STALL_DEFAULTS.factor]);
   assert.deepEqual(localLimits({ PENDULUM_LOCAL_WAIT_MINUTES: "1e9" }).waitMs, OUTAGE.stageWaitMs);
   // A stall floor or queue stall under a minute would judge every queue commit stalled the moment it is made.
   const tiny = resolveInputs({ env: { PENDULUM_STEP_STALL_FLOOR_MINUTES: "1e-9", PENDULUM_QUEUE_STALL_MINUTES: "0.5" } }).stall;

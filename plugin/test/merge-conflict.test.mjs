@@ -127,17 +127,6 @@ test("#243: a PR the merge queue took out for a conflict waits while a PR in the
   assert.equal((await steps({ queue: { base: "d", entries: [] }, comments: [[]], "queue-conflict": refusal(502) })).value, "pending");
 });
 
-test("#906: a reviewed PR whose head conflicts with a sibling's PR in the merge queue waits out of the queue for it, rather than enqueue and bounce off it", async () => {
-  await asSelf(async () => {
-    // PR #13 (the sibling) is in the queue at `theirs`; a trial merge of the two heads conflicts in store.mjs.
-    const theirs = sha("c");
-    const queue = { base: sha("b"), entries: [{ pr: 13, head: theirs }] };
-    const trial = (s) => ({ conflict: s.other === theirs, files: s.other === theirs ? ["src/store.mjs"] : [] });
-    const r = await mergeOf({}, { queue, trial });
-    assert.deepEqual([r.value, r.names.includes("merge")], ["queue-wait", false]);
-  });
-});
-
 test("#2647 #744 #2669: a merge GitHub refuses is read again: a conflict, a fall behind, another pass's merge or enqueue each explain it, never a thrown error or a Block", async () => {
   await asSelf(async () => {
     // GraphQL's refusal of an enqueue carries no status.
@@ -403,17 +392,18 @@ test("#752: a writer's thread whose answer was judged fixed holds the merge as a
     const report = {};
     const wait = await threadPass([owner], null, {}, { report });
     assert.deepEqual([wait.value, mergeBlockReason("person-threads", report)], ["person-threads", null]);
-    assert.deepEqual([wait.names.slice(-2), wait.names.includes("rule")], [["comments", "progress"], false], "no merge, label or Block; the wait said on the issue");
+    // #1101: then the merge order's note is read, so a note saying Pendulum merges it would end (none here).
+    assert.deepEqual([wait.names.slice(-3), wait.names.includes("rule")], [["comments", "progress", "order-comments"], false], "no merge, label or Block; the wait said on the issue");
     assert.match(report.reason, /^the merge waits for 1 review thread\(s\) a person started: kirk on apps\/runtime\/test\/journal-parity\.ts:40 \(Pendulum's answer judged settled\)\./);
-    const said = wait.asked.at(-1);
+    const said = wait.asked.find((s) => s.write === "progress");
     assert.deepEqual([said.runId, said.line], [personWaitKey(2, [{ rootId: 4777203589 }]).runId, report.reason]);
     // Said already (Pendulum's progress comment with that key): not again. A writer's pasted one is not Pendulum's.
     const key = personWaitKey(2, [{ rootId: 4777203589 }]).key;
     assert.equal(key, marker(2, "progress", "merge:threads-4777203589"));
     const again = await threadPass([owner], null, { comments: [[own(`${key}\nsaid`)]] });
-    assert.deepEqual([again.value, again.names.at(-1)], ["person-threads", "comments"]);
+    assert.deepEqual([again.value, again.names.slice(-2)], ["person-threads", ["comments", "order-comments"]]);
     const pasted = await threadPass([owner], null, { comments: [[{ ...own(`${key}\nsaid`), user: { login: "dana", type: "User" } }]] });
-    assert.equal(pasted.names.at(-1), "progress");
+    assert.equal(pasted.names.at(-2), "progress");
     // The issue unreadable: the wait holds, unsaid.
     assert.equal((await threadPass([owner], null, { comments: refusal(502) })).value, "person-threads");
     // Under a rule too: its answer judged settled, no answer round takes it again; only a person resolves it.
@@ -513,6 +503,14 @@ test("#744: local --wait has GitHub update a PR behind main, as the dispatcher's
   assert.equal(behind.value, true);
   assert.deepEqual(behind.names.slice(2, 5), ["merge", "flush", "pr"]);
   assert.match(behind.lines, /was behind; branch updated by GitHub/);
+});
+
+test("#1101: local --wait keeps following a PR the merge order holds while the sibling ahead moves, past any bound, and merges it once that wait ends", async () => {
+  const merged = prOf({ merged_at: "2026-11-20T15:00:00Z" });
+  const held = (s) => ((s.report.reason = "PR #12: its merge waits for #40"), (s.report.order = { on: 40, pr: 41, why: "conflict" }), "order-wait");
+  const r = await followOf({ merge: (s, min) => (min >= 300 ? { action: "finish" } : held(s)), pr: (s, min) => (min >= 300 ? merged : prOf()) }, { pollMs: 30 * 60_000 });
+  assert.equal(r.value, true);
+  assert.ok(r.minutes >= 300, "past the queue's check timeout and the hung bound");
 });
 
 test("#575: a review the merge path sends back to (code scanning's comment) that pauses on this machine's network ends the --wait review paused, never delivered, so run exits 75, not 0", async () => {

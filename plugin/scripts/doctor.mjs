@@ -233,7 +233,6 @@ export function ownerLimitChecks({ inputs, local = false, stage = {} }) {
   const lines = [
     `a usage limit waited out in place ${inputs.usageLimitWaits} time(s) per pass, and on Actions and the cloud sandbox a reset over ${min(inputs.usageLimitMoveMs)} away moves to a free account`,
     `a quiet local claim Blocked after ${h(inputs.claimPauseMs)}`,
-    `a sibling waited for ${h(inputs.siblingWaitMs)} at most`,
     `${inputs.maxParts} part(s) per Objective at most`,
     `a queue check's step hung past ${stall.factor} x its normal duration and at least ${min(stall.floorMs)} over it, a queue commit with no CI begun stalled after ${min(stall.queueMs)}`,
   ];

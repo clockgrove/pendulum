@@ -1320,7 +1320,7 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
       issue(15, "Add sync", { labels: ["pendulum:objective", "pendulum:in-review", "P2"], type: "Task" }),
     ],
     // #925: #15's PR head has no run of the required check `test` (another check ran, and its workflow run ended).
-    pulls: [{ number: 50, state: "open", html_url: "https://github.com/acme/app/pull/50", head: { ref: "pendulum/15", sha: HEAD }, base: { ref: "main" } }],
+    pulls: [{ number: 50, state: "open", html_url: "https://github.com/acme/app/pull/50", created_at: "2026-12-08T09:00:00Z", head: { ref: "pendulum/15", sha: HEAD }, base: { ref: "main" } }],
     rules: { main: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "test" }] } }] },
     checkRuns: { [HEAD]: [{ name: "lint", status: "completed", conclusion: "success", started_at: "2026-12-09T10:01:00Z" }] },
     workflowRuns: { [HEAD]: [{ status: "completed", created_at: "2026-12-09T10:00:30Z" }] },
@@ -1348,6 +1348,8 @@ test("status: needs an owner on the evidence alone, owners and linked PRs, a par
   // #925: no check run or status of the required check on #15's head and no workflow run going there: the check, the
   // commit and its push, from the branch's activity.
   assert.deepEqual(v.objectives.find((o) => o.number === 15).now, { kind: "check-no-run", check: "test", checks: ["test"], sha: HEAD, pushedAt: "2026-12-09T10:00:00Z", pr: 50 });
+  // #1109: an Objective with an open PR carries when it was opened; the Blocked one with none, none.
+  assert.deepEqual(v.objectives.map((o) => o.openPr ?? null), [null, null, { number: 50, url: "https://github.com/acme/app/pull/50", openedAt: "2026-12-08T09:00:00Z" }]);
   // 2: the parent's progress, its blocked child by number and link with Pendulum's recorded reason, the unreadable child unknown.
   const [p] = v.parents;
   assert.deepEqual([p.number, p.total, p.completed, p.children.map((c) => [c.number, c.kind, c.pendulumState]), p.unknown], [10, 4, 0, [[12, "ordinary", null], [13, "objective", "Queued"], [14, "objective", "Blocked"]], 1]);

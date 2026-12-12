@@ -1755,6 +1755,65 @@ export const SCENARIOS = [
       return c.pass(`#${n} held while ${blocker} was open (status: waiting on ${blocker}), started by the first tick after it closed (run ${first.run}), merged`);
     },
   },
+  {
+    name: "merge-turns",
+    shared: true,
+    covers: ["plugin/scripts/lib/overlap.mjs", "plugin/scripts/lib/act.mjs", "plugin/scripts/lib/session.mjs", "plugin/scripts/dispatch.mjs", "plugin/scripts/lib/github.mjs"],
+    issues: "#1101",
+    minutes: 90,
+    proves: "with no merge queue and a ruleset requiring up-to-date branches, two Objectives that change different files merge one at a time in the order of their first review: the PR Pendulum reviewed first merges first, and the other, reviewed before that merge, gets no update-branch until it; no Block, one work job each",
+    cost: "two small Objectives (a work and a review stage each); one update-branch CI run",
+    changes: "removes the ruleset's merge_queue rule, turns allow_auto_merge on and sets PENDULUM_MAX_CONCURRENT to 2; all restored on exit",
+    dropsQueue: true,
+    bases: ["nonzeroDigitCount", "firstDigitSum"],
+    steps: ["save the ruleset, allow_auto_merge and the variable; drop merge_queue, turn auto-merge on, set PENDULUM_MAX_CONCURRENT=2", "file both Objectives; wait for both to end", "assert both merged, no Block, one work job each; the PR Pendulum reviewed first merged first, and the other, reviewed before that merge, had no merge of main into its branch before it", "restore; sweep"],
+    objectives: ([a, b]) => [
+      mathObjective(a, "how many of an integer's decimal digits are not zero", `\`${a}(0)\` returns 0, \`${a}(105)\` returns 2 and \`${a}(-9090)\` returns 2 (the sign is ignored)`),
+      mathObjective(b, "the sum of the first and last decimal digits of an integer", `\`${b}(0)\` returns 0, \`${b}(7)\` returns 14, \`${b}(1234)\` returns 5 and \`${b}(-905)\` returns 14 (the sign is ignored)`),
+    ],
+    async run(c) {
+      const os = this.objectives(c.names);
+      await c.withoutQueue();
+      await c.setRepo("allow_auto_merge", true);
+      await c.setVariable("PENDULUM_MAX_CONCURRENT", "2");
+      const filed = [];
+      for (const o of os) filed.push(await c.file(o));
+      c.evidence.issues = filed.map((f) => f.number);
+      const ends = [];
+      for (const f of filed) ends.push(await c.ended(f.number));
+      const prs = [];
+      for (const f of filed) prs.push((await c.prOf(f.number)) ?? null);
+      const pulls = await Promise.all(prs.map((p) => (p ? c.pull(p.number) : null)));
+      c.evidence.prs = pulls.map((p) => p?.number ?? null);
+      const bad = filed.map((f, i) => (ends[i] !== "closed" || !pulls[i]?.merged ? `#${f.number} ended ${ends[i]}${pulls[i]?.merged ? "" : ", not merged"}` : null)).filter(Boolean);
+      if (bad.length) return c.fail(bad.join("; "));
+      for (const f of filed) {
+        const blocks = await c.blockMarks(f.number);
+        if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${f.number}`);
+        const works = await c.ranJobs((j) => j.name === `work (${f.number})`);
+        if (works.length !== 1) return c.fail(`${works.length} work jobs ran for #${f.number}`);
+      }
+      // Ready is Pendulum's first review of a PR (its review marker); the turn is the first-ready PR's until it merges.
+      const readyOf = async (i) => {
+        const reviews = await ghApi(`repos/${c.repo}/pulls/${pulls[i].number}/reviews?per_page=100`, { paginate: true });
+        return reviews.filter((r) => r.user?.type === "Bot" && String(r.body || "").includes(marker(filed[i].number, "review"))).map((r) => r.submitted_at).filter(Boolean).sort()[0] ?? null;
+      };
+      const readies = [await readyOf(0), await readyOf(1)];
+      c.evidence.ready = readies;
+      if (readies.some((r) => !r)) return c.fail(`no Pendulum review found on PR #${pulls[readies.indexOf(null)].number}`);
+      const [i1, i2] = Date.parse(readies[0]) <= Date.parse(readies[1]) ? [0, 1] : [1, 0];
+      const [first, second] = [pulls[i1], pulls[i2]];
+      c.evidence.turn = { first: first.number, firstReady: readies[i1], firstMerged: first.merged_at, second: second.number, secondReady: readies[i2], secondMerged: second.merged_at };
+      if (Date.parse(second.merged_at) < Date.parse(first.merged_at)) return c.fail(`PR #${second.number}, reviewed later (${readies[i2]}), merged before PR #${first.number}, reviewed first (${readies[i1]})`);
+      if (Date.parse(readies[i2]) >= Date.parse(first.merged_at)) return c.notExercised(`PR #${second.number} was not reviewed before PR #${first.number} merged, so it never waited its turn`);
+      // A merge of main into the later PR's branch made before the first merged is an update out of turn.
+      const commits = await ghApi(`repos/${c.repo}/pulls/${second.number}/commits?per_page=100`, { paginate: true });
+      const early = commits.filter((x) => x.parents?.length === 2 && Date.parse(x.commit?.committer?.date) < Date.parse(first.merged_at));
+      c.evidence.earlyUpdates = early.map((x) => x.sha);
+      if (early.length) return c.fail(`PR #${second.number}'s branch was updated (${early.map((x) => x.sha.slice(0, 8)).join(", ")}) before PR #${first.number}, ready first, merged: not its turn`);
+      return c.pass(`PR #${first.number}, reviewed first, merged first; PR #${second.number}, reviewed at ${t(readies[i2])}, waited its turn and merged after it`);
+    },
+  },
 ];
 
 /**

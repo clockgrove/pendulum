@@ -226,17 +226,22 @@ The card counts no human actions and no tests added.
 
 ## Siblings that touch the same files
 
-When two running Objectives edit the same lines, the second to merge goes back to its worker for a rebase, an extra worker run. After `rebase_limit` rebases in 24 hours (5 by default), it Blocks naming the files. Without a merge queue, a PR that only fell behind is updated by GitHub's update-branch, with no worker run.
+When two Objectives edit the same lines, the second to merge goes back to its worker for a rebase. After `rebase_limit` rebases in 24 hours (5 by default), it Blocks naming the files. Without a merge queue, a PR that only fell behind gets GitHub's update-branch, with no worker run.
 
-An Objective's known files are its open PR's changed files and the `Files:` lines of its plan comment; prose is never read for paths. Before its plan, an Objective overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads against the default branch clashes. PRs that change different lines of the same files do not conflict.
+An Objective's known files are its open PR's changed files and its plan's `Files:` lines; before its plan, it overlaps nothing. Two PRs conflict when a trial merge (`git merge-tree`) of both heads clashes; different lines of the same files do not.
 
-- **Starting:** every Queued Objective starts as slots allow, whatever files it shares. A comment on its issue names any Running or In-review sibling it shares files with.
+- **Starting:** every Queued Objective starts as slots allow; a comment on its issue names any active sibling it shares files with.
 - **Review:** every PR is reviewed when it is ready, whatever siblings it conflicts with.
-- **Entering the merge queue:** a reviewed PR whose head conflicts with a sibling's PR in the queue waits out of the queue until that one leaves. Once it merges, the PR goes back for its one rebase, and its review covers only that rebase's change.
-- **Sending back** (with `auto_merge`): after a merge, conflicting In-review PRs go back for rebase in priority order, then by number. One waits while an earlier sibling it conflicts with will merge first, because that merge would undo its rebase. Without `auto_merge`, each conflicting PR goes back at once.
-- **A rebase waits at most `sibling_wait_hours`** (6 by default); then the PR rebases beside the sibling.
 
-Set `sibling_hold: off` to enqueue such a PR anyway; the queue then takes it out on conflict. Each rebase stage's progress comment gives its cost and the Objective's rebase total. When two fresh Objectives share an area, add a GitHub issue dependency between them, or set `max_concurrent: 1`.
+### The merge order
+
+With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A PR waits only for a moving sibling ahead: a stage runs on it, or, for its route's own loop, its review is owed or Pendulum's note says it is merging or rebasing at its current head, or GitHub's update of it. Anything else holds nothing. Other PRs are outside the order.
+
+- **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
+- **Turns:** if a ruleset requires up-to-date branches and there is no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.
+- **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head. Never on a timer.
+
+Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost and the Objective's rebase total. For two fresh Objectives sharing an area, add an issue dependency, or set `max_concurrent: 1`.
 
 ## Questions before any code
 

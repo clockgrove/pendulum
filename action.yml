@@ -41,9 +41,6 @@ inputs:
   effort:
     description: The worker session's effort level (Claude `--effort`, Codex `model_reasoning_effort`, Copilot `--reasoning-effort`; the levels each model supports); the harness default when empty. Pinned so a CLI default change cannot move cost silently.
     required: false
-  sibling_hold:
-    description: Whether a reviewed PR waits to enter the merge queue while a sibling's PR in the queue conflicts with it (a trial merge of the two heads). `on` (default) keeps it out until that one leaves, then it rebases once; `off` enqueues it, and the queue takes it out on conflict. Every PR is reviewed when it is ready either way. Scheduling only.
-    required: false
   resume_policy:
     description: Which re-entries resume the worker's saved session instead of starting fresh, on every harness. `fresh` (default) resumes none; `fix-passes` resumes the review job's fix and answer passes and a rebase send-back that conflicts. An answered Question always starts fresh.
     required: false
@@ -226,9 +223,6 @@ inputs:
     required: false
   claim_pause_hours:
     description: How long an Objective a local loop holds may stay paused while that loop is away (its machine asleep or off, serve stopped) before the dispatcher Blocks it, and how long a pendulum:local Objective no loop has claimed (Running, or In review with its review owed) or whose claim cannot be read waits for one; 24 when empty. A number from 2 (twice the hourly beat a loop writes on a paused claim, and twice the most a local stage waits in place) to 720 (30 days). Keep it above local mode's PENDULUM_LOCAL_OUTAGE_HOURS, so an outage Blocks naming the outage first.
-    required: false
-  sibling_wait_hours:
-    description: The longest a conflicting PR's rebase waits for a sibling ahead of it that it conflicts with, counted from its first wait; then it rebases beside the sibling. 6 when empty. A number above 0, at most 168 (7 days). Scheduling only.
     required: false
   max_parts:
     description: The most sequential PRs one Objective splits into; a split with work left after the last Blocks. It bounds how many PRs, not the spend; each part's work and review jobs are capped by max_usd separately, and its rebases, re-reviews and resumed stages each have that cap too, on top; `max_objective_usd` caps them all together. 6 when empty. A whole number from 1 to 50.
@@ -555,7 +549,6 @@ runs:
         PENDULUM_INPUT_ALLOWED_DOMAINS: ${{ inputs.allowed_domains }}
         PENDULUM_INPUT_RESUME_POLICY: ${{ inputs.resume_policy }}
         PENDULUM_INPUT_PUBLISH_TRANSCRIPTS: ${{ inputs.publish_transcripts }}
-        PENDULUM_INPUT_SIBLING_HOLD: ${{ inputs.sibling_hold }}
         PENDULUM_INPUT_DECISION_ROUTE: ${{ inputs.decision_route }}
         PENDULUM_INPUT_CREDENTIAL: ${{ inputs.credential }}
         PENDULUM_INPUT_MAX_CONCURRENT: ${{ inputs.max_concurrent }}
@@ -617,7 +610,6 @@ runs:
         PENDULUM_INPUT_USAGE_LIMIT_WAITS: ${{ inputs.usage_limit_waits }}
         PENDULUM_INPUT_USAGE_LIMIT_MOVE_MINUTES: ${{ inputs.usage_limit_move_minutes }}
         PENDULUM_INPUT_CLAIM_PAUSE_HOURS: ${{ inputs.claim_pause_hours }}
-        PENDULUM_INPUT_SIBLING_WAIT_HOURS: ${{ inputs.sibling_wait_hours }}
         PENDULUM_INPUT_MAX_PARTS: ${{ inputs.max_parts }}
         PENDULUM_INPUT_STEP_STALL_FACTOR: ${{ inputs.step_stall_factor }}
         PENDULUM_INPUT_STEP_STALL_FLOOR_MINUTES: ${{ inputs.step_stall_floor_minutes }}

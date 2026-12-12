@@ -6,17 +6,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { repoOf } from "../scripts/lib/github.mjs";
-import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, setWriters, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
-import { TrialCap, clearSteps, forgetFiles, objectiveOfPr, plannedFiles, rebaseWaitReason, recordHead, sendBackSteps as sendBackStepsOf, siblingOrder, siblingRecords, siblingTrials } from "../scripts/lib/overlap.mjs";
+import { marker, rebaseCost, rebaseCostOf, rebaseLine, rebaseTally, setSelf, spendOf, vendorBody } from "../scripts/lib/logic.mjs";
+import { forgetFiles, objectiveOfPr, plannedFiles, siblingOrder, siblingTrials } from "../scripts/lib/overlap.mjs";
 import { progressReporter, rebaseExitLine, rebaseNotice } from "../scripts/lib/session.mjs";
-import { noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 import { markdownTable, rebaseCell, rebasesOf, spendRecords } from "../../bench/lib/objective.mjs";
 
 // #277: Objectives that change the same files ran at once and rebased over each other one merge at a time (one spent
 // $18.32 against a median of $8.55, almost all of it rebases). Every rebase's cost is on the issue and in the scorecard.
 // #340: holding the start of such an Objective held its whole work stage (an answered Question's pass, a resumed draft)
 // for a sibling's review and merge, so hot-file Objectives ran one at a time. They start. #906: each is reviewed when it
-// is ready; only a conflicting one's entry to the merge queue, and its rebase, wait for the sibling ahead.
+// is ready; only its merge, and its rebase, wait in the merge order (merge-order.test.mjs).
 
 const REPO = "acme/app";
 const SELF = "pendulum-app[bot]";
@@ -125,73 +124,8 @@ test("#340: siblingOrder starts every pick while slots last, overlap or not, and
 /** The progress comment's writer (session.mjs progressReporter `writer`): each body written goes to `bodies`. */
 const writerTo = (bodies) => ({ write: async (b) => (bodies.push(b), 1), writeNow: async (id, b) => (bodies.push(b), { ok: true }) });
 
-// The dispatcher's sibling decisions (overlap.mjs sendBackSteps, clearSteps) run as steps (steps.mjs), each answered from plain values: the Objectives, their PRs, the siblings' records, and what a
-// trial merge of two heads finds. Nothing answers an HTTP request.
 setSelf(SELF);
-const NOW = Date.parse("2026-12-01T12:00:00Z");
-const HOUR = 3600_000;
-const sha = (c) => c.repeat(40);
 const SHARED3 = ["test/fixtures/env.ts", "docs/commands.md", "src/commands/run.ts"].sort();
-/** Objective `n` In review or Running (its state label), with `comments` comments. */
-const objective = (n, state, comments = 1) => ({ number: n, labels: ["pendulum:objective", state === "In review" ? "pendulum:in-review" : "pendulum:running"].map((name) => ({ name })), comments });
-/** The tick's states by Objective (reconcile's, as the dispatcher hands them on), here as each fixture's `objective` names its own. */
-const statusesOf = (issues) => Object.fromEntries(issues.map((i) => [i.number, i.labels.some((l) => l.name === "pendulum:in-review") ? "In review" : "Running"]));
-const sendBackSteps = (o, more) => sendBackStepsOf({ statuses: statusesOf([...o.issues, ...o.dirty.map((d) => d.issue)]), ...o }, more);
-const openPr = (number, head, more = {}) => ({ number, state: "open", draft: false, mergeable_state: "clean", head: { sha: head }, base: { ref: "main" }, labels: [], ...more });
-/** A wait record as rebaseWaitOf reads it: waiting for `on` since `since` (ms). */
-const waiting = (on, since, more = {}) => ({ id: 950, on, since, unread: [], released: false, over: false, at: since, ...more });
-/** What siblingState says of a sibling: whether it was `sentBack`, why its own review waits. */
-const sibling = (more = {}) => ({ rebaseWait: null, sentBack: false, cause: null, ...more });
-/** Pendulum's rebase-wait record comment on `n`'s PR (sayRebaseWait's form), waiting for `on` since `sinceMs`. */
-const waitRecord = (n, on, sinceMs) => ({ id: 950 + n, user: { login: SELF, type: "Bot" }, body: `${marker(n, "sendback-wait").replace(/ -->$/, "")}:${recordHead({ on, since: sinceMs })}\nPendulum: its rebase waits for #${on}.`, created_at: new Date(sinceMs).toISOString(), updated_at: new Date(sinceMs).toISOString() });
-
-/** Trial merges as plain values: each `[a, b, files]` conflicts in `files` (empty: merges cleanly), or throws an Error given there. Any other pair is unanswered. */
-const trialOf = (pairs) => (x, y) => {
-  const hit = pairs.find(([a, b]) => (a === x && b === y) || (a === y && b === x));
-  if (!hit) throw noAnswer({ check: "trial", head: x, theirs: y });
-  if (hit[2] instanceof Error) throw hit[2];
-  return { conflict: hit[2].length > 0, files: hit[2] };
-};
-
-/**
- * The answer to an overlap step from `w`: `prs` and `siblings` by Objective (each a map or a function of the number),
- * `stuck` (Objectives), `trial(head, theirs)`, `notes` (the issue's comments). An Error answer is the step's refusal; a write is taken, and handed to
- * `w.onWrite`. A step `w` has no answer for fails the test.
- */
-const answer = (w) => (s) => {
-  const of = (k, key) => {
-    const v = w[k];
-    if (v === undefined) throw noAnswer(s);
-    if (key === undefined) return v;
-    if (typeof v === "function") return v(key);
-    if (!Object.hasOwn(v, key)) throw noAnswer(s);
-    return v[key];
-  };
-  let v;
-  if (s.write) return w.onWrite?.(s);
-  if (s.check === "stuck") v = of("stuck").includes(s.issue.number);
-  else if (s.check === "trial") return of("trial")(s.head, s.theirs);
-  else if (s.read === "pr") v = of("prs", s.n);
-  else if (s.read === "sibling") v = of("siblings", s.n);
-  else if (s.read === "note") v = of("notes");
-  else throw noAnswer(s);
-  if (v instanceof Error) throw v;
-  return v;
-};
-const names = (asked) => asked.map((s) => s.read ?? s.write ?? s.check);
-const written = (asked, what) => asked.filter((s) => s.write === what);
-
-test("#340: a sibling's records are Pendulum's own or a writer's: a local loop's record counts, a stranger's pasted one does not; sent back means handed to review and a rebase marker since", () => {
-  setWriters(REPO, ["kirk"]);
-  const dev = { ...waitRecord(7, 6, NOW - 60_000), user: { login: "kirk", type: "User" } };
-  const stranger = { ...waitRecord(7, 5, NOW - 60_000), user: { login: "mallory", type: "User" }, author_association: "NONE" };
-  assert.equal(siblingRecords([dev], 7).rebaseWait?.on, 6);
-  assert.equal(siblingRecords([stranger], 7).rebaseWait, null);
-  const own = (body) => ({ id: 1, user: { login: SELF, type: "Bot" }, body });
-  const validated = own(`${marker(7, "validated", sha("7"))}\nPendulum: validated.`);
-  const rebase = own(`${marker(7, "rebase", sha("7"))}\nPendulum: rebase.`);
-  assert.deepEqual([[validated, rebase], [rebase], [validated]].map((c) => siblingRecords(c, 7).sentBack), [true, false, false]);
-});
 
 test("#365: a sibling conflict is a trial merge of the two heads: many shared files that merge cleanly conflict in none, one shared file written on the same line conflicts", async () => {
   forgetFiles();
@@ -209,67 +143,6 @@ test("#365: a sibling conflict is a trial merge of the two heads: many shared fi
     trials.close();
     G.reset();
   }
-});
-
-/** A dirty In-review PR the send-back order takes: Objective n with PR 10 + n at `head`, its records. */
-const dirtyPr = (n, head, more = {}) => ({ issue: objective(n, "In review"), pr: openPr(10 + n, head, { mergeable_state: "dirty" }), rebaseWait: null, ...more });
-
-test("#366: a conflicting PR that merges cleanly with every sibling ahead of it goes back the same tick; one that conflicts with an In-review sibling ahead waits for it", async () => {
-  const h = Object.fromEntries([20, 21, 22, 23, 24].map((n) => [n, sha(String(n % 10))]));
-  // #21 and #22 write the registry line; #23 conflicts with main elsewhere and with neither of them; #24 conflicts with
-  // #20, which is In review ahead of it (clean, under review), and with nothing else.
-  const trial = trialOf([[h[21], h[20], []], [h[22], h[20], []], [h[22], h[21], ["src/registry.ts"]], [h[23], h[20], []], [h[23], h[21], []], [h[23], h[22], []], [h[24], h[20], ["src/m5.ts"]]]);
-  const w = { stuck: [], trial, prs: (n) => openPr(10 + n, h[n]), siblings: { 20: sibling(), 21: sibling() } };
-  const issues = [20, 21, 22, 23, 24].map((n) => objective(n, "In review"));
-  const dirty = [24, 23, 22, 21].map((n) => dirtyPr(n, h[n]));
-  const r = await stepsOf(sendBackSteps({ dirty, issues }, { now: NOW }), answer(w));
-  assert.deepEqual(r.value.map((d) => [d.issue.number, d.wait?.on ?? null]), [[21, null], [22, 21], [23, null], [24, 20]]);
-  assert.deepEqual(r.value.find((d) => d.issue.number === 22).wait, { on: 21, files: ["src/registry.ts"], since: NOW, unread: [], cause: null });
-  assert.equal(rebaseWaitReason(r.value[1].wait), "its rebase waits for #21 to merge first: a trial merge of the two heads conflicts in 1 file(s) (`src/registry.ts`)");
-  assert.deepEqual(names(r.asked).filter((x) => x === "sibling").length, 2, "a sibling's records are read only for a head that conflicts");
-  // A Running sibling ahead holds it only while it rebases a PR that went to review.
-  const run = { ...w, siblings: { 20: sibling(), 21: sibling() } };
-  const ran = (s21) => stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h[22])], issues: [objective(21, "Running"), objective(22, "In review")] }, { now: NOW }), answer({ ...run, siblings: { 21: s21 } }));
-  assert.equal((await ran(sibling())).value[0].wait, null);
-  assert.equal((await ran(sibling({ sentBack: true }))).value[0].wait?.on, 21);
-  // An In-review sibling ahead holds it; one that merged this tick, will merge nothing soon (stuck), or whose own review
-  // waits now does not.
-  const two = [objective(21, "In review"), objective(22, "In review")];
-  const behind = (more, s21) => stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h[22])], issues: two, ...more }, { now: NOW }), answer({ ...run, siblings: { 21: s21 }, stuck: more.stuck ?? [] }));
-  assert.equal((await behind({}, sibling())).value[0].wait?.on, 21, "In review: ahead");
-  assert.deepEqual((await behind({ landed: [21] }, sibling())).value[0].wait, null);
-  assert.deepEqual((await behind({ stuck: [21] }, sibling())).value[0].wait, null);
-  assert.deepEqual((await behind({}, sibling({ cause: "its review waits for a third-party reviewer" }))).value[0].wait, null);
-  // The trial merges unread (past the bound, a fetch that failed): the release order alone decides.
-  const capped = await stepsOf(sendBackSteps({ dirty, issues }, { now: NOW }), answer({ ...w, trial: () => Promise.reject(new TrialCap("past the bound")) }));
-  assert.deepEqual(capped.value.map((d) => [d.issue.number, d.wait?.on ?? null, !!d.wait?.order]), [[21, null, false], [22, 21, true], [23, 22, true], [24, 23, true]]);
-
-});
-
-test("#366: a send-back waits 6 h at most for the sibling ahead: waiting since 7 h ago it goes back, and its record is released", async () => {
-  const [h21, h22] = [sha("1"), sha("2")];
-  const w = { stuck: [], trial: trialOf([[h22, h21, ["src/registry.ts"]]]), prs: { 21: openPr(31, h21) }, siblings: { 21: sibling() }, notes: [] };
-  const issues = [objective(21, "In review"), objective(22, "In review")];
-  const send = (since) => stepsOf(sendBackSteps({ dirty: [dirtyPr(22, h22, { rebaseWait: waiting(21, since) })], issues }, { now: NOW }), answer(w));
-  // Waiting since an hour ago: it still waits, from that start.
-  const young = await send(NOW - HOUR);
-  assert.deepEqual([young.value[0].wait?.on, young.value[0].since, young.value[0].gaveUp], [21, NOW - HOUR, false]);
-  // Waiting since 7 h ago: it goes back now, with nothing read.
-  const late = await send(NOW - 7 * HOUR);
-  assert.deepEqual([late.value[0].wait, late.value[0].gaveUp, late.asked], [null, true, []]);
-  // The dispatcher releases its record as given up, and clears the issue's note that says it waits.
-  const src = readFileSync(join(import.meta.dirname, "..", "scripts", "dispatch.mjs"), "utf8");
-  assert.match(src, /if \(!dryRun && rebaseWait && !rebaseWait\.released\) await clearRebaseWait\(repo, \{ issue, prNumber: open\.number, record: rebaseWait, how: gaveUp \? "gaveUp" : "sent" \}/);
-  const note = { id: 922, user: { login: SELF, type: "Bot" }, body: `${marker(22, "overlap", `rebasewait-21-${(NOW - 7 * HOUR) / 1000}`)}\nPendulum: its rebase waits.` };
-  const c = await stepsOf(clearSteps({ issue: objective(22, "In review"), prNumber: 32, record: waiting(21, NOW - 7 * HOUR), how: "gaveUp" }), answer({ notes: [note] }));
-  const [record] = written(c.asked, "record");
-  assert.deepEqual([record.pr, record.kind], [32, "sendback-wait"]);
-  assert.match(recordHead(record.wait), /^21-\d+-released -->$/);
-  assert.match(record.text, /stopped waiting for #21 after 6 h, the longest Pendulum holds one for a sibling; it rebases now/);
-  assert.deepEqual(written(c.asked, "note").map((s) => [s.kind, s.old.id]), [["cleared", 922]]);
-  // A wait that ended with nothing left to rebase is `over`: its bound ends with it.
-  const over = await stepsOf(clearSteps({ issue: objective(22, "In review"), prNumber: 32, record: waiting(21, NOW), how: "over" }), answer({ notes: [] }));
-  assert.match(recordHead(written(over.asked, "record")[0].wait), /-over -->$/);
 });
 
 test("#277: a rebase stage's progress comment carries its rebase line on every route, and the tally and scorecard read it back", async () => {
