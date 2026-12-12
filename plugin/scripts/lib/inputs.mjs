@@ -24,7 +24,7 @@ import { GATEWAY } from "./adapters/decider.mjs";
  */
 export const MODEL_DEFAULTS = {
   claude: { model: "claude-opus-5-5", subagent_model: "claude-sonnet-5-5", reviewer_model: "claude-fable-5-2", reviewer_fallback: "claude-opus-5-5", reviewer_fallback_effort: "xhigh", effort: "medium" },
-  codex: { model: "gpt-6.3-astra", subagent_model: "gpt-6.3-astra", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
+  codex: { model: "gpt-6.1-sol", subagent_model: "gpt-6.1-sol", reviewer_model: "gpt-6.3-astra", reviewer_effort: "high" },
   copilot: { model: "", subagent_model: "", reviewer_model: "" },
 };
 

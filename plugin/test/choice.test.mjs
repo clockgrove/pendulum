@@ -31,7 +31,7 @@ test("choice labels: one of each kind sets that input; none is the repository's 
 test("chosenInputs: no label is the defaults; a harness label takes that harness's defaults; a model label overrides only its own input", () => {
   assert.deepEqual(pick(chosenInputs({ env: ENV }).inputs), pick(resolveInputs({ env: ENV })), "an issue with no label runs on the defaults, as today");
   const codex = chosenInputs({ env: { ...ENV, PENDULUM_EFFORT: "high" }, choice: { harness: "codex" } }).inputs;
-  assert.deepEqual(pick(codex), { harness: "codex", model: "gpt-6.3-astra", subagentModel: "gpt-6.3-astra", reviewerModel: "gpt-6.3-astra" });
+  assert.deepEqual(pick(codex), { harness: "codex", model: "gpt-6.1-sol", subagentModel: "gpt-6.1-sol", reviewerModel: "gpt-6.3-astra" });
   assert.equal(codex.effort, "", "the env block's effort is its own harness's");
   assert.equal(codex.reviewerEffort, "high", "Codex's own reviewer effort");
   const sonnet = chosenInputs({ env: ENV, choice: { model: "claude-sonnet-5-5" } }).inputs;
@@ -108,7 +108,7 @@ test("the usage record names the models the stage ran on and the labels that cho
   const inputs = chosenInputs({ env: ENV, choice: { harness: "codex", model: "gpt-6.1-terra" } }).inputs;
   const r = writeUsage(dir, { harness: inputs.harness, model: inputs.model, records: [], passes: 0, exit: "blocked", reason: "x", credentialBasis: null, ran: ranWith(inputs, ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"]) });
   const stored = JSON.parse(readFileSync(join(dir, "result.json"), "utf8"));
-  assert.deepEqual(stored.ran, { worker: "gpt-6.1-terra", subagent: "gpt-6.3-astra", reviewer: "gpt-6.3-astra", labels: ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"], hosts: [], effort: null, reviewerEffort: "high", pendulum: PENDULUM_VERSION });
+  assert.deepEqual(stored.ran, { worker: "gpt-6.1-terra", subagent: "gpt-6.1-sol", reviewer: "gpt-6.3-astra", labels: ["pendulum:harness:codex", "pendulum:model:gpt-6.1-terra"], hosts: [], effort: null, reviewerEffort: "high", pendulum: PENDULUM_VERSION });
   assert.deepEqual(r.ran, stored.ran);
 });
 
