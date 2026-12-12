@@ -33,18 +33,26 @@ export function handoverCommentOf(comments, n, own) {
 export const appliedBy = (handoverPulls, at) =>
   (handoverPulls || []).filter((p) => p?.merged_at && ms(p.merged_at) >= ms(at)).sort((a, b) => ms(a.merged_at) - ms(b.merged_at)).at(-1) ?? null;
 
-/** The Objective's pull request that carries the hand-over (Pendulum's line in its body, handover.mjs carriesHandover), the newest of `pulls`; null with none. */
-export const carrierOf = (pulls, n) =>
-  (pulls || []).filter((p) => carriesHandover(p?.body, n)).sort((a, b) => ms(a.created_at) - ms(b.created_at)).at(-1) ?? null;
+/**
+ * The Objective's pull request the hand-over goes with, the newest of `pulls` (those from `pendulum/<n>`, any state): one
+ * that carries it (Pendulum's line in its body, handover.mjs carriesHandover), or one still open (its body may not carry
+ * the line yet). One closed without merging before the hand-over's last write (`at`: a restart's, whose new run wrote
+ * it again) is not it. Null with none: the hand-over is the whole change.
+ */
+export const carrierOf = (pulls, n, at = null) =>
+  (pulls || [])
+    .filter((p) => (carriesHandover(p?.body, n) || p?.state === "open") && !(at && p.state !== "open" && !p.merged_at && ms(p.closed_at) && ms(p.closed_at) < ms(at)))
+    .sort((a, b) => ms(a.created_at) - ms(b.created_at))
+    .at(-1) ?? null;
 
 /**
  * Whether `pendulum handover <n> --push` may open the hand-over's PR now (#1104), from the PRs on `pendulum/<n>`
- * (`pulls`, any state): the Objective's PR that carries the hand-over (carrierOf) must have merged first, since the
+ * (`pulls`, any state) and the hand-over's last write (`at`): the Objective's PR it goes with (carrierOf) must have merged first, since the
  * hand-over may use what it adds. {push: true, pr: null} with no such PR (the hand-over is the whole change); {push:
  * true, pr, mergedAt} once it merged; {push: false, pr, why} while it is open, or once it closed without merging.
  */
-export function handoverOrder(pulls, n) {
-  const carrier = carrierOf(pulls, n);
+export function handoverOrder(pulls, n, at = null) {
+  const carrier = carrierOf(pulls, n, at);
   if (!carrier) return { push: true, pr: null };
   if (carrier.merged_at) return { push: true, pr: carrier.number, mergedAt: carrier.merged_at };
   const why = carrier.state === "open" ? `the hand-over applies after PR #${carrier.number}, which is still open: it must merge first` : `the hand-over was derived with PR #${carrier.number}, which closed without merging: it needs deriving again`;
@@ -65,7 +73,7 @@ export function owedOf({ issue, comment, pulls = [], handoverPulls = [], standin
   const base = { number: n, title: issue.title ?? "", url: issue.html_url ?? null, state: issue.state ?? null, command: `pendulum handover ${n}` };
   if (!comment?.patch) return { ...base, files: [], comment: comment?.url ?? null, pr: null, waitsFor: null, since: null, standing: standing ?? { kind: "unknown", why: comment ? "Pendulum's hand-over comment carries no patch" : "no hand-over comment of Pendulum's own on the issue" } };
   if (appliedBy(handoverPulls, comment.at) || standing?.kind === "applied") return null;
-  const carrier = carrierOf(pulls, n);
+  const carrier = carrierOf(pulls, n, comment.at);
   return {
     ...base,
     files: patchFiles(comment.patch),
@@ -79,22 +87,28 @@ export function owedOf({ issue, comment, pulls = [], handoverPulls = [], standin
 
 /** The parent directory of a path, "" for the root. */
 const parentOf = (p) => (posix.dirname(p) === "." ? "" : posix.dirname(p));
+/** Every directory a path lies under but the root, outermost first. */
+const ancestorsOf = (p) => {
+  const out = [];
+  for (let d = parentOf(p); d; d = parentOf(d)) out.unshift(d);
+  return out;
+};
 
 /**
  * The GraphQL query that reads what the standing check needs at commit `head` for `patch` (its pre-images from
- * outbox.mjs handoverPreImages): each file's object there (`f<i>`), each parent directory's entries (`d<j>`, for the
- * file's mode) and each pre-image blob (`o<k>`), texts included. {query, variables, pre, dirs}, or null when the patch
+ * outbox.mjs handoverPreImages): each file's object there (`f<i>`), each directory it lies under (`d<j>`: what it is,
+ * and a tree's entries, for the file's mode) and each pre-image blob (`o<k>`), texts included. {query, variables, pre, dirs}, or null when the patch
  * is not in Pendulum's form.
  */
 export function standingQuery(repo, head, patch) {
   const pre = handoverPreImages(patch, head.length);
   if (!pre) return null;
-  const dirs = [...new Set(pre.map((p) => parentOf(p.path)))];
+  const dirs = [...new Set(pre.flatMap((p) => [parentOf(p.path), ...ancestorsOf(p.path)]))];
   const ids = [...new Set(pre.map((p) => p.pre).filter(Boolean))];
   const blob = "... on Blob { oid text isBinary isTruncated }";
   const fields = [
     ...pre.map((_, i) => `f${i}: object(expression: $f${i}) { __typename ${blob} }`),
-    ...dirs.map((_, j) => `d${j}: object(expression: $d${j}) { ... on Tree { entries { name mode oid type } } }`),
+    ...dirs.map((_, j) => `d${j}: object(expression: $d${j}) { __typename ... on Tree { entries { name mode oid type } } }`),
     ...ids.map((_, k) => `o${k}: object(oid: $o${k}) { ${blob} }`),
   ];
   const decl = ["$owner: String!", "$name: String!", ...pre.map((_, i) => `$f${i}: String!`), ...dirs.map((_, j) => `$d${j}: String!`), ...ids.map((_, k) => `$o${k}: GitObjectID!`)];
@@ -104,13 +118,16 @@ export function standingQuery(repo, head, patch) {
 
 /**
  * What standingQuery's answer (`data`) holds, for standingRun: `entries` (each file of the patch the head has as a blob:
- * {path, mode (git's six octal digits), id}), `blobs` ({id: text} for those files and the pre-images), `dirs` (files of
- * the patch the head has as a directory), or `why` when a blob's text is not to be had exactly (binary or cut).
+ * {path, mode (git's six octal digits), id}), `blobs` ({id: text} for those files and the pre-images), `blocked` (files
+ * of the patch the head has as something no file can be laid on: a directory, a submodule, or under a path that is no
+ * directory), or `why` when a blob's text is not to be had exactly (binary or cut).
  */
 export function standingObjects(data, q) {
   const r = data?.repository ?? {};
   const listing = new Map(q.dirs.map((d, j) => [d, r[`d${j}`]?.entries ?? []]));
-  const out = { entries: [], blobs: {}, dirs: [], why: null };
+  // A directory on a file's way that the head has as something else (a file, a submodule): nothing can be laid there.
+  const noTree = new Set(q.dirs.filter((d, j) => r[`d${j}`] && r[`d${j}`].__typename !== "Tree"));
+  const out = { entries: [], blobs: {}, blocked: [], why: null };
   const take = (o) => {
     if (!o?.oid) return;
     if (o.isBinary || o.isTruncated || typeof o.text !== "string") out.why ??= `GitHub gave no whole text of blob ${o.oid.slice(0, 12)}`;
@@ -119,9 +136,9 @@ export function standingObjects(data, q) {
   };
   q.pre.forEach((p, i) => {
     const o = r[`f${i}`];
+    if (ancestorsOf(p.path).some((d) => noTree.has(d))) return void out.blocked.push(p.path);
     if (!o) return;
-    if (o.__typename === "Tree") return void out.dirs.push(p.path);
-    if (o.__typename !== "Blob") return;
+    if (o.__typename !== "Blob") return void out.blocked.push(p.path);
     const e = listing.get(parentOf(p.path)).find((x) => x.name === posix.basename(p.path));
     out.entries.push({ path: p.path, mode: Number(e?.mode ?? 0o100644).toString(8).padStart(6, "0"), id: o.oid });
     take(o);
@@ -133,10 +150,10 @@ export function standingObjects(data, q) {
 /**
  * The standing check on GitHub's objects (standingObjects): a fresh bare repository in a temp directory, with no
  * configuration of anyone's, holding each blob (written from its text and refused unless it hashes to its id) and a
- * tree of the head's entries for the patch's files, then outbox.mjs handoverStanding on that tree. A file the head has
- * as a directory conflicts. Removed after; nothing else is written.
+ * tree of the head's entries for the patch's files, then outbox.mjs handoverStanding on that tree. A file no file can be
+ * laid on at the head (`blocked`) conflicts. Removed after; nothing else is written.
  */
-export async function standingRun({ patch, entries = [], blobs = {}, dirs = [], why = null }) {
+export async function standingRun({ patch, entries = [], blobs = {}, blocked = [], why = null }) {
   if (why) return { kind: "unknown", why };
   const tmp = mkdtempSync(join(tmpdir(), "pendulum-owed-"));
   const gd = join(tmp, "repo.git");
@@ -153,9 +170,9 @@ export async function standingRun({ patch, entries = [], blobs = {}, dirs = [], 
     const tree = (await git(["write-tree", "--missing-ok"])).stdout.trim();
     if (!tree) return { kind: "unknown", why: "git could not build the head's tree" };
     const s = await handoverStanding(git, { patch, tree, index: join(tmp, "check") });
-    if (!dirs.length || s.kind === "unknown") return s;
-    const off = (xs) => xs.filter((p) => !dirs.includes(p));
-    return { kind: "stale", landed: off(s.landed), pending: off(s.pending), conflicts: [...off(s.conflicts), ...dirs] };
+    if (!blocked.length || s.kind === "unknown") return s;
+    const off = (xs) => xs.filter((p) => !blocked.includes(p));
+    return { kind: "stale", landed: off(s.landed), pending: off(s.pending), conflicts: [...off(s.conflicts), ...blocked] };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -221,17 +238,22 @@ export function* owedSteps(repo, issue, { comments = null, own, head, ask = owed
   return owedOf({ issue, comment, pulls, handoverPulls, standing });
 }
 
-/** owedSteps' and headSteps' reads made on GitHub for `repo` ({owner, name, full}) with `opts`; the standing check run here (standingRun). */
+/**
+ * owedSteps' and headSteps' reads made on GitHub for `repo` ({owner, name, full}) with `opts`; the standing check run
+ * here (standingRun). A failed read of the head or the objects answers {unknown: why}: the standing is then unknown.
+ * A failed read of the comments or the PRs throws: whether the hand-over waits for a PR is never guessed.
+ */
 export const owedIo = (repo, opts) => (step) => {
+  const orUnknown = (p, what) => p.catch((e) => ({ unknown: `${what} could not be read: ${String(e?.message || e).slice(0, 120)}` }));
   switch (step.owed) {
     case "head":
-      return graphql("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } } }", { owner: repo.owner, name: repo.name }, opts);
+      return orUnknown(graphql("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } } }", { owner: repo.owner, name: repo.name }, opts), "the default branch's head");
     case "comments":
       return listComments(repo, step.issue, opts);
     case "pulls":
       return rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:${step.head}`)}&per_page=100`, { ...opts, paginate: true });
     case "graphql":
-      return graphql(step.query, step.variables, opts);
+      return orUnknown(graphql(step.query, step.variables, opts), "the hand-over's files on the default branch");
     case "standing":
       return standingRun(step);
     default:

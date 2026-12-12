@@ -5760,7 +5760,7 @@ export function handoverVerdict({ issue, repoFull, events, comments, permissions
     }
     const patch = handoverOf(c.body.slice(handoverMarker(issue).length + 1));
     if (!patch) throw handoverRefusal(`${c.user.login}'s hand-over comment on #${issue} carries no patch`);
-    return { patch, who: v.who, url: c.html_url ?? "" };
+    return { patch, who: v.who, url: c.html_url ?? "", at: c.updated_at ?? c.created_at ?? null };
   }
   throw handoverRefusal(first);
 }
@@ -5942,7 +5942,7 @@ async function handoverForPerson(issue, flags) {
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
   // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
-  const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue);
+  const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue, trusted.at);
   const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
   const branch = handoverBranch(issue);

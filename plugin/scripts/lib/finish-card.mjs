@@ -1802,8 +1802,14 @@ export function* finishCardSteps(repo, issue, { label = OBJECTIVE, prBody = true
   // A merge whose hand-over is still owed (owed.mjs: the label on, Pendulum's hand-over, nothing applied it) names it as
   // the next step, and the person to do it (`notify`) once: the card is written once for a merge.
   const labelled = (issue.labels || []).some((l) => (typeof l === "string" ? l : l?.name) === HANDOVER_LABEL);
+  // A read that failed leaves the card without it: `pendulum status` still lists it.
   if (merged && labelled) {
-    const owed = yield* owedSteps(repo, issue, { comments, own: mine, head: yield* headSteps(owedAsk), ask: owedAsk });
+    let owed = null;
+    try {
+      owed = yield* owedSteps(repo, issue, { comments, own: mine, head: yield* headSteps(owedAsk), ask: owedAsk });
+    } catch {
+      owed = null;
+    }
     if (owed && !owed.waitsFor) Object.assign(d, { handover: owed, notify: String(notify || "").trim() || null });
   }
   const body = finishCardBody(d);

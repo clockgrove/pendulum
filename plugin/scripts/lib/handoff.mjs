@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
-import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
+import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, patchId, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
 import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
@@ -436,11 +436,18 @@ if (op === "write") {
   // directory, its directories, regular files and links as they are (a link copied as a link, never followed; anything
   // else left out), each file cloned where the file system can. Its .git must be a directory of its own, so nothing
   // done in the copy reaches the checkout's. Prints its path.
+  // A copy that failed part way is removed here and named nowhere; its .git must hold its own refs and objects too (no
+  // commondir file sharing another's). A file the agent cannot read is no copy: the problem says which.
   const dest = fs.mkdtempSync(path.join(require("os").tmpdir(), "pendulum-handover-"));
-  out.dir = dest;
   const keep = (src) => { const st = fs.lstatSync(src); return st.isDirectory() || st.isFile() || st.isSymbolicLink(); };
-  fs.cpSync(dir, dest, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: C.COPYFILE_FICLONE, filter: keep });
-  if (!isDir(path.join(dest, ".git"))) out.problem = "the checkout's .git is no directory of its own";
+  try {
+    fs.cpSync(dir, dest, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: C.COPYFILE_FICLONE, filter: keep });
+    if (!isDir(path.join(dest, ".git"))) out.problem = "the checkout's .git is no directory of its own";
+    else if (fs.lstatSync(path.join(dest, ".git", "commondir"), { throwIfNoEntry: false })) out.problem = "the checkout's .git shares another repository's (a commondir file)";
+  } catch (e) {
+    out.problem = "the checkout could not be copied: " + String(e && e.code || e && e.message || e);
+  }
+  if (out.problem) { fs.rmSync(dest, { recursive: true, force: true }); } else out.dir = dest;
 } else if (op === "over") {
   // A hand-over's files onto a copy (dir): each {b64, x} written at its path, each null removed; never through a link:
   // each directory on the way must be a real one (made when missing), and what is at the path (a file, or a link,
@@ -468,7 +475,14 @@ if (op === "write") {
   }
 } else if (op === "drop") {
   // A copy "copy" made, removed: only a directory of that name directly under this sandbox's temp directory.
-  if (path.resolve(path.dirname(dir)) === path.resolve(require("os").tmpdir()) && path.basename(dir).startsWith("pendulum-handover-")) fs.rmSync(dir, { recursive: true, force: true });
+  // A directory a command left read-only is made writable first (never through a link), so it goes too.
+  if (path.resolve(path.dirname(dir)) === path.resolve(require("os").tmpdir()) && path.basename(dir).startsWith("pendulum-handover-")) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {
+      const open = (d) => { fs.chmodSync(d, 0o700); for (const e of fs.readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) open(path.join(d, e.name)); };
+      open(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 } else if (op === "mkdir") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
@@ -1165,9 +1179,11 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   let refused = "";
   // What the last now() gave to go out (`sent`: the patch, or "" for none) and what makes it S (handoverKept).
   let last = null;
-  // Each hand-over text's validation record (handoverValidated), and the one last written to the comment.
+  // Each hand-over text's validation record (handoverValidated, of the patch checked as it would go out), the one last
+  // written to the comment, and the text a publish held back for want of one (`held`).
   const validated = new Map();
   let shown = null;
+  let held = null;
   const settle = (out) => {
     const sent = out === "" ? "" : out?.patch;
     last = sent === undefined ? null : { sent, commit: keeper(), validation: out?.validation ?? null };
@@ -1202,10 +1218,17 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
       const c = await outbox.handover(text, { keep: true }).catch(() => null);
       return c?.ok && c.patch ? { text, patch: c.patch, files: c.files, kept: c.kept } : null;
     },
-    /** What the validation said of hand-over `text` (handoverValidated's fields): its record, which the next publish carries. */
-    record(text, fields) {
-      validated.set(text, handoverValidated(text, fields));
+    /**
+     * What the validation said of hand-over `text` (handoverValidated's fields), validated as `patch` (toValidate's):
+     * its record, which the next publish carries. A run that ran no command never replaces one that passed.
+     */
+    record(text, fields, patch = text) {
+      const had = validated.get(text);
+      if (fields.skipped && had?.passed?.length && had.patch === patchId(patch)) return;
+      validated.set(text, handoverValidated(patch, fields));
     },
+    /** Whether the newest hand-over was held back from a publish and has no record of the patch it goes out as yet. */
+    held: () => !!held && !(seen.get(held)?.patch && validated.get(held)?.patch === patchId(seen.get(held).patch)),
     /** Whether a publish now would carry news: a validation record not yet in Pendulum's comment. */
     async news() {
       const text = await Promise.resolve().then(built).catch(() => null);
@@ -1228,14 +1251,20 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
         const v = now ? validated.get(now) : undefined;
         if (!v || v === shown) return undefined;
         const checked = await check(now);
-        return checked.ok && checked.patch ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
+        return checked.ok && checked.patch && v.patch === patchId(checked.patch) ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
       }
+      held = null;
       if (!text) return settle("");
       const checked = await check(text);
       if (checked.ok) {
         if (!checked.patch) return settle("");
-        const v = validated.get(text) ?? null;
-        if (hold && !v) return undefined;
+        // A record of another patch than the one going out (the branch moved under it) is no record of this one.
+        const had = validated.get(text) ?? null;
+        const v = had && had.patch === patchId(checked.patch) ? had : null;
+        if (hold && !v) {
+          held = text;
+          return undefined;
+        }
         return settle({ patch: checked.patch, files: checked.files, validation: v });
       }
       refused = handoverRefusedReason(checked.problem);
@@ -1245,6 +1274,9 @@ export function handoverChecker(read, outbox, keeper = () => null, built = async
   };
 }
 
+
+/** A stage whose validation passed with a hand-over it never validated (handoverChecker `held`): it never went out. */
+export const HANDOVER_HELD = handoverRefusedReason("could not be validated with its change applied (its files could not be read as they would go out)");
 
 /**
  * Before any code, the issue's hand-over notice when the plan's Needs-Handover lines name protected paths (handover.mjs

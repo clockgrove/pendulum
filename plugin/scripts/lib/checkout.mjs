@@ -395,38 +395,60 @@ export const withHandover = (command) => `${command} (with the hand-over applied
  * The repository's validation with a hand-over's change applied (#1105), never in the checkout: Pendulum never puts a
  * protected path there. A copy of the checkout in the agent's own temp directory (handoff.mjs copyCheckout: the agent's
  * sandbox, as the agent), the hand-over's files written onto it (`h.kept`, outbox.mjs checkHandover's bytes), committed
- * there on its HEAD by the sandbox's git with no hook, no signing and a fixed identity and time (HEAD's own), so the
- * same head and hand-over always make the same commit; then `commands` run in it as runValidation runs them, in the
- * same sandbox the checkout's validation uses. The copy is removed after, whatever happened. Returns runValidation's
- * result, each command named withHandover, with `base` (the checkout's HEAD it was applied to); or {problem} when the
- * copy could not be made ready (no command ran).
+ * there on its HEAD with no hook, no signing and a fixed identity and time (HEAD's own), so the same head and hand-over
+ * always make the same commit; then `commands` run in it as runValidation runs them. Every git call on the copy runs in
+ * the sandbox the commands run in (backend.mjs sandbox.command), with its git directory and work tree named on the
+ * command line, so no setting in the copy points git elsewhere. The copy is removed after, whatever happened. Returns
+ * runValidation's result, each command named withHandover, with `base` (the checkout's HEAD it was applied to); or
+ * {problem} when the copy could not be made ready (no command ran).
  */
 export async function runHandoverLeg(checkout, commands, h, { env = process.env, timeoutMs, keepDir = null, run = runValidation } = {}) {
   const gitEnv = scrubbedEnv(env);
-  const git = (args, more = {}) => exec(...backend(gitEnv).sandbox.git(["git", "-C", copyDir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false", ...args], gitEnv), { env: { ...gitEnv, ...more } }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  const SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false"];
+  const git = (args, vars = []) => exec(...backend(gitEnv).sandbox.command(["env", ...vars, "git", "-C", copyDir, `--git-dir=${join(copyDir, ".git")}`, `--work-tree=${copyDir}`, ...SAFE, ...args], gitEnv), { env: gitEnv }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) ?? "";
   if (Object.values(h.kept || {}).some((e) => e && e.mode !== "100644" && e.mode !== "100755")) return { problem: "the hand-over holds a file that is no regular one" };
   let copyDir = null;
   try {
     const made = await copyCheckout(checkout, env, Math.max(120_000, Math.min(timeoutMs ?? 0, 30 * 60_000)));
     copyDir = made.dir ?? null;
     if (!copyDir || made.problem) return { problem: made.problem || "the checkout could not be copied" };
-    const base = (await git(["rev-parse", "--verify", "HEAD^{commit}"])).stdout.trim();
-    const at = (await git(["log", "-1", "--format=%ct", "HEAD"])).stdout.trim();
-    if (!base || !at) return { problem: "the copy's HEAD could not be read" };
+    const head = await git(["log", "-1", "--format=%H %ct", "HEAD"]);
+    const [base, at] = head.code === 0 ? head.stdout.trim().split(" ") : [];
+    if (!base || !at) return { problem: `the copy's HEAD could not be read: ${said(head)}` };
     await overlayCopy(copyDir, h.kept, env);
     const when = `@${at} +0000`;
-    const who = { GIT_AUTHOR_NAME: "Pendulum", GIT_AUTHOR_EMAIL: "pendulum@users.noreply.github.com", GIT_COMMITTER_NAME: "Pendulum", GIT_COMMITTER_EMAIL: "pendulum@users.noreply.github.com", GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
+    const who = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@users.noreply.github.com", "GIT_COMMITTER_NAME=Pendulum", "GIT_COMMITTER_EMAIL=pendulum@users.noreply.github.com", `GIT_AUTHOR_DATE=${when}`, `GIT_COMMITTER_DATE=${when}`];
+    // What it writes is staged, what it removes unstaged (a path the copy never had is no failure), then one commit,
+    // empty when HEAD has the change already.
     const paths = Object.keys(h.kept);
-    // Added first, so a file the hand-over makes is one git knows; the commit takes those paths only (--only).
-    const added = await git(["add", "-A", "-f", "--", ...paths]);
-    const done = added.code === 0 ? await git(["commit", "-q", "--no-verify", "--only", "-m", "The hand-over, applied to validate it", "--", ...paths], who) : added;
-    if (done.code !== 0) return { problem: `the hand-over could not be committed in the copy: ${String(done.stderr).trim().split("\n").at(-1)?.slice(0, 160) ?? ""}` };
+    const writes = paths.filter((f) => h.kept[f]);
+    const removes = paths.filter((f) => !h.kept[f]);
+    const added = writes.length ? await git(["add", "-f", "--", ...writes]) : { code: 0 };
+    const removed = added.code === 0 && removes.length ? await git(["rm", "-q", "--cached", "--ignore-unmatch", "--", ...removes]) : added;
+    const done = removed.code === 0 ? await git(["commit", "-q", "--no-verify", "--allow-empty", "-m", "The hand-over, applied to validate it"], who) : removed;
+    if (done.code !== 0) return { problem: `the hand-over could not be committed in the copy: ${said(done)}` };
     const r = await run(copyDir, commands, { env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null });
     const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
     return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base };
+  } catch (e) {
+    return { problem: `the copy could not be made ready: ${String(e?.message || e).split("\n")[0].slice(0, 160)}` };
   } finally {
     if (copyDir) await dropCopy(copyDir, env).catch((e) => log(`the hand-over's validation copy was not removed: ${String(e?.message || e).slice(0, 120)}`));
   }
+}
+
+/**
+ * The checkout's working tree as a tree object (ignored files no part of it; with `tracked`, only the files git
+ * tracks, as they are now), written through a scratch index in the sandbox Pendulum's git work runs in; "" when it
+ * could not be. The index is copied with its own mtime (cp -p): git then
+ * re-reads, rather than trusts the stat of, an entry written in the same second as the index, so a same-size rewrite on
+ * a reused inode is never taken for no change (#1035).
+ */
+export async function worktreeTree(checkout, env = process.env, { tracked = false } = {}) {
+  const gitEnv = scrubbedEnv(env);
+  const r = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add "$2"; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout, tracked ? "-u" : "-A"], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
+  return r.code === 0 ? r.stdout.trim() : "";
 }
 
 /**
@@ -446,12 +468,7 @@ export async function runRegeneration(checkout, command, { generated, paths = []
   const gitEnv = scrubbedEnv(env);
   const inBox = (inner, input) => exec(...backend(gitEnv).sandbox.git(inner, gitEnv), { env: gitEnv, input, maxBytes: 64 * 1024 * 1024 }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
   const git = (args) => inBox(["git", "-C", checkout, ...args]);
-  // The index is copied with its own mtime (cp -p): git then re-reads, rather than trusts the stat of, an entry written
-  // in the same second as the index, so a same-size rewrite on a reused inode is never taken for no change (#1035).
-  const snapshot = async () => {
-    const r = await inBox(["sh", "-c", 'set -e; d="$(git -C "$1" rev-parse --absolute-git-dir)"; i="$d/pendulum-regenerate.index"; trap \'rm -f "$i"\' EXIT; if [ -f "$d/index" ]; then cp -p "$d/index" "$i"; fi; GIT_INDEX_FILE="$i" git -C "$1" add -A; GIT_INDEX_FILE="$i" git -C "$1" write-tree', "sh", checkout]);
-    return r.code === 0 ? r.stdout.trim() : "";
-  };
+  const snapshot = () => worktreeTree(checkout, env);
   const names = async (a, b, extra = []) => {
     const r = await git(["diff", "--name-only", "--no-renames", "-z", ...extra, a, b]);
     return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : null;

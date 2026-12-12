@@ -1912,7 +1912,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // commands to run, its record says so.
   const noCommands = async (why) => {
     const h = handoverLeg ? await handoverLeg.toValidate().catch(() => null) : null;
-    if (h) handoverLeg.record(h.text, { skipped: why });
+    if (h) handoverLeg.record(h.text, { skipped: why }, h.patch);
   };
   if (!byChecks && !commands.length && !regeneration) {
     await noCommands("the repository declares no validation commands");
@@ -1941,7 +1941,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     });
     if (!h) return null;
     if (!commands.length) {
-      handoverLeg.record(h.text, { skipped: "the repository's validation is its required checks alone, which never run on a hand-over: Pendulum never pushes one" });
+      handoverLeg.record(h.text, { skipped: "the repository's validation is its required checks alone, which never run on a hand-over: Pendulum never pushes one" }, h.patch);
       return null;
     }
     const said = `${label} pass ${passes}: ${commands.length} command(s) with the hand-over applied (${h.files.join(", ")}), in a copy of the checkout`;
@@ -1950,7 +1950,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const r = await runHandoverLeg(checkout, commands, h, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir });
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
     if (r.green) {
-      handoverLeg.record(h.text, { head: r.base, passed: commands });
+      handoverLeg.record(h.text, { head: r.base, passed: commands }, h.patch);
       return null;
     }
     let failures = r.failures;
@@ -1960,11 +1960,11 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       failures = failures.filter((f) => !redThere.has(f.plain));
       if (!failures.length) {
         log(`${label} pass ${passes}: ${[...redThere].join("; ")} fail(s) on the checkout without the hand-over too: the branch's own red, not the hand-over's`);
-        handoverLeg.record(h.text, { skipped: `${[...redThere].map((c) => `\`${c}\``).join(", ")} failed on the branch without it too, so they say nothing of it` });
+        handoverLeg.record(h.text, { skipped: `${[...redThere].map((c) => `\`${c}\``).join(", ")} failed on the branch without it too, so they say nothing of it` }, h.patch);
         return null;
       }
     }
-    return { green: false, results: r.results, failed: failures[0], failures, head: r.head, handover: true };
+    return { green: false, results: r.results, failed: failures[0], failures, head: r.base, handover: true };
   };
   const validate = async () => {
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
@@ -2520,7 +2520,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
 }
 
 /** HANDOVER_RED when the whole change is the hand-over (no commit, no PR): it is fixed there alone. */
-export const HANDOVER_ONLY_RED = "These commands failed with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto a copy of the checkout), and the whole change is that hand-over: fix it there, and commit nothing. Pendulum posts the hand-over only once the repository's validation passes with it applied.";
+export const HANDOVER_ONLY_RED = "These commands failed with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto a copy of the checkout), and the whole change is that hand-over: fix it there alone, and change no file in the checkout (nothing else goes out, so such a change Blocks the stage). Pendulum posts the hand-over only once the repository's validation passes with it applied.";
 /** A fix pass's word on a red of the hand-over's validation (#1105): where the change is fixed, and where never. */
 export const HANDOVER_RED = "These commands passed on the branch and failed only with your hand-over applied (the files under `$PENDULUM_HANDOVER`, laid onto a copy of the checkout): fix the hand-over there, or the branch's code if it is the branch's to change. Never commit a protected path: Pendulum posts the hand-over only once the repository's validation passes with it applied.";
 
@@ -2563,7 +2563,8 @@ export async function workValidation(args, cross = null) {
       if (args.onPhase) await args.onPhase(`cross-os-validation: ${cross.problem}`, { step: "ci", crossOs: true, red: "setting", clause: cross.problem });
       return { green: false, passes, lastOutput: "", usage: [...usage], stuck: { reason: cross.problem, cause: "setup" } };
     }
-    const c = add(await validationLoop({ ...args, spentUsd: spent(), commands: [], checks: cross.checks, label: "cross-os-validation", handOff: false, checksOnlyFirst: false, holdRed: null, handed, returnAfterFix: true, recurOnFirst: true }));
+    // The hand-over is validated by the commands, in the loop above: these checks never run on it.
+    const c = add(await validationLoop({ ...args, spentUsd: spent(), commands: [], checks: cross.checks, label: "cross-os-validation", handOff: false, checksOnlyFirst: false, holdRed: null, handed, returnAfterFix: true, recurOnFirst: true, handoverLeg: null }));
     if (c.fixed) continue;
     if (c.green) return { ...v, passes, usage: [...usage] };
     return c;

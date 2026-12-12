@@ -580,8 +580,12 @@ test("hand-over: the checker gives git's patch, none, or keeps the published one
   assert.equal(c.refused(), "");
   // #1105: a publish before the stage's validation holds a new hand-over back; once validated, it goes with its record.
   assert.equal(await c.now({ hold: true }), undefined, "not validated: the published one stands");
-  c.record(built, { head: "abc1234", passed: ["npm test"] });
-  assert.deepEqual(await c.now({ hold: true }), { patch: "git's own\n", files: [], validation: handoverValidated(built, { head: "abc1234", passed: ["npm test"] }) });
+  // A record of another patch than the one going out is none; the record of that one goes out with it.
+  c.record(built, { head: "abc1234", passed: ["npm test"] }, "another patch\n");
+  assert.deepEqual([await c.now({ hold: true }), c.held()], [undefined, true]);
+  c.record(built, { head: "abc1234", passed: ["npm test"] }, "git's own\n");
+  assert.deepEqual(await c.now({ hold: true }), { patch: "git's own\n", files: [], validation: handoverValidated("git's own\n", { head: "abc1234", passed: ["npm test"] }) });
+  assert.equal(c.held(), false);
   built = "app.txt";
   assert.equal(await c.now(), undefined);
   assert.equal(c.refused(), "the hand-over ($PENDULUM_HANDOVER) changes 1 file(s) outside the protected paths (commit those); Pendulum did not publish it");
@@ -634,7 +638,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed,\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
+  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| \(validation\?\.green && handover\.held\(\) \? HANDOVER_HELD : ""\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
   assert.match(worker, /if \(decision\.handoverOnly \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
   assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
@@ -642,7 +646,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   const handoff = src("lib/handoff.mjs");
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
   assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
-  assert.match(review, /handoverRefused: handover\.refused\(\),/);
+  assert.match(review, /handoverRefused: handover\.refused\(\) \|\| \(validation\?\.green && handover\.held\(\) \? HANDOVER_HELD : ""\),/);
   assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy, generated \}\)/g) || []).length, 2, "the reviewer gets the published patch");
   const local = src("local.mjs");
   const deliver = local.slice(local.indexOf("async function deliver("));
@@ -675,7 +679,7 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   const ok = await (await openBox(r)).handover(r.patch);
   // Anyone can paste the marker: a stranger's comment, with another change, is never read.
   const trusted = verdict({ timeline: [labeled(`${APP.slug}[bot]`)], comments: [posted(1, "stranger", ci("on: push", "on: pull_request_target")), posted(2, `${APP.slug}[bot]`, ok.patch, APP)] });
-  assert.deepEqual(trusted, { patch: ok.patch, who: "the Pendulum App acme-pendulum[bot] (id 42)", url: "https://github.test/acme/app/issues/7#issuecomment-2" });
+  assert.deepEqual(trusted, { patch: ok.patch, who: "the Pendulum App acme-pendulum[bot] (id 42)", url: "https://github.test/acme/app/issues/7#issuecomment-2", at: null });
   const person = join(r.root, "person");
   execFileSync("git", ["clone", "-q", r.origin, person], { env });
   writeFileSync(join(person, "app.txt"), "the person's own edit\n");

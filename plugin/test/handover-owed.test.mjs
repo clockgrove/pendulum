@@ -51,20 +51,30 @@ async function handedOver() {
 
 /** GitHub's GraphQL answer to standingQuery `q` at commit `head` of `dir`, as plain values read from git. */
 function graphqlAt(dir, q, head) {
+  const typeOf = (expr) => {
+    try {
+      return execFileSync("git", ["-C", dir, "cat-file", "-t", expr], { encoding: "utf8", env, stdio: ["pipe", "pipe", "ignore"] }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const blob = (id) => ({ __typename: "Blob", oid: id, text: execFileSync("git", ["-C", dir, "cat-file", "blob", id], { encoding: "utf8", env }), isBinary: false, isTruncated: false });
   const repository = {};
   q.pre.forEach((p, i) => {
-    const id = execFileSync("git", ["-C", dir, "rev-parse", "-q", "--verify", `${head}:${p.path}`], { encoding: "utf8", env, stdio: ["pipe", "pipe", "ignore"] }).trim();
-    repository[`f${i}`] = { __typename: "Blob", oid: id, text: sh(dir, "cat-file", "blob", id) + "\n", isBinary: false, isTruncated: false };
+    const t = typeOf(`${head}:${p.path}`);
+    repository[`f${i}`] = t === "blob" ? blob(sh(dir, "rev-parse", `${head}:${p.path}`)) : t === "tree" ? { __typename: "Tree" } : null;
   });
   q.dirs.forEach((d, j) => {
+    const t = typeOf(`${head}:${d}`);
+    if (t !== "tree") return void (repository[`d${j}`] = t === "blob" ? { __typename: "Blob" } : null);
     const entries = sh(dir, "ls-tree", `${head}:${d}`).split("\n").map((l) => {
       const [meta, name] = l.split("\t");
       const [mode, type, oid] = meta.split(" ");
       return { name, mode: parseInt(mode, 8), type, oid };
     });
-    repository[`d${j}`] = { entries };
+    repository[`d${j}`] = { __typename: "Tree", entries };
   });
-  q.ids.forEach((id, k) => (repository[`o${k}`] = { oid: id, text: sh(dir, "cat-file", "blob", id) + "\n", isBinary: false, isTruncated: false }));
+  q.ids.forEach((id, k) => (repository[`o${k}`] = blob(id)));
   return { repository };
 }
 
@@ -82,9 +92,13 @@ test("#1104: `pendulum handover --push` opens the hand-over's PR only once the O
   assert.deepEqual([handoverOrder([pr({ state: "closed" })], 7).push, handoverOrder([pr({ state: "closed" })], 7).pr], [false, 40]);
   // Merged: it pushes, and the PR's body names the PR it applied after.
   assert.deepEqual(handoverOrder([pr({ state: "closed", merged_at: "2026-12-12T13:40:00Z" })], 7), { push: true, pr: 40, mergedAt: "2026-12-12T13:40:00Z" });
-  // No PR (the hand-over is the whole change), or none carrying it: it pushes, as before.
+  // An open PR whose body does not carry the line yet is still the one it goes with.
+  assert.deepEqual([handoverOrder([pr({ body: "no line yet" })], 7).push, handoverOrder([pr({ body: "no line yet" })], 7).pr], [false, 40]);
+  // No PR (the hand-over is the whole change), a closed one never carrying it, or one closed unmerged before the
+  // hand-over was written again (a restart's new run): it pushes, as before.
   assert.deepEqual(handoverOrder([], 7), { push: true, pr: null });
-  assert.deepEqual(handoverOrder([pr({ body: "no hand-over line" })], 7), { push: true, pr: null });
+  assert.deepEqual(handoverOrder([pr({ body: "no line", state: "closed" })], 7), { push: true, pr: null });
+  assert.deepEqual(handoverOrder([pr({ state: "closed", closed_at: "2026-12-12T10:30:00Z" })], 7, "2026-12-12T11:55:30Z"), { push: true, pr: null });
 });
 
 test("#1102: where an owed hand-over stands on the default branch's head is an exact check of GitHub's objects: applies, applied, or stale naming the files that conflict", async () => {
@@ -101,6 +115,23 @@ test("#1102: where an owed hand-over stands on the default branch's head is an e
   const landed = h.commit("landed");
   assert.deepEqual(await standingAt(h.dir, h.patch, landed), { kind: "applied", landed: [A, B], pending: [], conflicts: [] });
   assert.equal(owedOf({ issue: { number: 7 }, comment: { patch: h.patch, at: "2026-12-12T11:55:30Z" }, standing: { kind: "applied" } }), null);
+  // A path on the files' way that the head holds as a file: nothing can be laid there, so both conflict.
+  sh(h.dir, "checkout", "-q", "-b", "blocked", h.base);
+  sh(h.dir, "rm", "-q", "-r", ".github/workflows");
+  mkdirSync(join(h.dir, ".github"), { recursive: true });
+  h.put(".github/workflows", "not a directory\n");
+  const blocked = h.commit("blocked");
+  assert.deepEqual(await standingAt(h.dir, h.patch, blocked), { kind: "stale", landed: [], pending: [], conflicts: [A, B] });
+  // So does a file the hand-over creates there.
+  sh(h.dir, "checkout", "-q", "--detach", h.base);
+  const C = ".github/workflows/c.yml";
+  h.put(C, "name: c\n");
+  sh(h.dir, "add", "-N", C);
+  const raw = execFileSync("git", ["-C", h.dir, "diff", "--full-index", "HEAD"], { encoding: "utf8", env });
+  sh(h.dir, "rm", "-q", "-f", "--cached", C);
+  const git = (args, o = {}) => exec("git", ["-C", h.dir, ...args], { env, ...o });
+  const created = await checkHandover(git, { patch: raw, tree: h.base, index: join(h.dir, ".git", "check2.index"), against: "main", protectedList: [".github/"] });
+  assert.deepEqual(await standingAt(h.dir, created.patch, blocked), { kind: "stale", landed: [], pending: [], conflicts: [C] });
   // A blob text that does not hash to its id is not checked: unknown.
   const lied = await standingAt(h.dir, h.patch, h.base, (d) => (d.repository.f0.text = "name: a\non: pull_request\n", d));
   assert.equal(lied.kind, "unknown");
