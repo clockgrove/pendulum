@@ -40,11 +40,20 @@ export async function fetchDeclaration(git, rev) {
 }
 
 /**
+ * The longest `lfs.fetchinclude` or `lfs.fetchexclude` value passed to git-lfs: a list of path patterns, never near it
+ * in practice; past it the value is not used (fetchListed: null) rather than handed to a command it would stop from
+ * starting (the system's argument limit).
+ */
+export const LFS_FILTER_MAX_CHARS = 8192;
+
+/**
  * The Git LFS files in `rev`'s tree that `include` and `exclude` keep, matched by git-lfs itself (`git lfs ls-files
  * --json --include --exclude`, git-lfs 3.2 or later; it applies no fetch setting by itself and downloads nothing):
- * [{name, oid, size}], every file when both are "". null when git-lfs could not list them.
+ * [{name, oid, size}], every file when both are "". null when git-lfs could not list them, or when either is longer
+ * than LFS_FILTER_MAX_CHARS.
  */
 export async function fetchListed(git, rev, { include = "", exclude = "" } = {}) {
+  if (include.length > LFS_FILTER_MAX_CHARS || exclude.length > LFS_FILTER_MAX_CHARS) return null;
   const r = await git(["lfs", "ls-files", "--json", ...(include ? [`--include=${include}`] : []), ...(exclude ? [`--exclude=${exclude}`] : []), rev]);
   if (r.code !== 0 || r.truncated) return null;
   try {

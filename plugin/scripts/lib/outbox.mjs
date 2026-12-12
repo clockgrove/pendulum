@@ -14,8 +14,8 @@ import { backend } from "./backend.mjs";
 import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
-import { lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
-import { LEGACY_POINTER_HEAD, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
+import { LEGACY_POINTER_HEAD, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -287,6 +287,9 @@ async function indexBundle(file, git) {
  * `lfsStore`: the machine's Git LFS store for the repository (lfs-store.mjs), the directory every stage's Git LFS
  * download lands in and is read from; null for none (each stage downloads into its own mirror). Not given: the
  * repository's own under ~/.cache/pendulum in local mode (`local`, lfsStoreDir), none on a runner, which keeps nothing.
+ * `lfsStallMs`: how long a stage waits for the store's lock while none of its objects arrives (LOCK_STALL_MS; tests
+ * lower it). `recordDir`: in local mode, the stage's usage directory, where each network git command is named while it
+ * runs (proc.mjs exec `record`), so a later start reaps one a killed stage left (local.mjs reapLeftRuns).
  */
 export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   const mirror = mkdtempSync(join(tmpBase, "mirror-"));
@@ -301,7 +304,7 @@ export async function openOutbox({ base: tmpBase = tmpdir(), ...opts }) {
   }
 }
 
-async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null }) {
+async function outboxIn({ branch, defaultBranch, checkout, remote, token = () => null, agentEnv = process.env, local = false, sandboxed = false, srt = false, protectedList = [], seed = null, toolchain = { paths: [], scripts: [], unresolved: [] }, toolchainPaths = [], setup = "", setupContext = {}, deadlineAt = Infinity, readMaxBytes = 64 * 1024 * 1024, mirror, scratch, networkOrigin = originOf(remote), lfsStore = local ? lfsStoreDir(remote) : null, lfsStallMs = LOCK_STALL_MS, recordDir = null }) {
   // Pendulum's own git sees the real history (no replace refs or grafts), none of the box's global or system config,
   // and no hook: it runs only here, never in the agent's checkout. Its proxy is the stage's Node fetch's (gitProxyEnv).
   const gitEnv = () => noReplace(addConfig({ PATH: process.env.PATH, HOME: mirror, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "", GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_PUSH: "1", LANG: "C", ...gitProxyEnv(process.env, remote), ...credentialEnv(token()) }, [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"]]));
@@ -321,8 +324,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return r.stdout.trim();
   };
   // A network command of Pendulum's own leads a process group (proc.mjs exec `group`), so the stage's stop, its time
-  // limit and its exit end git with everything it started (git-lfs, a remote helper), never git alone (#1073).
-  const NET = { group: true };
+  // limit and its exit end git with everything it started (git-lfs, a remote helper), never git alone (#1073); named in
+  // the stage's usage directory while it runs, so a stage killed outright (SIGKILL) leaves none for long.
+  const NET = { group: true, record: local ? recordDir : null };
   // The stage's real end: its work deadline plus the exit's reserve (GIT_RETRY).
   const stageEnd = () => (Number.isFinite(Number(deadlineAt)) ? Number(deadlineAt) + GIT_RETRY.exitReserveMs : Infinity);
   /**
@@ -1421,6 +1425,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const setup = await box.agentGit(["lfs", "install", "--local", "--force"]);
     if (setup.code !== 0) return { used: true, ok: false, reason: commandFailed("git lfs install failed in the checkout", setup).message, warning: "" };
     if (endpoint) await box.agentGit(["config", `lfs.${endpoint}.access`, "basic"]);
+    // The checkout's own git (the harness's rebase or merge) smudges with the working tree's .lfsconfig, which can
+    // include an object no stage handed over or name another endpoint: pinned to the repository's own endpoint (its
+    // .git/config outranks .lfsconfig, and no sandbox writes it), git-lfs there fails at once for want of a credential
+    // rather than retrying an endpoint that does not answer, and with download errors skipped the file stays a pointer
+    // instead of failing the command. No credential is added.
+    for (const [k, v] of [...(lfsPinConfig(remote) || []), ["lfs.skipdownloaderrors", "true"]]) await box.agentGit(["config", k, v]);
     return { used: true, ok: true, reason: "", warning: await handOver(await workingSet(head), { timeoutMs, onProgress }) };
   };
 
@@ -1452,7 +1462,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const inclusions = new Map();
   const includedAt = async (rev) => {
     if (inclusions.has(rev)) return inclusions.get(rev);
-    const mirrored = (args) => git(args, { maxBytes: readMaxBytes });
+    // A command that cannot start (a value past the system's argument limit) is a read that failed: the set stays whole.
+    const mirrored = (args) => git(args, { maxBytes: readMaxBytes }).catch(() => ({ code: 1, stdout: "" }));
     const declared = await fetchDeclaration(mirrored, rev);
     const files = declared.include || declared.exclude ? await fetchListed(mirrored, rev, declared) : null;
     const ids = files ? new Set(files.map((f) => f.oid)) : null;
@@ -1461,8 +1472,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   };
 
   /**
-   * The Git LFS pointers in `revs`' trees that each commit's own declaration includes (includedAt): {found: oid to
-   * {oid, size, blob} (the pointer's blob in the mirror), warning}. A pointer every commit leaves out is not in it: its
+   * The Git LFS pointers in `revs`' trees that each commit's own declaration includes (includedAt): {found: "<oid>
+   * <size>" to {oid, size, blob} (the pointer's blob in the mirror), warning}: two pointers that give one object
+   * different sizes are two entries, so the false one can never stand for the true one. A pointer every commit leaves out is not in it: its
    * file stays a pointer in the checkout.
    * Read from the mirror's own objects, in three bounded reads: the trees' blobs, their sizes (`--batch-check`), and only
    * the blobs of at most 1024 bytes, kept when their text is a pointer. A read cut at `readMaxBytes` is said in
@@ -1513,7 +1525,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const body = buf.subarray(nl + 1, nl + 1 + n);
       const p = body.subarray(0, head.length).equals(head) || body.subarray(0, legacy.length).equals(legacy) ? parsePointer(body.toString("utf8")) : null;
       if (p) pointer.set(id, p.oid);
-      if (p && !found.has(p.oid)) found.set(p.oid, { ...p, blob: id });
+      if (p && !found.has(pointerKey(p))) found.set(pointerKey(p), { ...p, blob: id });
       i = nl + 1 + n + 1;
     }
     // Each commit's own declaration decides for the pointers in its tree; one that any of them includes is kept.
@@ -1522,7 +1534,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       const included = await includedAt(rev);
       for (const b of own) if (pointer.has(b) && (!included || included.has(pointer.get(b)))) kept.add(pointer.get(b));
     }
-    for (const oid of [...found.keys()]) if (!kept.has(oid)) found.delete(oid);
+    for (const [key, p] of [...found]) if (!kept.has(p.oid)) found.delete(key);
     return { found, warning: said() };
   };
 
@@ -1537,6 +1549,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     }
     return sizes;
   };
+
+  /** A pointer's key: its object and the size it gives it. */
+  const pointerKey = (p) => `${p.oid} ${p.size}`;
 
   /** Size of an object in the mirror's Git LFS store, or -1. */
   const mirrorSize = (oid) => {
@@ -1576,18 +1591,22 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const NO_TIME = "no time was left in the stage to hand the Git LFS objects over";
   const NO_CHECKOUT = "no time was left in the stage for git lfs checkout; the files stay pointers";
   const FETCH_OUT = "the Git LFS fetch ran out of the stage's time";
+  const LOCK_OUT = "the stage's time ran out while another stage's Git LFS download held this machine's store; the files stay pointers";
 
   /**
-   * The download of the pointers `absent`, into the machine's store when there is one, else into the mirror: within
-   * `ms()`, as a process group (NET). Its warnings: [] when git-lfs fetched them all.
+   * The download of the pointers `absent`, into the machine's store when there is one (its lock held), else, or with
+   * `mirrorOnly`, into the mirror: within `ms()`, as a process group (NET). Its warnings: [] when git-lfs fetched them
+   * all.
    */
-  const download = async (absent, ms) => {
+  const download = async (absent, ms, { mirrorOnly = false } = {}) => {
     // Exactly the missing pointers, in a tree of Pendulum's own in the mirror: git-lfs fetches what a tree points to.
-    const tree = await git(["mktree"], { input: absent.map((p) => `100644 blob ${p.blob}\t${p.oid}\n`).join("") });
+    // One entry per object (two pointers may give it different sizes; what arrives is checked against each).
+    const one = [...new Map(absent.map((p) => [p.oid, p])).values()];
+    const tree = await git(["mktree"], { input: one.map((p) => `100644 blob ${p.blob}\t${p.oid}\n`).join("") });
     const { name, email } = box.author;
     const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
     const wants = tree.code === 0 ? await git(["commit-tree", tree.stdout.trim(), "-m", "Git LFS objects to fetch"], { env: { ...gitEnv(), ...who } }) : tree;
-    const into = (shared && (await sharedGit())) || git;
+    const into = (!mirrorOnly && shared && (await sharedGit())) || git;
     // The tree's paths are oids: no path filter of the repository's (lfs.fetchinclude and lfs.fetchexclude, which a
     // branch's .lfsconfig may set) may drop them here; the repository's declaration chose them already (pointersOf).
     // Command-line config outranks .lfsconfig.
@@ -1620,16 +1639,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * The media of `revs`' trees for the checkout, all of what the repository's declaration includes (pointersOf)
-   * whatever its size. Only the objects its store lacks, matched by each pointer's oid and size, are handled. Those
-   * neither this stage's mirror nor the machine's store (lfs-store.mjs; none on a runner) holds are downloaded with
-   * Pendulum's token: into the machine's store, under its lock, so stages that start together download each object
-   * once (one that waited reads what the other brought), else into the mirror. An object crosses from the machine's
-   * store only once its SHA-256 is its name (a file that fails is dropped there and downloaded again); then
-   * (`checkout`) `git lfs checkout` runs. All within `timeoutMs` and the stage's end (`deadlineAt`), the wait for the
-   * lock included; what did arrive is handed over even when the download failed. `onProgress({doneBytes, totalBytes})`:
-   * called once when the total is known (the bytes this stage must download or wait for, after the declaration; 0 when
-   * nothing is missing), every PROGRESS_MS while they arrive, counted object by object, and once at the end. A
-   * warning, or "".
+   * whatever its size. Only the objects its store lacks, matched by each pointer's oid and size, are handled.
+   * - From the machine's store (lfs-store.mjs; none on a runner) each object is taken as a copy of this stage's own and
+   *   checked there (its size the pointer's, its SHA-256 its name); only checked copies cross to the checkout, so what
+   *   another stage does to the store meanwhile cannot change or break this hand-over. A pointer that names a whole
+   *   object with another size is satisfied by no object: its file stays a pointer, and nothing is deleted for it.
+   * - What neither the mirror nor the store holds is downloaded with Pendulum's token into the store, under its lock, so
+   *   stages that start together download each object once. A waiter reads what the holder brought; once none of its
+   *   own objects has grown in the store for `lfsStallMs` (LOCK_STALL_MS), the holder is fetching something else, and
+   *   the waiter downloads its own into its mirror. Only the holder deletes from the store, and only a file whose
+   *   SHA-256 is not its name.
+   * - Then (`checkout`) `git lfs checkout` runs.
+   * All within `timeoutMs` and the stage's end (`deadlineAt`), the wait for the lock included; what did arrive is
+   * handed over even when the download failed. `onProgress({doneBytes, totalBytes})`: called once when the total is
+   * known (the bytes this stage must download or wait for, after the declaration; 0 when nothing is missing), every
+   * PROGRESS_MS while they arrive, counted object by object, and once at the end. A warning, or "".
    */
   const handOver = async (revs, { timeoutMs, checkout: co = true, onProgress = null } = {}) => {
     const until = Math.min(deadlineAt, Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity);
@@ -1643,15 +1667,25 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const have = await checkoutStore(ms());
     const missing = [...wanted.found.values()].filter((p) => have.get(p.oid) !== p.size);
     const inMirror = (p) => mirrorSize(p.oid) === p.size;
-    // The objects of the machine's store whose SHA-256 was checked here: only those cross to the checkout.
-    const checked = new Set();
-    /** Those of `list` that neither the mirror nor the machine's store holds (whole, checked). */
+    // This stage's checked copies of the store's objects (shared.take): only those cross to the checkout.
+    const staged = join(scratch, "lfs-staged");
+    const taken = new Set();
+    // Pointers whose oid the store holds whole with another size: no object satisfies them.
+    const unsatisfied = new Set();
+    // Store files whose SHA-256 was not their name when taken: the lock's holder looks at them again (shared.drop).
+    const damaged = new Set();
+    /** Those of `list` that neither the mirror nor the machine's store holds for this stage. */
     const lacking = async (list) => {
       const out = [];
       for (const p of list) {
-        if (inMirror(p) || checked.has(p.oid)) continue;
-        if (shared && (await shared.verified(p))) checked.add(p.oid);
-        else out.push(p);
+        if (inMirror(p) || taken.has(pointerKey(p)) || unsatisfied.has(pointerKey(p))) continue;
+        const got = shared ? await shared.take(p, staged) : "absent";
+        if (got === "ok") taken.add(pointerKey(p));
+        else if (got === "size") unsatisfied.add(pointerKey(p));
+        else {
+          if (got === "damaged") damaged.add(p.oid);
+          out.push(p);
+        }
       }
       return out;
     };
@@ -1660,7 +1694,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const totalBytes = all.reduce((n, p) => n + p.size, 0);
     const tell = () => {
       if (!onProgress) return;
-      const left = all.filter((p) => !inMirror(p) && !(shared && shared.size(p.oid) === p.size)).reduce((n, p) => n + p.size, 0);
+      const left = all.filter((p) => !inMirror(p) && !taken.has(pointerKey(p)) && !(shared && shared.size(p.oid) === p.size)).reduce((n, p) => n + p.size, 0);
       try {
         onProgress({ doneBytes: totalBytes - left, totalBytes });
       } catch {
@@ -1674,10 +1708,21 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       ticking?.unref?.();
       try {
         if (shared) {
+          // While waiting: has any of this stage's objects grown in the store within the last lfsStallMs?
+          const own = absent.map((p) => p.oid);
+          let seen = shared.pending(own);
+          let since = Date.now();
+          const stalled = () => {
+            const now = shared.pending(own);
+            if (now !== seen) [seen, since] = [now, Date.now()];
+            return Date.now() - since >= lfsStallMs;
+          };
           // One stage downloads into the machine's store at a time: what another brought while this one waited is
           // read again under the lock, and only the rest is downloaded.
           const got = await shared.locked(
             async () => {
+              for (const oid of damaged) await shared.drop(oid);
+              damaged.clear();
               absent = await lacking(absent);
               if (!absent.length) return [];
               shared.sweep();
@@ -1687,9 +1732,18 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
                 shared.sweep();
               }
             },
-            { until },
+            { until, stalled },
           );
-          warnings.push(...(got.held ? got.value : [FETCH_OUT]));
+          if (got.held) warnings.push(...got.value);
+          else if (got.why === "deadline") {
+            // Only when what this stage needs did not arrive while it waited.
+            absent = await lacking(absent);
+            if (absent.length) warnings.push(LOCK_OUT);
+          } else {
+            // Another stage holds the store for objects this one does not need: its own come into its mirror.
+            absent = await lacking(absent);
+            if (absent.length) warnings.push(...(await download(absent, ms, { mirrorOnly: true })));
+          }
         } else warnings.push(...(await download(absent, ms)));
       } finally {
         if (ticking) clearInterval(ticking);
@@ -1697,11 +1751,12 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       absent = await lacking(absent);
       tell();
     }
+    if (unsatisfied.size) warnings.push(`Git LFS pointers name an object with another size, so their files stay pointers: ${[...unsatisfied].slice(0, 5).map((k) => k.slice(0, 12)).join(", ")}`);
     // Only what the checkout's store lacks crosses over, replacing a file of the wrong size there.
     const path = (p) => `${p.oid.slice(0, 2)}/${p.oid.slice(2, 4)}/${p.oid}`;
-    const fromMirror = missing.filter(inMirror).map(path);
-    const fromShared = missing.filter((p) => !inMirror(p) && checked.has(p.oid)).map(path);
-    for (const [root, list] of [[join(mirror, "lfs", "objects"), fromMirror], [shared?.objects, fromShared]]) {
+    const fromMirror = [...new Set(missing.filter(inMirror).map(path))];
+    const fromStore = [...new Set(missing.filter((p) => !inMirror(p) && taken.has(pointerKey(p))).map(path))];
+    for (const [root, list] of [[join(mirror, "lfs", "objects"), fromMirror], [staged, fromStore]]) {
       if (!list.length) continue;
       if (over()) warnings.push(NO_TIME);
       else if (!(await shipFrom(root, list, { ms, over }))) warnings.push(over() ? NO_TIME : "Git LFS objects could not be handed to the checkout");
@@ -1838,19 +1893,24 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     return names([mb, base]);
   };
 
-  /** The LFS objects the new commits point to, copied from the agent's store into the mirror's and checked by sha256. */
+  /**
+   * The LFS objects the new commits point to, copied from the agent's store into the mirror's and checked by sha256.
+   * `clash`: the oids two of those pointers give different sizes (an object has one size; the push refuses them).
+   */
   const lfsMedia = async (head) => {
     const listed = await must(["rev-list", "--objects", head, "--not", ...[expected, base].filter(Boolean)]);
     const ids = [...new Set(listed.split("\n").map((l) => l.split(" ")[0]).filter((x) => SHA.test(x)))];
-    if (!ids.length) return { objects: [], bytes: 0 };
+    if (!ids.length) return { objects: [], bytes: 0, clash: [] };
     const check = await git(["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { input: `${ids.join("\n")}\n` });
     const small = check.stdout.split("\n").map((l) => l.split(" ")).filter(([, t, s]) => t === "blob" && Number(s) < 1024).map(([id]) => id);
     const objects = new Map();
+    const clash = new Set();
     for (const id of small) {
       const p = parsePointer((await git(["cat-file", "blob", id])).stdout);
+      if (p && objects.has(p.oid) && objects.get(p.oid).size !== p.size) clash.add(p.oid);
       if (p) objects.set(p.oid, p);
     }
-    return { objects: [...objects.values()], bytes: [...objects.values()].reduce((n, o) => n + o.size, 0) };
+    return { objects: [...objects.values()], bytes: [...objects.values()].reduce((n, o) => n + o.size, 0), clash: [...clash] };
   };
 
   /**
@@ -1878,7 +1938,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   const copyObject = async (o, agentGitDir) => {
     const dir = join(mirror, "lfs", "objects", o.oid.slice(0, 2), o.oid.slice(2, 4));
     const dest = join(dir, o.oid);
-    if (existsSync(dest)) return true;
+    // Already here (downloaded or copied, its SHA-256 checked either way): it answers the pointer only at its size.
+    if (existsSync(dest)) return statSync(dest).size === o.size;
     mkdirSync(dir, { recursive: true });
     const [cmd, args] = backend(agentEnv).sandbox.command(["cat", "--", join(agentGitDir, "lfs", "objects", o.oid.slice(0, 2), o.oid.slice(2, 4), o.oid)], agentEnv);
     const tmp = join(scratch, `${o.oid}.part`);
@@ -2266,6 +2327,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     const plain = await plainLfsBlobs(mirror, base, { source: "HEAD", env: gitEnv() }).catch(() => []);
     if (plain.length) return refuse(`committed as plain git blobs though .gitattributes routes them to Git LFS: ${plain.slice(0, 5).join(", ")}`, { lfs: true });
     const media = await lfsMedia(head);
+    if (media.clash.length) return refuse(`Git LFS pointers that give one object different sizes: ${media.clash.slice(0, 5).map((o) => o.slice(0, 12)).join(", ")}`, { lfs: true });
     if (media.objects.length) {
       // The cap is on what the branch adds to the default branch, not every version its commits carry (#991).
       const added = local ? await lfsAdded(head) : null;

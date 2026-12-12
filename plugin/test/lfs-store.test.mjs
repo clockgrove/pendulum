@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
-import { lfsStoreDir, openLfsStore } from "../scripts/lib/lfs-store.mjs";
+import { LFS_FILTER_MAX_CHARS, POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
+import { lfsStoreDir, lfsStoreRoot, openLfsStore } from "../scripts/lib/lfs-store.mjs";
+import { credentialPaths } from "../scripts/lib/local.mjs";
 import { processRecord, statFields } from "../scripts/lib/proc.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
@@ -126,8 +127,82 @@ test("#1071 the store is named by host, owner and repository; a lock whose holde
   assert.equal(existsSync(lock), false, "released");
   // This process holds it: a second taker waits its time out, and the holder's lock is still there after.
   const second = await store.locked(async () => store.locked(() => "never", { until: Date.now() + 700, pollMs: 100 }));
-  assert.deepEqual(second, { held: true, value: { held: false } });
+  assert.deepEqual(second, { held: true, value: { held: false, why: "deadline" } });
   assert.deepEqual(readdirSync(store.dir).sort(), ["objects"]);
+  // No sandbox reads it: it is with the paths every sandbox denies.
+  assert.equal(credentialPaths(home, {}).includes(lfsStoreRoot(home)), true);
+});
+
+test("#1080 a pointer that gives a stored object another size deletes nothing, and the push refuses one object at two sizes", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const r = lfsRepo();
+  const a = r.media("assets/a.bin");
+  r.publish();
+  const one = await r.stage("one", { lfsStore: r.store });
+  assert.equal((await one.box.lfsSetup(one.box.base)).warning, "");
+  // A branch's pointer to a.bin's object with its size one more: no object satisfies it, and the store's copy stays.
+  // Named to come first in the tree: the false pointer is met before the true one.
+  const lie = `${POINTER_HEAD}\noid sha256:${a.oid}\nsize 3001\n`;
+  r.put(r.other, "assets/0-lie.bin", lie);
+  r.run(r.other, "commit", "-q", "--no-verify", "-m", "a pointer with another size");
+  r.publish();
+  const two = await r.stage("two", { lfsStore: r.store });
+  assert.notEqual((await two.box.lfsSetup(two.box.base)).warning, "");
+  assert.deepEqual(readFileSync(at(join(r.store, "objects"), a.oid)), a.bytes);
+  assert.equal(readFileSync(join(two.work, "assets/0-lie.bin"), "utf8"), lie);
+  // The false pointer gone again and origin's storage too: the next stage gets a.bin from the store.
+  r.run(r.other, "rm", "-q", "assets/0-lie.bin");
+  r.run(r.other, "commit", "-q", "-m", "the pointer goes");
+  r.publish();
+  rmSync(join(r.origin, "lfs"), { recursive: true });
+  const three = await r.stage("three", { lfsStore: r.store });
+  assert.equal((await three.box.lfsSetup(three.box.base)).warning, "");
+  assert.deepEqual(readFileSync(join(three.work, "assets/a.bin")), a.bytes);
+  // The agent commits the object at its size and a second pointer to it at another: the push refuses both.
+  r.put(two.work, "assets/c.bin", `${POINTER_HEAD}\noid sha256:${a.oid}\nsize 3000\n`);
+  r.put(two.work, "assets/d.bin", `${POINTER_HEAD}\noid sha256:${a.oid}\nsize 9\n`);
+  r.run(two.work, "commit", "-q", "--no-verify", "-m", "two sizes");
+  assert.equal(await two.box.push(), false);
+  assert.equal(two.box.lfsRefused, true);
+});
+
+test("#1080 a stage whose objects stop arriving while another holds the store downloads its own into its mirror", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const r = lfsRepo();
+  const a = r.media("assets/a.bin");
+  r.publish();
+  const store = openLfsStore(r.store);
+  const s = await r.stage("starved", { lfsStore: r.store, lfsStallMs: 400 });
+  // The holder never brings a.bin: the waiter stops waiting and fetches it itself, the lock still held.
+  const out = await store.locked(() => s.box.lfsSetup(s.box.base));
+  assert.equal(out.held, true);
+  assert.equal(out.value.warning, "");
+  assert.deepEqual(readFileSync(join(s.work, "assets/a.bin")), a.bytes);
+  assert.deepEqual(readFileSync(at(join(s.box.mirror, "lfs", "objects"), a.oid)), a.bytes);
+  assert.equal(existsSync(store.file(a.oid)), false, "the store is written only under its lock");
+});
+
+test("#1080 an .lfsconfig git cannot be given leaves the download whole; the checkout's own git leaves a pointer it cannot fill", async (t) => {
+  if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
+  const r = lfsRepo();
+  const a = r.media("assets/a.bin");
+  const big = r.media("bench/big.bin");
+  r.put(r.other, ".lfsconfig", `[lfs]\n\tfetchexclude = bench/**,${"x/".repeat(LFS_FILTER_MAX_CHARS)}\n`);
+  r.run(r.other, "commit", "-q", "-m", "a declaration past the longest Pendulum passes on");
+  r.publish();
+  const s = await r.stage("huge", { lfsStore: r.store });
+  assert.equal((await s.box.lfsSetup(s.box.base)).warning, "");
+  assert.deepEqual(readFileSync(join(s.work, "bench/big.bin")), big.bytes);
+  // A pointer to an object no one has: git checkout in the checkout writes the pointer and succeeds, at once.
+  const ghost = createHash("sha256").update("ghost").digest("hex");
+  const pointer = `${POINTER_HEAD}\noid sha256:${ghost}\nsize 5\n`;
+  r.put(s.work, "assets/ghost.bin", pointer);
+  r.run(s.work, "commit", "-q", "--no-verify", "-m", "ghost");
+  rmSync(join(s.work, "assets/ghost.bin"));
+  rmSync(join(s.work, "assets/a.bin"));
+  r.run(s.work, "checkout", "--", "assets/ghost.bin", "assets/a.bin");
+  assert.equal(readFileSync(join(s.work, "assets/ghost.bin"), "utf8"), pointer);
+  assert.deepEqual(readFileSync(join(s.work, "assets/a.bin")), a.bytes);
 });
 
 test("#1074 a stage downloads what the commit's .lfsconfig includes; a left-out file stays a pointer through a commit, Pendulum's rebase and the push", async (t) => {

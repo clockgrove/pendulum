@@ -8,10 +8,12 @@
 // whole: probed on git-lfs 3.7.1 with `lfs.storage`). Nothing an
 // agent produced is written here: the media a branch adds stays in its stage's mirror (outbox.mjs copyObject). No
 // sandbox may write ~/.cache/pendulum, and an object leaves the store for a checkout only once its SHA-256 is its name
-// (verified), so a damaged file is dropped and downloaded again. Deleting the store, whole or in part, is safe: the
-// next stage downloads what it needs.
+// in a copy of the stage's own (take), so a damaged file is never handed over and a later change to the store cannot
+// break a stage's hand-over. Only the lock's holder deletes, and only a file whose SHA-256 is not its name (drop): a
+// pointer that names an object with another size is a pointer no object satisfies, never a reason to delete one.
+// Deleting the store, whole or in part, is safe: the next stage downloads what it needs.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, createReadStream, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, createReadStream, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { processRecord, sameProcess } from "./proc.mjs";
@@ -42,6 +44,26 @@ export function lfsStoreDir(remoteUrl, home = homedir()) {
 
 /** A download git-lfs left unfinished in the store (a killed stage's) goes once it is this old (sweep). */
 const UNFINISHED_MS = 3600_000;
+
+/**
+ * How long a stage waits for the store's lock while none of the objects it needs grows there (locked `stalled`): then
+ * it stops waiting and downloads its own into its mirror. Longer than git-lfs's own 30 s connection and activity
+ * timeouts and a retry, so a holder that is fetching this stage's objects on a slow link is not taken for one that is
+ * not; short beside a stage's set-up, so a holder downloading other objects (a branch that widened its `.lfsconfig`)
+ * holds no other stage for long.
+ */
+export const LOCK_STALL_MS = 60_000;
+
+/** The SHA-256 of a file, read without holding the event loop; null when it cannot be read. */
+async function sha256Of(f) {
+  try {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(f)) hash.update(chunk);
+    return hash.digest("hex");
+  } catch {
+    return null;
+  }
+}
 
 /** The lock a dead or silent holder left may be taken once its file is this old and still names no holder. */
 const UNNAMED_LOCK_MS = 30_000;
@@ -125,14 +147,18 @@ function tryLock(file, id) {
 }
 
 /**
- * The store in `dir`, made if it is not there (directories only its user enters). `file(oid)`: where an object is;
- * `size(oid)`: its size in bytes there, or -1; `verified({oid, size})`: whether the object is there whole, its size the
- * pointer's and its SHA-256 its name, read without holding the event loop: a file that fails either check is removed,
- * so the next download fetches it; `locked(fn, {until, pollMs, onWait})`: `fn()` under the store's lock, as
- * {held: true, value}, or {held: false} when the lock was not free by `until` (epoch ms), `onWait()` called between
- * tries; `sweep()`: the unfinished downloads a killed stage left (git-lfs's `incomplete/` and `tmp/`), over an hour
- * untouched, and git-lfs's error logs (`logs/`: Pendulum never reads its words, and they name this machine's paths)
- * removed; for the lock's holder, around its download.
+ * The store in `dir`, made if it is not there (directories only its user enters).
+ * - `file(oid)`: where an object is; `size(oid)`: its size in bytes there, or -1.
+ * - `take({oid, size}, into)`: the object as a copy of the stage's own in `into` (a hard link, or a copy across file
+ *   systems), checked there: "ok" when its size is the pointer's and its SHA-256 its name; "absent"; "size" when it is
+ *   whole but the pointer names another size (no object satisfies that pointer); "damaged" when its SHA-256 is not its
+ *   name. Only an "ok" copy is kept. The store is never changed.
+ * - `drop(oid)`: for the lock's holder alone: the object removed when its SHA-256 is not its name, else kept.
+ * - `pending(oids)`: the bytes of those objects there and arriving (git-lfs's `incomplete/<oid>…`), for a waiter to
+ *   tell a holder fetching them from one that is not.
+ * - `locked(fn, {until, stalled})`: `fn()` under the store's lock, as {held: true, value}; else {held: false, why}:
+ *   "deadline" when the lock was not free by `until` (epoch ms), "stalled" when `stalled()` said so between tries.
+ * - `sweep()`: see below.
  */
 export function openLfsStore(dir) {
   const objects = join(dir, "objects");
@@ -148,27 +174,79 @@ export function openLfsStore(dir) {
       return -1;
     }
   };
-  const verified = async ({ oid, size: want }) => {
-    const f = file(oid);
-    let ok = false;
-    if (size(oid) === want) {
+  const take = async ({ oid, size: want }, into) => {
+    if (size(oid) < 0) return "absent";
+    const copy = join(into, oid.slice(0, 2), oid.slice(2, 4), oid);
+    mkdirSync(join(copy, ".."), { recursive: true });
+    rmSync(copy, { force: true });
+    try {
+      linkSync(file(oid), copy);
+    } catch (e) {
+      if (e.code === "ENOENT") return "absent";
       try {
-        const hash = createHash("sha256");
-        for await (const chunk of createReadStream(f)) hash.update(chunk);
-        ok = hash.digest("hex") === oid;
+        copyFileSync(file(oid), copy, constants.COPYFILE_FICLONE);
       } catch {
-        ok = false;
+        rmSync(copy, { force: true });
+        return "absent";
       }
     }
-    if (!ok) rmSync(f, { force: true });
-    return ok;
+    // The copy is what is checked and what is handed over: nothing done to the store after this changes it.
+    let got;
+    try {
+      got = lstatSync(copy).size;
+    } catch {
+      return "absent";
+    }
+    const whole = (await sha256Of(copy)) === oid;
+    const verdict = !whole ? "damaged" : got !== want ? "size" : "ok";
+    if (verdict !== "ok") rmSync(copy, { force: true });
+    return verdict;
   };
-  const locked = async (fn, { until = Infinity, pollMs = 500, onWait = null } = {}) => {
+  const drop = async (oid) => {
+    if (size(oid) < 0) return false;
+    // Moved aside first, so what is checked is what is removed.
+    const aside = join(dir, `${oid}.${process.pid}.${randomBytes(6).toString("hex")}.drop`);
+    try {
+      renameSync(file(oid), aside);
+    } catch {
+      return false;
+    }
+    if ((await sha256Of(aside)) === oid) {
+      try {
+        linkSync(aside, file(oid));
+      } catch {
+        // another copy is in place by now
+      }
+      rmSync(aside, { force: true });
+      return false;
+    }
+    rmSync(aside, { force: true });
+    return true;
+  };
+  const pending = (oids) => {
+    const want = new Set(oids);
+    let n = 0;
+    for (const oid of want) n += Math.max(0, size(oid));
+    try {
+      for (const name of readdirSync(join(dir, "incomplete"))) {
+        if (!want.has(name.slice(0, 64))) continue;
+        try {
+          n += lstatSync(join(dir, "incomplete", name)).size;
+        } catch {
+          // renamed into place meanwhile: counted with the objects next time
+        }
+      }
+    } catch {
+      // nothing arriving
+    }
+    return n;
+  };
+  const locked = async (fn, { until = Infinity, pollMs = 500, stalled = null } = {}) => {
     const id = randomBytes(12).toString("hex");
     while (!tryLock(lock, id)) {
       const left = until - Date.now();
-      if (left <= 0) return { held: false };
-      await onWait?.();
+      if (left <= 0) return { held: false, why: "deadline" };
+      if (stalled?.()) return { held: false, why: "stalled" };
       await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1, left))));
     }
     try {
@@ -196,5 +274,5 @@ export function openLfsStore(dir) {
       }
     }
   };
-  return { dir, objects, file, size, verified, locked, sweep };
+  return { dir, objects, file, size, take, drop, pending, locked, sweep };
 }
