@@ -137,7 +137,7 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
   }
   if (h === "codex") {
     // Codex's JSONL names no model, so the worker prices tokens by the `model` input; without it the row is of unknown cost.
-    if (!inputs.model) out.push(WARN("codex model", "no model input", "set model (for example gpt-6.1-sol) so Codex tokens are priced; the CLI's default is not reported in its output"));
+    if (!inputs.model) out.push(WARN("codex model", "no model input", "set model (for example gpt-6.3-astra) so Codex tokens are priced; the CLI's default is not reported in its output"));
     for (const m of new Set([inputs.model, inputs.reviewerModel, inputs.subagentModel].filter(Boolean))) {
       // A promotional rate: WARN in the week before it ends, FAIL once it has (its runs are then of unknown cost).
       const promo = promoCodex("codex", m, { at: now });

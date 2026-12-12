@@ -29,7 +29,7 @@ test("corrected rates: the Codex models OpenAI lists at a cached rate of 0.125 a
   assert.equal(priceCodex("gpt-5-codex", cachedOnly), 0.125);
   assert.equal(priceCodex("gpt-5.1-codex", cachedOnly), 0.125);
   assert.equal(priceCodex("gpt-5.1-codex-mini", cachedOnly), 0.025);
-  assert.equal(CODEX_PRICES.date, "2026-11-16");
+  assert.equal(CODEX_PRICES.date, "2026-12-11");
 });
 
 test("the long-context tier: a request over 272K input tokens is priced at the long rates, read request by request from the rollout", () => {
