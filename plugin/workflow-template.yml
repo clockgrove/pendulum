@@ -255,7 +255,7 @@ jobs:
       - uses: {{action}}
         id: account # several accounts (PENDULUM_ACCOUNTS): the one this stage runs on, so the step below gets only its secrets
         if: env.PENDULUM_ACCOUNTS != ''
-        with: { mode: account, rendered_accounts: {{rendered_accounts}}, harness: "${{ inputs.harness }}", app_id: "${{ secrets.PENDULUM_APP_ID }}", app_private_key: "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}", vars: "${{ toJSON(vars) }}" }
+        with: { mode: account, rendered_accounts: {{rendered_accounts}}, pr: "${{ github.event.pull_request.number }}", harness: "${{ inputs.harness }}", app_id: "${{ secrets.PENDULUM_APP_ID }}", app_private_key: "${{ secrets.PENDULUM_APP_PRIVATE_KEY }}", vars: "${{ toJSON(vars) }}" }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -269,6 +269,7 @@ jobs:
           pr: ${{ github.event.pull_request.number }}
           harness: ${{ inputs.harness }}
           account: ${{ steps.account.outputs.account }}
+          reviewer_account: ${{ steps.account.outputs.reviewer_account }} # a reviewer on another harness: its account's secrets below
           app_id: ${{ secrets.PENDULUM_APP_ID }}
           app_private_key: ${{ secrets.PENDULUM_APP_PRIVATE_KEY }}
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}

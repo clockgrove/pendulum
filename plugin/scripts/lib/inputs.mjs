@@ -96,6 +96,7 @@ export const DEFAULTS = {
   issue: "",
   pr: "",
   account: "", // the account the job's account step picked (action.yml PENDULUM_STAGE_ACCOUNT, lib/accounts.mjs, #267); a run's own
+  reviewer_account: "", // the account a review's reviewer on another harness runs on (action.yml PENDULUM_STAGE_REVIEWER_ACCOUNT, #1077); a run's own
   rendered_accounts: "", // the accounts setup rendered the workflow's credential inputs for (action.yml PENDULUM_RENDERED_ACCOUNTS, account mode)
   vars: "", // the workflow's `${{ toJSON(vars) }}`: the repository's variables (applyVariables)
   repo: "",
@@ -170,7 +171,7 @@ const NOT_INPUTS = ["action", "objective_label", "repo"];
  * Inputs each run gives (a dispatch's or a stage's own), never a setting: `vars` is the workflow's `vars` context, the
  * repository's variables (applyVariables); `rendered_accounts` is what setup rendered the jobs for.
  */
-export const PER_RUN_INPUTS = ["mode", "issue", "pr", "vars", "account", "rendered_accounts"];
+export const PER_RUN_INPUTS = ["mode", "issue", "pr", "vars", "account", "reviewer_account", "rendered_accounts"];
 /**
  * The PENDULUM_* names a workflow's env block may set (#119): the Action's inputs (DEFAULTS, which test/inputs checks
  * against action.yml) under their env names, but secrets and a run's own, and local mode's settings. Local mode takes
@@ -604,7 +605,7 @@ export const GITHUB_TOKEN_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOK
  * given to (from process.env), never by a child, so scrubbedEnv (harness.mjs) removes them from every child, and a local
  * stage's base env never takes one from PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
  */
-export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV"];
+export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_REVIEWER_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV"];
 
 /** A name that carries one of Pendulum's own service keys: its workflow-level name, or the input's PENDULUM_INPUT_ one. */
 export const isPendulumSecret = (k) => PENDULUM_SECRET_KEYS.some((n) => k === n || k === n.replace(/^PENDULUM_/, "PENDULUM_INPUT_"));

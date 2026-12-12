@@ -30,11 +30,11 @@ import { openStageHosts, stageReadsFile, protectedRebase, refusalExit, srtConfin
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
-import { routeInputs, stageMoves } from "./lib/accounts.mjs";
-import { routeLimits } from "./lib/route-holds.mjs";
+import { reviewerAccountRefusal, routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
+import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { chosenInputs, ranWith, reviewerStageEnv } from "./lib/choice.mjs";
+import { REVIEWER_ACCOUNT_ENV, chosenInputs, ranWith, reviewerStageEnv, stageAccountName } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { exitFromOut, handoverChecker, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey } from "./lib/triage.mjs";
@@ -76,6 +76,8 @@ import {
   outageExit,
   outageFirst,
   servedSilent,
+  reviewerSilent,
+  recordsOf,
   usageLimitExit,
   restoreTranscript,
   saveTranscript,
@@ -1294,6 +1296,9 @@ async function main() {
   let cred = { env: {} };
   // The reviewer's own credential when it runs on another harness than the work's (#1050): masked as `cred` is.
   let reviewerCred = { env: {} };
+  // That reviewer's harness, account (by name), CLI version and calls' env (#1077), once the stage knows it runs there:
+  // its usage, quota reading, limits and sessions follow its own account, not the work's.
+  let reviewerUse = null;
   // The edit check's own credential read (readyDecisionEnv in worker.mjs; here the edit check's), masked like `cred` in everything the stage saves.
   let decisionCred = {};
   // What the stage's dollars are (usage.mjs BILLING), from its credential (credentialEnv): null until one is read.
@@ -1329,10 +1334,21 @@ async function main() {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
       secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey],
-      fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null }),
-      sessionOf: (recs) => ({ harness: inputs.harness, sessionId: session.id, also: stageThreads(recs), checkout }),
+      fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() }),
+      sessionOf: (recs) => sessionsOf(recs),
     }),
   );
+  // The usage record's `reviewer` (session.mjs reviewerRecord), for a reviewer on its own harness (#1077).
+  const reviewerUsage = () => (reviewerUse ? { harness: reviewerUse.harness, account: reviewerUse.account, harnessVersion: reviewerUse.version, billing: reviewerCred.billing ?? null } : null);
+  // The sessions to save (session.mjs saveTranscript): the work lineage and the work harness's runs, and a reviewer on its
+  // own harness apart, from that harness's root as its calls ran (#1077).
+  const sessionsOf = (recs) => ({
+    harness: inputs.harness,
+    sessionId: session.id,
+    also: stageThreads(reviewerUse ? recordsOf(recs, inputs.harness) : recs),
+    checkout,
+    ...(reviewerUse ? { reviewer: { harness: reviewerUse.harness, env: reviewerUse.env, also: stageThreads(recordsOf(recs, reviewerUse.harness)) } } : {}),
+  });
   // The Objective's lease this stage holds once it began (act.mjs beginStage), and its renewals' stop.
   let leased = null;
   let stopLease = async () => {};
@@ -1361,7 +1377,7 @@ async function main() {
     await flushDecisionSpend(repo, token, { role: "review" });
     let usage;
     try {
-      usage = writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: session.id, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      usage = writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1372,6 +1388,8 @@ async function main() {
     if (limits && exit === "blocked" && usage.limitRefused) await limits.spent(usage.limitRefused).catch((e) => log(`the account's guess could not be written (${String(e?.message || e).slice(0, 120)})`));
     // The provider's quota reading for the account, kept on the holds issue for automatic account choice (#391).
     if (limits && (usage.quota || servedSilent(usage))) await limits.reading(usage.quota ?? { harness: inputs.harness, silent: true }, { warmUntil: usage.cacheWarmUntil ?? null }).catch((e) => log(`the account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
+    // A reviewer on its own harness (#1077): its reading is its own account's.
+    if (limits && usage.reviewer && (usage.reviewer.quota || reviewerSilent(usage))) await limits.reading(usage.reviewer.quota ?? { harness: usage.reviewer.harness, silent: true }).catch((e) => log(`the reviewer's account's quota reading could not be written (${String(e?.message || e).slice(0, 120)})`));
     // Every stage, on every route, writes its spend line: what daily_usd, the finish card and max_objective_usd count.
     // Every stage records one, $0 when no harness ran (logic.mjs stageSpendLine), with its per-pass ledger line beside it.
     if (spendInProgress() && !quiet) {
@@ -1546,7 +1564,7 @@ async function main() {
     const secrets = [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskFile(eventsFile, secrets);
     maskFile(join(usageDir, CALL_LOG), secrets);
-    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null });
+    if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null, reviewer: reviewerUsage() });
     progress.flushNow();
   };
   const stopNow = async (cause) => {
@@ -1620,10 +1638,18 @@ async function main() {
       return subscriptionCredential(inputs.reviewerHarness, { ...scrubbedEnv(reviewerBaseEnv), ...c.env }) ? null : `its credential here is no subscription login (${c.basis}), and Pendulum's default reviewer never moves spend onto an API key`;
     };
     const giveWay = inputs.reviewerFrom !== "default" ? null : fails.length ? `it has no credential this stage can use (${doctorBlock(fails).reason})` : await notSubscription().catch((e) => String(e?.message || e));
+    // On an account, a reviewer a label or setting names needs its own, which a workflow rendered before #1077 never picks.
+    const unrendered = inputs.reviewerFrom === "default" ? null : reviewerAccountRefusal(process.env, process.env[REVIEWER_ACCOUNT_ENV]);
     if (giveWay) {
       log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, does not run here: ${giveWay}; the reviewer runs on ${inputs.harness}, the work's harness`);
       const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
       if (back.ok) Object.assign(inputs, back.inputs);
+    } else if (unrendered) {
+      log(`review: ${unrendered.reason}`);
+      await dropLabel();
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...unrendered, cause: "setup", stage: "doctor", notify: inputs.notify }, token);
+      await finish("blocked", unrendered.reason);
+      return;
     } else if (fails.length) {
       const block = doctorBlock(fails);
       log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);
@@ -1633,15 +1659,27 @@ async function main() {
       return;
     }
   }
+  // A reviewer on its own harness (#1077): its account (local mode's choice, handed over in its setup; on GitHub Actions
+  // the review job's account step's, accounts.mjs routeStageAccount) and CLI version, which its usage records.
+  if (inputs.reviewerHarness !== inputs.harness) {
+    // With none picked (a workflow rendered before #1077), the reviewer's env still names the work's account: none here.
+    const account = local ? stageAccountName(reviewerBaseEnv.PENDULUM_STAGE_ACCOUNT ?? null) : stageAccountName(process.env[REVIEWER_ACCOUNT_ENV] ?? null) && routeStageAccount(reviewerBaseEnv);
+    reviewerUse = { harness: inputs.reviewerHarness, account, env: reviewerBaseEnv, version: harnessVersion(inputs.reviewerHarness, reviewerBaseEnv) };
+  }
   progress.ran(ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
-  limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
+  const workLimits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
+  // The reviewer's own account's limits (#1077): never pinned, since no account label names another harness's account.
+  const reviewerLimits = local || !reviewerUse?.account ? null : routeLimits({ repo, issue, stage: "review", pr: pr.number, harness: reviewerUse.harness, account: reviewerUse.account, env: reviewerBaseEnv, opts: token });
+  // Each refusal goes to the account of the harness it names (route-holds.mjs harnessLimits).
+  limits = harnessLimits({ harness: inputs.harness, work: workLimits, reviewerHarness: reviewerUse?.harness ?? null, reviewer: reviewerLimits });
   if (limits) LIMIT.elsewhere = limits.elsewhere;
   if (limits) LIMIT.hold = limits.hold;
   // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
-  LIMIT.moves = stageMoves({ local, limits, pinned: acct.pinned });
-  // The route's account is the work harness's: a limit the reviewer meets on its own harness (#1050) neither holds nor
-  // moves it (routeLimits passes another harness's refusal over), and with no reset ends its pass, not the stage.
-  if (limits) LIMIT.only = inputs.harness;
+  // A reviewer on its own harness: its account's choice decides for its refusals (#1077); locally automatic choice picks
+  // it whenever it is on (local.mjs reviewerAccount), handed over in its setup.
+  const workMoves = stageMoves({ local, limits: workLimits, pinned: acct.pinned });
+  const reviewerMoves = reviewerUse ? stageMoves({ local, limits: reviewerLimits, pinned: false, env: reviewerBaseEnv }) : false;
+  LIMIT.moves = reviewerUse ? (r) => (!r?.harness || r.harness === inputs.harness ? workMoves : r.harness === reviewerUse.harness && reviewerMoves) : workMoves;
   // An account label with no accounts declared for this route does nothing: the progress says so, once.
   if (acct.note) await progress(acct.note, { step: "setup", account: acct.note });
   // The chosen harness's credential (doctor.mjs credentialChecks), as the worker's job checks have it: a missing one Blocks

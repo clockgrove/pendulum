@@ -266,7 +266,7 @@ env:
 
 ## Several accounts
 
-Actions and the cloud sandbox can use several accounts per harness, as local mode does ([LOCAL.md](LOCAL.md#accounts)). The workflow declares them in order:
+Actions and the cloud sandbox can use several accounts per harness, as local mode does ([LOCAL.md](LOCAL.md#accounts)), declared in order:
 
 ```yaml
 env:
@@ -276,26 +276,27 @@ env:
 To add one:
 
 1. **Render it** and merge the PR: ask a session to "add a second Claude account", or run `setup.mjs --repo OWNER/NAME --apply workflow --add-account claude-2` (add `--yes` to write).
-2. **Save its secret** before merging: `gh secret set ANTHROPIC_API_KEY_CLAUDE_2`. A stage on an account Blocks until its secret exists.
+2. **Save its secret** before merging: `gh secret set ANTHROPIC_API_KEY_CLAUDE_2`. Until then, its stages Block.
 3. **Run doctor,** which names any missing secret.
 
-Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accounts JSON` (`--accounts=` clears) and `--auto-account on|off`. Any change to accounts needs a re-render and merge; until then each stage Blocks asking for it.
+Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accounts JSON` (`--accounts=` clears) and `--auto-account on|off`. Any account change needs a re-render and merge; until then stages Block asking for it.
 
 **Secrets:** the harness's usual secret name, `_`, then the account name upper-cased with hyphens as underscores. `claude-2` uses `ANTHROPIC_API_KEY_CLAUDE_2` or `CLAUDE_CODE_OAUTH_TOKEN_CLAUDE_2`; `codex-2` uses `CODEX_API_KEY_CODEX_2` or `PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2`; Copilot uses `COPILOT_GITHUB_TOKEN_<NAME>`. An account named after its harness uses the usual secrets.
 
 - `credential` applies to every Claude account, so plan tokens and API keys cannot be mixed.
 - A ChatGPT login for Codex is refused here; use it in local mode.
+- On Actions, a reviewer on another harness (`reviewer_harness`) gets an account of that harness, picked likewise, unpinned; its limits hold it.
 - A stage gets only its account's secret. Doctor FAILs a workflow that reads secrets by computed name, because GitHub would then send every secret to the runner.
 
-**Pinning:** a `pendulum:account:<name>` label pins the Objective to that account. It counts only from someone who can push or a named maintainer; otherwise, or for an unknown account, the stage Blocks. With two account labels, no stage starts until one is removed. With no `PENDULUM_ACCOUNTS`, the label does nothing.
+**Pinning:** a `pendulum:account:<name>` label pins the Objective to that account. It counts only from someone who can push or a named maintainer; otherwise, or for an unknown account, the stage Blocks. Two account labels hold every stage until one is removed. With no `PENDULUM_ACCOUNTS`, the label does nothing.
 
 **Automatic choice** (`PENDULUM_AUTO_ACCOUNT: "1"`, setup's `--auto-account on`) starts an unpinned stage on a free account:
 
 - A usage limit holds only the account that hit it, recorded until its reset on Pendulum's locked `Pendulum: account holds` issue. A limit with no reported reset skips the account for `guess_hours`.
 - Pendulum prefers the account with a warm prompt cache for the Objective, then the most quota left. Only Claude Code on a subscription reports quota.
 - If every account is held, the stage waits for the earliest reset when it fits, else Blocks (`provider-quota`).
-- When a stage hits a limit whose reset is more than `usage_limit_move_minutes` away and another account is free, it ends `waiting`. The Objective restarts fresh from its branch on the free account. A pinned stage never moves.
-- `pendulum hold list --repo OWNER/NAME` shows holds; `pendulum hold release <account> --repo OWNER/NAME` lifts them, and counts only from someone who can push.
+- A limit resetting more than `usage_limit_move_minutes` away, with another account free, ends the stage `waiting`; the Objective restarts from its branch there. A pinned stage never moves.
+- `pendulum hold list --repo OWNER/NAME` shows holds; `pendulum hold release <account> --repo OWNER/NAME` lifts them (only from someone who can push).
 
 The progress comment, `ran.account` and the scorecard name each stage's account.
 

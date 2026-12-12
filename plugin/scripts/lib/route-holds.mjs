@@ -560,3 +560,22 @@ export function routeLimits({ repo, issue, stage, pr = null, harness, account, p
     },
   };
 }
+
+/**
+ * A review stage's route limits when its reviewer runs on another harness than its work (#1077): `work` (routeLimits of
+ * the work harness's account, or null) and `reviewer` (of the reviewer harness's account, or null), as one object with
+ * routeLimits' methods. Each refusal, usage limit, guess and reading goes to the account of the harness it names: the
+ * work's for `harness` or none named, the reviewer's for `reviewerHarness`, nothing for any other. Null when neither
+ * route has limits.
+ */
+export function harnessLimits({ harness, work = null, reviewerHarness = null, reviewer = null }) {
+  if (!work && !reviewer) return null;
+  const of = (h) => (!h || h === harness ? work : h === reviewerHarness ? reviewer : null);
+  return {
+    elsewhere: async (r) => !!(await of(r?.harness)?.elsewhere(r)),
+    limit: async (e) => (await of(e?.refusal?.harness)?.limit(e)) ?? {},
+    hold: async (r) => of(r?.harness)?.hold(r),
+    spent: async (limitRefused) => of(limitRefused?.harness)?.spent(limitRefused),
+    reading: async (quota, o) => (quota ? ((await of(quota.harness)?.reading(quota, o)) ?? null) : null),
+  };
+}

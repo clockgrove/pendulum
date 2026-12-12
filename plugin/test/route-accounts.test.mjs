@@ -65,9 +65,11 @@ test("each account's secrets carry its own suffix, the account named after its h
   assert.equal(routeSecretSuffix("claude-2", "claude"), "_CLAUDE_2");
   assert.equal(routeSecretSuffix("work-a-1", "codex"), "_WORK_A_1");
   const declared = routeAccounts(ACCOUNTS);
-  assert.equal(routeCredentialRef("anthropic_api_key", declared), "${{ (steps.account.outputs.account == 'claude' && secrets.ANTHROPIC_API_KEY) || (steps.account.outputs.account == 'claude-2' && secrets.ANTHROPIC_API_KEY_CLAUDE_2) || '' }}");
-  assert.equal(routeCredentialRef("codex_vercel_gateway_key", declared), "${{ (steps.account.outputs.account == 'codex-2' && secrets.PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2) || '' }}");
-  assert.equal(routeCredentialRef("copilot_github_token", declared), "${{ (steps.account.outputs.account == 'copilot' && secrets.COPILOT_GITHUB_TOKEN) || '' }}", "a harness with none declared: its one account");
+  // The account step's pick for the stage, or for a review's reviewer on another harness (#1077).
+  const pick = (a) => `(steps.account.outputs.account == '${a}' || steps.account.outputs.reviewer_account == '${a}')`;
+  assert.equal(routeCredentialRef("anthropic_api_key", declared), `\${{ (${pick("claude")} && secrets.ANTHROPIC_API_KEY) || (${pick("claude-2")} && secrets.ANTHROPIC_API_KEY_CLAUDE_2) || '' }}`);
+  assert.equal(routeCredentialRef("codex_vercel_gateway_key", declared), `\${{ (${pick("codex-2")} && secrets.PENDULUM_CODEX_VERCEL_GATEWAY_KEY_CODEX_2) || '' }}`);
+  assert.equal(routeCredentialRef("copilot_github_token", declared), `\${{ (${pick("copilot")} && secrets.COPILOT_GITHUB_TOKEN) || '' }}`, "a harness with none declared: its one account");
   assert.ok(!validAccountName(NO_ACCOUNT), "the step's no-account output is no account's name");
   assert.equal(routeAccountsText(ACCOUNTS), '{"claude":["claude","claude-2"],"codex":["codex-2"]}');
   assert.equal(routeAccountsText(' {"codex": ["codex-2"],  "claude": ["claude", "claude-2"]} '), routeAccountsText(ACCOUNTS), "the same accounts, written otherwise");
@@ -160,6 +162,9 @@ test("no workflow Pendulum renders reads a secret by a computed name, so GitHub 
       assert.deepEqual(workflowSecretChecks(text).filter((c) => c.status !== "PASS"), [], at);
     }
   }
+  // A review job rendered before a reviewer on its own harness got an account (#1077): doctor names the re-render.
+  const before = rendered({ accounts: ACCOUNTS }).replace(/\n\s*reviewer_account: [^\n]*/, "");
+  assert.deepEqual(workflowSecretChecks(before).filter((c) => c.status !== "PASS").map((c) => [c.name, c.status]), [["review accounts", "WARN"]]);
 });
 
 test("with no accounts declared, the rendered workflow names exactly v0.9.32's secrets, each stage's credentials by their usual names (#351)", () => {

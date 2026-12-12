@@ -8,6 +8,7 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { RESUME_OBJECTIVE } from "./activation.mjs";
 import { SHARED_TMP, pendulumKeyDir, gatewayKeyFile, harnessLogins, keyDirExposedBy } from "./local.mjs";
 
 export const ACCOUNT_HARNESSES = ["claude", "codex", "copilot"];
@@ -475,7 +476,9 @@ export const routeCredentialSecrets = (input, declared) => {
  * stage's step gets its own account's value alone: every other account's, and every harness but the stage's, is empty.
  */
 export function routeCredentialRef(input, declared) {
-  const terms = routeCredentialSecrets(input, declared).map(({ account, secret }) => `(steps.account.outputs.account == '${account}' && secrets.${secret})`);
+  // The account step's pick for the stage, or for a review's reviewer on another harness (#1077): an account belongs to
+  // one harness alone (routeAccounts), so each input matches its own harness's pick.
+  const terms = routeCredentialSecrets(input, declared).map(({ account, secret }) => `((steps.account.outputs.account == '${account}' || steps.account.outputs.reviewer_account == '${account}') && secrets.${secret})`);
   return `\${{ ${[...terms, "''"].join(" || ")} }}`;
 }
 
@@ -524,6 +527,20 @@ export function routeStageAccount(env = process.env) {
   if (!env.GITHUB_ACTIONS) return null;
   const name = String(env.PENDULUM_STAGE_ACCOUNT ?? "").trim();
   return validAccountName(name) && routeAccounts(env.PENDULUM_ACCOUNTS).declared ? name : null;
+}
+
+/**
+ * A review whose reviewer a label or reviewer_harness puts on another harness, on an account (#1077): Blocked, as a
+ * {reason, fix} refusal, when the job's account step picked the reviewer no account (`reviewerAccount`, the review step's
+ * `reviewer_account` input), which a workflow rendered before #1077 never does. No job then passes any secret of the
+ * reviewer's harness, so a missing credential would name one no re-run could get. Null otherwise.
+ */
+export function reviewerAccountRefusal(env, reviewerAccount) {
+  if (!routeStageAccount(env) || validAccountName(String(reviewerAccount ?? "").trim())) return null;
+  return {
+    reason: "this review's reviewer runs on its own harness, and this repository declares accounts (PENDULUM_ACCOUNTS), but the review job's account step picked the reviewer no account: the workflow was rendered before reviewers got accounts of their own, so no job passes the reviewer harness's secrets",
+    fix: `Re-render the workflow (\`/pendulum:pendulum-setup\`, or setup --apply workflow) and merge it: the review job's account step then picks the reviewer's account and passes its secrets. Then ${RESUME_OBJECTIVE}.`,
+  };
 }
 
 /**

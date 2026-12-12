@@ -501,6 +501,14 @@ export function workflowSecretChecks(text) {
   const stale = !steps.length || rendered.some((r) => r !== want);
   if (missing.length || stale) out.push(FAIL("workflow accounts", `${declared.declared ? "PENDULUM_ACCOUNTS declares other accounts than" : "PENDULUM_ACCOUNTS declares none, but"} the workflow's jobs were rendered for${missing.length ? `: they do not name ${missing.join(", ")}` : ""}, so a stage on ${declared.declared ? "a declared account" : "any account"} gets no credential and Blocks`, rerender));
   else if (declared.declared) out.push(PASS("workflow accounts", "the jobs name each declared account's secrets by name and pass a stage only its account's"));
+  // The review job's reviewer on its own harness gets an account of its own (#1077): its account step is told the PR,
+  // and the review step is handed the reviewer's account. A workflow rendered before then does neither.
+  const review = doc.jobs?.review;
+  if (declared.declared && Array.isArray(review?.steps)) {
+    const pick = review.steps.find((st) => st?.with?.mode === "account");
+    const stage = review.steps.find((st) => st?.with?.mode === "review");
+    if (pick && stage && (pick.with.pr === undefined || stage.with.reviewer_account === undefined)) out.push(WARN("review accounts", "the review job does not pick an account for a reviewer on its own harness (reviewer_harness, or a pendulum:reviewer-harness: label), so such a review Blocks asking for a re-render", rerender));
+  }
   return out;
 }
 
