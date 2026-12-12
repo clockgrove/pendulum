@@ -1,9 +1,11 @@
 // The worker's checkout: the branch, the plugin's skills and agent definitions
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { putFiles, readAgentTree } from "./handoff.mjs";
+import { shellQuote } from "./handover.mjs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentUser, exec } from "./proc.mjs";
@@ -355,7 +357,7 @@ export function keepOutput(dir, command, output) {
  * $PENDULUM_IN/checks/) and the failure's own lines picked from the whole output (`lines`, failure-lines.mjs), which
  * `full` and the log carry before the tail. With `keepDir` (the stage's usage directory) a failure's whole output, up to
  * KEPT_OUTPUT_CHARS, is kept there in a file named for the command (`kept`, its path); the log names it. GITHUB_SHA is the
- * HEAD under test.
+ * HEAD under test. `quiet`: no command's output is echoed as it runs (runOnBase: the base's run is not the stage's red).
  */
 export async function runValidation(checkout, commands, opts = {}) {
   const results = [];
@@ -370,7 +372,7 @@ export async function runValidation(checkout, commands, opts = {}) {
   for (const group of validationGroups(commands)) {
     // Interleaved live output from several commands helps no one; a group's commands report as each ends.
     // Commands of one group run side by side: the agent's leftovers are reaped once the whole group is done.
-    const runs = await Promise.all(group.map((command) => sh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1, reap: false })));
+    const runs = await Promise.all(group.map((command) => sh(checkout, command, { ...shOpts, extraEnv, echo: group.length === 1 && !opts.quiet, reap: false })));
     await backend(shOpts.env || process.env).sandbox.reap();
     const done = runs.map((r, i) => {
       if (r.ok) return { command: group[i], ...r, output: r.output.slice(-20_000), full: "" };
@@ -386,6 +388,38 @@ export async function runValidation(checkout, commands, opts = {}) {
     if (failures.length) return { green: false, results, failed: failures[0], failures, head };
   }
   return { green: true, results, failed: null, failures: [], head };
+}
+
+/**
+ * The validation `commands` run on `sha`, a commit of the default branch the checkout has (#1103: whether a command's
+ * red is the default branch's, base-runs.mjs). They run in a scratch clone of the checkout at that commit (`git clone
+ * --shared`: no object copied; Git LFS files left as pointers), under the commands' own temp directory, and the clone is
+ * made, installed (`install` with `tools`, as installDeps runs the stage's own) and removed in the commands' own
+ * sandbox: Pendulum runs no git on the host in the agent's checkout, and the checkout's working tree is never moved (a
+ * reviewer may be reading it). The repository's `setup` is not run again there: it prepares the machine (its
+ * toolchain), and on Actions never runs in the tree the commands run in, so the scratch tree, on the same machine in
+ * the same stage, has what the checkout has of it. A commit that routes files through Git LFS is never given here
+ * (base-runs.mjs openBaseRuns). The commands run together, as one
+ * group, as the failures of one group did on the head. Resolves {results} (runValidation's, one per command), or
+ * {skipped} with why nothing can be said of the commit: no clone of it, or an install that failed there. `timeoutMs`
+ * bounds all of it.
+ */
+export async function runOnBase(checkout, { sha, commands, install = null, tools = [], env = process.env, timeoutMs } = {}) {
+  const started = Date.now();
+  const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
+  const at = String(sha).slice(0, 7);
+  const tree = join(env.TMPDIR || tmpdir(), `pendulum-base-${at}-${randomBytes(6).toString("hex")}`);
+  try {
+    const made = await sh(checkout, `git clone -q --shared --no-checkout . ${shellQuote(tree)} && GIT_LFS_SKIP_SMUDGE=1 git -C ${shellQuote(tree)} -c advice.detachedHead=false checkout -q --detach ${shellQuote(sha)}`, { env, timeoutMs: left(), echo: false });
+    if (!made.ok) return { skipped: `no scratch clone of the checkout at ${at} (git ${made.timedOut ? "timed out" : `exited ${made.code}`})` };
+    if (install) {
+      const i = await installDeps(tree, install, { env, timeoutMs: left(), tools });
+      if (!i.ok) return { skipped: `the install failed on ${at}` };
+    }
+    return { results: (await runValidation(tree, commands, { env, timeoutMs: left(), quiet: true })).results };
+  } finally {
+    await sh(checkout, `rm -rf ${shellQuote(tree)}`, { env, timeoutMs: left(), echo: false }).catch(() => null);
+  }
 }
 
 /**

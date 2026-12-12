@@ -1308,8 +1308,8 @@ export function exitValidation(validation) {
   if (validation.handedOff) return { passes: validation.passes, green: true };
   const fixDied = !!validation.died && !validation.green && !validation.conflict;
   if (validation.question || validation.conflict || (!fixDied && (validation.died || validation.harness))) return undefined;
-  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, scope, unchanged, freshPass, stalled, stalledCause } = validation;
-  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
+  const { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause } = validation;
+  return { passes, green, lastOutput, command, baseFailure, baseWait, notStarted, stuck: validation.stuck?.reason, stuckCause: validation.stuck?.cause, triageRefused, triageRefusedCause, scope, unchanged, freshPass, stalled, stalledCause, ...(fixDied ? { fixDied: validation.harness || {} } : {}) };
 }
 
 /**
@@ -1323,7 +1323,7 @@ export function exitValidation(validation) {
  *  commits:    number of commits on the branch beyond the base
  *  validation: {passes: number, green: boolean, lastOutput?: string, baseFailure?: string, baseWait?: {branch, sha, jobs} (what
  *              it waits for: reds.mjs baseWaitOf), notStarted?: string, stuck?: string (a wait with
- *              nothing failed: checksNotStarted's reason), triageRefused?: string (refusedRerunText), scope?: string (fixScopeReason), scopeCause?: its cause when not the work's,
+ *              nothing failed: checksNotStarted's reason), triageRefused?: string (refusedRerunText), triageRefusedCause?: its cause (refusedRerunCause), scope?: string (fixScopeReason), scopeCause?: its cause when not the work's,
  *              stuckCause?: string (the wait's cause, checksNotStarted), unchanged?: {reason, cause} (a fix pass that
  *              committed nothing on a red head: session.mjs unchangedBlock), freshPass?: string (the head a fresh worker
  *              pass was given after a fix pass changed nothing on it, when the red after it is the last), stalled?: string
@@ -1415,9 +1415,16 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (validation && !validation.green) {
     // Every failing job fails the same way on the default branch (reds.mjs): the base's, not this change's. The stage ends
     // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
-    // caller records the wait (base-wait.mjs) and Blocks as before only when it cannot.
-    // Unproven entries hold first (#792): a wait would hand the PR to review once the base is green, past this record.
-    if (validation.baseFailure) return validation.baseWait ? unprovenBlocked(record, ciChecks, answered) ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+    // caller records the wait (base-wait.mjs) and Blocks only when it cannot (base-wait.mjs baseWaitBlock). A red read
+    // as the default branch's is never the work's (#1103): with nothing to wait for there, the Block is Pendulum's.
+    // The worker's own Block or Question, and unproven entries (#792), hold first: a wait marks the PR ready and hands
+    // it to review once the base moves on, past that record (#1103: every stage that runs the commands can meet the
+    // default branch's red, so a worker that stopped to ask would never be answered).
+    if (validation.baseFailure) {
+      if (!validation.baseWait) return { exit: "blocked", reason: `${validation.baseFailure}; Pendulum's Block, not the work's: it has no job to wait for there`, cause: "pendulum" };
+      const own = record?.exit === "blocked" ? workerBlocked(record) : (unprovenBlocked(record, ciChecks, answered) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
+      return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait };
+    }
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };
     // A wait that ended with no required check failed (triage.mjs checksNotStarted): no red at all, so never "validation red".
@@ -1440,7 +1447,10 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // The fix pass for this red died (exitValidation `fixDied`): the red stands unfixed, and the stop is the death's, the
     // provider's when it was a pass still cut off after its reruns, else Pendulum's as any death is.
     if (validation.fixDied) return { exit: "blocked", reason: `${red}; its fix pass did not finish: ${deathOf(validation.fixDied)}${whole}`, cause: cutOffStop(validation.fixDied) ? "outage" : "pendulum" };
-    const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : "work";
+    // A red triage read as a flake whose rerun GitHub refused was never shown to be the change's (#1103): its Block is
+    // the refusal's (`triageRefusedCause`, triage.mjs refusedRerunCause: `setup` or `outage`), Pendulum's when none was given.
+    const refused = validation.triageRefused ? (Object.hasOwn(BLOCK_CAUSES, validation.triageRefusedCause ?? "") ? validation.triageRefusedCause : "pendulum") : "work";
+    const cause = validation.stalled && Object.hasOwn(BLOCK_CAUSES, validation.stalledCause ?? "") ? validation.stalledCause : refused;
     return { exit: "blocked", reason: `${validation.triageRefused ? `${red}; ${validation.triageRefused}` : red}${whole}`, cause };
   }
   const open = question !== undefined ? question : record?.exit === "question";

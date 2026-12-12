@@ -14,7 +14,8 @@ import { findFile, ghApi, ghGraphql } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { findingClass, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { findingClass, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
+import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
 import { parseYaml, workflowEvents } from "../../plugin/scripts/lib/yaml.mjs";
 import { HANDOVER_LABEL, handoverMarker, handoverOf } from "../../plugin/scripts/lib/handover.mjs";
@@ -39,6 +40,21 @@ const WINDOW = "test/base-red-window.test.mjs"; // base-red: the test that turns
 // base-red: the longest main stays red, a safety cap only: the red opens as the setup PR merges and the fix PR ends
 // it as soon as the base-wait record appears.
 const WINDOW_MINUTES = 45;
+const LOCAL_RED = "test/local-base-red.test.mjs"; // local-base-red: the test that is red for the local validation commands alone
+/**
+ * local-base-red: a test that fails wherever GitHub Actions is not running it. Once its setup PR merges, the default
+ * branch is red for the validation commands a local stage runs and green in CI, so the setup and fix PRs merge on their
+ * checks and an Objective's required check is no part of the red.
+ */
+const LOCAL_RED_TEST = `// bench/drill.mjs --scenario local-base-red: red wherever GitHub Actions is not running it, so the default branch
+// fails the local validation commands while CI stays green. The scenario's fix PR deletes this file.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+test("local-base-red: passes only where GitHub Actions runs it", () => {
+  assert.equal(process.env.GITHUB_ACTIONS, "true", "not on GitHub Actions: the local-base-red scenario's red");
+});
+`;
 const HOST = "example.com"; // unproven-entry: a host scratch's sandbox does not allow
 /**
  * Exit codes: a pass, a fail (a scenario that cannot run for credentials or a route scratch lacks fails too, never
@@ -1413,6 +1429,84 @@ export const SCENARIOS = [
       const check = runs.find((x) => x.name === "test");
       if (hand && check?.started_at) c.evidence.ciBeforeHandOffSec = Math.round((Date.parse(hand.created_at) - Date.parse(check.started_at)) / 1000);
       return c.pass(`merged on the local route; the required check had run ${c.evidence.ciBeforeHandOffSec ?? "?"} s when the hand-off was written`);
+    },
+  },
+  {
+    name: "local-base-red",
+    // Never selected for a release check, for local-checks' reason: it runs `pendulum serve` on this machine.
+    selectable: false,
+    shared: true,
+    issues: "#1103",
+    minutes: 150,
+    proves: "on the local route, a validation command's red that the default branch's head shares costs two Objectives that do not touch it no fix pass and no Block: each stage ends waiting, with a base-wait record for the command on its PR; once the default branch's head moves to the fix both go on by themselves and merge",
+    cost: "two small Objectives worked on this machine (a work and a review stage each, and the validation commands run on the default branch's head); the setup and fix PRs' CI and queue runs",
+    changes: `merges a setup PR writing ${LOCAL_RED}, a test that fails wherever GitHub Actions is not running it (the default branch is red for the local validation commands alone), then a fix PR deleting it, as a person fixing main would; on any other exit a cleanup PR deletes it; makes the pendulum:local label when scratch has none; clones scratch to a temporary folder and runs \`pendulum serve\` there until both Objectives end`,
+    covers: ["plugin/scripts/lib/base-runs.mjs"],
+    bases: ["smallestDigit", "digitCountOf"],
+    steps: [`merge a setup PR writing ${LOCAL_RED} (red for the local validation commands, green in CI)`, "file two Objectives labelled pendulum:local", "run `pendulum serve` in a fresh clone", "wait for a base-wait record for the commands on each PR; assert no Block and no fix pass on either", `merge a fix PR deleting ${LOCAL_RED}`, "wait for both Objectives to end; assert merged, no Block", "stop serve; sweep"],
+    objectives: ([a, b]) => [
+      { ...mathObjective(a, "the smallest decimal digit of an integer", `\`${a}(0)\` returns 0, \`${a}(7)\` returns 7, \`${a}(1592)\` returns 1 and \`${a}(-305)\` returns 0 (the sign is ignored)`), labels: ["pendulum:local"] },
+      { ...mathObjective(b, "the number of decimal digits of an integer", `\`${b}(0)\` returns 1, \`${b}(7)\` returns 1, \`${b}(1592)\` returns 4 and \`${b}(-305)\` returns 3 (the sign is ignored)`), labels: ["pendulum:local"] },
+    ],
+    async run(c) {
+      const os = this.objectives(c.names);
+      c.restoreOnMain(LOCAL_RED, null);
+      await c.api(`repos/${c.repo}/labels`, { method: "POST", body: { name: "pendulum:local", color: "5319e7" } }).catch((e) => (e.status === 422 ? null : Promise.reject(e)));
+      const setup = await c.directPr({ branch: `scenario/local-red-${c.stamp}`, path: LOCAL_RED, edit: () => LOCAL_RED_TEST, title: `${LOCAL_RED}: red outside GitHub Actions (local-base-red scenario)`, body: "A test that fails wherever GitHub Actions is not running it, so the default branch fails the local validation commands while CI stays green (bench/drill.mjs --scenario local-base-red). The scenario's fix PR deletes it." });
+      c.evidence.setup = setup.number;
+      await c.mergeQueued(setup);
+      const filed = [];
+      for (const o of os) filed.push(await c.file(o));
+      c.evidence.issues = filed.map((f) => f.number);
+      const dir = mkdtempSync(join(tmpdir(), "pendulum-local-base-red-"));
+      const local = new URL("../../plugin/scripts/local.mjs", import.meta.url).pathname;
+      let serve = null;
+      try {
+        await run("gh", ["repo", "clone", c.repo, join(dir, "clone"), "--", "-q"]);
+        // Its own process group, so the stop at the end takes any stage still running with it.
+        serve = await c.write("pendulum serve (until both Objectives end)", () => spawn(process.execPath, [local, "serve", "--repo", c.repo, "--checkout", join(dir, "clone")], { detached: true, stdio: "ignore" }));
+        const prs = [];
+        for (const { number: n } of filed) {
+          const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
+          prs.push(pr);
+          const wait = await c.waitFor(`a base-wait record on PR #${pr.number}`, async () => {
+            // The record's own line (base-wait.mjs baseWaitBody), whoever the local loop writes as.
+            const mark = `<!-- pendulum:${n}:base-wait `;
+            const found = (await c.issueComments(pr.number)).find((x) => x.body.startsWith(mark));
+            if (found) {
+              const data = JSON.parse(found.body.slice(mark.length, found.body.indexOf(" -->")));
+              return { id: found.id, jobs: data.jobs || [], commands: data.commands === true };
+            }
+            const v = await c.issue(n);
+            return v.labels.includes(BLOCKED) ? { held: "blocked" } : v.labels.includes(QUESTION) ? { held: "question" } : v.state === "CLOSED" ? { held: "closed" } : null;
+          }, { every: 20_000 });
+          if (wait.held === "closed") return c.notExercised(`#${n} closed before any base-wait record: ${LOCAL_RED} was not red for its validation commands`);
+          if (wait.held) return c.fail(`#${n} ended ${wait.held} with no base-wait record: the red on main was read as the PR's own`);
+          if (!wait.commands) return c.notExercised(`PR #${pr.number} waits on ${wait.jobs.join(", ")}, a required check: the red was not the local commands'`);
+          // The passes each of its stages recorded so far (the ledger line of its progress comments): none a fix pass.
+          const fixes = (await c.issueComments(n)).flatMap((x) => ledgerOfComment(x.body)?.ledger ?? []).filter((e) => passKind(e.label) === "fix").length;
+          if (fixes) return c.fail(`#${n} spent ${fixes} fix pass(es) on a red the default branch shares`);
+          (c.evidence.baseWaits ??= []).push(wait.id);
+        }
+        const fix = await c.directPr({ branch: `scenario/local-green-${c.stamp}`, path: LOCAL_RED, edit: () => null, title: `Delete ${LOCAL_RED} (local-base-red scenario's fix)`, body: "Makes the default branch pass the local validation commands again, as a person fixing main would (bench/drill.mjs --scenario local-base-red)." });
+        c.evidence.fix = fix.number;
+        await c.mergeQueued(fix);
+        for (const [i, { number: n }] of filed.entries()) {
+          const end = await c.ended(n);
+          const p = await c.pull(prs[i].number);
+          if (end !== "closed" || !p.merged) return c.fail(`after main's head moved to the fix #${n} ended ${end}${p.merged ? "" : `, PR #${prs[i].number} not merged`}`);
+          const blocks = await c.blockMarks(n);
+          if (blocks) return c.fail(`${blocks} Blocked notice(s) were written on #${n}`);
+        }
+        return c.pass(`both waited on main's red for the local commands (records ${c.evidence.baseWaits.join(", ")}) with no fix pass, went on once main's head moved, merged with no Block`);
+      } finally {
+        try {
+          if (serve?.pid) process.kill(-serve.pid, "SIGTERM");
+        } catch {
+          // already gone
+        }
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
   },
   {

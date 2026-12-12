@@ -3,7 +3,7 @@
 Local mode runs Pendulum's worker and reviewer on your machine instead of a GitHub runner.
 The task card, skills, exits and GitHub state are the same; only the sandbox differs.
 Use it when your tests need your machine (a database, a GPU, a big toolchain), to bill your own harness login, or to try Pendulum without the App.
-[USAGE.md, Glossary](USAGE.md#glossary) defines Objective, stage, harness, route, tick, dispatcher, decider, Block and the other terms.
+[USAGE.md, Glossary](USAGE.md#glossary) defines the terms.
 
 ## Platforms
 
@@ -149,16 +149,14 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 
 ### Stopping one Objective
 
-Apply `pendulum:draft` or close the issue to stop one Objective.
+Apply `pendulum:draft` or close the issue.
 Its stage notices within a minute, ends its harness, records its spend and exits with `exit: stopped`.
 The loop drops its lease and starts no review of its PR, which stays a draft.
 Once the stage has stopped, remove `pendulum:draft` to queue it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
 
 ### Drafts
 
-A draft carries both `pendulum:objective` and `pendulum:draft`.
-`serve` skips it, and `pendulum run`, `issue` and `deliver` refuse it.
-Removing `pendulum:draft` lets the next tick consider it.
+`serve` skips a draft (`pendulum:draft`), and `pendulum run`, `issue` and `deliver` refuse it, until the label is removed.
 
 ### Restarting one Objective
 
@@ -269,7 +267,7 @@ A stage that resumes a killed stage's session counts only what the session added
 ### This machine's network
 
 A lost network, a GitHub 5xx or a busy model provider (408, 425, 429 or 5xx) pauses a stage rather than crashing it.
-A GitHub 5xx, past the client's own retries, ends the stage `paused` at once.
+A GitHub 5xx, past the client's own retries, ends the stage `paused`.
 A busy provider is waited out in place on the same doubling; the pass reruns from its session.
 A lost network is waited out in place; a pass cut off from its provider reruns from its session, at most twice.
 After `PENDULUM_LOCAL_WAIT_MINUTES` (15), or the stage's wall clock if less, the stage ends `paused`, keeping its lease.
@@ -360,7 +358,7 @@ Every other setting, and your shell's variables, wait for a restart; `serve` log
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three are kept).
 - It hashes every file after the fetch and again before running; any difference stops the switch.
-- New stages start on the new release at once; `serve` restarts itself on it once no stage runs here.
+- New stages start on the new release; `serve` restarts itself on it once no stage runs here.
 - An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
 - A failed fetch is retried in ten minutes; a switch starts at most once per 30 minutes.
 - A `serve` from any other checkout, or `serve --once`, keeps its code and says the pin differs.
@@ -439,10 +437,11 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.** Local mode runs validation commands.
-- With required checks configured, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands.
+- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands.
 - Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
   Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
+- A red command runs once on the default branch's head (`.pendulum/base-runs.json`); the same failure there waits until that head moves. It skips Git LFS repositories and reds in the Objective's change or goal.
 
 ## Accounts
 
@@ -670,7 +669,6 @@ A broken rule Blocks the stage (`sandbox`).
 - Local mode runs only while `serve` runs: a sleeping or stopped machine pauses its Objectives, which Block after `claim_pause_hours`.
   A paused Objective keeps its place in `max_concurrent`.
 - Without the optional Projects permission, the token cannot move Project cards, so labels carry the state.
-- `PENDULUM_LOCAL_DB` is Linux and WSL2 only.
 - Renaming the repository needs two manual steps:
   - Move the token file to `~/.config/pendulum/tokens/OWNER/NEW-NAME`.
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.

@@ -167,11 +167,10 @@ When Pendulum needs you, it hands the Objective back in one of two states. Neith
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. Plan-time Questions come on the issue ([below](#questions-before-any-code)).
 
-"Why is Pendulum Objective 12 Blocked?" (the pendulum-status skill) reads the notice and offers the next step.
-
 - **Blocked:** fix what the comment names, then resume through Draft. Restart only when the work must be redone: it discards the PR, its review and the branch's commits. For red CI, the quoted output lists red required checks first.
 - **A work pass blocked with no cause** (no commit, question, host or note) gets one fresh session first.
-- **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means that failed too: fix the branch, then resume.
+- **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means both failed: fix the branch, then resume.
+- **A red the default branch shares** waits for it, with no Block (commands: until it moves; not the Objective's change or goal, nor Git LFS).
 - **Lost to the network:** a pass cut off from its provider reruns, at most twice. Still cut off, green validation on an open PR delivers the branch's work; with nothing carrying the stage, it Blocks (`outage`). On Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or the PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
 - **Question on the issue:** comment there. The next tick requeues the Objective with your answer.
@@ -202,7 +201,7 @@ Code lands with no human read. The gate is your CI's checks on the reviewed head
 
 ## The finish card
 
-When a run ends, Pendulum posts one text-only comment on the issue summing it up:
+When a run ends, Pendulum posts one text-only summary comment on the issue:
 
 - **Headline:** how it ended (✅ merged, ⛔ Blocked, ❓ Question, ⏹️ closed without merging), how long it worked and waited, and its cost. The next lines give the PRs, what the dollars are, runs of unknown cost, and time waited per cause (another issue, a usage limit, an outage, you).
 - **A Blocked card** adds what to do; **a Question card** adds the question and how to answer.
@@ -282,7 +281,7 @@ Pendulum's skills ([Agent Skills](https://agentskills.io), under [`plugin/skills
 
 The worker follows [`pendulum-objective-plan`](../plugin/skills/pendulum-objective-plan/SKILL.md), [`pendulum-implement-split`](../plugin/skills/pendulum-implement-split/SKILL.md), [`pendulum-prove-acceptance`](../plugin/skills/pendulum-prove-acceptance/SKILL.md) and [`pendulum-deliver-pr`](../plugin/skills/pendulum-deliver-pr/SKILL.md), in that order. The reviewer follows [`pendulum-review-pr`](../plugin/skills/pendulum-review-pr/SKILL.md).
 
-Install Pendulum as a plugin ([Quick start](../README.md#quick-start)). Skill-only installers such as `npx skills add` and `gh skill install` copy the skills but not the plugin's scripts. Installed that way, no skill that uses those scripts works.
+Install Pendulum as a plugin ([Quick start](../README.md#quick-start)). Skill-only installers such as `npx skills add` and `gh skill install` copy the skills but not the plugin's scripts, so no skill using them works.
 
 `/pendulum:pendulum-run --here` and `/pendulum:pendulum-review-here` run inside your own session, unsandboxed, as you. Pendulum's spending caps do not limit them.
 

@@ -47,7 +47,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 
 | Call | Module | Asks | With `decision_route: off` |
 | --- | --- | --- | --- |
-| Red-check triage | `lib/triage.mjs` | per failing CI job: rerun or fix | every red goes to the fix pass |
+| Red-check triage | `lib/triage.mjs` | per failing CI job: rerun or fix; per red validation command: the change's own (never run on the default branch), the fix pass first, or the default branch first | every red goes to the fix pass |
 | Drift advisory | `lib/drift.mjs` | every two minutes while a worker runs | no drift check |
 | Answer gate | `review.mjs` `answerGate` | per review stage whose answer or fix passes committed | every such commit gets a review pass |
 | Rebase check | `lib/kept.mjs` | per file, then hunk, a send-back's conflict pass changed | checked by matching commits |
