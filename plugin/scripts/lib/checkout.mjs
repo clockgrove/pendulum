@@ -17,7 +17,8 @@ import { log } from "./inputs.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { isSandboxHost } from "./local.mjs";
 import { prepareClaudeHome, preparePendulumHome, runnerLayout } from "./claude-runner.mjs";
-import { CODEX_RUNNER_HOME } from "./codex-runner.mjs";
+import { CODEX_RUNNER_HOME, codexRunnerRoles } from "./codex-runner.mjs";
+import { CODEX_ROLES, CODEX_ROLE_SOURCE, codexRoleFiles } from "./codex-roles.mjs";
 import { copilotRunnerLayout, prepareCopilotHome } from "./copilot-runner.mjs";
 
 /** The plugin root: these scripts live in it (plugin/scripts/lib), beside skills/, agents/ and templates/; PENDULUM_PLUGIN_ROOT overrides. */
@@ -101,6 +102,8 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
   await excludeFromGit(checkout, written, env);
   const local = backend(env).sandbox.harness(env);
   if (harness === "claude" && local?.claudeDir) await claudePlugin(checkout, local.claudeDir, env);
+  // Codex's roles for this stage, in the usage directory as well (codexRoles).
+  else if (harness === "codex" && local?.codexDir) await codexRoles(checkout, local.codexDir, env);
   // On a runner and in a cloud sandbox VM the same copy, in Pendulum's own HOME for Claude Code, made afresh first
   // (lib/claude-runner.mjs): the agent reads it and never writes it.
   else if (harness === "claude" && agentUser() && backend(env).name !== "local") {
@@ -109,7 +112,11 @@ export async function installPlugin(checkout, pluginRoot = PLUGIN_ROOT, { harnes
     await claudePlugin(checkout, layout.pluginDir, env, { shared: true });
   }
   // Codex's HOME on a runner: Pendulum's own, empty, made afresh (lib/codex-runner.mjs).
-  else if (harness === "codex" && agentUser() && backend(env).name !== "local") await preparePendulumHome(CODEX_RUNNER_HOME, "Codex");
+  // Its roles go in beside nothing else: no start-up file, so its shell snapshot still sources none.
+  else if (harness === "codex" && agentUser() && backend(env).name !== "local") {
+    await preparePendulumHome(CODEX_RUNNER_HOME, "Codex");
+    await codexRoles(checkout, codexRunnerRoles(), env, { shared: true });
+  }
   // Copilot's: Pendulum's own, with its bwrap and the release its binary runs, unpacked by Pendulum (lib/copilot-runner.mjs).
   else if (harness === "copilot" && agentUser() && backend(env).name !== "local") await prepareCopilotHome(copilotRunnerLayout(agentUser()), { env });
   return written;
@@ -131,6 +138,31 @@ export async function claudePlugin(checkout, dir, env = process.env, { shared = 
     writeFileSync(join(dir, rel), text);
   }
   // `shared`: a runner's agent uid reads it, whatever this process's umask (a sandbox stage's is 077).
+  if (shared) {
+    const open = (p) => {
+      chmodSync(p, 0o755);
+      for (const e of readdirSync(p, { withFileTypes: true })) e.isDirectory() ? open(join(p, e.name)) : chmodSync(join(p, e.name), 0o644);
+    };
+    open(dir);
+  }
+}
+
+/**
+ * A sandboxed Codex run's agent roles (lib/codex-roles.mjs): the clone's .codex/agents as installPlugin left them
+ * (Pendulum's three, with the job's models, or the repository's own file for one of them), read in the git sandbox and
+ * written into `dir` as role files that hold a role's five fields and nothing else. `dir` is a place no agent can write: the stage's usage
+ * directory locally, Pendulum's HOME for Codex on a runner. Codex is told of them from there (harness.mjs) and never
+ * reads the clone's. A file that is more than a role, or of any other name, is left out and logged.
+ */
+export async function codexRoles(checkout, dir, env = process.env, { shared = false } = {}) {
+  const { files, refused } = codexRoleFiles(await readAgentTree(checkout, [CODEX_ROLE_SOURCE], env));
+  for (const f of refused) log(`${f} declares no Codex agent role: only Pendulum's roles (${CODEX_ROLES.join(", ")}) are declared, each from a file that holds only name, description, developer_instructions, model and model_reasoning_effort`);
+  rmSync(dir, { recursive: true, force: true });
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  }
+  // `shared`: a runner's agent uid reads them, whatever this process's umask.
   if (shared) {
     const open = (p) => {
       chmodSync(p, 0o755);

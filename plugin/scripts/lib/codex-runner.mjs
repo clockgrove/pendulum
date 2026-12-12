@@ -33,6 +33,12 @@ import { untarAsAgent } from "./untar.mjs";
 /** Codex's HOME on a runner: Pendulum's own, outside every home the agent can write. */
 export const CODEX_RUNNER_HOME = "/var/lib/pendulum-codex";
 
+/**
+ * Pendulum's agent roles for Codex on a runner (lib/codex-roles.mjs), in Pendulum's HOME for Codex: the agent reads
+ * them and can never write them, as the unit sees that HOME read-only.
+ */
+export const codexRunnerRoles = (home = CODEX_RUNNER_HOME) => join(home, "roles");
+
 /** Codex's sessions on a runner, relative to the agent's home (session.mjs reads and restores them there). */
 export const CODEX_RUNNER_SESSION_ROOT = ".pendulum-codex/home/sessions";
 
@@ -42,6 +48,7 @@ export function codexRunnerLayout(agent, home = CODEX_RUNNER_HOME) {
   const state = join(agent.home, laneState(".pendulum-codex"));
   return {
     home,
+    rolesDir: codexRunnerRoles(home),
     agentHome: agent.home,
     agentTmp: agent.tmp,
     state,

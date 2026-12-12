@@ -28,6 +28,7 @@ import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
 import { contextSettings, promptWithRules } from "./context.mjs";
+import { codexRoleArgs, gatewayModel } from "./codex-roles.mjs";
 import { AGENT_SHELL_TELEMETRY_OFF, GitRefusal, HARNESS_GIT_ENV, claudeLocalSettings, claudeRunnerSettings, clearHarnessConfig, codexLocalConfig, codexShellExclude, copilotCacheHome, copilotHomeFiles, copilotTmpdir, harnessGitEnv, isLocal, openedStageHosts, pinnedInode, runnerDomains, sandboxedVersion, srtConfined, SRT_FLOOR, srtAtFloor, srtVersion, stageTemp } from "./local.mjs";
 
 export const CLI = {
@@ -300,8 +301,8 @@ export function gatewaySession({ repo = null, issue = null, since = null }) {
 /** The gateway route of a Codex child whose env carries the gateway key ({session}), else null. */
 export const codexGatewayOf = (harness, env = {}) => (harness === "codex" && env[CODEX_VERCEL_GATEWAY_ENV] ? { session: env.PENDULUM_GATEWAY_SESSION || null } : null);
 
-/** A model id as the gateway names it: `openai/<id>`, unless it already has a provider prefix. */
-export const gatewayModel = (model) => (String(model).includes("/") ? String(model) : `openai/${model}`);
+/** A model id as the gateway names it (lib/codex-roles.mjs, which writes a role's model the same way). */
+export { gatewayModel };
 
 /**
  * Codex's flags for the Vercel AI Gateway (vercel.com/docs/ai-gateway/coding-agents/openai-codex; keys checked against
@@ -479,6 +480,10 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       if (effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(effort)}`);
       if (compaction) args.push("-c", `model_auto_compact_token_limit=${Number(compaction)}`);
       args.push(...context.args);
+      // Pendulum's agent roles, declared from the copy no agent can write (lib/codex-roles.mjs), each role's model as
+      // the gateway names it on that route. None on a developer's unsandboxed --here run: nothing there keeps the model
+      // off the files.
+      args.push(...codexRoleArgs(local?.codexDir || runner?.rolesDir || null, { gateway: !!gateway }));
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
       const gw = gateway?.session ? { PENDULUM_GATEWAY_SESSION: gateway.session } : {};
       return { cmd: "codex", args: [...args, "-"], stdin: prompt, canResume: true, env: { ...AGENT_SHELL_TELEMETRY_OFF, ...(local ? { ...HARNESS_GIT_ENV, ...gw } : runner ? { ...HARNESS_GIT_ENV, ...codexRunnerEnv(runner), ...gw } : gw) } };

@@ -10,7 +10,7 @@ You are the worker session on the strong model: you plan, integrate and deliver;
 
 ## Implementer sub-agents
 
-Spawn the `implementer` agent definition the job wrote into the checkout (`.claude/agents/implementer.md`, `.codex/agents/implementer.toml` or `.github/agents/implementer.agent.md`). Never pass a model at spawn time or edit the definition: the model is pinned there to keep cost on budget, and the definition is a protected path.
+Spawn the job's `implementer` agent: sub-agent type `implementer` in Claude Code and Codex, `.github/agents/implementer.agent.md` in Copilot; where that type is unknown, an untyped sub-agent given its definition's instructions (`.claude/agents/implementer.md`, `.codex/agents/implementer.toml`). Never pass a model when spawning or edit its definition: the model is pinned there to keep cost on budget, and it is a protected path.
 
 Give each implementer one checklist item and nothing more: the item's text, the files it owns, its consumers and the design-note answers that bear on it, the acceptance entries it serves, the relevant issue and repository-instruction lines, and the one command that proves the item (a focused test, not the whole suite) and runs each consumer's own test. A brief adds no bound, authority or pattern the design note lacks; put a missing one there first. Tell it the files it may not touch. Ask for a short report (files changed, command, result, assumptions). Read its diff before accepting it.
 
