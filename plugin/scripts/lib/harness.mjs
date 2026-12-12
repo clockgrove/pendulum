@@ -23,6 +23,7 @@ import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, 
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
+import { RELAY_PROXY_URL, bridged } from "./sandbox-proxy.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
@@ -401,7 +402,7 @@ export function copilotRunner({ harness, agent, clone, env = process.env, copilo
  * agent definition to run as (Claude --agent, Copilot --agent; Codex has no flag,
  * so the prompt names the file). `usageFile` is where Copilot writes its final usage.
  */
-export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null }) {
+export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction = null, local = null, runner = null, cacheTtl = null, creditUsd = COPILOT_CREDIT_USD, shellSecrets = [], gateway = null, proxyPort = null }) {
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Local mode (a developer's box): each harness runs its model's commands in its own sandbox, configured by
@@ -426,7 +427,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       const plugin = pluginDir ? ["--plugin-dir", join(pluginDir, "plugin"), "--agents", join(pluginDir, "agents.json")] : [];
       // The package caches are writable to shell commands only, never added directories, whose CLAUDE.md would load.
       const caches = local?.cacheDirs || [];
-      const settings = local ? claudeLocalSettings({ domains: local.domains, clone: local.clone, credentials: local.credentials, readOnly: local.readOnly, writable: caches, readable: local.readable || [], secretEnv: hidden, ripgrep: local.ripgrep || null }) : runner ? claudeRunnerSettings({ domains: runner.domains, clone: runner.clone, writable: [runner.clone, runner.agentTmp, runner.cmdTmp, ...runner.caches], readOnly: runner.editDiffs ? [runner.editDiffs] : [], secretEnv: hidden }) : null;
+      const settings = local ? claudeLocalSettings({ domains: local.domains, clone: local.clone, credentials: local.credentials, readOnly: local.readOnly, writable: caches, readable: local.readable || [], secretEnv: hidden, ripgrep: local.ripgrep || null, proxyPort }) : runner ? claudeRunnerSettings({ domains: runner.domains, clone: runner.clone, writable: [runner.clone, runner.agentTmp, runner.cmdTmp, ...runner.caches], readOnly: runner.editDiffs ? [runner.editDiffs] : [], secretEnv: hidden, proxyPort }) : null;
       const dirs = local ? [...(local.clone ? [local.clone] : []), ...local.addDirs.filter((d) => !caches.includes(d)), ...(local.readDirs || [])] : runner ? [runner.clone, runner.agentTmp] : [];
       const perms = settings ? ["--permission-mode", "acceptEdits", "--setting-sources", "", "--strict-mcp-config", "--settings", JSON.stringify(settings), ...plugin, ...dirs.flatMap((d) => ["--add-dir", d])] : ["--dangerously-skip-permissions"];
       // --include-partial-messages: the model's answer shows on stdout as it arrives (`stream_event` lines), so a silent
@@ -1524,13 +1525,22 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     log(`${label}: $${maxUsd} left is under Copilot's ${COPILOT_MIN_CREDITS}-credit minimum cap; not starting the run`);
     return { ...noRunUsage(harness, model, { creditUsd }), label, usd: 0, ok: false, budgetExceeded: true, error: "dollar cap reached", basis: `no run: $${maxUsd} left is under Copilot's ${COPILOT_MIN_CREDITS}-credit minimum cap`, started: now, ended: now, finalText: "", timedOut: false, exitCode: null, signal: null, idle: false, stdoutTail: "", stderrTail: "" };
   }
-  const { cmd, args, stdin, env: extraEnv } = harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, creditUsd, local: backend(env).sandbox.harness(env), runner, shellSecrets, gateway: codexGatewayOf(harness, env) });
+  const localSandbox = backend(env).sandbox.harness(env);
+  // Claude Code behind the relay's sandbox proxy (#1053): its settings name the bridge's port, the proxy takes the
+  // stage's domains, and the commands get the relay's proxied address (Node's fetch reads the proxy variables only with
+  // NODE_USE_ENV_PROXY).
+  const proxied = harness === "claude" && relay?.proxy && (localSandbox || runner) ? relay : null;
+  if (proxied) proxied.proxy.allow((localSandbox || runner).domains || []);
+  const built = harnessCommand({ harness, model, prompt, maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null });
+  const { stdin, env: extraEnv } = built;
+  const [cmd, args] = [built.cmd, built.args];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));
   // The work lineage's passes: the worker's own state directory (outside the checkout, kept for the stage) and, with the
   // relay, its address. In the harness's own env, so they pass the runner's agent filter and reach its commands.
   if (!reviewer) extraEnv[STATE_DIR_ENV] = await workerStateDir({ runner, env });
   if (relay) {
-    extraEnv[RELAY_URL_ENV] = relay.url;
+    extraEnv[RELAY_URL_ENV] = proxied ? RELAY_PROXY_URL : relay.url;
+    if (proxied) extraEnv.NODE_USE_ENV_PROXY = "1";
     // Codex's sandbox before the stage's first relayed pass: a command in it reaches this relay through the shim's
     // forwarder, or the stage Blocks here, before the run (relay-shim.mjs).
     if (harness === "codex" && relay.shimDir && !relay.probed?.codex) {
@@ -1579,7 +1589,10 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // (relay-shim.mjs): inside srt only for the harness (srt's own bubblewrap is the real one), on a runner in its launch.
   const shimPath = relay?.shimDir ? `${relay.shimDir}:${childEnv.PATH || ""}` : null;
   if (shimPath && !outer && !runner) childEnv.PATH = shimPath;
-  const [runCmd, runArgs] = outer ? ["srt", ["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), cmd, ...args]] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, cmd, args, shimPath ?? childEnv.PATH) : [cmd, args];
+  // Behind the sandbox proxy, the harness starts after the bridge to it (sandbox-proxy.mjs PROXY_BRIDGE), in its own
+  // namespace: inside srt locally, as the agent on a runner.
+  const [hCmd, hArgs] = proxied ? bridged({ socat: proxied.socat, port: proxied.proxyPort, socket: proxied.proxy.socketPath }, cmd, args) : [cmd, args];
+  const [runCmd, runArgs] = outer ? ["srt", ["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), hCmd, ...hArgs]] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, hCmd, hArgs, shimPath ?? childEnv.PATH) : [hCmd, hArgs];
   // Its stdout and stderr are files, never pipes (proc.mjs fileStdio): a pipe another process in the chain made
   // non-blocking (srt's Node does) crashed Codex on EAGAIN mid-pass (#2649).
   const agentExtra = [...MODEL_SECRET_KEYS, ...Object.keys(extraEnv), ...shellSecrets, "COPILOT_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"];
@@ -1805,7 +1818,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
     // Commands ran but none reached the relay's forwarder: the harness's sandbox no longer starts them through the shim.
     if (!pass.pings && commandsRan(harness, r.stdout)) {
       rec.workerKeyUnreached = true;
-      log(`${label}: the harness ran commands, but none came up with the gateway relay's forwarder (its sandbox did not start them through Pendulum's bwrap shim); the relay was out of their reach`);
+      log(proxied ? `${label}: the harness ran commands, but none reached Pendulum's sandbox proxy (its settings' httpProxyPort) or the relay's forwarder: either they made no web request, or the relay was out of their reach` : `${label}: the harness ran commands, but none came up with the gateway relay's forwarder (its sandbox did not start them through Pendulum's bwrap shim); the relay was out of their reach`);
     }
   }
   if (eventsFile) appendOwn(eventsFile, `${JSON.stringify({ type: "pendulum.run.end", label, ended, ok: rec.ok, exitCode: r.code, timedOut: r.timedOut, usd: rec.usd })}\n`);
