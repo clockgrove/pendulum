@@ -240,7 +240,7 @@ With `auto_merge`, Pendulum's PRs merge in order of Pendulum's first review. A P
 - **A conflict:** a PR conflicting with a sibling ahead waits to merge and rebase, then rebases once. One conflicting with none waits only for its turn.
 - **Turns:** if a ruleset requires up-to-date branches and there is no merge queue, PRs merge one at a time; the turn-holder gets update-branch when behind.
 - **A wait ends** when the sibling merges, Blocks, asks a Question, goes to Draft, restarts, closes, waits on a person or the default branch, pauses, or gets a new head. Never on a timer.
-- **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review with no merge between, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; the merge ends it. It holds nothing; `pendulum report` lists it in faults. Without `auto_merge`, update-branch is uncounted.
+- **Going round:** from Pendulum's second move of a PR's branch onto the default branch (update-branch, its rebase, or a pass's) since its first review without a merge, an issue comment, mentioning `notify`, lists each move and what it waited on. Later moves edit it; a merge or close ends it. It holds nothing; `pendulum report` lists it. Without `auto_merge`, update-branch is uncounted.
 
 Without `auto_merge`, each conflicting PR goes back at once. Each rebase's progress comment gives its cost and total. For two fresh Objectives sharing an area, add an issue dependency or set `max_concurrent: 1`.
 

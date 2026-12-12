@@ -2905,6 +2905,10 @@ export function movedIn(body) {
     .filter((m) => typeof m?.at === "string" && Number.isFinite(Date.parse(m.at)) && Number.isInteger(m.pr) && m.pr > 0 && MOVE_HOW.includes(m.how) && MOVE_ON.includes(m.on))
     .map((m) => ({ at: m.at, pr: m.pr, how: m.how, on: m.on, from: shaOrNull(m.from), to: shaOrNull(m.to), after: Number.isInteger(m.after?.issue) ? { issue: m.after.issue, pr: Number.isInteger(m.after.pr) ? m.after.pr : null } : null }));
 }
+/** One move's identity across the comments that may carry it (a progress comment posted again keeps its record): its heads. */
+export const moveKey = (m) => (m.from ? `${m.from}>${m.to ?? m.how}` : m.at);
+/** The moves of `lists` (movedIn's), each once by moveKey, oldest first. */
+export const movesUnion = (...lists) => [...new Map(lists.flat().map((m) => [moveKey(m), m])).values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 /**
  * When a progress comment was first posted: its `posted` record when the running card was posted again below a newer
  * comment of Pendulum's (#1018, session.mjs progressReporter), else its `created_at`. The stage's start for every reader.

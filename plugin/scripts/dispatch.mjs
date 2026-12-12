@@ -894,6 +894,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           continue;
         }
         restarted.push(n);
+        // The restart closed its PR unmerged: the issue's line on Pendulum's updates of it, if any, says so (updates.mjs).
+        if (r.pr) await endUpdates(repo, n, { prNumber: r.pr }, opts, { log });
         issue.labels = (issue.labels || []).filter((l) => (typeof l === "string" ? l : l.name) !== RESTART_LABEL);
         await reread(issue, { openPr: null });
         log(`  #${n}: restarted from its current text${r.pr ? `; PR #${r.pr} closed` : ""}${r.head ? `; pendulum/${n} deleted at ${r.head.slice(0, 7)}` : ""}`);
@@ -2159,7 +2161,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         };
         const r = await drive(doneSteps({ number, labels, due, closed, local: backend().name === "local", asPerson: backend().trigger.asPerson, now }), step);
         if (r.finished) finished.push(number);
-        // A PR the merge queue merged closes its issue with no pass of Pendulum's on it: its line on Pendulum's updates says it merged (updates.mjs).
+        // A closed issue's PRs: a line on Pendulum's updates of one still open says it merged (the merge queue's, with no pass of
+        // Pendulum's on it) or was closed unmerged (updates.mjs).
         if (due) await endUpdates(repo, number, { comments: closedComments.get(number) ?? null }, opts, { log });
         // Tidied once: the record says so (reconcile.mjs: a closed issue whose last record is `finished` needs nothing).
         if (due && (r.finished || r.done)) await writeExit(repo, number, { kind: "finished", stage: "dispatch", reason: r.finished ? "finished" : "tidied with no finish card" }, opts).then(() => closed && finishedSeen.add(closeKey(repo, closed))).catch((e) => log(`  #${number}: finished record: ${String(e?.message || e).slice(0, 120)}`));

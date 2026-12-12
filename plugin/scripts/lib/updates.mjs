@@ -10,7 +10,7 @@
 // and the PR's merge ends it. The count is a fact of Pendulum's own records, never a timer or a threshold. The comment
 // holds nothing and decides nothing; `pendulum report` lists it under faults.
 import { getPr, githubNow, listComments, listReviews, rest } from "./github.mjs";
-import { MOVE_HOW, MOVE_ON, lastRecord, marker, movedIn, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
+import { MOVE_HOW, MOVE_ON, lastRecord, marker, moveKey, movedIn, recordLine, selfLogin, trustedAuthor } from "./logic.mjs";
 import { recordAuthor } from "./reconcile.mjs";
 import { readyAt, recordMove } from "./overlap.mjs";
 import { noticePost } from "./session.mjs";
@@ -43,9 +43,6 @@ export function sendBacksOf(comments, issue, own = ownDefault) {
     .sort(byAt);
 }
 
-/** One move's identity across the comments that may carry it (a progress comment posted again keeps its record): its heads. */
-const moveKey = (m) => (m.from ? `${m.from}>${m.to ?? m.how}` : m.at);
-
 /**
  * Every move of Objective `issue`'s PRs' branches onto the default branch that Pendulum recorded (logic.mjs movedIn),
  * from the issue's `comments`: the `moved` records on its progress comments and its overlap note, Pendulum's own
@@ -76,18 +73,22 @@ export function updatesOf({ comments, issue, pr, ready, own = ownDefault, also =
 /** The issue comment that says Objective `issue`'s PR `pr` keeps being updated. */
 const lineMark = (issue, pr) => marker(issue, "updated", pr);
 
-/** The record a line carries (updateLineBody), each field checked: `{pr, branch, ready, count, first, last, updates, merged}`; null when it has none. */
+/** The record a line carries (updateLineBody), each field checked: `{pr, branch, ready, count, first, last, updates, merged, closed}`; null when it has none. */
 export function updateLineRecord(body) {
   const v = lastRecord(body, "updated");
   if (!Number.isInteger(v?.pr) || !Number.isInteger(v.count) || !isoOk(v.first) || !isoOk(v.last)) return null;
   const updates = (Array.isArray(v.updates) ? v.updates : []).filter((u) => isoOk(u?.at) && MOVE_HOW.includes(u.how)).map((u) => ({ at: u.at, how: u.how, on: MOVE_ON.includes(u.on) ? u.on : null, after: afterOf(u.after) }));
-  return { pr: v.pr, branch: typeof v.branch === "string" ? v.branch : null, ready: isoOk(v.ready) ? v.ready : null, count: v.count, first: v.first, last: v.last, updates, merged: isoOk(v.merged) ? v.merged : null };
+  return { pr: v.pr, branch: typeof v.branch === "string" ? v.branch : null, ready: isoOk(v.ready) ? v.ready : null, count: v.count, first: v.first, last: v.last, updates, merged: isoOk(v.merged) ? v.merged : null, closed: isoOk(v.closed) ? v.closed : null };
 }
 
-/** Pendulum's own line for PR `pr` (every PR's with `pr` null) among the issue's `comments`: `[{id, body, record}]`. */
+/** Pendulum's own line for PR `pr` (every PR's with `pr` null) among the issue's `comments`, oldest first: `[{id, body, record}]`. */
 export function updateLinesOf(comments, issue, pr = null, own = ownDefault) {
   const prefix = pr === null ? marker(issue, "updated").replace(" -->", ":") : lineMark(issue, pr);
-  return (comments || []).filter((c) => own(c) && startsWith(c, prefix)).map((c) => ({ id: c.id, body: c.body, record: updateLineRecord(c.body) })).filter((l) => l.record);
+  return (comments || [])
+    .filter((c) => own(c) && startsWith(c, prefix))
+    .map((c) => ({ id: c.id, body: c.body, record: updateLineRecord(c.body) }))
+    .filter((l) => l.record)
+    .sort((a, b) => a.id - b.id);
 }
 
 const minute = (at) => `${new Date(at).toISOString().slice(0, 16)}Z`;
@@ -101,16 +102,18 @@ const updateWords = (u, branch) => {
 
 /**
  * The issue line for PR `pr` (pure): `updates` (updatesOf: two or more, or the newest of `count`), `ready` (ms),
- * `branch` the PR's base, `merged` when the PR merged (ISO), else null. Lists the newest updates that fit, the count
- * whole; `first` is the first update's time. `at`: the mention (`@login `) the line carries when it is first posted.
+ * `branch` the PR's base, `merged` when the PR merged (ISO), `closed` when it was closed unmerged, else null. Lists the
+ * newest updates that fit, the count whole; `first` is the first update's time. `at`: the mention (`@login `) the line
+ * carries when it is first posted.
  */
-export function updateLineBody(issue, { pr, branch = "main", ready, updates, count = updates.length, first = updates[0]?.at, merged = null, at = "" }) {
-  const head = merged ? `Pendulum: PR #${pr} merged at ${minute(merged)}, after ${count} updates by Pendulum since its first review (${minute(ready)}).` : `${at}Pendulum: PR #${pr} has been updated ${count} times by Pendulum since its first review (${minute(ready)}), with no merge between.`;
-  const tail = merged ? "" : "\n\nThis holds nothing and changes nothing Pendulum does with the PR. `pendulum status` says what it waits on now; this comment is edited at each further update and when the PR merges.";
+export function updateLineBody(issue, { pr, branch = "main", ready, updates, count = updates.length, first = updates[0]?.at, merged = null, closed = null, at = "" }) {
+  const since = `after ${count} updates by Pendulum since its first review (${minute(ready)})`;
+  const head = merged ? `Pendulum: PR #${pr} merged at ${minute(merged)}, ${since}.` : closed ? `Pendulum: PR #${pr} was closed unmerged at ${minute(closed)}, ${since}.` : `${at}Pendulum: PR #${pr} has been updated ${count} times by Pendulum since its first review (${minute(ready)}), with no merge between.`;
+  const tail = merged || closed ? "" : "\n\nThis holds nothing and changes nothing Pendulum does with the PR. `pendulum status` says what it waits on now; this comment is edited at each further update and when the PR merges or is closed.";
   const text = (kept) => {
     const cut = count - kept.length;
     const lines = kept.map((u, i) => `${cut + i + 1}. ${updateWords(u, branch)}`);
-    const record = { pr, branch, ready: new Date(ready).toISOString(), count, first, last: updates.at(-1).at, updates: kept, merged };
+    const record = { pr, branch, ready: new Date(ready).toISOString(), count, first, last: updates.at(-1).at, updates: kept, merged, closed };
     return `${lineMark(issue, pr)}\n${head} Each update and what it waited on${cut ? ` (the newest ${kept.length})` : ""}:\n${lines.join("\n")}${tail}\n${recordLine("updated", record)}`;
   };
   let kept = updates;
@@ -123,33 +126,47 @@ export function updateLineBody(issue, { pr, branch = "main", ready, updates, cou
  * (the PR's first review by Pendulum, ms, or null), then `{read: "issue-comments"}`; with two or more moves since then
  * (updatesOf, with `move`, the one just made, laid over the read), `{write: "line", id, body}`: the issue line, edited in
  * place, or made when absent, then with `notify`'s mention, once, as a Block's notice has it; nothing when it says that
- * already. Returns `{count}`. `branch`: the PR's base.
+ * already. A line just made is read back (`{read: "issue-comments"}`): when another process made one for the PR first
+ * (a race between two moves), the newer one goes (`{delete: id}`), and the next move edits the one that stays. Then
+ * each other PR's line still open is ended once its PR is closed (endUpdateSteps). Returns `{count}`. `branch`: the PR's
+ * base.
  */
 export function* updateSteps({ issue, prNumber, branch = "main", move = null, own = ownDefault, notify = "" }) {
   const ready = yield { read: "ready" };
   if (!Number.isFinite(ready)) return { count: 0 };
   const comments = yield { read: "issue-comments" };
   const updates = updatesOf({ comments, issue, pr: prNumber, ready, own, also: move ? [move] : [] });
-  if (updates.length < 2) return { count: updates.length };
-  const line = updateLinesOf(comments, issue, prNumber, own)[0] ?? null;
-  const body = updateLineBody(issue, { pr: prNumber, branch, ready, updates, at: !line && notify ? `@${notify} ` : "" });
-  if (line?.body !== body) yield { write: "line", id: line?.id ?? null, body };
+  if (updates.length >= 2) {
+    const line = updateLinesOf(comments, issue, prNumber, own)[0] ?? null;
+    const body = updateLineBody(issue, { pr: prNumber, branch, ready, updates, at: !line && notify ? `@${notify} ` : "" });
+    if (line?.body !== body) {
+      const made = yield { write: "line", id: line?.id ?? null, body };
+      if (!line && made?.id) {
+        const first = updateLinesOf(yield { read: "issue-comments" }, issue, prNumber, own)[0];
+        if (first && first.id !== made.id) yield { delete: made.id };
+      }
+    }
+  }
+  yield* endUpdateSteps({ issue, comments, own, skip: prNumber });
   return { count: updates.length };
 }
 
 /**
- * Once Objective `issue`'s PR merged, its line says so, as steps: `{read: "issue-comments"}` (unless `comments` are
- * given), and for each line of Pendulum's own that is not ended (PR `prNumber`'s, or with null every one), when that
- * PR merged (`mergedAt`, ISO, else `{read: "pr", number}`'s `merged_at`), `{write: "line", id, body}`. A PR not merged
- * leaves its line as it is. Returns the PRs whose lines it ended.
+ * Once a PR of Objective `issue` merged or was closed unmerged, its line says so, as steps: `{read: "issue-comments"}`
+ * (unless `comments` are given), and for each line of Pendulum's own still open (PR `prNumber`'s, or with null every
+ * one but `skip`'s), when that PR merged (`mergedAt`, ISO, else `{read: "pr", number}`'s `merged_at`) or was closed
+ * (its `closed_at`), `{write: "line", id, body}`. A PR still open leaves its line as it is. Returns the PRs whose lines
+ * it ended.
  */
-export function* endUpdateSteps({ issue, prNumber = null, mergedAt = null, comments = null, own = ownDefault }) {
-  const lines = updateLinesOf(comments ?? (yield { read: "issue-comments" }), issue, prNumber, own).filter((l) => !l.record.merged);
+export function* endUpdateSteps({ issue, prNumber = null, mergedAt = null, comments = null, own = ownDefault, skip = null }) {
+  const lines = updateLinesOf(comments ?? (yield { read: "issue-comments" }), issue, prNumber, own).filter((l) => !l.record.merged && !l.record.closed && l.record.pr !== skip);
   const ended = [];
   for (const { id, record } of lines) {
-    const at = mergedAt && record.pr === prNumber ? mergedAt : (yield { read: "pr", number: record.pr })?.merged_at;
-    if (!isoOk(at)) continue;
-    yield { write: "line", id, body: updateLineBody(issue, { pr: record.pr, branch: record.branch ?? "main", ready: Date.parse(record.ready ?? record.first), updates: record.updates, count: record.count, first: record.first, merged: at }) };
+    const pr = mergedAt && record.pr === prNumber ? { merged_at: mergedAt } : yield { read: "pr", number: record.pr };
+    const merged = isoOk(pr?.merged_at) ? pr.merged_at : null;
+    const closed = !merged && pr?.state === "closed" && isoOk(pr.closed_at) ? pr.closed_at : null;
+    if (!merged && !closed) continue;
+    yield { write: "line", id, body: updateLineBody(issue, { pr: record.pr, branch: record.branch ?? "main", ready: Date.parse(record.ready ?? record.first), updates: record.updates, count: record.count, first: record.first, merged, closed }) };
     ended.push(record.pr);
   }
   return ended;
@@ -160,6 +177,7 @@ export function* endUpdateSteps({ issue, prNumber = null, mergedAt = null, comme
  * is (session.mjs noticePost: with local mode's notice token, as Pendulum's App, so its mention notifies).
  */
 const io = (repo, issue, prNumber, opts) => async (s) => {
+  if ("delete" in s) return rest(`repos/${repo.full}/issues/comments/${s.delete}`, { ...opts, method: "DELETE" });
   if (s.write === "line") {
     if (s.id) return rest(`repos/${repo.full}/issues/comments/${s.id}`, { ...opts, method: "PATCH", body: { body: s.body } });
     return noticePost({ notice: opts.notice ?? null, token: opts.token, what: "the line on PR updates", post: (o) => rest(`repos/${repo.full}/issues/${issue}/comments`, { ...opts, ...o, method: "POST", body: { body: s.body } }) });
@@ -196,7 +214,8 @@ export async function noteUpdate(repo, issue, { prNumber, branch = "main", move 
  * (without `auto_merge`) is said in the log and not counted. Never throws.
  */
 export async function branchUpdated(repo, issue, { prNumber, branch = "main", on, from = null, after = null }, opts, { log = () => {}, notify = "", now = nowIso } = {}) {
-  const move = { at: now(), pr: prNumber, how: "update", on, from, to: null, ...(after ? { after } : {}) };
+  // Every field as movedIn reads it back (`after` null for none), so the order note's next rewrite finds it unchanged.
+  const move = { at: now(), pr: prNumber, how: "update", on, from, to: null, after: after ?? null };
   const recorded = await recordMove(repo, issue, move, opts).catch((e) => (log(`  #${issue}: PR #${prNumber}'s update was not recorded (${String(e?.message || e).slice(0, 120)})`), null));
   if (recorded === false) log(`  #${issue}: PR #${prNumber}'s update was not recorded: the issue has no merge-order note of Pendulum's to carry it`);
   if (recorded) await noteUpdate(repo, issue, { prNumber, branch, move }, opts, { log, notify });
@@ -213,13 +232,13 @@ export const moveRecorder = ({ repo, issue, branch = "main", progress, prOf, wai
   const pr = prOf();
   if (!Number.isInteger(pr)) return;
   const w = waited() ?? {};
-  const move = { at: now(), pr, how, on: MOVE_ON.includes(w.on) ? w.on : "behind", from, to, ...(w.after ? { after: w.after } : {}) };
+  const move = { at: now(), pr, how, on: MOVE_ON.includes(w.on) ? w.on : "behind", from, to, after: w.after ?? null };
   progress.moved(move);
   await progress.settled?.();
   await noteUpdate(repo, issue, { prNumber: pr, branch, move }, opts, { log, notify });
 };
 
-/** endUpdateSteps on GitHub; a failure is said in the log and decides nothing. */
+/** endUpdateSteps on GitHub (`prNumber` null: every PR's line); a failure is said in the log and decides nothing. */
 export async function endUpdates(repo, issue, { prNumber = null, mergedAt = null, comments = null }, opts, { log = () => {} } = {}) {
   try {
     await drive(endUpdateSteps({ issue, prNumber, mergedAt, comments }), io(repo, issue, prNumber, opts));

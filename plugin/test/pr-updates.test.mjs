@@ -7,7 +7,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, movedIn, movedLine, setSelf } from "../scripts/lib/logic.mjs";
-import { noteBody, orderNote, orderWaitOn, overlapMarker } from "../scripts/lib/overlap.mjs";
+import { laidOver, movedNote, noteBody, orderNote, orderWaitOn, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
 import { endUpdateSteps, updateLineBody, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
 import { SELF } from "./fixtures/merge-steps.mjs";
@@ -30,6 +30,7 @@ const answers = ({ issueComments = [], ready = T(READY) }) => (s) => {
   if (s.read === "ready") return ready;
   if (s.read === "issue-comments") return issueComments;
   if (s.write) return { id: s.id ?? 900, user: ME, body: s.body };
+  if ("delete" in s) return null;
   throw new Error(`unexpected step ${JSON.stringify(s)}`);
 };
 const lineWrite = (run) => run.asked.find((s) => s.write === "line") ?? null;
@@ -89,4 +90,53 @@ test("#1127: the merge-order note keeps its record of update-branch calls whatev
   assert.deepEqual(movedIn(noteBody(40, next.kind, next.text, old)), [{ ...m, after: null }]);
   // The note it would write again, record and all, is no write.
   assert.equal(orderNote({ issue: 40, prNumber: 41, head: sha("2"), hold: null, old: { ...old, body: noteBody(40, next.kind, next.text, old), kind: "merging", on: 40, pr: 41, head: sha("2"), since: T("2026-12-11T19:00:00Z") }, now: T("2026-12-11T19:05:00Z") }), null);
+});
+
+test("#1127: a long-lived process's own copy of the order note never drops a move another process recorded since", () => {
+  setSelf(SELF);
+  const [m1, m2, m3] = ["1", "2", "3"].map((c, i) => move(`2026-12-11T1${5 + i}:00:00Z`, "update", "behind", c, null));
+  // This process (serve) wrote m1 at 15:00; a stage then added m2 on GitHub.
+  const mine = { ...waitNote, updated_at: "2026-12-11T15:00:00Z", body: movedNote({ body: waitNote.body }, m1) };
+  const theirs = (at) => ({ ...waitNote, updated_at: at, body: movedNote({ body: mine.body }, m2) });
+  // GitHub's copy strictly newer, and written in the same second (the overlay wins the tie): m3 joins both, never replaces m2.
+  for (const at of ["2026-12-11T16:00:01Z", "2026-12-11T15:00:00Z"]) {
+    const old = overlapOf(laidOver(mine, [theirs(at)], 40), 40);
+    assert.deepEqual(movedIn(movedNote(old, m3)).map((m) => m.from), [m1, m2, m3].map((m) => m.from), at);
+  }
+  // GitHub's copy strictly newer is the note read, whatever it now says; a stale one is not.
+  const cleared = (at) => ({ ...waitNote, updated_at: at, body: movedNote({ body: `${overlapMarker(40, "cleared-50")}\nPendulum: #50 no longer holds PR #41.` }, m2) });
+  assert.deepEqual(["2026-12-11T16:00:01Z", "2026-12-11T14:59:59Z"].map((at) => overlapOf(laidOver(mine, [cleared(at)], 40), 40).kind), ["cleared", "rebasewait"]);
+  // A rewrite of the note on the tie's read keeps both, and is a write though only the record grew.
+  const old = overlapOf(laidOver(mine, [theirs("2026-12-11T15:00:00Z")], 40), 40);
+  const next = orderNote({ issue: 40, prNumber: 41, head: sha("1"), hold: { on: 50, pr: 51, why: "conflict", files: ["src/store.mjs"] }, kind: "rebase", old, now: T("2026-12-11T14:00:00Z") });
+  assert.deepEqual(movedIn(noteBody(40, next.kind, next.text, old)).map((m) => m.from), [m1.from, m2.from]);
+});
+
+test("#1127: a line whose PR was closed unmerged ends; a second line a race made goes, the first one stays", async () => {
+  setSelf(SELF);
+  const updates = [move("2026-12-11T15:02:00Z", "rebase", "conflict", "1", "2"), move("2026-12-11T18:10:00Z", "update", "behind", "2", null)].map((m) => ({ at: m.at, how: m.how, on: m.on, after: null }));
+  const line = { id: 900, user: ME, created_at: "2026-12-11T18:10:00Z", body: updateLineBody(40, { pr: 41, ready: T(READY), updates }) };
+  const closedPr = { number: 41, state: "closed", merged_at: null, closed_at: "2026-12-12T08:00:00Z" };
+  const end = await stepsOf(endUpdateSteps({ issue: 40 }), (s) => (s.read === "pr" ? closedPr : answers({ issueComments: [line] })(s)));
+  const ended = updateLineRecord(lineWrite(end).body);
+  assert.deepEqual([end.value, ended.closed, ended.merged, ended.count], [[41], "2026-12-12T08:00:00Z", null, 2]);
+
+  // Two moves of PR #41 counted at once by two processes: the one that posted second finds the first's line and deletes its own.
+  const cards = [card(11, "1", [move("2026-12-11T15:02:00Z", "rebase", "conflict", "1", "2")]), card(12, "2", [move("2026-12-11T18:10:00Z", "pass", "behind", "2", "3")])];
+  let reads = 0;
+  const race = await stepsOf(updateSteps({ issue: 40, prNumber: 41 }), (s) => {
+    if (s.read === "issue-comments") return (reads += 1) === 1 ? cards : [...cards, { ...line, id: 899 }, { ...line, id: 901 }];
+    if (s.write) return { id: 901, user: ME, body: s.body };
+    return answers({})(s);
+  });
+  assert.deepEqual(race.asked.filter((s) => "delete" in s), [{ delete: 901 }]);
+});
+
+test("#1127: an update-branch recorded on the order note leaves the gate's next identical note unwritten", () => {
+  const m = move("2026-12-11T18:10:00Z", "update", "behind", "2", null);
+  const head = sha("2");
+  const first = orderNote({ issue: 40, prNumber: 41, head, hold: null, now: T("2026-12-11T18:00:00Z") });
+  const recorded = movedNote({ body: noteBody(40, first.kind, first.text, null) }, m);
+  const old = overlapOf([{ id: 7, user: ME, body: recorded }], 40, () => true);
+  assert.equal(orderNote({ issue: 40, prNumber: 41, head, hold: null, old, now: T("2026-12-11T18:20:00Z") }), null);
 });

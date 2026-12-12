@@ -1949,24 +1949,25 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (!(await has(now))) tip = (await git(["rev-parse", "--verify", "-q", "refs/pendulum/default-now^{commit}"])).stdout.trim();
     }
     if (!SHA.test(tip)) return { head };
+    // From here on every answer names that head (`tip`): what the push measures a move onto the default branch against.
     const mb = (await git(["merge-base", head, tip])).stdout.trim();
     // Nothing to merge (the branch already has the default), or nothing of the branch's own to merge it into: a merge
     // there would be Pendulum's alone, a commit whose tree is the default branch's.
-    if (!SHA.test(mb) || mb === tip || mb === head) return { head };
+    if (!SHA.test(mb) || mb === tip || mb === head) return { head, tip };
     const paths = (await names([mb, tip]).catch(() => [])).filter((f) => f.startsWith(WORKFLOWS_DIR));
-    if (!paths.length) return { head };
+    if (!paths.length) return { head, tip };
     // From here on the mirror's default branch is the one GitHub has now: the bundle, media and scope checks count from it.
     await must(["update-ref", `refs/remotes/origin/${defaultBranch}`, tip]);
     base = tip;
     box.base = tip;
     const m = await git(["merge-tree", "--write-tree", head, tip]);
-    if (m.code === 1) return { head, conflict: { default: tip, paths } };
+    if (m.code === 1) return { head, tip, conflict: { default: tip, paths } };
     const tree = m.code === 0 ? m.stdout.split("\n")[0].trim() : "";
-    if (!SHA.test(tree)) return { head };
+    if (!SHA.test(tree)) return { head, tip };
     const { name, email } = box.author;
     const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
     const sha = await must(["commit-tree", tree, "-p", head, "-p", tip, "-m", `Merge ${defaultBranch} into ${branch}\n\n${defaultBranch} changed ${paths.join(", ")} since this branch's base.`], { env: { ...gitEnv(), ...who } });
-    return { head: sha, merged: { default: tip, paths } };
+    return { head: sha, tip, merged: { default: tip, paths } };
   };
 
   /**
@@ -2548,7 +2549,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // A push that moved the branch onto the default branch (#1127): the stage records it (`box.onMoved`), whoever made the
     // move: Pendulum's rebase in the mirror (`sha`), its catch-up merge, or the pass's own rebase or merge.
     if (before && box.onMoved) {
-      const move = await movedOnto(before, head).catch(() => null);
+      const move = await movedOnto(before, head, caught.tip || base).catch(() => null);
       if (move) await Promise.resolve(box.onMoved({ ...move, how: sha ? "rebase" : caught.merged ? "merge" : "pass" })).catch((e) => log(`the branch's move onto ${defaultBranch} was not recorded: ${String(e?.message || e).slice(0, 120)}`));
     }
     return true;
@@ -2556,12 +2557,13 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * Whether the push from `from` to `to` moved the branch onto the default branch: the newest default-branch commit each
-   * holds (its merge base with the default branch as fetched) is a later one after it. `{from, to, onto}` (`onto` that
-   * commit), or null for a push that left the branch where it forked.
+   * holds (its merge base with `tip`, GitHub's default head as catchUp read it at this push, else the one Pendulum last
+   * fetched) is a later one after it. `{from, to, onto}` (`onto` that commit), or null for a push that left the branch
+   * where it forked.
    */
-  const movedOnto = async (from, to) => {
+  const movedOnto = async (from, to, tip) => {
     const forkOf = async (rev) => {
-      const r = await git(["merge-base", rev, base]);
+      const r = await git(["merge-base", rev, tip]);
       return r.code === 0 ? r.stdout.trim() : null;
     };
     const [was, now] = [await forkOf(from), await forkOf(to)];

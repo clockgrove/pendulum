@@ -265,7 +265,7 @@ const byTime = (a, b) => Date.parse(a) - Date.parse(b);
  * not judge it; `unrecorded` the stages with no faults record. `reds`: each red identity recorded in more than one
  * Objective. `pendulumBlocks`: Blocks whose recorded cause is `pendulum`, and `uncaused` those that record none.
  * `updates`: the PRs Pendulum updated again with no merge between (its update-branch calls and its rebases alike), whose
- * last update was in the period: `{issue, pr, updates, first, last, merged}`. Each list largest first.
+ * last update was in the period: `{issue, pr, updates, first, last, merged, closed}` (`closed`: closed unmerged). Each list largest first.
  */
 export function faultsSection({ stages = [], exits = [], updates = [], inPeriod = () => true } = {}) {
   const kinds = new Map(FAULT_KINDS.map((k) => [k, { kind: k, stages: 0, objectives: new Set(), first: null, last: null, unjudged: 0 }]));
@@ -303,6 +303,6 @@ export function faultsSection({ stages = [], exits = [], updates = [], inPeriod 
     repeated: { rankBy: "stages", items: [...kinds.values()].filter((r) => r.stages || r.unjudged).map(out).sort((a, b) => b.stages - a.stages || b.unjudged - a.unjudged), unrecorded },
     reds: { rankBy: "objectives", items: [...reds.values()].filter((r) => r.objectives.size > 1).map(out).sort((a, b) => b.objectives.length - a.objectives.length || b.stages - a.stages) },
     pendulumBlocks: { rankBy: "at", items: blocks.filter((b) => b.cause === "pendulum").map(({ cause, ...b }) => b).sort((a, b) => byTime(a.at, b.at)), uncaused: blocks.filter((b) => b.cause === null).length },
-    updates: { rankBy: "updates", items: updates.filter(({ record }) => record.count > 1 && inPeriod(record.last)).map(({ issue, record }) => ({ issue, pr: record.pr, updates: record.count, first: record.first, last: record.last, merged: record.merged })).sort((a, b) => b.updates - a.updates || byTime(a.last, b.last)) },
+    updates: { rankBy: "updates", items: updates.filter(({ record }) => record.count > 1 && inPeriod(record.last)).map(({ issue, record }) => ({ issue, pr: record.pr, updates: record.count, first: record.first, last: record.last, merged: record.merged, closed: record.closed })).sort((a, b) => b.updates - a.updates || byTime(a.last, b.last)) },
   };
 }

@@ -2807,7 +2807,7 @@ export function renderReport(r) {
   list("Validation reds in more than one Objective", fs.reds.items, (x) => `${redName(x)}: ${issues(x.objectives)} (${x.stages} stage(s), first ${x.first}, last ${x.last})`);
   list("Blocks whose recorded cause is Pendulum's", fs.pendulumBlocks.items, (x) => `#${x.issue} ${x.stage ?? "stage not recorded"} at ${x.at}${x.pr ? ` (PR #${x.pr})` : ""}`);
   if (fs.pendulumBlocks.uncaused) out[out.length - 1] += `; ${fs.pendulumBlocks.uncaused} Block(s) record no cause`;
-  list("PRs Pendulum updated again with no merge between", fs.updates.items, (x) => `#${x.issue} PR #${x.pr}: ${x.updates} updates, first ${x.first}, last ${x.last}, ${x.merged ? `merged ${x.merged}` : "not merged"}`);
+  list("PRs Pendulum updated again with no merge between", fs.updates.items, (x) => `#${x.issue} PR #${x.pr}: ${x.updates} updates, first ${x.first}, last ${x.last}, ${x.merged ? `merged ${x.merged}` : x.closed ? `closed unmerged ${x.closed}` : "open"}`);
   return `${[...out, ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
 }
 

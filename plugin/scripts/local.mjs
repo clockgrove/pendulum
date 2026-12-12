@@ -67,6 +67,7 @@ import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefu
 import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
+import { moveRecorder } from "./lib/updates.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
@@ -5633,6 +5634,9 @@ async function deliver(issue, flags) {
     // A merge Pendulum makes itself here (the default branch's workflow change, an unsynced checkout) carries the
     // identity of the token that pushes it, as on every other route.
     outbox.author = commitAuthor(await gitIdentity(null, opts.token));
+    // A move of the PR's branch onto the default branch this delivery pushes (the session's rebase, Pendulum's merge as
+    // it pushes) goes on this run's progress comment, made only then, and is counted, as on every route (#1127, updates.mjs).
+    outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress: { moved: (m) => report().moved(m), settled: () => report().settled() }, prOf: () => asking?.number ?? null, notify: inputs.notify, log }, opts);
     if (!(await outbox.push())) throw new Error(`nothing was delivered: ${outbox.error}`);
     const protectedList = protectedPaths(inputs.protectedAdditions);
     const checker = handoverChecker(() => sessionHandover(dir, issue, { protectedList, scratch: tmp.pendulum }), outbox);

@@ -49,7 +49,7 @@ pendulum report --compare-label wave-6 --compare-label wave-7   # any two labels
 - **Totals stay split by billing kind** and are never added together: `api` (billed per use on a key), `subscription` (API-equivalent, on a subscription), `credits` (Copilot AI credits, billed to the seat), `unknown` (billing not recorded) and `sandbox` (the cloud sandbox vendor).
 - **Unreported spend** is a count of runs of unknown cost with reasons, never $0.
 - **Runs still in flight** read `running` while the Objective carries `pendulum:running` and the spend line is on its newest stage comment; afterwards, `unreported`.
-- **Hot spots** and **faults** are ranked by exact counts and their ratios; nothing is flagged against a threshold.
+- **Hot spots** and **faults** are ranked by exact counts and ratios; nothing is flagged against a threshold.
 - **Privacy:** no reason, Block text, task card, transcript or credential is in the report, nor an account without `--by account`.
 
 ## Schema
@@ -230,7 +230,7 @@ At its end a stage records its faults in its usage record (`faults`) and progres
 - `repeated`: per kind, `stages`, `objectives`, `first`, `last`, `unjudged`; `unrecorded`: stages with no faults line.
 - `reds`: in more than one Objective.
 - `pendulumBlocks`: Blocks in the period with exit cause `pendulum`; `uncaused`: with none.
-- `updates`: PRs Pendulum moved onto the default branch again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), last move in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`.
+- `updates`: PRs Pendulum moved onto the default branch again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), last move in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`, `closed`.
 
 ## The context report
 
