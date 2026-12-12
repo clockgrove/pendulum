@@ -14,8 +14,9 @@
 //           one, bring Pendulum's plugin and the harness CLI up to date in it, and start the stage (stage.mjs) detached
 //           with the App's write token, a read-only token and the harness's credential in its start environment
 //   token   hand a running stage fresh tokens before the hour is out (it asked: repository_dispatch)
-//   cross-os dispatch the configured cross-OS CI workflow on a running work stage's branch and head with this job's
-//           token, and hand the run's id to the stage (it asked: repository_dispatch; lib/cross-os.mjs launcherDispatch)
+//   cross-os dispatch a workflow the settings name (cross-OS CI's, a path check's) on a running work or review stage's branch and
+//           head with this job's token, and hand the run's id to the stage (it asked: repository_dispatch;
+//           lib/cross-os.mjs launcherDispatch)
 //   ended   a stage ended (it said so): its usage directory comes out for the artifact, then the next stage due starts
 //           in the same sandbox, or the sandbox stops
 //   requeue an answered Question goes back to Queued for the dispatcher, the one place caps are decided
@@ -58,6 +59,7 @@ import { DRAFT_LABEL, RESTART_LABEL, draftActivationHold, goTrust, labelTrust, r
 import { latestDraftEvent } from "./lib/activation.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { launcherDispatch } from "./lib/cross-os.mjs";
+import { dispatchable } from "./lib/path-checks.mjs";
 import { pendulumBuild } from "./lib/release.mjs";
 
 /** The launcher's claim lasts this long; the stage's heartbeat extends it while the stage runs (stage.mjs). */
@@ -1041,8 +1043,8 @@ function handOver(run, ctx) {
 }
 
 /**
- * A running work stage's cross-OS request (lib/cross-os.mjs launcherDispatch): the configured workflow dispatched on its
- * own branch and head with this job's token (the stage's App token has no Actions write), or the refusal, handed into
+ * A running work or review stage's cross-OS request (lib/cross-os.mjs launcherDispatch): a workflow the settings name (cross-OS
+ * CI's, a path check's: path-checks.mjs dispatchable) dispatched on its own branch and head with this job's token (the stage's App token has no Actions write), or the refusal, handed into
  * the stage's memory over its socket (stage.mjs --deliver), as fresh tokens are. Once per request.
  */
 function relayCrossOs(run, ctx) {
@@ -1052,11 +1054,11 @@ function relayCrossOs(run, ctx) {
     const again = now.skip ? { skip: now.skip } : decide(now);
     if (!again.crossOs) return out({ exit: "skipped", reason: `#${n}: under the lock the decision changed (${again.skip || "no cross-OS request"})` });
     const prior = now.record;
-    const answer = await launcherDispatch({ inputs, repo, issue: n, ask: { workflow: ev.workflow, ref: ev.ref, sha: ev.sha }, token: opts.token, actionsToken: inputs.githubToken });
+    const answer = await launcherDispatch({ inputs, repo, issue: n, ask: { workflow: ev.workflow, ref: ev.ref, sha: ev.sha }, token: opts.token, actionsToken: inputs.githubToken, workflows: dispatchable(inputs) });
     await adapter.run(prior.id, { argv: ["node", `${prior.home}/pendulum/plugin/scripts/stage.mjs`, "--deliver"], env: { PENDULUM_STAGE_CLAIM: prior.claim, PENDULUM_STAGE_CROSS_OS: JSON.stringify(answer) }, timeoutMs: 60_000 });
     // Answered: the lock stays until stale, so no second launcher answers this request.
     hold.keep = true;
-    return out({ exit: "cross-os", reason: `#${n}: cross-OS CI on ${String(ev.sha).slice(0, 7)}: ${answer.refused ? `refused (${answer.refused.cause})` : answer.run ? `run ${answer.run}${answer.reused ? " (already on the head)" : ""}` : "dispatched, run not named"}; handed to the running stage` });
+    return out({ exit: "cross-os", reason: `#${n}: ${answer.workflow} on ${String(ev.sha).slice(0, 7)}: ${answer.refused ? `refused (${answer.refused.cause})` : answer.run ? `run ${answer.run}${answer.reused ? " (already on the head)" : ""}` : "dispatched, run not named"}; handed to the running stage` });
   });
 }
 

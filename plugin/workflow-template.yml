@@ -202,7 +202,7 @@ jobs:
     runs-on: {{runs_on}}
     timeout-minutes: {{timeout_minutes}}
     strategy: { fail-fast: false, matrix: { issue: "${{ fromJSON(needs.dispatch.outputs.issues) }}" } } # the dispatcher picks at most max_concurrent less the ones running, a repository variable's included
-    permissions: { contents: read, issues: write, actions: write } # actions: write for the tick at the end, triage's rerun of failed CI jobs and cross-OS CI's dispatch
+    permissions: { contents: read, issues: write, actions: write } # actions: write for the tick at the end, triage's rerun of failed CI jobs and the dispatch of cross-OS CI and path checks
     concurrency: { group: "pendulum-pendulum/${{ matrix.issue }}", cancel-in-progress: false } # one job per Objective, with its review job (which merges): a repeat waits, siblings keep running
     steps:
       - uses: {{action}}
@@ -249,7 +249,7 @@ jobs:
       ((github.event.action == 'labeled' && github.event.label.name == 'pendulum:review') || (github.event.action == 'ready_for_review' && github.event.sender.type != 'Bot'))
     runs-on: {{runs_on}}
     timeout-minutes: {{timeout_minutes}}
-    permissions: { contents: read, issues: write, actions: write } # actions: write here, for the tick below and triage's rerun of failed CI jobs
+    permissions: { contents: read, issues: write, actions: write } # actions: write here, for the tick below, triage's rerun of failed CI jobs and path checks' dispatch
     concurrency: { group: "pendulum-${{ github.head_ref }}", cancel-in-progress: false } # the Objective's one group, with its work job (pendulum/<issue>)
     steps:
       - uses: {{action}}
@@ -361,7 +361,7 @@ jobs:
     if: needs.launch-gate.outputs.start == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: { contents: read, actions: write } # actions: write for the dispatcher tick after a requeue, a stop, a quota refusal or a failed launch, and for cross-OS CI's dispatch, which a sandbox stage asks this job for (its App token has no Actions write)
+    permissions: { contents: read, actions: write } # actions: write for the dispatcher tick after a requeue, a stop, a quota refusal or a failed launch, and for the dispatch of cross-OS CI and path checks, which a sandbox stage asks this job for (its App token has no Actions write)
     # The group is the Objective's only when the gate said start; a skipped job's group is its own run's, whatever GitHub
     # does with the group of a job it skips.
     concurrency: { group: "${{ needs.launch-gate.outputs.start == 'true' && format('pendulum-launch-pendulum/{0}', needs.launch-gate.outputs.issue) || format('pendulum-launch-none-{0}', github.run_id) }}", cancel-in-progress: false }
