@@ -185,3 +185,13 @@ test("doctor --probe runs the harness on a scrubbed env plus its one credential:
     process.env.PATH = saved;
   }
 });
+
+test("#1067 a resumed Codex pass names its model, as a fresh one does: without it the turn runs on the CLI's default", () => {
+  const modelOf = (args) => args.flatMap((a, i) => (a === "-m" ? [args[i + 1]] : []));
+  const fresh = harnessCommand({ harness: "codex", model: "gpt-6.1-sol", prompt: "P", maxUsd: 1 });
+  const resumed = harnessCommand({ harness: "codex", model: "gpt-6.1-sol", prompt: "P", maxUsd: 1, resume: "thread-1" });
+  assert.deepEqual(resumed.args.slice(0, 3), ["exec", "resume", "thread-1"]);
+  assert.deepEqual(modelOf(resumed.args), modelOf(fresh.args));
+  assert.deepEqual(modelOf(resumed.args), ["gpt-6.1-sol"]);
+  assert.deepEqual(modelOf(harnessCommand({ harness: "codex", prompt: "P", maxUsd: 1, resume: "thread-1" }).args), [], "no model given: none named");
+});

@@ -467,11 +467,12 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
       // where there is no agent uid and no local sandbox (a developer's /pendulum:pendulum-run --here) are permissions skipped.
       const perms = local ? ["--ignore-user-config", ...codexLocalConfig({ domains: local.domains, clone: local.clone, addDirs: local.addDirs, credentials: local.credentials, readOnly: local.readOnly, secretEnv: hidden })] : runner ? ["--ignore-user-config", ...codexRunnerConfig({ runner, secretEnv: hidden })] : ["--dangerously-bypass-approvals-and-sandbox", "-c", codexShellExclude(hidden)];
       args.push("--json", ...perms, ...VENDOR_TELEMETRY_OFF.codex.args, "--skip-git-repo-check");
-      // Through the Vercel AI Gateway (`gateway`, codexGatewayOf): its provider, and the model as `openai/<id>` on a
-      // resume too, which otherwise falls back to the configured default (a bare id) and changes the thread's model
-      // (codex-cli 0.167.0 warns "recorded with model openai/... but is resuming with ...").
+      // Through the Vercel AI Gateway (`gateway`, codexGatewayOf): its provider, and the model as `openai/<id>`.
+      // The model is named on a resume too: `codex exec resume` without `-m` runs the turn on the CLI's default model,
+      // not the thread's (0.177.3 warns "recorded with model gpt-6.1-sol but is resuming with gpt-6.3-astra"), so a
+      // resumed work or fix pass ran on another model at its rates, with none of the thread's context cached (#1067).
       if (gateway) args.push(...codexGatewayArgs(gateway));
-      if (model && (!resume || gateway)) args.push("-m", gateway ? gatewayModel(model) : model);
+      if (model) args.push("-m", gateway ? gatewayModel(model) : model);
       if (effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(effort)}`);
       if (compaction) args.push("-c", `model_auto_compact_token_limit=${Number(compaction)}`);
       // The session id travels as an extra variable, so a runner's agent uid gets it with the key (runHarness agentExtra).
