@@ -13,7 +13,7 @@ import { stepOf } from "../scripts/lib/progress-card.mjs";
 import { passKind } from "../scripts/lib/usage.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { pathCheckAttrRows, pathCheckRow } from "../scripts/doctor.mjs";
-import { reviewValidation } from "../scripts/review.mjs";
+import { besideGreen, reviewOverlap, reviewValidation } from "../scripts/review.mjs";
 import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { prTextOf, withPathChecksLine } from "../scripts/lib/handoff.mjs";
 import { handoverLineMarker } from "../scripts/lib/handover.mjs";
@@ -86,10 +86,10 @@ test("#1106: the launcher dispatches a path check's workflow for a sandbox stage
   assert.equal(pathCheckRow(inputs, { docs: { "nightly.yml": { doc: parseYaml("on: workflow_dispatch\npermissions: read-all\njobs: {}\n") } } })[0].status, "PASS");
 });
 
-test("#1106: only the default branch's .gitattributes names a change's checks: a change to a covered path runs them, a change elsewhere runs none, and a name nothing declares Blocks", async () => {
+test("#1106: only the default branch's .gitattributes names a change's checks: a change to a covered path runs them, a change elsewhere runs none, and a name nothing declares, or a value that names no check, Blocks", async () => {
   const r = repos();
-  r.put(r.work, ".gitattributes", `server/** ${CHECK_ATTR}=slow\nweb/** ${CHECK_ATTR}=slow,nightly\nserver/vendor/** -${CHECK_ATTR}\nold/** ${CHECK_ATTR}=retired\n`);
-  for (const f of ["server/a.txt", "server/vendor/v.txt", "web/b.txt", "docs/c.txt", "old/d.txt"]) r.put(r.work, f, "0\n");
+  r.put(r.work, ".gitattributes", `server/** ${CHECK_ATTR}=slow\nweb/** ${CHECK_ATTR}=slow,nightly\nserver/vendor/** !${CHECK_ATTR}\nold/** ${CHECK_ATTR}=retired\nbare/** ${CHECK_ATTR}\noff/** -${CHECK_ATTR}\nhalf/** ${CHECK_ATTR}=slow,\n`);
+  for (const f of ["server/a.txt", "server/vendor/v.txt", "web/b.txt", "docs/c.txt", "old/d.txt", "bare/e.txt", "off/f.txt", "half/g.txt"]) r.put(r.work, f, "0\n");
   r.run(r.work, "commit", "-q", "-m", "attributes");
   r.run(r.work, "push", "-q", "origin", "HEAD:main");
   const chosen = async (files, base = SETTING) => {
@@ -104,16 +104,18 @@ test("#1106: only the default branch's .gitattributes names a change's checks: a
   assert.deepEqual([slow.run, slow.idle, slow.rounds], [["slow"], ["nightly"], [{ label: PATH_CHECK_LABEL, commands: [SLOW] }]]);
   const both = await chosen({ "web/b.txt": "1\n" });
   assert.deepEqual([both.run, both.rounds.map((x) => x.commands ?? x.checks)], [["slow", "nightly"], [[SLOW], { workflow: "nightly.yml", checks: ["db tests (1/2)", "db tests (2/2)"], kind: both.rounds[1].checks.kind }]]);
-  // An unset attribute, and the branch's own .gitattributes, name nothing.
+  // A cleared attribute (`!`), and the branch's own .gitattributes, name nothing.
   const none = await chosen({ "docs/c.txt": "1\n", "server/vendor/v.txt": "1\n", ".gitattributes": `docs/** ${CHECK_ATTR}=slow\n` });
   assert.deepEqual([none.run, none.idle, none.rounds], [[], ["slow", "nightly"], []]);
   assert.equal((await chosen({ "old/d.txt": "1\n" })).stuck.cause, "setup");
-  // Doctor: the name no check declares FAILs, a declared check no path names WARNs.
+  // A bare attribute (`set`), `-pendulum-check` (`unset`) and an empty name name no check: each Blocks as setup too.
+  for (const f of ["bare/e.txt", "off/f.txt", "half/g.txt"]) assert.equal((await chosen({ [f]: "1\n" })).stuck?.cause, "setup", f);
+  // Doctor: the name no check declares and the values that name none FAIL, a declared check no path names WARNs.
   r.run(r.work, "reset", "-q", "--hard", "origin/main");
   r.run(r.work, "fetch", "-q", "origin");
   r.run(r.work, "remote", "set-head", "origin", "main");
   const rows = await pathCheckAttrRows({ inputs: { pathChecks: `${SETTING}fast: true\n` }, checkout: r.work, env: { ...process.env, ...quiet } });
-  assert.deepEqual(rows.filter((x) => x.name === "path checks").map((x) => x.status), ["FAIL", "WARN"]);
+  assert.deepEqual(rows.filter((x) => x.name === "path checks").map((x) => x.status), ["FAIL", "FAIL", "WARN"]);
   rmSync(r.root, { recursive: true, force: true });
 });
 
@@ -181,24 +183,25 @@ test("#1106: a round that ends green after a fix pass that committed nothing han
   }
 });
 
-test("#1106: the review stage runs the path checks on the head it validates: a red while the reviewer runs is held for the answer pass, and after it the red gets its fix pass", async () => {
+test("#1106: beside a harness the review stage starts no path check's command: the head's commands are owed, and run on that head once nothing runs beside them, their red getting its fix pass", async () => {
   const r = repos();
   r.put(r.work, ".gitattributes", `server/** ${CHECK_ATTR}=slow\n`);
   r.put(r.work, "server/a.txt", "0\n");
   r.run(r.work, "commit", "-q", "-m", "attributes");
   r.run(r.work, "push", "-q", "origin", "HEAD:main");
   r.put(r.work, "server/a.txt", "1\n");
-  r.run(r.work, "commit", "-q", "-m", "the answer pass's commit");
+  r.run(r.work, "commit", "-q", "-m", "the work");
   const codex = fakeCodex(r.root, [1]);
   const ran = join(r.root, "ran");
   const validate = reviewValidation({ inputs: { pathChecks: `slow: echo slow >> ${ran}; test -f fixed || { echo "not ok 1 - slow suite"; exit 1; }\n` }, outbox: await open(r), dispatch: () => null });
   const args = stageArgs(r.root, r.work, codex, [`echo validation >> ${ran}`]);
   try {
-    const beside = await validate({ ...args, holdRed: () => "handed to the answer pass" });
-    assert.deepEqual([beside.held?.command.length > 0, codex.calls(), readFileSync(ran, "utf8").split("\n").filter(Boolean)], [true, 0, ["validation", "slow"]]);
-    rmSync(ran);
-    const after = await validate(args);
-    assert.deepEqual([after.green, codex.calls(), readFileSync(ran, "utf8").split("\n").filter(Boolean)], [true, 1, ["validation", "slow", "validation", "slow"]]);
+    // The pass beside the reviewer (reviewOverlap): its validation commands ran before the reviewer started; the path
+    // check's command never starts beside it.
+    const beside = await validate({ ...args, holdRed: () => "handed to the answer pass" }, { beside: true });
+    assert.deepEqual([beside.green, beside.owed?.head, beside.pathChecks, codex.calls(), readFileSync(ran, "utf8").split("\n").filter(Boolean)], [true, r.run(r.work, "rev-parse", "HEAD"), undefined, 0, ["validation"]]);
+    const after = await validate(args, { owed: beside.owed });
+    assert.deepEqual([after.green, typeof after.pathChecks, codex.calls(), readFileSync(ran, "utf8").split("\n").filter(Boolean)], [true, "string", 1, ["validation", "slow", "validation", "slow"]]);
   } finally {
     codex.done();
     rmSync(r.root, { recursive: true, force: true });
@@ -248,4 +251,70 @@ test("#1106: the PR body names each path check under Pendulum's hand-over line, 
   const forged = `${pathChecksLineMarker(7).replace("<!--", "&lt;!--")}\nPendulum's path checks on 0000000: slow passed.\n\nThe change.`;
   const { body } = prTextOf({ issue: 7, parsed: { title: "t", body: forged }, existing: { title: "t", body: "" }, checks: pathChecksBodyLine(7, line), footer: "Closes #7" });
   assert.equal(body, `${pathChecksBodyLine(7, line)}\n\nThe change.\n\nCloses #7\n`);
+});
+
+test("#1106: a head the work stage hands off with its required checks running gets no path check there: the review stage validates that head", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "path-checks-"));
+  try {
+    execFileSync("git", ["-C", dir, "init", "-q"]);
+    // srt stands where local mode's sandbox would, and runs what it is given.
+    writeFileSync(join(dir, "srt"), '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n', { mode: 0o755 });
+    const env = { ...process.env, ...quiet, PATH: `${dir}:${process.env.PATH}`, PENDULUM_LOCAL: "1", PENDULUM_LOCAL_SRT_GIT: join(dir, "none") };
+    process.env.PENDULUM_LOCAL = "1";
+    let chosen = 0;
+    const paths = { rounds: async () => ((chosen += 1), { head: "a".repeat(40), run: ["slow"], idle: [], rounds: [{ label: PATH_CHECK_LABEL, commands: ["false"] }] }), line: () => "path checks" };
+    const v = await workValidation({ checkout: dir, commands: ["true"], harness: "codex", maxUsd: 0, session: {}, taskCard: "", env, deadlineAt: Date.now() + 30_000, outbox: { push: async () => true, expected: () => "a".repeat(40) }, checks: { names: ["ci"], prNumber: 1, repo: { full: "o/r" }, token: "t" }, handOff: true }, { paths });
+    assert.deepEqual([v.handedOff, chosen, v.pathChecks], ["a".repeat(40), 0, undefined]);
+  } finally {
+    delete process.env.PENDULUM_LOCAL;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#1106: a review stage parks only on the required checks: waiting for a path check's workflow does not read as that wait", async () => {
+  const SHA = "d".repeat(40);
+  const waitingOn = async (step) => {
+    let said;
+    const phased = new Promise((r) => (said = r));
+    const run = async ({ onRead, onPhase }) => {
+      onRead({ failed: [] });
+      await onPhase("waiting", step);
+      said();
+      await new Promise(() => {});
+    };
+    const o = reviewOverlap({ run, progress: async () => {}, head: () => SHA });
+    await o.beside();
+    await phased;
+    const w = o.waiting();
+    o.stop();
+    return w;
+  };
+  assert.deepEqual([await waitingOn({ step: "ci", sha: SHA, wait: true }), await waitingOn({ step: "ci", sha: SHA, wait: true, pathCheck: true })], [true, false]);
+});
+
+test("#1106: the head the answer pass ran beside is marked validated only on the wait's own green end when path checks are set, never on the required checks alone", async () => {
+  const checks = async () => ({ green: true });
+  assert.deepEqual(
+    [await besideGreen({ end: null, paths: true, checks }), await besideGreen({ end: null, paths: false, checks }), await besideGreen({ end: { green: true, owed: { head: SHA } }, paths: true, checks }), await besideGreen({ end: { green: true }, paths: true, checks })],
+    [false, true, false, true],
+  );
+});
+
+test("#1106: a command red held for the caller's own pass names the head it failed on", async () => {
+  const root = mkdtempSync(join(tmpdir(), "path-checks-"));
+  const work = join(root, "work");
+  mkdirSync(work);
+  const g = (...a) => execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  writeFileSync(join(work, "README"), "x\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "base");
+  const codex = fakeCodex(root, []);
+  try {
+    const v = await workValidation({ ...stageArgs(root, work, codex, ['echo "not ok 1 - red"; exit 1']), holdRed: () => "handed to the answer pass" });
+    assert.deepEqual([v.held?.sha, codex.calls()], [g("rev-parse", "HEAD"), 0]);
+  } finally {
+    codex.done();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

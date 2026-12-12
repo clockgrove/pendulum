@@ -171,7 +171,7 @@ export function legsUnmade(setting, run, sha, runs, kind = CROSS_OS) {
  *   failure skips a leg; else setup), or null.
  * - `unmade(sha, runs)`: once that run has completed, not cancelled, the legs it did not make are missing for good (no other workflow or
  *   app reports a leg: `select`): {reason, cause: setup} for a Block naming the run, the head and those legs, or null.
- * - `resultLine(sha, runs)` (legsLine), `boundMs` (the wait on one head) and `boundText`.
+ * - `resultLine(sha, runs)` (legsLine), and, with `setting.waitMs`, `boundMs` (the wait on one head) and `boundText`.
  * - `flag`: the field its steps carry for the progress card (`kind.flag`).
  * `kind` (CROSS_OS by default) names the run in its lines and Blocks: path-checks.mjs waits for a path check's workflow
  * through this same machinery.
@@ -220,8 +220,8 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
     what: kind.what,
     flag: kind.flag,
     workflow,
-    boundMs: setting.waitMs,
-    boundText: `the ${kind.wait} wait on this head reached its bound, ${Math.round(setting.waitMs / 60_000)} min (cross_os_wait_minutes)`,
+    // Cross-OS CI's own bound per head (cross_os_wait_minutes); a path check's workflow has none but the stage's clock.
+    ...(setting.waitMs !== undefined ? { boundMs: setting.waitMs, boundText: `the ${kind.wait} wait on this head reached its bound, ${Math.round(setting.waitMs / 60_000)} min (cross_os_wait_minutes)` } : {}),
     request: async (sha, { remainingMs: left = Infinity } = {}) => {
       if (heads.has(sha)) return { ok: true, again: true };
       // The copy of the workflow a dispatched run on this head runs.

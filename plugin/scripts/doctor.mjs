@@ -1924,7 +1924,7 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
  */
 export async function regenerateChecks({ inputs, checkout, env = process.env }) {
   const attrs = await defaultBranchAttributes(checkout, GENERATED_ATTR, env);
-  const declared = attrs?.size ?? 0;
+  const declared = attrs ? [...attrs.values()].filter((v) => v !== "unset").length : 0;
   const command = inputs.regenerate || "";
   if (!command) return declared ? [WARN("regenerate", `${declared} path(s) of the default branch carry the \`${GENERATED_ATTR}\` attribute and no regeneration command is set, so a conflict on one is judged like any file`, "set PENDULUM_REGENERATE in the workflow's env block to the command that writes them (docs/INSTALL.md, Generated files)")] : [];
   if (!attrs) return [WARN("regenerate", `${command}: the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)`, "run doctor from a clone of the repository")];
@@ -1934,7 +1934,7 @@ export async function regenerateChecks({ inputs, checkout, env = process.env }) 
 
 /**
  * Every path of the default branch's commit as the checkout has it (`origin/HEAD`, else HEAD) that gives attribute
- * `attr`, with its value (`set` for a bare one), its tree listed and its attributes read by git (`git ls-tree`, `git
+ * `attr`, with its value (`set` for a bare one, `unset` for `-<attr>`), its tree listed and its attributes read by git (`git ls-tree`, `git
  * check-attr --source`) in the agent's sandbox with no secret, as Pendulum's other git on a checkout runs (checkout.mjs
  * runValidation): a Map, or null when git could not read them.
  */
@@ -1945,15 +1945,15 @@ async function defaultBranchAttributes(checkout, attr, env = process.env) {
   if (r.code !== 0) return null;
   const f = String(r.stdout || "").split("\0");
   const out = new Map();
-  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified" && f[i + 2] !== "unset") out.set(f[i], f[i + 2]);
+  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified") out.set(f[i], f[i + 2]);
   return out;
 }
 
 /**
  * Path checks (docs/INSTALL.md): the checks path_checks declares and the names the default branch's paths give them
  * (CHECK_ATTR, defaultBranchAttributes) go together. A name a path gives that no check declares FAILs, since a change to
- * that path Blocks; a bare attribute, which names none, and a declared check no path names, which never runs, WARN; each
- * command check gets a command's row, never run. Neither declared nor named: no row.
+ * that path Blocks, as does a value that names no check (namesOf); a declared check no path names, which never runs,
+ * WARNs; each command check gets a command's row, never run. Neither declared nor named: no row.
  */
 export async function pathCheckAttrRows({ inputs, checkout, env = process.env }) {
   const { checks, problem } = pathChecks(inputs);
@@ -1963,14 +1963,14 @@ export async function pathCheckAttrRows({ inputs, checkout, env = process.env })
   const bare = [];
   for (const [path, value] of attrs) {
     const names = namesOf(value);
-    if (!names.length) bare.push(path);
-    for (const n of names) named.add(n);
+    if (!names) bare.push(`${path} (${value || "empty"})`);
+    for (const n of names ?? []) named.add(n);
   }
   const out = [];
   const declared = new Set(checks.map((c) => c.name));
   const undeclared = [...named].filter((n) => !declared.has(n));
   if (undeclared.length && !problem) out.push(FAIL("path checks", `the default branch's .gitattributes names ${undeclared.join(", ")} (\`${CHECK_ATTR}\`), which path_checks does not declare, so a change to those paths Blocks`, "declare each in path_checks in the workflow's env block, or fix the attribute (docs/INSTALL.md, Path checks)"));
-  if (bare.length) out.push(WARN("path checks", `${bare.length} path(s) of the default branch carry \`${CHECK_ATTR}\` with no check name, which names none: ${bare.slice(0, 3).join(", ")}`, `write \`<pattern> ${CHECK_ATTR}=<name>\``));
+  if (bare.length) out.push(FAIL("path checks", `${bare.length} path(s) of the default branch give \`${CHECK_ATTR}\` a value that names no check, so a change to them Blocks: ${bare.slice(0, 3).join(", ")}`, `write \`<pattern> ${CHECK_ATTR}=<name>\`, or \`!${CHECK_ATTR}\` to clear it (docs/INSTALL.md, Path checks)`));
   const unnamed = checks.filter((c) => !named.has(c.name)).map((c) => c.name);
   if (unnamed.length) out.push(WARN("path checks", `no path of the default branch names ${unnamed.join(", ")} (\`${CHECK_ATTR}=<name>\` in .gitattributes), so ${unnamed.length > 1 ? "they never run" : "it never runs"}`, "give the paths each one covers the attribute in .gitattributes on the default branch (docs/INSTALL.md, Path checks)"));
   for (const c of checks.filter((x) => x.command)) out.push(await commandCheck(`path check ${c.name}`, c.command, { checkout, env, missing: "setup may install it" }));

@@ -431,14 +431,23 @@ export function answerFed({ fresh, decisions, listed, afterPush }) {
  * (lib/path-checks.mjs) as in the work stage, once that is green: on every head this stage validates (before the review,
  * and after the answer pass, whose commits include a merge queue red's fix), those whose paths the change touches as the
  * default branch's .gitattributes names them (`outbox`), a workflow's dispatched with `dispatch` (crossOsChecks). No CI
- * runs them before the merge. A red the stage holds for its answer pass (`holdRed`) is held there too
- * (session.mjs workValidation).
+ * runs them before the merge. `validate(args, {beside: true})`, the pass beside the reviewer and the answer pass
+ * (reviewOverlap): a red is held for the answer pass (`holdRed`), and the path checks' commands are never started beside
+ * a harness (they share its checkout and, on a runner, its lane): they are returned `owed`, which `validate(args,
+ * {owed})` runs once nothing runs beside them (session.mjs workValidation). `validate.pathChecks`: whether any are set.
  */
 export function reviewValidation({ inputs, outbox, dispatch }) {
   const setting = pathChecks(inputs);
   const paths = setting.checks.length || setting.problem ? openPathChecks({ setting, touched: () => outbox.touched(), attributes: (list) => outbox.attributes(list, CHECK_ATTR), dispatch }) : null;
-  return (args) => workValidation(args, { paths, recurFirst: false });
+  return Object.assign((args, { beside = false, owed = null } = {}) => workValidation(args, { paths, recurFirst: false, beside, owed }), { pathChecks: !!paths });
 }
+
+/**
+ * Whether the head the answer pass ran beside gets the validated marker (besideMarker): the wait's own end (`end`) green
+ * with nothing owed; with no end read, the required checks (`checks()`, checksOn) green, unless path checks are set
+ * (`paths`), which only the wait's end covers (#1106).
+ */
+export const besideGreen = async ({ end, paths, checks }) => (end ? !!end.green && !end.owed : !paths && !!(await checks())?.green);
 
 /**
  * The pre-review pass beside the reviewer and the answer pass (#700): `run(more)` starts validationLoop on the head with
@@ -479,8 +488,10 @@ export function reviewOverlap({ run, progress, head, conflicted = async () => fa
   let waitingOn = null;
   // A wait that was stopped says nothing more (a triage still finishing, a late reading).
   const phase = async (line, step = null) => {
-    // Any other line is the pass doing something: unread as a wait, the stage waits in place as before.
-    waitingOn = step?.step === "ci" && step.wait ? (step.sha ?? null) : null;
+    // Any other line is the pass doing something: unread as a wait, the stage waits in place as before. A path check's
+    // dispatched workflow is waited for in place too: the stage parks only on the required checks, which the dispatcher
+    // resumes it on (reconcile.mjs checksWaitResume), and an Actions run of another workflow ticks no dispatcher.
+    waitingOn = step?.step === "ci" && step.wait && !step.pathCheck ? (step.sha ?? null) : null;
     return ctl.signal.aborted ? undefined : progress(who ? `during the ${who}: ${line}` : line, step);
   };
   const end = () => {
@@ -2083,6 +2094,9 @@ async function main() {
   // keeps it once that wait ended, so its triage's lines still go through it (and say nothing once it was stopped).
   let overlap = null;
   let preOverlap = null;
+  // The path checks' rounds of commands the pass beside the reviewer left for when nothing runs beside them
+  // (workValidation `owed`): the validation after the answer pass covers them, and with no answer pass they run alone.
+  let owedRounds = null;
   // The pre-review pass's end (validationLoop's result): its fix passes booked and pushed; a PR that started conflicting
   // goes back for a rebase, a red that stands Blocks before the answer pass, a red held for the answer pass is kept
   // (heldRed), and a green head gets the validated marker. False when the stage has ended here.
@@ -2117,6 +2131,12 @@ async function main() {
       await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", reason: why, cause: relayCause(d.exit === "blocked" ? d.cause : "work"), detail: pre.lastOutput, notify: inputs.notify, stage: "review" }, token);
       await finish("blocked", why);
       return false;
+    }
+    // Green but for the path checks' commands it ran beside a harness (workValidation `owed`): no validated marker on the
+    // head; they run once nothing runs beside them, before any merge (owedRounds).
+    if (pre.owed) {
+      owedRounds = pre.owed;
+      return true;
     }
     const v = await validatedOn({ repo, issue, prNumber: pr.number, sha: pre.sha || outbox.expected() || pr.head.sha, token });
     pr = v.pr;
@@ -2165,7 +2185,7 @@ async function main() {
   // The regeneration check (checkout.mjs openRegeneration): on every head this stage validates whose change touches a
   // declared generated path, as in the work stage.
   const regeneration = inputs.regenerate ? openRegeneration({ command: inputs.regenerate, generated: (paths) => outbox.generated(paths), touched: () => outbox.touched() }) : null;
-  const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks, waitMs: inputs.crossOsWaitMs }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
+  const validate = reviewValidation({ inputs, outbox, dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) });
   const startHead = outbox.expected() || pr.head.sha;
   const scope = await reviewScope(outbox.git, { reviews, comments: marks.comments, issue, base: outbox.base, head: startHead, maxBytes: REVIEW_DIFF_BYTES });
   const alreadyReviewed = scope.covered;
@@ -2182,7 +2202,7 @@ async function main() {
     const preArgs = { usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff };
     let pre;
     if (preArgs.checks && (!alreadyReviewed || answerBeside)) {
-      overlap = preOverlap = reviewOverlap({ run: (more) => validate({ ...preArgs, ...more }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty" });
+      overlap = preOverlap = reviewOverlap({ run: (more) => validate({ ...preArgs, ...more }, { beside: true }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty" });
       stopOverlap = overlap.stop;
       // The first reading of the head's checks (or the pass's end, before any): a required check red already, or a pass
       // that ended, is waited for here; else the reviewer (or the answer pass) starts and the wait goes on beside it.
@@ -2966,7 +2986,7 @@ async function main() {
       if (!besideAt) return;
       const sha = besideAt;
       besideAt = null;
-      const green = besideEnd ? besideEnd.green : (await checksOn(repo, sha, inputs.ciChecks, token).catch(() => null))?.green;
+      const green = await besideGreen({ end: besideEnd, paths: validate.pathChecks, checks: () => checksOn(repo, sha, inputs.ciChecks, token).catch(() => null) });
       if (green) await postValidated(repo, pr.number, issue, sha, token).catch((e) => log(`validated marker: ${String(e?.message || e).slice(0, 120)}`));
     };
     // A Question the answer pass raised goes up as soon as it ends (#700): no validation follows it in this stage; the
@@ -2978,11 +2998,16 @@ async function main() {
     const applyingDecisions = answerApplied({ answerQuestion, answerFrom, answerTo });
     // No fix pass after a failed push, a held Question or the provider's refusal; a run of unknown cost stops nothing.
     const validating = answering && !outbox.failed && !heldQuestion && !answerRun?.refusal && !asking && !applyingDecisions;
+    // With no answer pass, the path checks' commands the pass beside the reviewer left owed (owedRounds) run now, on that
+    // head, before the merge path; on a head that moved since, the whole validation runs (#1106).
+    const owing = !answering && !overBudget && !!owedRounds && !outbox.failed;
+    const owedNow = owing && owedRounds.head === (outbox.expected() || pr.head.sha) ? { owed: owedRounds } : {};
     if (!validating) passes += besideHeldPasses;
-    if (validating) await installed();
-    const validation = validating
-      ? await validate({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress })
+    if (validating || owing) await installed();
+    const validation = validating || owing
+      ? await validate({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage, goal: triageGoal(issueData) }), drift, progressCheck: stageProgress }, validating ? {} : owedNow)
       : { green: true, passes: 0, usage: [] };
+    if (validating || owing) owedRounds = null;
     records.push(...validation.usage);
     passes += validation.passes;
     if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
@@ -2990,12 +3015,12 @@ async function main() {
       if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
       if (!outbox.failed) pr = await publish(pr);
     }
-    if (validating && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
+    if ((validating || owing) && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
     await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
     // The path checks the answer pass's head was validated with, named in the PR body (#1106).
-    if (validating && validation.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
+    if ((validating || owing) && validation.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
 
     // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
     // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
@@ -3059,6 +3084,9 @@ async function main() {
     };
     const decision = decideExit(exitArgs);
     if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });
+    // Path checks' commands still owed (owedRounds, never run beside a harness) hold any merge: only an exit whose next
+    // review validates the head (maintainers' decisions applied) goes on without them (#1106).
+    if (owedRounds && decision.exit === "delivered" && !applyingDecisions) Object.assign(decision, { exit: "blocked", reason: `the path checks' commands on ${String(owedRounds.head).slice(0, 7)} never ran, so the PR does not merge`, cause: "pendulum" });
     if (overBudget && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: capReason(), cause: capCause() });
     // Stopped meanwhile (the watch's last read, or the issue read once more now): nothing of this exit is applied (no
     // merge, no ready mark, no label); the stop's end stands.

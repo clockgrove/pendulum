@@ -2108,7 +2108,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
           })
         : { rerun: false, skipped: "no rerun path" };
       if (a.rerun) {
-        if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs`, (waitStep = { step: "ci", sha, wait: true, again: true }));
+        if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
         r = await settle(await wait(a.ignoreIds), a.ignoreIds);
         if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
@@ -2160,7 +2160,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       // A flaky verdict whose rerun GitHub refused: said in the Block when this red is the last one (decideExit).
       if (t.refused) triaged = t.refused;
       if (t.rerun) {
-        if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after the triage rerun`, (waitStep = { step: "ci", sha, wait: true, again: true }));
+        if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after the triage rerun`, (waitStep = { step: "ci", sha, wait: true, again: true, ...dispatched }));
         r = await settle(await wait(t.ignoreIds), t.ignoreIds);
         if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
@@ -2529,7 +2529,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     // The caller takes this red to its own pass (holdRed): no fix pass here.
     const held = holdRed?.();
     if (onPhase) await onPhase(`${label} pass ${passes} red: ${failed.command}; ${held ? (typeof held === "string" ? held : "held for the stage's next pass") : "fix run"}${judged ? ` (progress: ${judged.why})` : ""}`, held ? { step: "ci", red: typeof held === "string" ? "held-answer" : "held-next", check: failed.command } : { step: "fix", check: failed.command });
-    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha ?? null, failures, detail, tail, lead, command: failed.command } };
+    if (held) return { green: false, passes, lastOutput: tail, command: failed.command, usage, held: { passes, sha: v.sha || v.head || null, failures, detail, tail, lead, command: failed.command } };
     handed = shape;
     redHead = v.fromChecks ? v.sha : null;
     const unknownNote = progressUnknown ? { progressUnknown } : {};
@@ -2555,26 +2555,31 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
 
 /**
  * The work stage's validation (worker.mjs), and the review stage's on each head it validates (review.mjs, path checks
- * only): validationLoop with `args`, then, on the head it left once it is green or handed off, a loop per round after
- * it, each never handed off: the path checks the change needs (`paths`, path-checks.mjs openPathChecks: its command
- * checks, then a dispatched workflow's checks per workflow), then cross-OS CI
- * (`cross`, cross-os.mjs: {checks} from crossOsChecks, or {problem} for a setting that cannot run), its legs asked for
- * and awaited on that head, no commands. A red there goes to that loop's fix pass like any red; once a fix pass there
- * commits, that loop ends (`fixed`) and the first loop validates the new head (or hands it off) before the rounds run
- * on it again, the path checks chosen afresh from its change. The first loop after such a fix starts from the red that
- * fix was handed, so the stage's one progress check judges a fix that breaks the other side as it judges any red after a
- * fix pass. A loop that ends green or hands off has fixed its reds: the next loop starts from none, and its first red
- * gets only the exact recurrence check (validationLoop `recurOnFirst`), so a red that comes back after it was fixed
- * (Linux, Windows, Linux again) is no progress, and any other red goes to its fix pass. Every round spends from the same
- * max_usd and wall clock. Every round green on the head the first loop left ends the stage's validation with that loop's
- * end (a hand-off included), the path checks' line (`paths.line`) said first and returned as `pathChecks` (the PR body
- * names it: handoff.mjs pathChecksOnPr); any other end of any loop ends it there.
- * A red the caller holds for its own pass (`args.holdRed`, review.mjs reviewOverlap) is held in every loop. `recurFirst`
- * false (the review stage) gives the first loop's first red, on its first run, its fix pass as validationLoop alone does.
- * Returns the deciding loop's result, with every loop's passes, usage and `given` summed. A setting problem, or path
- * checks that cannot be chosen, Blocks once the first loop is green.
+ * only): validationLoop with `args`, then, on the head it left once it is green, a loop per round after it, each never
+ * handed off: the path checks the change needs (`paths`, path-checks.mjs openPathChecks: its command checks, then a
+ * dispatched workflow's checks per workflow), then cross-OS CI (`cross`, cross-os.mjs: {checks} from crossOsChecks, or
+ * {problem} for a setting that cannot run), its legs asked for and awaited on that head, no commands. A head the first
+ * loop handed off gets cross-OS CI's round alone: the review stage validates that head, path checks included. A red
+ * there goes to that loop's fix pass like any red; once a fix pass there commits, that loop ends (`fixed`) and the first
+ * loop validates the new head (or hands it off) before the rounds run on it again, the path checks chosen afresh from
+ * its change. The first loop after such a fix starts from the red that fix was handed, so the stage's one progress check
+ * judges a fix that breaks the other side as it judges any red after a fix pass. A loop that ends green or hands off has
+ * fixed its reds: the next loop starts from none, and its first red gets only the exact recurrence check
+ * (validationLoop `recurOnFirst`), so a red that comes back after it was fixed (Linux, Windows, Linux again) is no
+ * progress, and any other red goes to its fix pass. Every round spends from the same max_usd and wall clock. Every
+ * round green on the head the first loop left ends the stage's validation with that loop's end (a hand-off included),
+ * the path checks' line (`paths.line`) said first and returned as `pathChecks` (the PR body names it: handoff.mjs
+ * pathChecksOnPr); any other end of any loop ends it there.
+ * `beside` (review.mjs reviewOverlap: a harness may run beside this validation, and a red is held for the caller's own
+ * pass, `args.holdRed`): a round of commands is never started, since a command and a harness beside it share the
+ * checkout and, on a runner, the lane whose reaps end either; the rounds of commands the head needs are returned as
+ * `owed` ({head, sha, chosen, rounds}) once every other round is green, with no `pathChecks` line. `owed` given (that
+ * result's, once nothing runs beside): those rounds run on that head first, its first loop already green, then as
+ * above. `recurFirst` false (the review stage) gives the first loop's first red, on its first run, its fix pass as
+ * validationLoop alone does. Returns the deciding loop's result, with every loop's passes, usage and `given` summed. A
+ * setting problem, or path checks that cannot be chosen, Blocks once the first loop is green.
  */
-export async function workValidation(args, { cross = null, paths = null, recurFirst = true } = {}) {
+export async function workValidation(args, { cross = null, paths = null, recurFirst = true, beside = false, owed = null } = {}) {
   const usage = [];
   let passes = 0;
   // Every loop's fix passes' failures (validationLoop `given`): what review.mjs's answer gate reads.
@@ -2597,21 +2602,38 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
   // One list of the stage's reds for every loop (the recurrence check reads it): the caller's progress check's, else,
   // with a round after the first loop, the exact checks' own.
   if (after && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [], probes: new Map() } };
+  // The rounds owed on a head whose first loop is green: run first, with that loop's end standing for it.
+  let resume = owed;
   next: for (;;) {
-    const v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: after && recurFirst }));
-    if (!after || v.aborted || !(v.green || v.handedOff)) return v;
-    // Green, or handed off: the red its fix passes were handed is fixed, and judges nothing after it.
-    handed = null;
-    if (cross?.problem) return stuck("cross-os-validation", cross.problem, "setup", { crossOs: true });
-    const chosen = paths ? await paths.rounds() : null;
-    if (chosen?.stuck) return stuck("path-check-validation", chosen.stuck.reason, chosen.stuck.cause, { pathCheck: true });
-    const rounds = [...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
-    for (const r of rounds) {
+    let v;
+    let chosen;
+    let rounds;
+    if (resume) {
+      ({ chosen, rounds } = resume);
+      v = { green: true, sha: resume.sha ?? null, passes, usage: [...usage], given: [...given] };
+      resume = null;
+    } else {
+      v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: after && recurFirst }));
+      if (!after || v.aborted || !(v.green || v.handedOff)) return v;
+      // Green, or handed off: the red its fix passes were handed is fixed, and judges nothing after it.
+      handed = null;
+      if (cross?.problem) return stuck("cross-os-validation", cross.problem, "setup", { crossOs: true });
+      chosen = paths && !v.handedOff ? await paths.rounds() : null;
+      if (chosen?.stuck) return stuck("path-check-validation", chosen.stuck.reason, chosen.stuck.cause, { pathCheck: true });
+      rounds = [...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
+    }
+    // Beside a harness, the rounds of commands wait for it to end (`owed`).
+    const later = beside ? rounds.filter((r) => r.commands?.length) : [];
+    for (const r of rounds.filter((x) => !later.includes(x))) {
       const c = add(await validationLoop({ ...args, spentUsd: spent(), commands: r.commands ?? [], checks: r.checks ?? null, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;
       // Green: whatever red its fix passes were handed is fixed, and judges nothing in the next round.
       handed = null;
+    }
+    if (later.length) {
+      log(`path-check-validation: ${later.length} round(s) of commands on ${String(chosen.head).slice(0, 7)} wait until nothing runs beside them`);
+      return { ...v, passes, usage: [...usage], given: [...given], owed: { head: chosen.head, sha: v.sha ?? null, chosen, rounds: later } };
     }
     const line = chosen && (chosen.run.length || chosen.idle.length) ? paths.line(chosen) : null;
     if (line) {

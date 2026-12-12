@@ -1540,10 +1540,11 @@ async function main() {
     // Path checks (lib/path-checks.mjs), when the repository declares any and there is a PR: on each head this stage
     // validates, those whose paths the change touches, as the default branch's .gitattributes names them (read against the
     // base the regeneration check reads), a send-back's clean rebase included, since no CI runs them before the merge. A
-    // workflow's checks wait as cross-OS CI's legs do, for cross_os_wait_minutes per head.
+    // workflow's checks wait as cross-OS CI's legs do, within the stage's own time. A head handed off with its required
+    // checks running gets none here: the review stage validates that head, path checks included.
     const pathSet = pathChecks(inputs);
     const paths = pr && (pathSet.checks.length || pathSet.problem)
-      ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks, waitMs: inputs.crossOsWaitMs }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
+      ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
       : null;
     validation = await workValidation({
       usageDir,

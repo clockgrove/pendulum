@@ -83,7 +83,7 @@ export const DEFAULTS = {
   review_policy: "all", // all | safety-only: which review findings can hold a merge (reviewPolicySetting, session.mjs openFindingsExit)
   cross_os_workflow: "", // the repository's CI workflow file the work stage runs on the branch for its macOS and Windows legs (lib/cross-os.mjs); empty: off
   cross_os_checks: "", // the check names of those legs, one per line; empty: off
-  cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs), and for a path check's workflow
+  cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs)
   path_checks: "", // checks the work stage runs on a change that touches the paths the default branch's .gitattributes names for them (lib/path-checks.mjs); empty: none
   harness_version: "latest", // choice.mjs harnessPins: one exact version for the workflow's harness, or `claude=<version>,codex=<version>`
   harness_min_age_days: String(HARNESS_MIN_AGE_DAYS), // choice.mjs resolveHarnessVersion: `latest` is the newest release at least this old

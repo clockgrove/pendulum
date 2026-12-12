@@ -569,9 +569,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
 
   /**
    * The `paths` that `rev`'s tree (the default branch's as fetched, by default) gives attribute `attr`, each with its
-   * value there (`set` for a bare one), read by git itself (`git check-attr --source`, git 2.40) in Pendulum's mirror, so
-   * no .gitattributes of the branch or setting of the agent's checkout counts. A Map; a path whose attribute is
-   * unspecified or unset is not in it. Null when git cannot read it; an empty Map for no paths, or no commit `rev`.
+   * value there (`set` for a bare one, `unset` for `-<attr>`), read by git itself (`git check-attr --source`, git 2.40)
+   * in Pendulum's mirror, so no .gitattributes of the branch or setting of the agent's checkout counts. A Map; a path
+   * whose attribute is unspecified is not in it. Null when git cannot read it; an empty Map for no paths, or no commit `rev`.
    */
   box.attributes = async (paths, attr, rev = base) => {
     const list = [...new Set(paths)].filter(Boolean);
@@ -584,14 +584,14 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // `<path> NUL <attribute> NUL <value> NUL` each.
     const f = r.stdout.split("\0");
     const out = new Map();
-    for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified" && f[i + 2] !== "unset") out.set(f[i], f[i + 2]);
+    for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified") out.set(f[i], f[i + 2]);
     return out;
   };
 
   /** The `paths` that `rev`'s tree declares generated (box.attributes, GENERATED_ATTR set or given a value): a Set; empty when git cannot read it. */
   box.generated = async (paths, rev = base) => {
     const declared = await box.attributes(paths, GENERATED_ATTR, rev);
-    return new Set(declared ? declared.keys() : []);
+    return new Set([...(declared ?? [])].filter(([, v]) => v !== "unset").map(([p]) => p));
   };
 
   /**

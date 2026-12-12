@@ -66,22 +66,37 @@ export function pathChecks(inputs = {}) {
  */
 export const dispatchable = (inputs) => [...crossOsWorkflows(inputs), ...pathChecks(inputs).checks.filter((c) => c.workflow).map((c) => ({ workflow: c.workflow, kind: PATH_CHECKS }))];
 
-/** The check names a value of CHECK_ATTR gives (git check-attr's value): its comma-separated names; a bare attribute (`set`) names none. */
-export const namesOf = (value) => (value === "set" ? [] : String(value ?? "").split(",").map((n) => n.trim()).filter(Boolean));
+/**
+ * The check names a value of CHECK_ATTR gives (git check-attr's value): its comma-separated names, or null when it names
+ * none: a bare attribute (`set`), `-pendulum-check` (`unset`), an empty value or an empty name in the list. git reports
+ * `=set` and `=unset` as those, and `=unspecified` as no attribute at all, so none of the three is a check name.
+ */
+export function namesOf(value) {
+  if (value === "set" || value === "unset") return null;
+  const names = String(value ?? "").split(",").map((n) => n.trim());
+  return names.every(Boolean) ? names : null;
+}
 
 /**
  * The checks a change needs, from `attrs` (a Map of each path it touches to its CHECK_ATTR value as the default branch
  * gives it: box.attributes): `run`, the declared `checks` some path names; `idle`, the rest; `undeclared`, each name a
- * path gives that no check declares, with the first such path.
+ * path gives that no check declares, with the first such path; `unnamed`, each path whose value names no check
+ * (namesOf), with that value.
  */
 export function checksFor(checks, attrs) {
   const named = new Map();
-  for (const [path, value] of attrs) for (const n of namesOf(value)) if (!named.has(n)) named.set(n, path);
+  const unnamed = [];
+  for (const [path, value] of attrs) {
+    const names = namesOf(value);
+    if (!names) unnamed.push({ path, value });
+    for (const n of names ?? []) if (!named.has(n)) named.set(n, path);
+  }
   const declared = new Set(checks.map((c) => c.name));
   return {
     run: checks.filter((c) => named.has(c.name)),
     idle: checks.filter((c) => !named.has(c.name)),
     undeclared: [...named].filter(([n]) => !declared.has(n)).map(([name, path]) => ({ name, path })),
+    unnamed,
   };
 }
 
@@ -91,7 +106,8 @@ export function checksFor(checks, attrs) {
  * the default branch gives them) and `dispatch({workflow, checks, kind})` (cross-os.mjs crossOsChecks for one workflow
  * and the check names it waits for). `rounds()`, on the head the stage's other validation left:
  * - {stuck: {reason, cause}} when the setting cannot be read (setup), the change or the attributes cannot be read
- *   (Pendulum's), or a path names a check no setting declares (setup): the stage Blocks, no fix pass.
+ *   (Pendulum's), or a path names a check no setting declares or gives a value that names none (setup): the stage
+ *   Blocks, no fix pass.
  * - else {head, run, idle, rounds}: the names that run and those not needed, and the validation loops that run them,
  *   each {label, commands} (the command checks, run together as validation commands are) or {label, checks} (one per
  *   workflow, waiting for the check names of every check that names it).
@@ -107,7 +123,8 @@ export function openPathChecks({ setting, touched, attributes, dispatch }) {
     if (!change) return stuck("Pendulum could not read the branch's change against the default branch, so it cannot tell which checks the change needs; resume through Draft", "pendulum");
     const attrs = await attributes(change.paths);
     if (!attrs) return stuck(`the default branch's \`${CHECK_ATTR}\` attributes could not be read (git check-attr --source, git 2.40 or later); resume through Draft`, "pendulum");
-    const { run, idle, undeclared } = checksFor(setting.checks, attrs);
+    const { run, idle, undeclared, unnamed } = checksFor(setting.checks, attrs);
+    if (unnamed.length) return stuck(`the default branch's .gitattributes gives ${unnamed.slice(0, 3).map((u) => `${u.path} \`${CHECK_ATTR}\` the value ${JSON.stringify(u.value)}`).join(", ")}${unnamed.length > 3 ? ` and ${unnamed.length - 3} more path(s)` : ""}, which names no check; write \`${CHECK_ATTR}=<name>\` or clear it with \`!${CHECK_ATTR}\`, then resume through Draft`, "setup");
     if (undeclared.length) return stuck(`the default branch's .gitattributes gives ${undeclared.map((u) => `${u.path} the check ${u.name}`).join(", ")}, which path_checks does not declare; declare ${undeclared.length > 1 ? "each" : "it"} or fix the attribute, then resume through Draft`, "setup");
     const commands = run.filter((c) => c.command);
     const workflows = new Map();
