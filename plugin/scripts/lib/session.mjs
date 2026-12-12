@@ -79,6 +79,7 @@ import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
+import { proofFacts, proofsNote } from "./proofs.mjs";
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
@@ -812,7 +813,9 @@ export function fixClosingText({ commands = [], setupGuard = null } = {}) {
 
 export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined, lfsLeftOut = null }) {
   const template = readFileSync(templatePath, "utf8");
-  const card = renderTaskCard(template, taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, harness, ciChecks, setupGuard, maxParts, issueBody }));
+  // What proves an acceptance entry on this route (proofs.mjs): the commands Pendulum runs and the required checks.
+  const proofs = proofsNote(proofFacts({ validation, ciChecks, withChecks: backend().gate.commandsWithChecks }));
+  const card = renderTaskCard(template, { ...taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, harness, ciChecks, setupGuard, maxParts, issueBody }), proofs });
   // What the backend's sandbox asks of the model (local: scratch files under TMPDIR, databases through pendulum-db).
   const recorded = decisionsSection(decisions);
   return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}${lfsCardNote(lfsLeftOut)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;

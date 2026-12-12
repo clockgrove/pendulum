@@ -44,7 +44,8 @@ import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit } from "./lib/ledger.mjs";
+import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, proofsIn } from "./lib/ledger.mjs";
+import { planQuestion, proofFacts } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1114,6 +1115,12 @@ async function main() {
   // answer it, so none counts and the Question names that cause (one-repo.mjs planNeeds `off`).
   const replied = repliedRepos(askedAt, decisions, { off: planCheck.off });
   const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen, off: planCheck.off }));
+  // The other plan-time Question (lib/proofs.mjs, #1107): an acceptance entry whose proof, as plan.json states it, no
+  // stage of this repository can run (only after the merge, by hand-over, a command Pendulum does not run here, a check
+  // that is not required, a decision no maintainer made). A rebase send-back changes no plan.
+  const proofEntries = acceptanceEntries(issueData.body);
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decisions, protectedList });
+  const proofsOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? "" : planQuestion(proofsIn(planJson), proofEntries, facts));
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
@@ -1165,8 +1172,9 @@ async function main() {
   // Whether the work run has been recorded as reading the decisions. Only the work run is told to apply them: a
   // conflict pass is told only to rebase (even with the full card), and a fix pass only to make validation green.
   let fedDecisions = false;
-  // The plan.md the mid-run stop read (the hand-off tick), when it stopped the harness.
+  // The plan.md and plan.json the mid-run stop read (the hand-off tick), when it stopped the harness.
   let stoppedPlan = null;
+  let stoppedProofs = null;
   // A send-back's conflict where the default branch also changed a path the agent's sandbox cannot write (#928): its own
   // rebase could not write that, so Pendulum starts the rebase in the checkout, its conflicts left for the pass.
   const startedRebase = rebaseConflict && protectedRebase({ changed: await outbox.defaultChanged(), protectedList, srt }).rebase.length > 0 ? await outbox.startRebase() : { started: false, warning: "" };
@@ -1229,16 +1237,20 @@ async function main() {
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode });
     await io.render();
-    // The plan.md this pass wrote, read on the hand-off's tick: once it needs another repository, the harness is stopped there, so the Question costs the plan and not the work.
+    // The plan.md and plan.json this pass wrote, read on the hand-off's tick: once the plan needs another repository, or
+    // states a proof no stage here can run, the harness is stopped there, so the Question costs the plan and not the work.
     // A repository a maintainer has replied about since the ask never stops it (`replied`), so the stop implies the end
     // of the run's Question: the stopping plan is kept for it.
     const planStop = new AbortController();
     const tick = () =>
-      io.tick((plan) => {
+      io.tick((plan, planJson) => {
         planHandover(plan);
-        if (planStop.signal.aborted || !needsOf(plan, new Set([...answered, ...replied])).reason) return;
-        log("plan-time Question: the plan needs another repository; stopping the harness");
+        if (planStop.signal.aborted) return;
+        const repoNeed = !!needsOf(plan, new Set([...answered, ...replied])).reason;
+        if (!repoNeed && !proofsOf(planJson)) return;
+        log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
         stoppedPlan = plan;
+        stoppedProofs = planJson;
         planStop.abort();
       });
     const live = liveActivity(progress, { harness: inputs.harness, model: inputs.model, tick, drift: drift?.watch({ stage: `work-${attempt}`, goal: GOALS.work, root: checkout, plan: io.plan }) });
@@ -1356,14 +1368,15 @@ async function main() {
   // pushes carry no model secret. A stopped Objective's stage goes no further: its stop writes the end.
   await holdIfStopped();
   await io.collect();
-  // A plan that needs a change in another repository (its Needs-Repository line, pendulum-objective-plan) is a Question at plan
-  // time (lib/one-repo.mjs): the harness stops after its plan, and Pendulum runs no validation, fix pass or exit-record
-  // call for it. Whatever it committed anyway still goes up, as a draft. A rebase send-back changes no plan.
+  // A plan that needs a change in another repository (its Needs-Repository line, pendulum-objective-plan, lib/one-repo.mjs)
+  // or states a proof no stage here can run (plan.json's `proofs`, lib/proofs.mjs) is a Question at plan time: the
+  // harness stops after its plan, and Pendulum runs no validation, fix pass or exit-record call for it. Whatever it committed anyway still goes up, as a draft. A rebase send-back changes no plan.
   const ignoredNeeds = plannedRepos(io.plan()).ignored;
   if (ignoredNeeds) log(`plan: ${ignoredNeeds} Needs-Repository line(s) name no OWNER/NAME (a placeholder): no need`);
-  // A harness stopped at its plan is asked about that plan, even if it rewrote plan.md as it was stopped.
+  // A harness stopped at its plan is asked about that plan, even if it rewrote plan.md or plan.json as it was stopped.
   const needs = needsOf(io.plan()).reason || !stoppedPlan ? needsOf(io.plan()) : needsOf(stoppedPlan);
-  const planNeeds = needs.reason || "";
+  const unproved = proofsOf(io.files()[PLAN_FILE]) || proofsOf(stoppedProofs);
+  const planNeeds = [needs.reason, unproved].filter(Boolean).join("; ");
   if (planNeeds) log(`plan-time Question: ${planNeeds}`);
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
@@ -1723,7 +1736,7 @@ async function main() {
   }
   const askedAtPlan = decision.exit === "question" && !!planNeeds;
   // Recorded with the ask, so the rerun knows which answer is to it (plan-answer.mjs judgedAnswers).
-  if (askedAtPlan) await progress.planAsked(needs.repos);
+  if (askedAtPlan && needs.repos?.length) await progress.planAsked(needs.repos);
   // Hosts the worker's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS). Variables
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.
   const fixes = decision.exit === "blocked" ? [decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null, decision.missingSecrets ? missingSecretsFix(decision.missingSecrets, inputs.workerSecrets, backend().name === "local" ? "local" : "runner") : null].filter(Boolean) : [];

@@ -63,7 +63,8 @@ import { GROUP_RECORD, STOP_SIGNALS, bootId, exec, processRecord, reapRecorded, 
 import { LOCAL_DOMAINS, LOCAL_LABEL, pendulumDir, adoptLocal, hasLocalLabel, markLocalRoute, isSandboxHost, claudeProjectLink, codexLocalConfig, credentialPaths, harnessLogins, ownLoginProblems, stageLogin, copilotHomeFiles, copilotLocalSettings, copilotPrivateTmp, dropClaudeProjectLink, ensureHarnessHomes, gitDirChanged, gitIdentityKey, gitIdentityReason, gitPinFile, pinGitDir, readGitPin, harnessInstall, writeNestedGitScan, gitGuardScript, harnessOuterSettings, outerProbe, sandboxDroppedHosts, gatewayKeyProblem, localApp, localBaseEnv, previousKeyDirProblem, LOCAL_TOKEN_PERMISSIONS, cloneRepo, cloneTop, localToken, prepareClone, tokenFile, variablesRefusedLine, committedWorkflowEnv, committedWorkflowNow, readWorkflowEnv, staleGitLocks, stageTemp, sandboxStartProblems, srtSettings, stopHold, workflowEnv, writeBwrapTun, noTokenLine, repoFromRemote, saveLocalToken } from "./lib/local.mjs";
 import { JOB_TOKEN_LOGIN, harnessActivity, waitingText, dependenciesRefused, pooled, REVIEW_LABEL, commandText, SETUP_QUEUE_TIMEOUT_MIN, spendText, queueHungMs, acceptanceEntries, clip, decideExit, parseReview, unprovenBlocked, planAskedOf, protectedPaths, questionCheckPrompt, reviewOfValue, selfLogin, marker, pendulumAppId, setPendulumApp } from "./lib/logic.mjs";
 import { HANDOVER_GONE, HANDOVER_WRITERS, currentPlan, exitFromOut, handoverApplied, handoverChecker, handoverOnIssue, handoverOutcome, handoverPosted, handoverState, inFiles, layHandover, readHandover, donePrs, planOf, planSync, postNote, postReplies, publishPr, readOut, reviewMissed, reviewPost, writeLedger } from "./lib/handoff.mjs";
-import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal } from "./lib/ledger.mjs";
+import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefusal, proofsIn } from "./lib/ledger.mjs";
+import { planQuestion, proofFacts } from "./lib/proofs.mjs";
 import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
@@ -5518,7 +5519,8 @@ async function deliver(issue, flags) {
   const { files, refused } = await readOut({ out }, process.env);
   if (refused.length) log(`hand-off files refused: ${refused.join(", ")}`);
   const record = exitFromOut(files) || { exit: "blocked", reason: "the session left no exit record ($PENDULUM_OUT/exit.json)", questions: [] };
-  // An issue body or a plan that needs another repository is the owner's Question (one-repo.mjs): the plan comment and
+  // An issue body or a plan that needs another repository (one-repo.mjs), or a plan proof no stage here can run
+  // (proofs.mjs), is the owner's Question: the plan comment and
   // the Question go up, and nothing is pushed. As in the worker, a repository the maintainers' comments answer (as the
   // plan-answer check judges them) since Pendulum asked (its own progress record, written as this token's login) is not asked again, and the ask is recorded
   // for the next run.
@@ -5538,17 +5540,21 @@ async function deliver(issue, flags) {
   // Whether the comments since the ask answer it is the plan-answer check's to judge, as in the worker; no verdict keeps it open.
   // With no decider (decision_route off, or no gateway key here) no reply can answer it: the Question says so (planNeeds `off`).
   const planCheck = openPlanAnswerCheck({ inputs });
-  const answered = await judgedAnswers(askedAt, await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []), { source: repo, label: inputs.objectiveLabel, check: planCheck, issue });
+  const decided = await objectiveDecisions(repo, { issue, prNumber: asking?.number ?? null }, opts).catch(() => []);
+  const answered = await judgedAnswers(askedAt, decided, { source: repo, label: inputs.objectiveLabel, check: planCheck, issue });
   await flushDecisionSpend(repo, opts, { role: "cli" });
   const named = declaredQuestion(issueData.body, { source: repo, label: inputs.objectiveLabel });
   const needs = named ? { reason: named, repos: [] } : planNeedsOf(planText, { source: repo, label: inputs.objectiveLabel, answered, off: planCheck.off });
-  const planNeeds = needs.reason || "";
+  // A proof the session's plan.json states that no stage here can run is the other plan-time Question (lib/proofs.mjs), as in the worker.
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: BACKENDS.local.gate.commandsWithChecks, decisions: decided, protectedList: protectedPaths(inputs.protectedAdditions) });
+  const unproved = named || typeof files[PLAN_FILE] !== "string" ? "" : planQuestion(proofsIn(files[PLAN_FILE]), acceptanceEntries(issueData.body), facts);
+  const planNeeds = [needs.reason, unproved].filter(Boolean).join("; ");
   if (planNeeds) {
     await planSync(repo, issue, opts, planRecord)(files["plan.md"]);
     await postNote(repo, issue, files["note.md"], opts);
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: asking, exit: "question", reason: planNeeds, notify: inputs.notify, stage: "work", askOnIssue: true }, opts);
     // A `--here` run is not counted (skills/pendulum-score): its comment carries no spend line.
-    if (needs.repos.length) await progressReporter(repo, issue, opts, { stage: "work", soFar: null }).planAsked(needs.repos);
+    if (needs.repos?.length) await progressReporter(repo, issue, opts, { stage: "work", soFar: null }).planAsked(needs.repos);
     log(`#${issue}: question at plan time (${planNeeds}); nothing pushed`);
     return 1;
   }

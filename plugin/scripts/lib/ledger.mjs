@@ -6,6 +6,7 @@
 // less the claim at hand: that one computation decides whether the Objective is finished, the next part, Closes versus
 // Refs, max_parts, and the entries the reviewer defers. Pure: no read, no write.
 import { entryKey, idList, marker, ownRecord, pendulumAppId, restartedAt, selfLogin, trustedAuthor } from "./logic.mjs";
+import { PROOF_BY } from "./proofs.mjs";
 
 /** The file the plan stage writes beside plan.md, and the one Pendulum hands a later stage from the ledger. */
 export const PLAN_FILE = "plan.json";
@@ -24,6 +25,33 @@ const TEXT_MAX = 300;
 export const ITEMS_MAX = 60;
 export const REVISIONS_MAX = 20;
 const line = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
+/** The most `args` of a command proof, and `paths` of a hand-over proof, the ledger keeps: the plan comment's room, as ITEMS_MAX. */
+const PROOF_LIST_MAX = 20;
+
+/**
+ * One proof of plan.json's `proofs` (proofs.mjs PROOF_BY), checked for shape: `{entry, by}` and the field its `by`
+ * needs (`command` with any `args`, `check`, `decision`, `paths`), else `{error}`.
+ */
+function proofOf(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "plan.json has a proof that is not an object" };
+  const entry = typeof p.entry === "string" || Number.isInteger(p.entry) ? line(p.entry) : "";
+  if (!entry) return { error: "plan.json has a proof that names no `entry`" };
+  if (!PROOF_BY.includes(p.by)) return { error: `the proof of entry ${entry} has no \`by\` of ${PROOF_BY.join(", ")}` };
+  const list = (v) => (Array.isArray(v) && v.length <= PROOF_LIST_MAX && v.every((x) => typeof x === "string" && line(x)) ? v.map(line) : null);
+  const need = { command: "command", check: "check", decision: "decision" }[p.by];
+  if (need && (typeof p[need] !== "string" || !line(p[need]))) return { error: `the proof of entry ${entry} is by ${p.by} and names no \`${need}\`` };
+  if (p.by === "command") {
+    const args = p.args === undefined ? [] : list(p.args);
+    if (!args) return { error: `the proof of entry ${entry} has \`args\` that are not up to ${PROOF_LIST_MAX} strings` };
+    return { entry, by: p.by, command: line(p.command), ...(args.length ? { args } : {}) };
+  }
+  if (p.by === "handover") {
+    const paths = list(p.paths);
+    if (!paths?.length) return { error: `the proof of entry ${entry} is by handover and names no \`paths\` (up to ${PROOF_LIST_MAX})` };
+    return { entry, by: p.by, paths };
+  }
+  return { entry, by: p.by, ...(need ? { [need]: line(p[need]) } : {}) };
+}
 
 /** Why an Objective with no ledger cannot go on, and its fix: a restart plans it again and writes one. */
 export const NO_LEDGER = "its plan comment holds no plan ledger, so what is left of it cannot be computed";
@@ -31,8 +59,10 @@ export const NO_LEDGER_FIX = "Fix by restarting it: apply `pendulum:restart` (on
 
 /**
  * plan.json's text as the harness wrote it: `{items: [{id, text, acceptance: [entry ids], done?: PR}], drop: [{id,
- * reason}]}`, checked for shape only (the entries and the ledger are revise's). `done`: the merged PR of this Objective
- * that already delivered the item (a restarted run's plan; revise verifies it). `{error}` when it is not that shape.
+ * reason}], proofs: [{entry, by, ...}]}`, checked for shape only (the entries and the ledger are revise's). `done`: the
+ * merged PR of this Objective that already delivered the item (a restarted run's plan; revise verifies it). `proofs`:
+ * where each acceptance entry is proved (proofOf; proofs.mjs decides what this repository can prove). `{error}` when it
+ * is not that shape.
  */
 export function parsePlan(text) {
   let v;
@@ -57,8 +87,18 @@ export function parsePlan(text) {
     if (typeof d.reason !== "string" || !line(d.reason)) return { error: `plan.json drops item ${d.id} with no reason` };
     drop.push({ id: d.id, reason: line(d.reason) });
   }
-  return { items, drop };
+  if (v.proofs !== undefined && !Array.isArray(v.proofs)) return { error: "plan.json's `proofs` is not a list" };
+  const proofs = [];
+  for (const p of v.proofs || []) {
+    const r = proofOf(p);
+    if (r.error) return r;
+    proofs.push(r);
+  }
+  return { items, drop, proofs };
 }
+
+/** The proofs a plan.json text states (parsePlan), as the plan-time check reads them while it is written: [] when it does not read. */
+export const proofsIn = (text) => parsePlan(text).proofs ?? [];
 
 /** The entries an item names, as one comparable value: each by its key (logic.mjs entryKey), as a set. */
 const names = (list) => [...new Set(list.map(entryKey))].sort().join("\u0000");
@@ -89,7 +129,8 @@ export const doneIn = (text) => {
  * section, so no entry can be checked). An item the ledger has comes back unchanged when a merge booked it, may change
  * while open, and leaves only by `drop` with a reason; a booked item is never dropped; a dropped id never comes back. A
  * new id is an added item. Every live item names only entries the issue has (none when it has no Acceptance section);
- * when it has some, every live item serves one and every entry is served by a live item. An open item marked `done`
+ * when it has some, every live item serves one, every entry is served by a live item and has one proof (`proofs`,
+ * kept as the plan states them). An open item marked `done`
  * (doneFault: `issue`, `merged`, `followed`) is booked to that PR at once. At most ITEMS_MAX live items. The revision
  * (what was added, changed, found done and dropped, `at`, by `pr`) is recorded when anything changed; the newest
  * REVISIONS_MAX are kept. Returns `{ledger, changed}` or `{error}`.
@@ -154,13 +195,27 @@ export function revise(ledger, plan, entries = [], { at = new Date().toISOString
     const unserved = entries.filter((e) => !served.has(entryKey(e.id))).map((e) => e.id);
     if (unserved.length) return { error: `acceptance entr${unserved.length === 1 ? "y" : "ies"} ${unserved.join(", ")} ${unserved.length === 1 ? "is" : "are"} served by no plan item` };
   }
+  // Where each entry is proved (proofs.mjs): one proof for every entry the issue has, each named by its id there.
+  const proofs = [];
+  for (const p of plan.proofs || []) {
+    if (!keys.has(entryKey(p.entry))) return { error: keys.size ? `plan.json gives a proof of acceptance entry ${p.entry}, which the issue does not have (its entries: ${[...keys.values()].join(", ")})` : `plan.json gives a proof of acceptance entry ${p.entry}, but the issue has no Acceptance entries: give it \`"proofs": []\`` };
+    const id = keys.get(entryKey(p.entry));
+    if (proofs.some((x) => x.entry === id)) return { error: `plan.json gives acceptance entry ${id} two proofs` };
+    proofs.push({ ...p, entry: id });
+  }
+  // In the issue's order, so another order of the same proofs is no change.
+  proofs.sort((a, b) => entries.findIndex((e) => e.id === a.entry) - entries.findIndex((e) => e.id === b.entry));
+  const unproved = entries.filter((e) => !proofs.some((p) => p.entry === e.id)).map((e) => e.id);
+  if (unproved.length) return { error: `acceptance entr${unproved.length === 1 ? "y" : "ies"} ${unproved.join(", ")} ${unproved.length === 1 ? "has" : "have"} no proof in plan.json's \`proofs\`` };
   const live = items.filter((i) => !i.dropped).length;
   if (!live) return { error: "the plan has no item left that is not dropped" };
   if (live > ITEMS_MAX) return { error: `the plan has ${live} items, more than the ${ITEMS_MAX} one ledger holds: split the Objective into smaller ones` };
   const revisions = [...(ledger?.revisions ?? [])];
   const any = added.length || changed.length || dropped.length || done.length;
   if (any) revisions.push({ at, ...(Number.isInteger(pr) && pr > 0 ? { pr } : {}), ...(added.length ? { added } : {}), ...(changed.length ? { changed } : {}), ...(done.length ? { done } : {}), ...(dropped.length ? { dropped } : {}) });
-  return { ledger: { items, revisions: revisions.slice(-REVISIONS_MAX) }, changed: !!any };
+  // A change of proofs alone is written, with no revision: the revisions record what is delivered and what is left.
+  const reproved = JSON.stringify(proofs) !== JSON.stringify(ledger?.proofs ?? []);
+  return { ledger: { items, revisions: revisions.slice(-REVISIONS_MAX), proofs }, changed: !!any || reproved };
 }
 
 /** The ledger's open items' ids: neither booked by a merge nor dropped. */
@@ -243,7 +298,7 @@ export function planFixPrompt(end, entries) {
   const lines = (list) => list.map((x) => `- ${x.id}: ${String(x.text ?? "").replace(/\s+/g, " ").trim()}`).join("\n");
   const told = entries.length ? `The issue's acceptance entries, by id (also in $PENDULUM_IN/${ENTRIES_FILE}):\n${lines(entries)}` : 'The issue has no acceptance entries: every plan item has "acceptance": [].';
   const items = end.kind === "claim" ? `\n\nThe plan's open items, by id:\n${lines(end.items)}` : "";
-  return `Pendulum checked your plan ledger at your exit and it cannot stand: ${end.fault}.\n\n${told}${items}\n\nFix $PENDULUM_OUT/${PLAN_FILE} so that each item's "acceptance" names entries only by the ids above, and so that the exit record's "delivers" in $PENDULUM_OUT/exit.json names only the plan's item ids this PR delivers (write exit.json if it is missing, as your exit record; keep the rest of it as it is). Change no code, commit nothing and run nothing else. Then reply with only: done.`;
+  return `Pendulum checked your plan ledger at your exit and it cannot stand: ${end.fault}.\n\n${told}${items}\n\nFix $PENDULUM_OUT/${PLAN_FILE} so that each item's "acceptance" names entries only by the ids above, "proofs" states each entry's proof once by those ids, and so that the exit record's "delivers" in $PENDULUM_OUT/exit.json names only the plan's item ids this PR delivers (write exit.json if it is missing, as your exit record; keep the rest of it as it is). Change no code, commit nothing and run nothing else. Then reply with only: done.`;
 }
 
 /**
@@ -266,7 +321,7 @@ export async function planExitAsked(check, entries, ask = null) {
  * The ledger's hidden line on the plan comment: `<` and `>` are JSON escapes, so no item text closes the comment, and
  * so are the line separators JSON leaves as they are, so the record stays one line.
  */
-export const ledgerLine = (ledger) => `<!-- pendulum:plan-ledger ${JSON.stringify({ items: ledger.items, revisions: ledger.revisions ?? [] }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->`;
+export const ledgerLine = (ledger) => `<!-- pendulum:plan-ledger ${JSON.stringify({ items: ledger.items, revisions: ledger.revisions ?? [], proofs: ledger.proofs ?? [] }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->`;
 // GitHub's web editor saves a comment with CRLF line ends: the `\r` is no part of the record.
 const LINE = /^<!-- pendulum:plan-ledger (\{.*\}) -->\r?$/m;
 
@@ -278,7 +333,8 @@ export function ledgerIn(body) {
     const v = JSON.parse(m[1]);
     const ok = (i) => i && typeof i.id === "string" && typeof i.text === "string" && Array.isArray(i.acceptance) && (i.pr === undefined || Number.isInteger(i.pr)) && (i.dropped === undefined || typeof i.dropped === "string");
     if (!Array.isArray(v?.items) || !v.items.every(ok)) return null;
-    return { items: v.items, revisions: Array.isArray(v.revisions) ? v.revisions : [] };
+    const proof = (p) => p && typeof p.entry === "string" && PROOF_BY.includes(p.by);
+    return { items: v.items, revisions: Array.isArray(v.revisions) ? v.revisions : [], proofs: Array.isArray(v.proofs) ? v.proofs.filter(proof) : [] };
   } catch {
     return null;
   }
@@ -326,9 +382,9 @@ export const ledgerAt = (body) => {
 
 /**
  * $PENDULUM_IN/plan.json for a later stage, from the ledger: its live items (a booked one `done` by the PR that
- * delivered it) and the dropped ones with their reasons. Written back as it stands, it changes nothing.
+ * delivered it), the dropped ones with their reasons, and each entry's proof. Written back as it stands, it changes nothing.
  */
-export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })) }, null, 2)}\n`;
+export const planIn = (ledger) => `${JSON.stringify({ items: ledger.items.filter((i) => !i.dropped).map((i) => ({ id: i.id, text: i.text, acceptance: i.acceptance, ...(i.pr ? { done: i.pr } : {}) })), dropped: ledger.items.filter((i) => i.dropped).map((i) => ({ id: i.id, text: i.text, reason: i.dropped })), proofs: ledger.proofs ?? [] }, null, 2)}\n`;
 
 /**
  * What the reviewer is told of PR `pr`'s part (review.mjs splitPartBrief), from the ledger and the PR's `claim`: null for

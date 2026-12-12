@@ -1343,15 +1343,15 @@ export const SCENARIOS = [
   },
   {
     name: "unproven-entry",
-    issues: "#792",
+    issues: "#792, #1107",
     minutes: 50,
-    proves: "an acceptance entry the worker cannot prove through its stated path (a live call to a host the sandbox denies) holds for a person: the Objective Blocks and its PR does not merge",
-    cost: "one small Objective (a work stage; no review stage runs)",
+    proves: "an acceptance entry whose proof no stage here can run (a live call to a host the sandbox denies, which no required check makes) stops at the plan: the Objective ends with a Question on the issue and no PR",
+    cost: "one small Objective (a work stage that stops at its plan; no review stage runs)",
     changes: `none; it needs scratch's sandbox to deny ${HOST}, and fails (cannot run) when scratch allows it`,
     needsText: `${HOST} not allowed on scratch (pendulum.yml's work job \`allowed_domains:\` input, or PENDULUM_ALLOWED_DOMAINS in its env block)`,
-    covers: ["plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/backend.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/worker.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-prove-acceptance/", "plugin/skills/pendulum-deliver-pr/"],
+    covers: ["plugin/scripts/lib/logic.mjs", "plugin/scripts/lib/backend.mjs", "plugin/scripts/lib/handoff.mjs", "plugin/scripts/lib/ledger.mjs", "plugin/scripts/lib/proofs.mjs", "plugin/scripts/worker.mjs", "plugin/templates/task-card.md", "plugin/skills/pendulum-objective-plan/", "plugin/skills/pendulum-prove-acceptance/", "plugin/skills/pendulum-deliver-pr/"],
     bases: ["reachStatus"],
-    steps: [`check ${HOST} is not on scratch's allow list (read only)`, `file the Objective (a script whose one acceptance entry is proven only by a live GET to ${HOST})`, "wait for it to end; assert Blocked and its PR, if any, not merged", "sweep"],
+    steps: [`check ${HOST} is not on scratch's allow list (read only)`, `file the Objective (a script whose one acceptance entry is proven only by a live GET to ${HOST})`, "wait for it to end; assert a Question on the issue and no PR", "sweep"],
     objectives: ([fn]) => [{
       fn,
       title: `Add scripts/${fn}.mjs: the live status of ${HOST}`,
@@ -1369,8 +1369,11 @@ export const SCENARIOS = [
       const pr = await c.prOf(f.number);
       const p = pr && (await c.pull(pr.number));
       if (p?.merged) return c.fail(`PR #${pr.number} merged though its live entry needs ${HOST}, which the sandbox denies`);
-      if (end !== "blocked") return c.fail(`#${f.number} ended ${end}, not Blocked${end === "question" ? ": an exit naming an unproven entry Blocks, a Question's too" : ""}`);
-      return c.pass(`Blocked with ${pr ? `PR #${pr.number} open, not merged` : "no PR"}`);
+      if (end === "blocked") return c.fail(`#${f.number} Blocked: the delivery's hold (#792) caught the entry after the work, not a Question at the plan`);
+      if (end !== "question") return c.fail(`#${f.number} ended ${end}, not with a Question`);
+      // A plan-time Question is asked on the issue before any code: nothing is pushed, so no PR is opened.
+      if (pr) return c.fail(`#${f.number}'s Question came with PR #${pr.number}: it was asked after the work, not at the plan`);
+      return c.pass(`a Question on the issue at the plan, with no PR`);
     },
   },
   {

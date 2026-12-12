@@ -1299,8 +1299,9 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")
  *  lfsPlain:   string[], files .gitattributes routes to Git LFS but committed as plain blobs
- *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds): a
- *              Question, asked whether or not the run committed, before any other check but the hard stops
+ *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds) or states a proof no stage here
+ *              can run (proofs.mjs planQuestion): a Question, asked whether or not the run committed, before any other
+ *              check but the hard stops
  *  sessionCap: string, sessionCapNote: the sandbox vendor's session cut this stage's wall clock; a time cap names it
  *  handoverRefused: string, why the worker's hand-over could not go out (handover.mjs handoverRefusedReason)
  *  ciChecks:   string[], the required checks (PENDULUM_CI_CHECKS): an unproven entry naming one as its `check` holds nothing (#811)
@@ -1334,7 +1335,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (protectedHits.length) return { exit: "blocked", reason: protectedReason(protectedHits), cause: "work" };
   // The worker's hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).
   if (handoverRefused) return { exit: "blocked", reason: handoverRefused, cause: "work" };
-  // The plan needs another repository: the owner decides, so no commit (the plan-time stop) is no Block.
+  // The plan needs another repository, or a proof no stage here can run: the owner decides, so no commit (the plan-time stop) is no Block.
   if (planNeeds) return { exit: "question", reason: planNeeds };
   if (!pr?.exists) {
     // A worker that stopped because the sandbox denied a host it needs, or its shell lacked a secret: its own reason and
@@ -3308,12 +3309,12 @@ export function decisionsShown(decisions, cap = 12_000) {
  * its key, which an acceptance judgment names when that decision assigns the entry elsewhere (handoff.mjs reviewPost),
  * and the cut note tells it to read the rest before it judges.
  */
-export function decisionsSection(decisions, cap = 12_000, { reviewer = false } = {}) {
+export function decisionsSection(decisions, cap = 12_000, { reviewer = false, keyed = reviewer } = {}) {
   if (!decisions?.length) return "";
   const shown = decisionsShown(decisions, cap);
   const cut = decisions.length - shown.length;
   const note = cut ? `${cut} earlier decision(s) are not shown here for length; read them all in \`$PENDULUM_IN/decisions.md\` before you ${reviewer ? "judge" : "change anything"}.\n\n` : "";
-  return `## Decisions recorded by maintainers (comments on the issue and PR, oldest first)\n\nWhere one answers a question or differs from the issue body, it wins: it is the owner's later word.\n\n${note}${shown.map((d) => decisionText(d, reviewer)).join("\n\n")}`;
+  return `## Decisions recorded by maintainers (comments on the issue and PR, oldest first)\n\nWhere one answers a question or differs from the issue body, it wins: it is the owner's later word.\n\n${note}${shown.map((d) => decisionText(d, keyed)).join("\n\n")}`;
 }
 
 /**
