@@ -24,7 +24,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, watch, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir, hostname, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -52,7 +52,7 @@ import { filePlanSteps, planLabels, planProblems, releasePlanSteps } from "./lib
 import { PRIORITIES, issueTypesOf, metaOf, metaProblems } from "./lib/issue-meta.mjs";
 import { act } from "./lib/act.mjs";
 import { LEASE_RENEW_MS, LEASE_RETRY_MS, renewEvery, closesWith, exitsOf, keptAfterEdit, keptGiven, keptOf, mergedPartsOf, holds as holdsLease, leaseOf, readFacts, reconcile, releaseLease, renewLease, setHolder, settle, stageHolder, takeLease } from "./lib/reconcile.mjs";
-import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, redactSecrets, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
+import { MODEL_DEFAULTS, PENDULUM_VERSION, UNION_LOCAL_SETTINGS, unionList, LOCAL_BOUNDS, heldSecrets, holdSecrets, input, timeZoneName, localBound, localLimits, log, logTo, postedError, readFlags, resolveInputs, workflowDriftLines, workflowSettings, MACHINE_FALLBACK_SETTINGS, MACHINE_SETTINGS, MODEL_SETTINGS, ignoredLines, layerLines, machineSettings, organizationVariablesLine, settingLayers } from "./lib/inputs.mjs";
 import { clockText, logTime, machineZone, whenText, zoneMarker } from "./lib/clock.mjs";
 import { localSecretValues, openWorkerSecrets, packShellSecrets, parseSecretValues, parseWorkerSecrets, takeShellSecrets } from "./lib/worker-secrets.mjs";
 import { RELAY_SOCKET_DIR_ENV, closeWorkerRelay, dropSocketDir, handSocketDir, localRelayDir, openWorkerRelay, readSocketDirRecord } from "./lib/worker-relay.mjs";
@@ -68,7 +68,7 @@ import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from ".
 import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
-import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
+import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
 import { childBilling, runDecision, scrubbedEnv, subscriptionCredential } from "./lib/harness.mjs";
@@ -86,7 +86,8 @@ import { EDITED_REASON, authorGate, foundationTrusted, labelsVouched, objectiveI
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
-import { loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
+import { freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
+import { STAGE_EXIT, launchStage, stageExitOf } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -406,17 +407,36 @@ const harnessLimited = (r, harness) => [r.usageLimit, r.limitRefused].some((x) =
 const probeServed = (rec) => !!rec && rec.ok === true && !rec.noRun && !rec.timedOut && !rec.stopped && rec.exitCode === 0 && (rec.harness !== "claude" || rec.subtype === "success") && servedPass(rec);
 /** A pinned release serve could not fetch or start is tried again after this long (followPin). */
 export const PIN_RETRY_MS = 10 * 60_000;
-/** The least time between two switches to a new pinned release (followPin), so a pin that keeps moving cannot hold the loop. */
-export const SWITCH_GAP_MS = 30 * 60_000;
 /**
  * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
  * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
  */
 export const flightName = (h) => (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
-/** The stages in flight here on the release serve runs while a new pin is ready (followPin's `held`), named for the log. */
+/**
+ * What serve's own process does at a tick about a new pinned release (followPin, #1125): "switch" (start again on it now)
+ * once it is fetched (`ready`) and every stage in flight here (`running`, by Objective) runs in its own process
+ * (`inStage`: its host started, its end not yet seen), which the next process takes up; "wait" while one is being set
+ * up or wound up here (no new stage starts meanwhile); "none" with no release ready.
+ */
+export function switchStep({ ready, running = [], inStage = new Set() }) {
+  if (!ready) return "none";
+  return [...running].every((n) => inStage.has(n)) ? "switch" : "wait";
+}
+/** The stages in flight here that hold serve's switch (switchStep's "wait"), named for the log: being set up or wound up. */
 const holdersText = (held) => held.map((h) => `#${h.issue}'s ${flightName(h)}${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
-/** The env name a serve that started again on a new release (restartOn) learns when it last switched from. */
-const SWITCHED_ENV = "PENDULUM_SERVE_SWITCHED_AT";
+/**
+ * The env name a serve that starts again on a new release (restartOn) hands its loop's lease holder on in: the same
+ * loop in the same process, so the leases its stages run under, and their processes, stay its own (inheritedHolder).
+ */
+const HOLDER_ENV = "PENDULUM_SERVE_HOLDER";
+const HANDED_HOLDER = process.env[HOLDER_ENV] || "";
+delete process.env[HOLDER_ENV];
+/** The loop holder this process was handed by its own earlier image (restartOn), when it names this machine and process; else null. */
+export function inheritedHolder(handed = HANDED_HOLDER, { id = machineIdentity(), pid = process.pid } = {}) {
+  if (!handed || !sameMachineHolder(handed, id)) return null;
+  const [, p, nonce, , boot = ""] = String(handed).split(":");
+  return Number(p) === pid && !!nonce && boot === id.boot ? handed : null;
+}
 /** The env name that tells a serve started again on a new release where it came from, for a failure at its start (main). */
 const SWITCHED_FROM_ENV = "PENDULUM_SERVE_SWITCHED_FROM";
 const SWITCHED_FROM = process.env[SWITCHED_FROM_ENV] || "";
@@ -799,10 +819,11 @@ export const leaseHere = (c, { holder, ceded }) => !!c && c.route === "local" &&
 
 /**
  * Whether `holder`'s loop resumes an Objective from its lease `c` (pausedHere, with no outage pause of its own): its own
- * lease at once when its stage ended here with no exit record (`lapsed`, its one resume), else once stale; another loop's
- * of this machine once stale or its process gone.
+ * lease at once when its stage ended here with no exit record (`lapsed`, its one resume) or this loop's process took it
+ * before it started again on a new release (`left`: paused there, restartOn), else once stale; another loop's of this
+ * machine once stale or its process gone.
  */
-export const leaseResumable = (c, { holder, lapsed }) => (holdsLease(c.holder, holder) ? lapsed || !c.live : !c.live || deadHereHolder(c.holder, { own: holder }));
+export const leaseResumable = (c, { holder, lapsed, left = false }) => (holdsLease(c.holder, holder) ? lapsed || left || !c.live : !c.live || deadHereHolder(c.holder, { own: holder }));
 
 /**
  * What a stopping serve does with a pick its dispatch marked Running, from the lease read then (`read`: {lease}, null for
@@ -944,31 +965,6 @@ function copilotToken() {
 }
 /** The Copilot token a stage on `account` runs on: a declared account's file alone, else copilotToken(). */
 const copilotTokenOf = (account) => (account?.declared ? accountToken(account) : copilotToken());
-/**
- * A stage's output, relayed line by line to its log file and this terminal, with every held secret (inputs.mjs
- * holdSecrets: the worker secrets' values) redacted. Whole lines only: a value split across two chunks is redacted
- * once its line is complete. `end()` relays a last line with no newline.
- */
-export function stageRelay({ logFile, prefix, write = (s) => process.stdout.write(s) }) {
-  let partial = "";
-  const emit = (raw) => {
-    const line = redactSecrets(raw);
-    appendOwn(logFile, `${line}\n`);
-    if (line.trim()) write(`${prefix} ${line}\n`);
-  };
-  return {
-    push: (chunk) => {
-      const parts = `${partial}${chunk}`.split("\n");
-      partial = parts.pop();
-      for (const p of parts) emit(p);
-    },
-    end: () => {
-      if (partial) emit(partial);
-      partial = "";
-    },
-  };
-}
-
 /** Local settings for this process only, never copied into a stage's env: the token, where the App's key is, and automatic account choice. */
 const HOST_ONLY = ["PENDULUM_LOCAL_TOKEN", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", AUTO_ACCOUNT_ENV];
 
@@ -1166,21 +1162,26 @@ export function reapSocketDirs(ws, opts = {}) {
   return n;
 }
 
+/** The usage directories of Objective directory `ws` (one per stage started there: usage-<stage>-<time>), none when it cannot be read. */
+const usageDirs = (ws) => {
+  try {
+    return readdirSync(ws)
+      .filter((d) => d.startsWith("usage-"))
+      .map((d) => join(ws, d));
+  } catch {
+    return [];
+  }
+};
+
 /**
  * A stage of this Objective still running on this machine (this loop's own, or one whose loop died), as {pid, file,
  * sure}, or null. A stage counts as running when its record's process is still that process (`sure`), or cannot be told
  * apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
- * removed only when its process is known gone.
+ * removed only when its process is known gone and it left no end to collect.
  */
 export function liveStage(ws) {
-  let dirs = [];
-  try {
-    dirs = readdirSync(ws).filter((d) => d.startsWith("usage-"));
-  } catch {
-    return null;
-  }
-  for (const d of dirs) {
-    const file = join(ws, d, STAGE_RECORD);
+  for (const dir of usageDirs(ws)) {
+    const file = join(dir, STAGE_RECORD);
     let rec = null;
     try {
       rec = JSON.parse(readFileSync(file, "utf8"));
@@ -1188,7 +1189,9 @@ export function liveStage(ws) {
       continue;
     }
     const same = sameProcess(rec);
-    if (same !== false) return { pid: rec?.pid, file, sure: same === true };
+    if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
+    // Ended, its end not collected yet (its host's exit record, STAGE_EXIT): the loop that started it collects it (leftHere).
+    if (existsSync(join(dir, STAGE_EXIT))) continue;
     rmSync(file, { force: true });
   }
   return null;
@@ -1197,7 +1200,8 @@ export function liveStage(ws) {
 /**
  * Objective `issue`'s latest stage on this machine, read from its own files in `checkout`'s `.pendulum/<issue>/` with no
  * GitHub call (#1019), so an owner can tell a live stage from a stalled card while GitHub holds its writes: {issue, stage
- * (work, review, null for none here), running (its process lives: liveStage), pid, started (ms), now (what it is doing,
+ * (work, review, null for none here), running (its process lives: liveStage), pid, release (the Pendulum it runs on, while
+ * it runs), started (ms), now (what it is doing,
  * from its harness's own stream: progress-card's words), lastActivity (ms: the stream's last line), commit (its latest
  * commit since it began: session.mjs latestCommit)}.
  */
@@ -1213,7 +1217,7 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
     dirs = [];
   }
   const dir = live ? basename(dirname(live.file)) : dirs.at(-1);
-  if (!dir) return { issue, stage: null, running: false, pid: null, started: null, now: null, lastActivity: null, commit: null };
+  if (!dir) return { issue, stage: null, running: false, pid: null, release: null, started: null, now: null, lastActivity: null, commit: null };
   // usage-<stage>-<ISO time with : and . as ->, as startStage names it.
   const [, stage, y, mo, dT, mi, se, msZ] = dir.split("-");
   const started = Date.parse(`${y}-${mo}-${dT}:${mi}:${se}.${msZ}`);
@@ -1244,7 +1248,7 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   at = now;
   const snap = tracker.snapshot();
   const doing = !snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working";
-  return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
+  return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, release: live?.release ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
 }
 
 /** localStageStatus's view as text, times in this machine's zone. */
@@ -1254,7 +1258,7 @@ export function localStageText(v, { now = Date.now() } = {}) {
   const when = (t) => clockText(t, { date: now - t >= 12 * 3600_000 });
   const ago = (t) => `${when(t)} (${minutesText(Math.max(0, now - t))} ago)`;
   return [
-    `#${v.issue}: ${v.stage} stage on this machine, ${v.running ? `running (pid ${v.pid})` : "not running"}${v.started ? `, started ${when(v.started)}` : ""}`,
+    `#${v.issue}: ${v.stage} stage on this machine, ${v.running ? `running (pid ${v.pid}${v.release ? `, on ${v.release}` : ""})` : "not running"}${v.started ? `, started ${when(v.started)}` : ""}`,
     `  now: ${v.now}`,
     `  last activity: ${v.lastActivity ? ago(v.lastActivity) : "none recorded"}`,
     `  latest commit: ${v.commit ? `${v.commit.sha} at ${when(v.commit.at)}: ${v.commit.subject}` : "none since it started"}`,
@@ -1451,6 +1455,8 @@ export class Local {
     if (problems.length) throw new Error(`local mode cannot start:\n- ${problems.join("\n- ")}`);
     this.logSettings();
     this.notice = app ? noticeMinter({ appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name }) : null;
+    // Handed to each stage's host alone (stage-host.mjs), which answers that stage's notice-token requests as this does.
+    this.noticeApp = app ? { appId: app.id, privateKey: app.key, owner: this.repo.owner, repo: this.repo.name } : null;
     // `project`: the board's node id from the repository's settings (github.mjs findProject), read when a call is made.
     const settings = () => this.wf || {};
     // Every GET this loop repeats is conditional (rest's `cache`, #715, #996): a page unchanged since its last read answers
@@ -1467,17 +1473,14 @@ export class Local {
       },
     };
     // One holder id per loop: two loops (two boxes, or run beside serve) never share or clear each other's lease. A serve
-    // that started again on its workflow's pinned release, in its own process, gets a new one: the leases of the loop it
-    // was are a dead loop's (deadHereHolder), resumed at once as after any restart.
-    this.holder = holderId();
+    // that started again on its workflow's pinned release, in its own process (restartOn), is the same loop and keeps its
+    // id: the leases its stages in flight run under stay its own, and it takes those stages up (leftHere).
+    this.inherited = inheritedHolder();
+    this.holder = this.inherited ?? holderId();
     // Every pass this process makes (its ticks, its stages' children) takes the Objective's lease as this loop.
     setHolder(this.holder);
     // This machine's usage-limit holds, per account (lib/holds.mjs): shared with every serve here and kept across restarts.
     this.holds = accountHolds({ dir: holdsDir(homedir()), onError: (e) => log(`a usage-limit hold could not be kept in ${holdsDir(homedir())} for the machine's other serves (${String(e?.message || e).slice(0, 160)}); this loop still holds it`) });
-    // When this process last switched releases (restartOn), if it did, within the last day: the next switch waits SWITCH_GAP_MS.
-    const switched = Number(process.env[SWITCHED_ENV]);
-    this.switchedAt = Number.isFinite(switched) && switched <= Date.now() && Date.now() - switched < 24 * 60 * 60_000 ? switched : 0;
-    delete process.env[SWITCHED_ENV];
     this.firstSetup = new Map();
     this.children = new Set();
     // Where the machine's stage budget, its slots and its load are read (lib/machine.mjs): shared by every loop here.
@@ -2287,7 +2290,9 @@ export class Local {
    * machine's budget while it runs and none between stages, so following a PR to its merge holds none (serve's own
    * stages hold the slot serve took for them).
    */
-  async stage(issue, name, script, args) {
+  async stage(issue, name, script, args, { left = null } = {}) {
+    // A stage this loop left running when it started again on a new release (leftHere): nothing is set up, its end is collected.
+    if (left) return this.awaitStage(left.usageDir, left.rec);
     const slot = this.solo ? this.holdSlot({ issue, stage: name, cmd: this.solo }) : null;
     // A stage is set up with one set of settings: from its harness's choice to its env. A change the workflow brings
     // meanwhile waits for every set-up under way to end (refreshSettings).
@@ -2376,14 +2381,7 @@ export class Local {
     const stageTmp = stageTemp(`${issue}-`);
     // The gateway relay's socket directory, when stageEnv made one (handSocketDir's record): removed with the stage.
     // Pendulum's teardown: a failure here is logged, never the stage's end.
-    const dropStage = () => {
-      try {
-        dropOwned(stageTmp);
-        dropSocketDir(usageDir);
-      } catch (e) {
-        log(`#${issue}: the ${name} stage's temp or relay socket directory could not be removed (${String(e?.message || e).slice(0, 160)}); left in place`);
-      }
-    };
+    const dropStage = () => this.dropStageDirs(issue, name, stageTmp, usageDir);
     let env;
     try {
       env = this.stageEnv(issue, usageDir, clone, stageTmp, script, runs.harness, runs.hosts || [], runs.account ?? null);
@@ -2439,89 +2437,220 @@ export class Local {
     }
     // With automatic account choice on, the round-robin counts this start (a pinned one too): its process runs now.
     if (this.auto && runs.account) this.startedOn(runs.account);
-    const ended = await new Promise((done) => {
-      if (this.firstSetup.has(issue)) {
-        env.PENDULUM_LOCAL_FIRST_SETUP_MS = String(this.firstSetup.get(issue));
-        // Its first install adds to the seed (worker.mjs), before any harness runs on its caches.
-        env.PENDULUM_LOCAL_SEED = JSON.stringify({ seed: this.seedDir(), caches: seedCaches(this.ws(issue), join(this.ws(issue), "repo")) });
-        this.firstSetup.delete(issue);
-      }
-      // The token goes to the stage on a pipe (fd 3) that it reads once and closes: never in its env, where every process
-      // it starts would inherit it, nor in a file. With an App, the stage asks this process for each notice token over
-      // Node's IPC channel (fd 4), which Node keeps from everything the stage starts (app-token.mjs serveNotices).
-      const notice = this.notice ? ["--notice", "ipc"] : [];
-      // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
-      // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
-      // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
-      const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
-      // This process posts what the stage leaves too: none of those values.
-      holdSecrets([...parseSecretValues(values).values()]);
-      const started = (this.clock ?? Date.now)();
-      const child = spawn(process.execPath, [join(this.stageRoot(), "scripts", script), "--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], { env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, stdio: ["ignore", "pipe", "pipe", "pipe", ...(this.notice ? ["ipc"] : [])] });
-      // Its process started: a failure from here on is no failure of its set-up (stage(): `stageStarted`).
-      try {
-        // Named while it runs, so a later start on this machine never runs a second stage beside it (liveStage).
-        if (child.pid) writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify(processRecord(child.pid)), { mode: 0o600 });
-        // The one more try resume granted a 5xx (serverVerdict) is made now, its stage's process started; never before.
-        if (child.pid) this.tryStarted(issue);
-        child.stdio[3].on("error", () => {});
-        child.stdio[3].end(this.token);
-        if (this.notice) serveNotices(child, this.notice);
-        // By its Objective, for withLease's heartbeat to end it when another loop holds the lease.
-        child.issue = issue;
-        child.stage = name;
-        this.children.add(child);
-        // One relay per stream, whole lines only, so no value split across two chunks escapes the redaction.
-        const relays = [child.stdout, child.stderr].map((stream) => {
-          const r = stageRelay({ logFile, prefix: `[#${issue} ${name}]` });
-          stream.on("data", r.push);
-          return r;
-        });
-        child.on("close", (code, signal) => {
-          for (const r of relays) r.end();
-          this.children.delete(child);
-          try {
-            rmSync(join(usageDir, STAGE_RECORD), { force: true });
-          } catch {
-            // left: liveStage finds its process gone
-          }
-          let result = null;
-          try {
-            result = JSON.parse(readFileSync(join(usageDir, "result.json"), "utf8"));
-          } catch {
-            // no record: the child failed before writing one
-          }
-          dropStage();
-          // A pass on its account completed (the provider served it, and no usage limit ended it): its back-off streak ends,
-          // when the stage started after the newest limit met there (holds.mjs served).
-          if (runs.account && result && workServed(result, runs.harness)) this.holdStore(hold).served({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), started });
-          // The provider's quota reading for the account (session.mjs writeUsage `quota`): kept with the machine's holds,
-          // for every serve's automatic account choice (#391); only the stage's own harness's.
-          if (runs.account && result?.quota?.windows && result.quota.harness === runs.harness) this.holdStore(hold).reading({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), windows: result.quota.windows });
-          // A served stage that reported none: the account reports nothing (an API key, Copilot), kept as a fact.
-          else if (runs.account && servedSilent(result)) this.holdStore(hold).silent({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)() });
-          // Blocked on its usage limit with no reset reported (session.mjs writeUsage `limitRefused`): automatic account
-          // choice, in this serve and any other here that has it on, passes the account over for a while (holds.mjs spent);
-          // nothing else holds on it, and a serve with it off writes no guess.
-          if (this.auto && runs.account && result?.exit === "blocked" && result.limitRefused && result.limitRefused.harness !== runs.reviewer?.harness) {
-            const end = this.holdStore(hold).spent({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), window: result.limitRefused.limitType ?? null, steps: this.guessSteps() });
-            log(`#${issue}: ${limitName(runs.harness, account)} reached its usage limit with no reset reported; automatic account choice passes it over until ${logTime(end)}`);
-          }
-          // The reviewer on its own harness (#1077): its served passes, quota reading and no-reset limit are its own
-          // account's, kept with the machine's holds as the work account's are.
-          if (runs.reviewer && result?.reviewer?.harness === runs.reviewer.harness) this.reviewerHolds(issue, runs.reviewer, reviewerHold, result, started);
-          // `served`: a harness pass the provider served in this stage (writeUsage's servedPasses, which leaves the stage's
-          // decision calls out), the progress outagePaused reads between pauses.
-          // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.
-          const reviewerLimit = runs.reviewer && result?.usageLimit?.harness === runs.reviewer.harness && runs.reviewer.harness !== runs.harness;
-          done({ code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: name, log: logFile, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: runs.reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : runs.account ? { account, hold, pinned: !!runs.pinned, pin: runs.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}) });
-        });
-      } catch (e) {
-        throw Object.assign(e instanceof Error ? e : new Error(String(e)), { stageStarted: true });
-      }
+    if (this.firstSetup.has(issue)) {
+      env.PENDULUM_LOCAL_FIRST_SETUP_MS = String(this.firstSetup.get(issue));
+      // Its first install adds to the seed (worker.mjs), before any harness runs on its caches.
+      env.PENDULUM_LOCAL_SEED = JSON.stringify({ seed: this.seedDir(), caches: seedCaches(this.ws(issue), join(this.ws(issue), "repo")) });
+      this.firstSetup.delete(issue);
+    }
+    // The token goes to the stage on a pipe (fd 3) that it reads once and closes: never in its env, where every process
+    // it starts would inherit it, nor in a file. With an App, the stage asks its host for each notice token over Node's
+    // IPC channel (fd 4), which Node keeps from everything the stage starts (app-token.mjs serveNotices). Both come from
+    // the stage's host (stage-host.mjs), which this process hands them to on a pipe of its own.
+    const notice = this.noticeApp ? ["--notice", "ipc"] : [];
+    // The work and review stages: the worker secrets' values from this shell (lib/worker-secrets.mjs), which the worker
+    // carries to its harness only and the review stage to its fix and answer passes only (never the reviewer), as the
+    // workflow's `worker_secret_values` reaches a runner's; nothing before the stage gets them.
+    const values = script === "worker.mjs" || script === "review.mjs" ? localSecretValues(input("worker_secrets", { env }), process.env) : "";
+    // This process posts what the stage leaves too: none of those values. Its host redacts every one it relays.
+    holdSecrets([...parseSecretValues(values).values()]);
+    const root = this.stageRoot();
+    const pr = args.includes("--pr") ? Number(args[args.indexOf("--pr") + 1]) : null;
+    // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, or this loop started
+    // again on a new pinned release (leftHere).
+    const card = { holder: this.holder, issue, stage: name, pr, release: this.releaseOf(root), started: (this.clock ?? Date.now)(), stageTmp, log: logFile, harness: runs.harness ?? null, account: runs.account ? account : null, hold, pinned: !!runs.pinned, pin: runs.pin ?? null, reviewer: runs.reviewer ? { harness: runs.reviewer.harness, account: { name: runs.reviewer.account.name } } : null, reviewerHold };
+    let host;
+    try {
+      host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, secrets: heldSecrets() } });
+    } catch (e) {
+      dropStage();
+      throw e;
+    }
+    // Its process started: a failure from here on is no failure of its set-up (stage(): `stageStarted`).
+    const rec = { ...processRecord(host.pid), ...card };
+    const ended = await (async () => {
+      // Named while it runs, so a later start on this machine never runs a second stage beside it (liveStage), and so
+      // this loop collects its end once, in this process or the one it starts again as.
+      writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify(rec), { mode: 0o600 });
+      // The release it runs from stays on this machine while it runs, whatever serve runs by then (pruneReleases).
+      markInUse(dirname(root), { ...this.releaseOpts, pid: host.pid });
+      // The one more try resume granted a 5xx (serverVerdict) is made now, its stage's process started; never before.
+      this.tryStarted(issue);
+      return this.awaitStage(usageDir, rec, host.gone);
+    })().catch((e) => {
+      throw Object.assign(e instanceof Error ? e : new Error(String(e)), { stageStarted: true });
     });
     // Ended for a sandbox gap the probe found meanwhile (stopProbeStart): Blocked naming it, whatever its exit was.
     return this.probeStopOf(issue, name) ? this.probeStopped(issue, name, ended) : ended;
+  }
+
+  /** The release a stage that starts from `root` (stageRoot) runs, as the log and `pendulum status <issue>` name it. */
+  releaseOf(root) {
+    return root === PLUGIN_ROOT ? runningName((this.pendulum ??= runningPendulum())) : `clockgrove/pendulum@${this.repin?.ref}`;
+  }
+
+  /**
+   * Wait for the end of the stage `rec` names (STAGE_RECORD: its host's process and what stageEnded reads), then collect
+   * it. `gone`: launchStage's, for a host this process started; else its exit record is watched for (watchStage). While
+   * it runs it is one of this loop's stages (`children`: a stop or a lost lease ends it) and in its own process
+   * (`inStage`: serve's switch to a new release waits for nothing it does, switchStep).
+   */
+  async awaitStage(usageDir, rec, gone = null) {
+    const handle = { issue: rec.issue, stage: rec.stage, kill: (sig) => this.signalStage(usageDir, rec, sig) };
+    this.children.add(handle);
+    (this.inStage ??= new Map()).set(rec.issue, rec);
+    // A switch that waited for this stage's set-up goes on now (serve's tick).
+    if (this.switchWaits) this.wake?.();
+    try {
+      await (gone ?? this.watchStage(usageDir, rec));
+    } finally {
+      // Its end is this process's from here: a switch now waits for its collection.
+      this.inStage.delete(rec.issue);
+      this.children.delete(handle);
+    }
+    return this.stageEnded(usageDir, rec);
+  }
+
+  /**
+   * Settles once the stage `rec` names has ended: its host's exit record is there, or its host is gone without one
+   * (killed). Watched in its usage directory; serve's tick checks it too (stageChecks), for a host killed outright.
+   */
+  watchStage(usageDir, rec) {
+    return new Promise((done) => {
+      let watcher = null;
+      let over = false;
+      const check = () => {
+        if (over || (!existsSync(join(usageDir, STAGE_EXIT)) && sameProcess(rec) !== false)) return;
+        over = true;
+        watcher?.close();
+        this.stageChecks.delete(check);
+        done();
+      };
+      (this.stageChecks ??= new Set()).add(check);
+      try {
+        watcher = watch(usageDir, check);
+        watcher.on("error", () => {});
+      } catch {
+        // no watch on this directory: serve's tick checks it
+      }
+      check();
+    });
+  }
+
+  /**
+   * A signal from this loop to its stage (a stop, a lost lease, a probe's gap): to its host, which passes it on; SIGKILL
+   * to the host's whole process group. Its record says so first: a stage this loop stopped is never taken up after a
+   * switch (leftHere), and its Objective resumes as any paused one does.
+   */
+  signalStage(usageDir, rec, sig) {
+    if (sameProcess(rec) !== true) return;
+    rec.stopped = true;
+    try {
+      writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify(rec), { mode: 0o600 });
+    } catch {
+      // the signal still goes
+    }
+    try {
+      process.kill(sig === "SIGKILL" ? -rec.pid : rec.pid, sig);
+    } catch {
+      // gone
+    }
+  }
+
+  /**
+   * Collect the end of the stage `rec` names, once: its records go, its temp and relay socket directories with them, its
+   * account's holds learn what it met (served, a quota reading, a no-reset limit), and the end comes back as stage()
+   * returns it: {code, signal, exit, spend, usageDir, stage, log, served, account fields, outage, usageLimit}.
+   */
+  stageEnded(usageDir, rec) {
+    const { code, signal } = stageExitOf(usageDir) ?? { code: null, signal: null };
+    try {
+      for (const f of [STAGE_RECORD, STAGE_EXIT]) rmSync(join(usageDir, f), { force: true });
+    } catch {
+      // left: liveStage finds its process gone
+    }
+    let result = null;
+    try {
+      result = JSON.parse(readFileSync(join(usageDir, "result.json"), "utf8"));
+    } catch {
+      // no record: the stage failed before writing one
+    }
+    this.dropStageDirs(rec.issue, rec.stage, rec.stageTmp, usageDir);
+    const { issue, harness, account, hold, reviewer, reviewerHold, started } = rec;
+    const now = (this.clock ?? Date.now)();
+    // A pass on its account completed (the provider served it, and no usage limit ended it): its back-off streak ends,
+    // when the stage started after the newest limit met there (holds.mjs served).
+    if (account && result && workServed(result, harness)) this.holdStore(hold).served({ harness, account: hold.key, now, started });
+    // The provider's quota reading for the account (session.mjs writeUsage `quota`): kept with the machine's holds,
+    // for every serve's automatic account choice (#391); only the stage's own harness's.
+    if (account && result?.quota?.windows && result.quota.harness === harness) this.holdStore(hold).reading({ harness, account: hold.key, now, windows: result.quota.windows });
+    // A served stage that reported none: the account reports nothing (an API key, Copilot), kept as a fact.
+    else if (account && servedSilent(result)) this.holdStore(hold).silent({ harness, account: hold.key, now });
+    // Blocked on its usage limit with no reset reported (session.mjs writeUsage `limitRefused`): automatic account
+    // choice, in this serve and any other here that has it on, passes the account over for a while (holds.mjs spent);
+    // nothing else holds on it, and a serve with it off writes no guess.
+    if (this.auto && account && result?.exit === "blocked" && result.limitRefused && result.limitRefused.harness !== reviewer?.harness) {
+      const end = this.holdStore(hold).spent({ harness, account: hold.key, now, window: result.limitRefused.limitType ?? null, steps: this.guessSteps() });
+      log(`#${issue}: ${limitName(harness, account)} reached its usage limit with no reset reported; automatic account choice passes it over until ${logTime(end)}`);
+    }
+    // The reviewer on its own harness (#1077): its served passes, quota reading and no-reset limit are its own
+    // account's, kept with the machine's holds as the work account's are.
+    if (reviewer && result?.reviewer?.harness === reviewer.harness) this.reviewerHolds(issue, reviewer, reviewerHold, result, started);
+    // `served`: a harness pass the provider served in this stage (writeUsage's servedPasses, which leaves the stage's
+    // decision calls out), the progress outagePaused reads between pauses.
+    // A usage limit the reviewer met on its own harness (#1050) holds the reviewer's account, not the work's.
+    const reviewerLimit = reviewer && result?.usageLimit?.harness === reviewer.harness && reviewer.harness !== harness;
+    return { code, signal, exit: result?.exit ?? null, ...stageSpendOf(result), usageDir, stage: rec.stage, log: rec.log, served: Number(result?.servedPasses) > 0, ...(reviewerLimit ? { account: reviewer.account.name, hold: reviewerHold, pinned: false, pin: null } : account ? { account, hold, pinned: !!rec.pinned, pin: rec.pin ?? null } : {}), ...(result?.exit === "paused" && result.outage ? { outage: result.outage } : {}), ...(result?.exit === "paused" && result.usageLimit ? { usageLimit: result.usageLimit } : {}) };
+  }
+
+  /** Remove a stage's own temp directory and its gateway relay socket directory (handSocketDir's record): Pendulum's teardown, a failure logged and never the stage's end. */
+  dropStageDirs(issue, name, stageTmp, usageDir) {
+    try {
+      dropOwned(stageTmp);
+      dropSocketDir(usageDir);
+    } catch (e) {
+      log(`#${issue}: the ${name} stage's temp or relay socket directory could not be removed (${String(e?.message || e).slice(0, 160)}); left in place`);
+    }
+  }
+
+  /**
+   * The stages this loop left running when it started again on a new pinned release in this process (restartOn): a
+   * record in an Objective's usage directory naming this loop (`holder`), not stopped by it, whose end no task here
+   * awaits (`running`). Each is taken up (takeUp) as the loop that started it would have ended it. [{issue, usageDir, rec}]
+   */
+  leftHere(running) {
+    const root = join(this.dev, ".pendulum");
+    let names = [];
+    try {
+      names = readdirSync(root);
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const name of names) {
+      const issue = Number(name);
+      if (String(issue) !== name || issue <= 0 || running.has(issue) || this.inStage?.has(issue)) continue;
+      for (const usageDir of usageDirs(join(root, name))) {
+        let rec = null;
+        try {
+          rec = JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
+        } catch {
+          continue;
+        }
+        if (rec?.holder !== this.holder || rec.stopped || rec.issue !== issue) continue;
+        out.push({ issue, usageDir, rec });
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** Take up a stage this loop left running (leftHere) under its lease, which stays this loop's, and end it as the loop that started it would have. */
+  takeUp({ issue, usageDir, rec }) {
+    log(`#${issue}: taking up its ${rec.stage} stage, in flight on ${rec.release} since ${whenText(rec.started)}, which this loop started before it switched releases`);
+    const left = { usageDir, rec };
+    if (rec.stage === "review") return this.withLease(issue, "review", () => this.review(issue, rec.pr, { left }));
+    return this.withLease(issue, "work", () => this.work(issue, { left }));
   }
 
   /**
@@ -2731,6 +2860,7 @@ export class Local {
       return { exit: "skipped" };
     }
     this.ceded?.delete(issue);
+    (this.leased ??= new Set()).add(issue);
     // Pendulum's mark of the pendulum:local label this process put on it, when the pick could not write it (backfillMark).
     await this.backfillMark(issue).catch((e) => log(`#${issue}: local-route mark: ${String(e?.message || e).slice(0, 120)}`));
     // One renewal at a time: while this machine's network is down a write waits for it (lib/network.mjs), and the
@@ -3468,7 +3598,9 @@ export class Local {
         else if (off.pinWait || off.harness || (serverDown(off.code) && off.server)) await this.beatPaused(issue.number, c);
         continue;
       }
-      if (leaseResumable(c, { holder: this.holder, lapsed: !!this.lapsed?.has(issue.number) })) out.push(issue.number);
+      // A lease of this loop's that this process never took: its process held it before it started again (restartOn).
+      const left = !!this.inherited && !this.leased?.has(issue.number);
+      if (leaseResumable(c, { holder: this.holder, lapsed: !!this.lapsed?.has(issue.number), left })) out.push(issue.number);
     }
     return out;
   }
@@ -3642,8 +3774,8 @@ export class Local {
     return { exit: "skipped" };
   }
 
-  async review(issue, prNumber, { wait = false, reruns = 0 } = {}) {
-    const review = await this.stage(issue, "review", "review.mjs", ["--pr", String(prNumber)]);
+  async review(issue, prNumber, { wait = false, reruns = 0, left = null } = {}) {
+    const review = await this.stage(issue, "review", "review.mjs", ["--pr", String(prNumber)], { left });
     log(`#${issue} review of PR #${prNumber}: ${stageEndText(review)}`);
     // Waiting for a third-party reviewer (third-party-review.mjs): serve's dispatcher ticks put the label back. `run` and
     // `review`, which may have no serve behind them, do the same here, so the label is never left off with nothing to
@@ -4175,9 +4307,9 @@ export class Local {
   /**
    * The work stage, then its review: in a lease this loop holds. `wait`: a run a person named, followed to its merge.
    */
-  async work(issue, { wait = false } = {}) {
+  async work(issue, { wait = false, left = null } = {}) {
     // The stage only rejects before its process starts: a failed start (runObjective).
-    const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)]).catch((e) => {
+    const work = await this.stage(issue, "work", "worker.mjs", ["--issue", String(issue)], { left }).catch((e) => {
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { startFailed: "work" });
     });
     // The stage started: this loop's count of failed starts for it is over.
@@ -4501,19 +4633,20 @@ export class Local {
 
   /**
    * The workflow's Pendulum pin against the Pendulum this serve runs (#276), at each tick. A new release tag or commit
-   * SHA there is taken at a stage boundary: serve fetches it from Pendulum's own repository (lib/release.mjs) and, at the
-   * first tick no stage runs here, starts again on it in this same process (restartOn), which resumes this loop's paused
-   * work. Stages in flight here (`held`: each `{ issue, stage, since, pr }`) hold only serve's own process, never
-   * another stage (#739): once the release is fetched every stage that starts here starts on it (stageRoot), so an
-   * Objective no lease holds runs on the new pin now, and one under a lease takes it with the stage after the one in
-   * flight; `this.pinWait` says so, with the stages in flight, for each tick's log line. Only a serve
+   * SHA there is fetched from Pendulum's own repository (lib/release.mjs); once it is ready, every stage that starts
+   * here starts on it (stageRoot, #739), and serve's own process starts again on it (restartOn) at the first tick every
+   * stage in flight here (`running`, by Objective) runs in its own process (switchStep, #1125). Those stages run on, each
+   * on the release it began on, and the loop started again takes them up (leftHere). While one is being set up or wound
+   * up here, no new stage starts, so the switch comes at the next tick that finds none (`this.switchWaits`, which a stage
+   * reaching its process wakes). `this.pinWait` says what the switch waits for, for each tick's log line. Only a serve
    * that runs a release follows a pin (a checkout at its own release tag, or one serve fetched): one started from any
    * other checkout, a branch or a change of your own, keeps running what you started, and says the pin differs. Never an
-   * older release (pinDecision, releaseCheckout). A switch starts at most once in SWITCH_GAP_MS. Said once per pin.
-   * Never holds a stage: returns false (or restartOn's answer).
+   * older release (pinDecision, releaseCheckout). Said once per pin. Returns true while the switch waits (no new stage
+   * starts), else false (or restartOn's answer).
    */
-  async followPin(held = [], { once = false } = {}) {
+  async followPin(running = [], { once = false } = {}) {
     this.pinWait = null;
+    this.switchWaits = false;
     this.pendulum ??= runningPendulum();
     const name = runningName(this.pendulum);
     const d = pinDecision(this.pins, this.pendulum);
@@ -4536,10 +4669,8 @@ export class Local {
     if (once) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}; a serve that keeps running takes the pin, --once does not`);
     if (!this.pendulum.release) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name} from ${this.pendulum.root}, which is not a release checkout, so it keeps running that: start serve from ${ref} to run it`);
     if (this.repin?.state === "failed" && Date.now() >= this.repin.retryAt) this.repin = null;
-    // Counted from the last switch this process made (restartOn), never from a try that did not switch.
-    if (!this.repin && Date.now() - (this.switchedAt || 0) < SWITCH_GAP_MS) return note(`the workflow on ${where} pins clockgrove/pendulum@${ref}; serve switched releases less than ${Math.round(SWITCH_GAP_MS / 60_000)} minutes ago, so it takes this pin from ${whenText(this.switchedAt + SWITCH_GAP_MS)} and runs ${name} until then`);
     if (!this.repin) {
-      log(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}. It fetches ${ref} from ${RELEASES_URL} and, once it has it, starts every stage on it; a stage in flight ends on ${name}, and serve's own process switches at the first tick none is in flight here`);
+      log(`the workflow on ${where} pins clockgrove/pendulum@${ref}; this serve runs ${name}. It fetches ${ref} from ${RELEASES_URL} and, once it has it, starts every stage on it and starts again on it itself; a stage in flight runs on to its end on the release it began on`);
       const r = (this.repin = { ref, state: "fetching", since: Date.now() });
       r.fetch = releaseCheckout(ref, { ...this.releaseOpts, running: this.pendulum })
         .then(async (c) => {
@@ -4559,26 +4690,29 @@ export class Local {
     }
     const r = this.repin;
     if (r.state !== "fetching" && r.state !== "ready") return false;
-    if (r.state === "ready" && !held.length) return this.stopping ? false : this.restartOn(r);
-    // The fetch is under way, or stages are in flight (#739). No stage waits for the switch: once the release is
-    // ready, every stage that starts here starts on it (stageRoot), so an Objective no lease holds runs on the new pin
-    // now, and one whose stage is in flight (under its lease) ends that stage on the release it began on and takes the
-    // new pin with its next. Serve's own process follows at the first tick nothing is in flight here.
+    const step = switchStep({ ready: r.state === "ready", running, inStage: this.inStage ?? new Set() });
+    if (step === "switch") return this.stopping ? false : this.restartOn(r);
     const pinned = `clockgrove/pendulum@${ref} (pinned on ${where}, seen ${whenText(r.since)})`;
-    const holders = held.length ? `; in flight on ${name}: ${holdersText(held)}` : "";
-    this.pinWait = r.state === "fetching" ? `serve fetches ${pinned}; stages start on ${name} meanwhile${holders}` : `stages start on ${pinned} now; serve's own process switches at the first tick nothing is in flight here${holders}`;
-    return false;
+    if (step === "none") {
+      this.pinWait = `serve fetches ${pinned}; stages start on ${name} meanwhile`;
+      return false;
+    }
+    // Ready, and a stage here is being set up or wound up: it holds serve's own process, never another stage's.
+    const held = running.filter((n) => !this.inStage?.has(n)).map((n) => this.stagesHere?.get(n) ?? { issue: n, stage: "work", since: Date.now() });
+    this.pinWait = `stages start on ${pinned}; serve's own process starts again on it once no stage here is being set up or wound up (now ${holdersText(held)}), and no new stage starts meanwhile`;
+    this.switchWaits = true;
+    return true;
   }
 
   /**
-   * Start serve again on the release `r` names, in this same process (process.execve): its pid, its terminal and its
-   * front end stay. The new loop takes up the leases this one leaves (paused work, a stage that lapsed) at once, as a
-   * dead loop's on this machine (deadHereHolder). Called only when no stage of this loop runs. The checkout is checked
-   * once more first, without git (checkoutProblem: every file's SHA-256 against the manifest taken at its fetch): one
-   * changed since is not run, and is fetched afresh later. If the new release fails at its start, it says it switched
-   * from here (main). Where the
-   * process cannot be replaced, says how to restart instead and goes on with the release it runs. Returns false when it
-   * did not restart.
+   * Start serve again on the release `r` names, in this same process (process.execve): its pid, its terminal, its front
+   * end and its loop's holder (HOLDER_ENV) stay, so the leases this loop holds stay its own. Called only when every stage
+   * of this loop runs in its own process (switchStep): those run on, on the release each began on, and the loop started
+   * again takes them up (leftHere) and the Objectives it holds paused (pausedHere). The checkout is checked once more
+   * first, without git (checkoutProblem: every file's SHA-256 against the manifest taken at its fetch): one changed since
+   * is not run, and is fetched afresh later. If the new release fails at its start, it says it switched from here
+   * (main). Where the process cannot be replaced, says how to restart instead and goes on with the release it runs.
+   * Returns false when it did not restart.
    */
   restartOn(r) {
     const script = join(r.checkout.dir, "plugin", "scripts", "local.mjs");
@@ -4594,8 +4728,9 @@ export class Local {
       log(`the checkout of clockgrove/pendulum@${r.ref} at ${r.checkout.dir} changed since serve fetched it (${problem}); serve does not run it, goes on with ${runningName(this.pendulum)} and fetches it afresh in ${Math.round(PIN_RETRY_MS / 60_000)} minutes`);
       return false;
     }
-    log(`no stage runs here: serve starts again on clockgrove/pendulum@${r.ref} from ${r.checkout.dir}, in this process; it resumes the Objectives this loop holds paused`);
-    const env = { ...process.env, [SWITCHED_ENV]: String(Date.now()), [SWITCHED_FROM_ENV]: this.pendulum?.root || "" };
+    const going = [...(this.inStage?.values() ?? [])].map((s) => `#${s.issue}'s ${s.stage} stage on ${s.release}`);
+    log(`serve starts again on clockgrove/pendulum@${r.ref} from ${r.checkout.dir}, in this process; it takes up the Objectives this loop holds paused${going.length ? ` and the stages in flight, which run on in their own processes: ${going.join("; ")}` : ""}`);
+    const env = { ...process.env, [HOLDER_ENV]: this.holder, [SWITCHED_FROM_ENV]: this.pendulum?.root || "" };
     // The new release's skills and agents, from beside its own scripts.
     delete env.PENDULUM_PLUGIN_ROOT;
     try {
@@ -4674,17 +4809,18 @@ export class Local {
     const held = [];
     // Held slots no start was promised (reclaim): a take hands these out before it takes new ones.
     let unclaimed = 0;
-    const take = (n) => {
-      let got = Math.min(n, unclaimed);
+    // `must`: slots for stages that run already (taken up after a switch), taken whatever the room and the budget.
+    const take = (n, { force: must = false } = {}) => {
+      let got = must ? 0 : Math.min(n, unclaimed);
       unclaimed -= got;
-      while (got < n && left > 0) {
-        const slot = this.slotFor(box, force, { cmd: "serve" });
+      while (got < n && (must || left > 0)) {
+        const slot = this.slotFor(box, force || must, { cmd: "serve" });
         if (!slot) {
           left = 0;
           break;
         }
         force = false;
-        left -= 1;
+        if (!must) left -= 1;
         got += 1;
         held.push(slot);
       }
@@ -4936,13 +5072,13 @@ export class Local {
     // Each entry is its own object: a dispatch releases only the entries it was given, never a stop recorded during it.
     const stopped = new Map();
     // A stage that ends wakes the tick's pause (#910): its slot and its Objective's next step are taken at once, not at
-    // the next interval.
-    let wake = null;
+    // the next interval. So does one that reaches its own process while a switch waits for it (awaitStage).
+    this.wake = null;
     const track = (n, p) =>
       p.then((r) => {
         const why = stopHold(r);
         if (why) stopped.set(n, { why });
-      }).finally(() => wake?.());
+      }).finally(() => this.wake?.());
     const first = this.machineBox(0);
     let shownCap = Math.min(first.cap, first.budget);
     log(`machine budget: ${first.budget} Objective stage(s) at once on this machine, shared by every Pendulum loop here (${first.from === "setting" ? first.file : "from its CPU threads and memory"}); this loop: at most ${Math.min(first.cap, first.budget)}${first.cap > first.budget ? `, the budget (PENDULUM_LOCAL_MAX_CONCURRENT ${first.cap} is above it)` : " (PENDULUM_LOCAL_MAX_CONCURRENT)"}`);
@@ -4950,6 +5086,13 @@ export class Local {
     log(`serve runs Pendulum ${runningName(this.pendulum)} from ${this.pendulum.root}`);
     // A release checkout serve fetched stays while this process runs from it: no serve on this machine prunes it.
     markInUse(this.pendulum.root, this.releaseOpts);
+    // The machine's slots this process held before it started again on a new release (restartOn): its stages in flight
+    // take theirs again as they are taken up (leftHere), so none counts twice.
+    try {
+      freeOwnSlots(this.machinePlaces().dir);
+    } catch (e) {
+      this.slotTrouble(e);
+    }
     // This machine's network (lib/network.mjs): serve's own GitHub calls wait for it to come back, with no bound, one log
     // line when it is lost and one when it answers; its stages wait in place for fifteen minutes and then pause. GitHub's
     // primary rate limit spent is waited out the same way, to its reset: no tick reads, resumes or starts anything until
@@ -5006,17 +5149,20 @@ export class Local {
       // The workflow as the default branch has it now: its settings, and its Pendulum pin, taken at this stage boundary.
       await this.refreshSettings().catch((e) => log(`settings: ${e.message.slice(0, 160)}`));
       this.applyLocalLimits();
-      // A new pinned release: once fetched, stages start on it (stageRoot, #739); serve's own process runs on it at the
-      // first tick no stage is in flight here. Stages in flight end as they are.
-      const held = [...running.keys()].map((n) => this.stagesHere?.get(n) ?? { issue: n, stage: "work", since: Date.now() });
-      const switching = await this.followPin(held, { once }).catch((e) => {
+      // A stage taken up after a switch whose host was killed outright: its end is seen here (watchStage).
+      for (const check of [...(this.stageChecks ?? [])]) check();
+      // A new pinned release: once fetched, stages start on it (stageRoot, #739); serve's own process starts again on it
+      // at the first tick no stage here is being set up or wound up (switchStep). Stages in flight run on as they are.
+      const switching = await this.followPin([...running.keys()], { once }).catch((e) => {
         log(`pin: ${e.message.slice(0, 160)}`);
         return false;
       });
+      // The stages this loop left running when it started again on a new release, taken up below before anything else.
+      const left = this.leftHere(running);
       // Every 10 minutes, and at start: closed Objectives' directories go.
       if (Date.now() - cleaned > 10 * 60_000) {
         cleaned = Date.now();
-        await this.cleanup(running).catch((e) => log(`cleanup: ${e.message.slice(0, 160)}`));
+        await this.cleanup(new Set([...running.keys(), ...left.map((t) => t.issue)])).catch((e) => log(`cleanup: ${e.message.slice(0, 160)}`));
       }
       const inputs = resolveInputs({ args: { repo: this.repoFull }, env: { ...this.baseEnv(), PENDULUM_INPUT_GITHUB_TOKEN: this.token } });
       // Failed starts whose holder was unknown: read their leases again once their backoff ends.
@@ -5030,6 +5176,9 @@ export class Local {
       if (capNow !== shownCap) log(`this loop: at most ${capNow} Objective stage(s) at once on this machine (${box.cap >= box.budget ? `the machine's budget${box.cap > box.budget ? `; PENDULUM_LOCAL_MAX_CONCURRENT ${box.cap} is above it` : ""}` : "PENDULUM_LOCAL_MAX_CONCURRENT"})`);
       shownCap = capNow;
       const slots = this.takeSlots(box, running);
+      // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
+      slots.take(left.length, { force: true });
+      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr);
       // This machine's paused work resumes first, then reviews (they finish work in flight); new work gets the rest.
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
@@ -5045,7 +5194,10 @@ export class Local {
       const holdAll = switching || !!machine.all;
       // This tick's listing of the open Objectives (pausedHere's), or none: pendingReviews never takes an earlier tick's.
       this.listing = null;
-      const paused = holdAll ? [] : await this.pausedHere(running);
+      // The Objectives a stage of this loop runs on, those taken up above whose take-up failed included: never resumed,
+      // reviewed or picked beside it.
+      const busy = new Set([...running.keys(), ...left.map((t) => t.issue)]);
+      const paused = holdAll ? [] : await this.pausedHere(busy);
       const resumes = paused.slice(0, slots.take(paused.length));
       for (const n of resumes) {
         log(`#${n}: resuming (this machine held it when it went away)`);
@@ -5054,7 +5206,8 @@ export class Local {
       // The Objectives a stage of this loop runs on while pendingReviews reads (one may end, and write, meanwhile); the
       // reviews this tick starts join them below, ended by the dispatch or not.
       const readWhile = new Set(running.keys());
-      const pending = (await this.pendingReviews()).filter((r) => !running.has(r.issue));
+      // Nor beside a stage of the Objective still running here that no loop collects (a serve that died, liveStage).
+      const pending = (await this.pendingReviews()).filter((r) => !busy.has(r.issue) && !liveStage(this.ws(r.issue)));
       // An account whose usage limit is spent (limitPaused, in any serve on this machine): no review and no new work on
       // it starts until its reset, said once; work on any other account goes on (limitHold names each Objective's).
       const free = pending.filter((r) => !this.limitHold(r.labels, r.issue, r.updatedAt ?? null));
@@ -5063,7 +5216,7 @@ export class Local {
       for (const r of reviews) slots.start(r.issue, "review", () => track(r.issue, this.withLease(r.issue, "review", () => this.review(r.issue, r.pr))).catch((e) => log(`PR #${r.pr} review failed: ${e.message.slice(0, 200)}`)), r.pr);
       // Held from this tick's dispatch: a failed start's backoff, a stage running here, and every review this loop owes
       // (starting now or waiting for a slot), so the dispatcher never Blocks one this live loop is about to run.
-      const localHeld = heldHere({ starts: this.startHolds(), pending, running: [...running.keys()] });
+      const localHeld = heldHere({ starts: this.startHolds(), pending, running: [...busy] });
       const given = new Map(stopped);
       const localStopped = Object.fromEntries([...given].map(([n, s]) => [n, s.why]));
       // Stopping: no dispatch starts (it would mark picks Running).
@@ -5185,8 +5338,8 @@ export class Local {
       // newly queued Objective is picked within two minutes instead of thirty seconds.
       const active = new Set(["Running", "In review", "Question"]);
       const idle = !running.size && !paused.length && !pending.length && !switching && !this.pinWait && !waitLine && !box.why && !waiting && !this.offline?.size && !Object.keys(this.startHolds()).length && !result.deadlines?.length && !(result.skipped || []).some((s) => active.has(s.reason));
-      await tickPause(idle ? intervalMs * IDLE_TICKS : intervalMs, (w) => (wake = w));
-      wake = null;
+      await tickPause(idle ? intervalMs * IDLE_TICKS : intervalMs, (w) => (this.wake = w));
+      this.wake = null;
     }
   }
 }

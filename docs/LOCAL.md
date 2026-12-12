@@ -307,7 +307,7 @@ It does so only when the branch, restart record, stage history and issue text st
 Claude Code resumes its session on another account too.
 Codex resumes its thread only on the same login; on another it starts a fresh thread on the kept clone, as Copilot always does.
 Review stages, fix passes and rebase send-backs always start fresh.
-The first call of a resumed long session can cost far more than earlier calls, because the prompt cache has expired.
+A resumed long session's first call can cost far more: its prompt cache has expired.
 
 **Re-checking a hold.** A provider can lift a limit early.
 `serve` probes a held account whose reset is over an hour away, at most once per 30 minutes per account, while work waits on it.
@@ -317,7 +317,7 @@ The probe's cost is logged but counted in no stage, `daily_usd` or `pendulum rep
 
 **Where holds live:** `~/.cache/pendulum/holds`, one file per limit, read by every `serve` on the machine.
 A declared account's hold is kept under its name, else under `<harness>@<hash>` of its login folder.
-A Copilot token from `COPILOT_GITHUB_TOKEN` names no login, so its hold stays in that `serve`'s memory.
+A Copilot token from `COPILOT_GITHUB_TOKEN` names no login; its hold stays in that `serve`'s memory.
 No sandbox can write the folder.
 
 `pendulum hold list` shows each account's harness, hold or guess, end time and back-off count.
@@ -356,9 +356,11 @@ Every other setting, and your shell's variables, wait for a restart; `serve` log
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three are kept).
 - It hashes every file after the fetch and again before running; any difference stops the switch.
-- New stages start on the new release; `serve` restarts itself on it once no stage runs here.
+- New stages start on it at once.
+- At the next tick no stage is starting or ending, `serve` restarts on it, same pid. Stages in flight run on in their own processes; it collects each once.
+- `pendulum status <issue>` names a running stage's release; the log, serve's.
 - An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
-- A failed fetch is retried in ten minutes; a switch starts at most once per 30 minutes.
+- A failed fetch is retried in ten minutes.
 - A `serve` from any other checkout, or `serve --once`, keeps its code and says the pin differs.
 
 ### The lease and deadlines
@@ -366,19 +368,19 @@ Every other setting, and your shell's variables, wait for a restart; `serve` log
 Every pass that changes an Objective first takes its lease: one comment under `<!-- pendulum:<n>:lease -->` naming its holder.
 `serve` holds it for each stage and merge, and releases it when the stage ends with an exit record.
 
-- **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes has expired.
-  The renewal is stamped from GitHub's clock, so an off machine clock never matters.
-- **Two passes at once:** the oldest unexpired holder wins, and the other withdraws.
+- **Expiry:** a running stage renews it every five minutes; one not renewed for 15 minutes expires.
+  The renewal is stamped from GitHub's clock.
+- **Two passes at once:** the oldest unexpired holder wins; the other withdraws.
   A lease left by a dead loop on this machine is over at once.
 - **A stage that ends without an exit record** (killed, crashed) keeps its lease, and the lapse check decides whether `serve` resumes it.
   - `same_again` at triage's confidence floor (0.7 by default) Blocks at once.
   - `transient` resumes it; the `PENDULUM_LOCAL_LAPSE_MAX`-th lapse in a row (3) Blocks.
   - With no verdict, or no Vercel AI Gateway key, it resumes once, and a second such end in a row Blocks.
-  - The Block (cause `pendulum`) names the stage, its exit code or signal, the check's verdict and the path of its log on this machine (home shown as `~`).
+  - The Block (cause `pendulum`) names the stage, its exit code or signal, the check's verdict and its log's path here (home shown as `~`).
 - **The loop is away:** a `pendulum:local` Objective whose lease expired waits `claim_pause_hours` (a day) for `serve` on that machine, then Blocks with cause `setup`.
   An owed review counts its day from the later of its delivery and its last `pendulum:review` label.
 - **A reviewed PR** waiting on checks or the merge queue has no local deadline.
-  The Action leaves `pendulum:local` PRs to `serve`, so with no `serve` running they wait.
+  The Action leaves `pendulum:local` PRs to `serve`; without one they wait.
 - **A start that fails** before its stage runs returns the Objective to Queued.
   The loop leaves it 5 minutes, doubling to an hour; the third failure in a row Blocks (cause `setup`).
 - **A machine-wide cause:** the same failure on two or more Objectives within 5 minutes holds new starts until a probe passes.
@@ -390,7 +392,7 @@ Local mode reads the `env:` block of `.github/workflows/pendulum.yml` on the def
 The repository's `PENDULUM_*` variables override it, as on the Action (INSTALL.md, Settings in layers).
 `serve` prints each setting that is set and its layer at start; `--verbose` also lists the defaults.
 
-- A variable may lower a cap, so `serve` starts no stage until it has read them, or until GitHub answers 403 or 404 (the workflow's values stand).
+- A variable may lower a cap, so `serve` starts no stage until it has read them or GitHub answers 403 or 404 (the workflow's values stand).
 - A branch's workflow cannot widen what a stage may do on your machine.
   Where the working tree differs, `serve` names it and doctor warns (`workflow source`).
 - An Actions expression (`${{ … }}`) is left out; a plain number reads as written (`1.0` stays `1.0`).

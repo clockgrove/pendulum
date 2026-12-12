@@ -283,6 +283,21 @@ const viaDot = (file, rec, place) => {
 /** Replace a slot file whole: a dot file first, renamed into place, so a reader never sees half of one. */
 const writeSlot = (file, rec) => viaDot(file, rec, (tmp) => renameSync(tmp, file));
 
+/**
+ * Free every slot in `dir` this process holds (its pid, start time and boot): after it started again on a new release
+ * in this same process (local.mjs restartOn), what its earlier image held is no one's. Returns how many it freed.
+ */
+export function freeOwnSlots(dir = slotsDir()) {
+  const me = selfRecord();
+  let n = 0;
+  for (const h of slotHolders(dir)) {
+    if (!h.file || Number(h.pid) !== me.pid || String(h.start) !== String(me.start) || h.boot !== me.boot) continue;
+    writeSlot(h.file, { free: true });
+    n += 1;
+  }
+  return n;
+}
+
 /** Create slot file `file` whole, only if no file has that name: true when this call created it. */
 const linkSlot = (file, rec) =>
   viaDot(file, rec, (tmp) => {

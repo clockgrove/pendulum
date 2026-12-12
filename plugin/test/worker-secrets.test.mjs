@@ -294,7 +294,7 @@ test("the push scan reads a merge's own change and fails closed on a log it coul
 
 test("local serve relays a stage's output with every held value redacted, even one split across chunks", async () => {
   const { dropHeldSecrets, holdSecrets } = await import("../scripts/lib/inputs.mjs");
-  const { stageRelay } = await import("../scripts/local.mjs");
+  const { stageRelay } = await import("../scripts/stage-host.mjs");
   const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
