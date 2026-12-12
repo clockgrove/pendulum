@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PENDULUM_PROTECTED, acceptanceEntries, decideExit, parseExitRecord, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
 import { planExit, planExitAsked, planProofsIn } from "../scripts/lib/ledger.mjs";
-import { judgedAnswers } from "../scripts/lib/plan-answer.mjs";
+import { judgedAnswers, recordedAnswers } from "../scripts/lib/plan-answer.mjs";
 import { askKey, decidedEntries, lateQuestion, planQuestion, proofFacts, reaskedUnprovable, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each default-branch run of the build uploads a report of each test file's seconds." }, { id: "2", text: "A script compares two such reports." }, { id: "3", text: "The existing tests pass with the new name." }];
@@ -83,6 +83,11 @@ test("an entry a maintainer decision answered holds nothing at delivery when the
   const decide = (answered) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, validation: { passes: 1, green: true }, record, answered });
   assert.deepEqual([decide(["1"]).exit, decide(["2"]).exit, decide([]).exit], ["delivered", "blocked", "blocked"]);
   assert.deepEqual(decide([]).unprovenEntries, ["1"]);
+  // The review stage's answer pass reads the answer from Pendulum's own record, judging nothing, while its decision stands.
+  const self = "pendulum[bot]";
+  const comments = [{ user: { login: self }, body: `<!-- pendulum:7:progress:work:1 -->\n${planDecidedMarker({ [askKey(ENTRIES[0])]: "comment:21" })}` }];
+  const reviewAnswered = (decisions) => decidedEntries(recordedAnswers(planDecidedOf(comments, { issue: 7, self }), decisions), ENTRIES).map((d) => d.entry);
+  assert.deepEqual([decide(reviewAnswered([{ key: "comment:21" }])).exit, decide(reviewAnswered([])).exit], ["delivered", "blocked"]);
 });
 
 test("an entry the exit's re-ask left unprovable is the plan-time Question even when the worker's own unproven list Blocked on it; a Block on anything else stands", () => {

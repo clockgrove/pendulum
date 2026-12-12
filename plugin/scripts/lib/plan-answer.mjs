@@ -81,6 +81,13 @@ export function openPlanAnswerCheck({ inputs = {}, env = process.env, home = hom
 }
 
 /**
+ * The answers Pendulum recorded (`decided`, logic.mjs planDecidedOf: asked key to the answering decision's key) that
+ * still stand: each whose decision is still among the Objective's `decisions` (a restart's, or a deleted comment's, is
+ * not). A Map, as judgedAnswers returns. Every stage reads a recorded answer so; only the work stage judges new ones.
+ */
+export const recordedAnswers = (decided, decisions) => new Map(Object.entries(decided || {}).filter(([, d]) => (decisions || []).some((x) => x?.key === d)));
+
+/**
  * The repositories and acceptance entries a plan-time Question asked about (`asked`, logic.mjs planAskedOf: a
  * repository by its lower-cased name, an entry by proofs.mjs askKey) that the maintainers' comments since
  * (`decisions`) answer: each one with a comment since its ask is judged by `check` (openPlanAnswerCheck), given the
@@ -92,9 +99,10 @@ export function openPlanAnswerCheck({ inputs = {}, env = process.env, home = hom
  */
 export async function judgedAnswers(asked, decisions, { source, label = "pendulum:objective", check, issue = null, entries = [], decided = {} }) {
   const out = new Map();
+  const standing = recordedAnswers(decided, decisions);
   for (const [key, at] of Object.entries(asked || {})) {
-    if (decided[key] && (decisions || []).some((d) => d?.key === decided[key])) {
-      out.set(key, decided[key]);
+    if (standing.has(key)) {
+      out.set(key, standing.get(key));
       continue;
     }
     const since = Date.parse(at);
