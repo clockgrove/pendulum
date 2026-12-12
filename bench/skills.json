@@ -36,9 +36,9 @@
       "words": 700,
       "files": {
         "reference.md": {
-          "sha256": "4a649db37b641050359a10b635d48c3288df13805a43e9a6bc456b86df0cafbc",
+          "sha256": "3e863260320da4b4fbea52c0816e6d3b4738c6b47248ab0683eba976fe0dd1b1",
           "lines": 96,
-          "words": 1870
+          "words": 1887
         }
       }
     },
@@ -101,9 +101,9 @@
       "words": 699,
       "files": {
         "proposals.md": {
-          "sha256": "6dbdd1a7f8cd51c4fa5450c75f790d40008887d1a9c2d8ff3d1318973717799a",
-          "lines": 47,
-          "words": 873
+          "sha256": "0f8bc9c0efff6c2fe4ef7e39f857b154753ac1b4f9017e64b04c6453020b7db3",
+          "lines": 48,
+          "words": 879
         },
         "reference.md": {
           "sha256": "a98e08b364853a07cf2b01bcc3269c4ad8e98b3eeac38dafd3ce9450c56cea53",
@@ -164,9 +164,9 @@
       "words": 668,
       "files": {
         "reference.md": {
-          "sha256": "b788948609009d2b5566733421177c029377921d7caa1d4248a2a316cc2bc2b4",
+          "sha256": "c0e34dfdf4a8b21b930893b0898ff8d2dbf18b8b194876378238b85db9d4355b",
           "lines": 82,
-          "words": 2310
+          "words": 2321
         }
       }
     },
@@ -193,9 +193,9 @@
           "words": 668
         },
         "reference.md": {
-          "sha256": "c7a3890ac4a7413703ac5bfd70ed4c4d502950a44879014646e6dc0cbfa63392",
-          "lines": 110,
-          "words": 2205
+          "sha256": "150e20181fa25a1e5b5c690d626cf804e9add6198eb8f309f20a3d0e974e1795",
+          "lines": 111,
+          "words": 2248
         }
       }
     },

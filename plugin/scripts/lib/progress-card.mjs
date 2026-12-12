@@ -648,7 +648,9 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
   const place = { actions: "on GitHub Actions", sandbox: "in the cloud sandbox", local: "on this machine" }[where] ?? "on this machine";
   const labels = ran?.labels?.length ? ` · chosen by ${ran.labels.map((l) => codeSpan(l)).join(", ")}` : "";
   if (runId) out.push(`- **Run:** ${runUrl ? `[${runId}](${runUrl})` : runId} ${place}${harness ? ` · agent ${AGENTS[harness] ?? harness}` : ""}${account}${labels}`);
-  const models = ran ? [["worker", ran.worker], ["sub-agents", ran.subagent], ["reviewer", ran.reviewer]].filter(([, id]) => id).map(([k, id]) => `${k} ${modelName(id)}`) : [];
+  // A reviewer on another harness than the work's (#1050) says which.
+  const reviewerOn = ran?.reviewerHarness && ran.reviewerHarness !== harness ? ` on ${AGENTS[ran.reviewerHarness] ?? ran.reviewerHarness}` : "";
+  const models = ran ? [["worker", ran.worker], ["sub-agents", ran.subagent], ["reviewer", ran.reviewer]].filter(([, id]) => id).map(([k, id]) => `${k} ${modelName(id)}${k === "reviewer" ? reviewerOn : ""}`) : [];
   if (models.length) out.push(`- **Models:** ${models.join(" · ")}`);
   const session = setups.findLast((e) => e.session);
   if (session) out.push(`- **Session:** ${session.resumed ? "resumed" : "new"} (${plainText(session.session.replace(/^fresh \((.*)\)$/, "$1"))})`);

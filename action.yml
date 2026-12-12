@@ -59,6 +59,9 @@ inputs:
   reviewer_model:
     description: The reviewer's model for its one comment-only pass; `model` when empty. The repository's default, which an Objective's `pendulum:reviewer-model:<id>` label overrides for that Objective.
     required: false
+  reviewer_harness:
+    description: The harness the reviewer's calls run on (the review pass, the foundation pass, its rerun and its finding check), `claude`, `codex` or `copilot`; the fix and answer passes stay on `harness`. Empty is Pendulum's default, `codex` where a Codex credential reaches the review job, else `harness`. The repository's default, which an Objective's `pendulum:reviewer-harness:<name>` label overrides for that Objective.
+    required: false
   reviewer_effort:
     description: The reviewer's effort level for its one pass (Claude `--effort`, Codex `model_reasoning_effort`, Copilot `--reasoning-effort`). Empty is the harness's reviewer default, passed on every reviewer call - Codex `high` (its reviewer agent file), Claude and Copilot their CLI default (nothing passed) - since no harness applies its agent file's effort to that call.
     required: false
@@ -396,11 +399,18 @@ runs:
       # The harness comes from the Objective's harness label when it names one, else `with:` when given, else the
       # repository's PENDULUM_HARNESS variable, else the workflow's PENDULUM_HARNESS env block (visible to composite steps at
       # runtime), else claude: the same precedence as lib/choice.mjs chosenInputs over lib/inputs.mjs. Its version:
-      # lib/choice.mjs resolveHarnessVersion.
+      # lib/choice.mjs resolveHarnessVersion. A review job installs its reviewer's harness too when that is another
+      # (#1050, objective-harness.mjs --reviewer): Pendulum's default reviewer harness only where a credential for it
+      # reached the job (PENDULUM_STAGE_CREDENTIALS: whether each input is set, never its value) and its version resolves.
       env:
         PENDULUM_CHOSEN_HARNESS: ${{ steps.choice.outputs.harness }}
+        PENDULUM_CHOSEN_REVIEWER_HARNESS: ${{ steps.choice.outputs.reviewer_harness }}
+        PENDULUM_STAGE_MODE: ${{ inputs.mode }}
         PENDULUM_INPUT_HARNESS: ${{ inputs.harness }}
+        PENDULUM_INPUT_REVIEWER_HARNESS: ${{ inputs.reviewer_harness }}
         PENDULUM_VARIABLE_HARNESS: ${{ fromJSON(inputs.vars || '{}').PENDULUM_HARNESS }}
+        PENDULUM_VARIABLE_REVIEWER_HARNESS: ${{ fromJSON(inputs.vars || '{}').PENDULUM_REVIEWER_HARNESS }}
+        PENDULUM_STAGE_CREDENTIALS: ${{ format('claude={0},codex={1},copilot={2}', inputs.anthropic_api_key != '' || inputs.claude_code_oauth_token != '' || inputs.anthropic_oidc_exchange_url != '', inputs.codex_api_key != '' || inputs.codex_vercel_gateway_key != '', inputs.copilot_github_token != '') }}
         PENDULUM_INPUT_HARNESS_VERSION: ${{ inputs.harness_version }}
         PENDULUM_INPUT_HARNESS_MIN_AGE_DAYS: ${{ inputs.harness_min_age_days }}
       run: |
@@ -416,20 +426,52 @@ runs:
         # harness_min_age_days old. Anything but one exact version (none when the registry cannot be read): nothing is
         # installed, and the stage Blocks on the step's version_problem output before any harness runs, the script's own
         # reason when it wrote one.
+        EXACT='^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'
         VERSION="$(node "$GITHUB_ACTION_PATH/plugin/scripts/objective-harness.mjs" --resolve "$HARNESS" --workflow-harness "$WORKFLOW_HARNESS")"
-        echo "harness=$HARNESS" >> "$GITHUB_OUTPUT"
-        if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+        if ! [[ "$VERSION" =~ $EXACT ]]; then
+          echo "harness=$HARNESS" >> "$GITHUB_OUTPUT"
           grep -q '^version_problem=' "$GITHUB_OUTPUT" || echo 'version_problem={"reason":"the install step chose no exact harness CLI version"}' >> "$GITHUB_OUTPUT"
           exit 0
         fi
+        # The reviewer's harness (#1050), on a review job, when it is another than the work's. Pendulum's default one whose
+        # version cannot be chosen is left out (the reviewer stays on the work harness, and the stage says so); one a label
+        # or the repository named Blocks the stage on its version_problem, as the work harness's does.
+        REVIEWER=""
+        if [ "$PENDULUM_STAGE_MODE" = review ]; then
+          read -r REVIEWER REVIEWER_FROM < <(node "$GITHUB_ACTION_PATH/plugin/scripts/objective-harness.mjs" --reviewer --work "$HARNESS" --label="$PENDULUM_CHOSEN_REVIEWER_HARNESS") || true
+          [ "$REVIEWER" = "$HARNESS" ] && REVIEWER=""
+        fi
+        if [ -n "$REVIEWER" ]; then
+          if [ "$REVIEWER_FROM" = default ]; then
+            REVIEWER_VERSION="$(node "$GITHUB_ACTION_PATH/plugin/scripts/objective-harness.mjs" --resolve "$REVIEWER" --workflow-harness "$WORKFLOW_HARNESS" --optional)"
+          else
+            REVIEWER_VERSION="$(node "$GITHUB_ACTION_PATH/plugin/scripts/objective-harness.mjs" --resolve "$REVIEWER" --workflow-harness "$WORKFLOW_HARNESS")"
+          fi
+          if ! [[ "$REVIEWER_VERSION" =~ $EXACT ]]; then
+            if [ "$REVIEWER_FROM" = default ]; then
+              echo "::warning::no $REVIEWER CLI version could be chosen for Pendulum's default reviewer harness; the reviewer runs on $HARNESS"
+              REVIEWER=""
+            else
+              echo "harness=$HARNESS,$REVIEWER" >> "$GITHUB_OUTPUT"
+              grep -q '^version_problem=' "$GITHUB_OUTPUT" || echo 'version_problem={"reason":"the install step chose no exact CLI version for the reviewer harness"}' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+        fi
+        # PENDULUM_STAGE_HARNESS: the harnesses this job prepared, the work's first.
+        echo "harness=$HARNESS${REVIEWER:+,$REVIEWER}" >> "$GITHUB_OUTPUT"
         # Claude Code's postinstall puts its native binary in place (without it `claude` is a stub that exits 1); npm 11
         # asks for each package's scripts to be allowed by name, and this allows that one package's only.
-        case "$HARNESS" in
-          claude)  npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@${VERSION}" ;;
-          codex)   npm install -g "@openai/codex@${VERSION}" ;;
-          copilot) npm install -g "@github/copilot@${VERSION}" ;;
-          *) echo "unknown harness $HARNESS" >&2; exit 1 ;;
-        esac
+        install_cli() {
+          case "$1" in
+            claude)  npm install -g --allow-scripts=@anthropic-ai/claude-code "@anthropic-ai/claude-code@$2" ;;
+            codex)   npm install -g "@openai/codex@$2" ;;
+            copilot) npm install -g "@github/copilot@$2" ;;
+            *) echo "unknown harness $1" >&2; exit 1 ;;
+          esac
+        }
+        install_cli "$HARNESS" "$VERSION"
+        [ -z "$REVIEWER" ] || install_cli "$REVIEWER" "$REVIEWER_VERSION"
         # Every harness runs its commands in its own bubblewrap sandbox here:
         # bubblewrap for all three, socat for all three (the gateway relay's forwarder,
         # lib/gateway-relay.mjs), ripgrep for Claude Code, slirp4netns for Copilot (its sandbox's network).
@@ -438,9 +480,13 @@ runs:
         # takes the capabilities its sandbox needs, is unloaded when loaded. Copilot's sandbox makes its namespaces with
         # util-linux unshare, which bubblewrap then joins: for Copilot the profile is for /usr/bin/unshare instead. Only on
         # GitHub's hosted runners, which are thrown away after the job: on a self-hosted runner these would outlast it
-        # and change the whole host, so doctor names the one-time admin step instead.
-        case "$HARNESS" in claude) PKGS="bubblewrap socat ripgrep" ;; codex) PKGS="bubblewrap socat" ;; copilot) PKGS="bubblewrap slirp4netns socat" ;; *) PKGS="" ;; esac
-        if [ -n "$PKGS" ] && [ "$RUNNER_OS" = Linux ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
+        # and change the whole host, so doctor names the one-time admin step instead. A job with two harnesses gets both's.
+        PKGS=""; TOOLS=""
+        for H in $HARNESS $REVIEWER; do
+          case "$H" in claude) PKGS="$PKGS bubblewrap socat ripgrep"; TOOLS="$TOOLS bwrap socat rg" ;; codex) PKGS="$PKGS bubblewrap socat"; TOOLS="$TOOLS bwrap socat" ;; copilot) PKGS="$PKGS bubblewrap slirp4netns socat"; TOOLS="$TOOLS bwrap slirp4netns socat" ;; esac
+        done
+        PKGS="$(printf '%s\n' $PKGS | sort -u | tr '\n' ' ')"; TOOLS="$(printf '%s\n' $TOOLS | sort -u | tr '\n' ' ')"
+        if [ -n "${PKGS// /}" ] && [ "$RUNNER_OS" = Linux ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && command -v apt-get >/dev/null && sudo -n true 2>/dev/null; then
           # Some hosted runners come up with no Ubuntu archive in their apt sources (only packages.microsoft.com), so
           # nothing installs from apt (#999): the third try adds Ubuntu's own archive for the runner's release and arch.
           ubuntu_archive() {
@@ -453,7 +499,6 @@ runs:
           # What is missing is decided on the tools themselves, never apt's exit code or words: each command the sandbox
           # runs. One missing goes to the run step (PENDULUM_SANDBOX_MISSING), and the stage ends there as an outage before
           # its harness starts, which the dispatcher relaunches on another runner (#1001: session.mjs runnerToolsEnd).
-          case "$HARNESS" in claude) TOOLS="bwrap socat rg" ;; codex) TOOLS="bwrap socat" ;; copilot) TOOLS="bwrap slirp4netns socat" ;; esac
           MISSING=""; for t in $TOOLS; do command -v "$t" >/dev/null || MISSING="${MISSING:+$MISSING }$t"; done
           if [ -n "$MISSING" ]; then
             echo "PENDULUM_SANDBOX_MISSING=$MISSING" >> "$GITHUB_ENV"
@@ -461,19 +506,21 @@ runs:
           fi
           if [ -d /sys/kernel/security/apparmor ]; then
             if sudo -n grep -q '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles; then sudo -n apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || echo "::warning::bwrap-userns-restrict could not be unloaded"; fi
-            if [ "$HARNESS" = copilot ]; then
-              # Copilot's bwrap joins the namespaces unshare made, so only unshare needs the grant (and, on Ubuntu 25.04
-              # and later, its unshare-userns-restrict profile unloaded, as bwrap-userns-restrict above).
-              if sudo -n grep -q '^unpriv_unshare ' /sys/kernel/security/apparmor/profiles; then sudo -n apparmor_parser -R /etc/apparmor.d/unshare-userns-restrict || echo "::warning::unshare-userns-restrict could not be unloaded"; fi
-              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile pendulum-unshare /usr/bin/unshare flags=(unconfined) {\n  userns,\n}\n' | sudo -n tee /etc/apparmor.d/pendulum-unshare >/dev/null
-              sudo -n apparmor_parser -r /etc/apparmor.d/pendulum-unshare || echo "::warning::the AppArmor profile for unshare did not load; copilot refuses to start where its sandbox cannot"
-            else
-              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile pendulum-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo -n tee /etc/apparmor.d/pendulum-bwrap >/dev/null
-              sudo -n apparmor_parser -r /etc/apparmor.d/pendulum-bwrap || echo "::warning::the AppArmor profile for bwrap did not load; $HARNESS refuses to start where its sandbox cannot"
-            fi
+            for H in $HARNESS $REVIEWER; do
+              if [ "$H" = copilot ]; then
+                # Copilot's bwrap joins the namespaces unshare made, so only unshare needs the grant (and, on Ubuntu 25.04
+                # and later, its unshare-userns-restrict profile unloaded, as bwrap-userns-restrict above).
+                if sudo -n grep -q '^unpriv_unshare ' /sys/kernel/security/apparmor/profiles; then sudo -n apparmor_parser -R /etc/apparmor.d/unshare-userns-restrict || echo "::warning::unshare-userns-restrict could not be unloaded"; fi
+                printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile pendulum-unshare /usr/bin/unshare flags=(unconfined) {\n  userns,\n}\n' | sudo -n tee /etc/apparmor.d/pendulum-unshare >/dev/null
+                sudo -n apparmor_parser -r /etc/apparmor.d/pendulum-unshare || echo "::warning::the AppArmor profile for unshare did not load; copilot refuses to start where its sandbox cannot"
+              else
+                printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile pendulum-bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo -n tee /etc/apparmor.d/pendulum-bwrap >/dev/null
+                sudo -n apparmor_parser -r /etc/apparmor.d/pendulum-bwrap || echo "::warning::the AppArmor profile for bwrap did not load; $H refuses to start where its sandbox cannot"
+              fi
+            done
           fi
         fi
-        "$HARNESS" --version
+        for H in $HARNESS $REVIEWER; do "$H" --version; done
 
     - name: Run pendulum (${{ inputs.mode }})
       id: run
@@ -491,6 +538,7 @@ runs:
         PENDULUM_INPUT_MODEL: ${{ inputs.model }}
         PENDULUM_INPUT_SUBAGENT_MODEL: ${{ inputs.subagent_model }}
         PENDULUM_INPUT_REVIEWER_MODEL: ${{ inputs.reviewer_model }}
+        PENDULUM_INPUT_REVIEWER_HARNESS: ${{ inputs.reviewer_harness }}
         PENDULUM_INPUT_REVIEWER_EFFORT: ${{ inputs.reviewer_effort }}
         PENDULUM_INPUT_EFFORT: ${{ inputs.effort }}
         PENDULUM_INPUT_COMPACTION_WINDOW: ${{ inputs.compaction_window }}
@@ -565,7 +613,8 @@ runs:
         PENDULUM_INPUT_STEP_STALL_FACTOR: ${{ inputs.step_stall_factor }}
         PENDULUM_INPUT_STEP_STALL_FLOOR_MINUTES: ${{ inputs.step_stall_floor_minutes }}
         PENDULUM_INPUT_QUEUE_STALL_MINUTES: ${{ inputs.queue_stall_minutes }}
-        # The harness the install step put in place (empty for the modes that install none): a stage that would run another Blocks.
+        # The harnesses the install step put in place (empty for the modes that install none; a review job's reviewer harness
+        # after the work's, #1050): a stage that would run another Blocks.
         PENDULUM_STAGE_HARNESS: ${{ steps.install.outputs.harness }}
         # Why the install step chose no version for it ({reason, fix}): the stage Blocks with it before any harness runs.
         PENDULUM_STAGE_VERSION_PROBLEM: ${{ steps.install.outputs.version_problem }}

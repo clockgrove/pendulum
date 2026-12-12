@@ -44,7 +44,7 @@ test("choiceGate hands the stage the foundation mark, or Blocks before any harne
   const applied = [];
   const gate = (by) => choiceGate({ repo, issue: 7, labels: ["pendulum:objective", FOUNDATION_LABEL], env: ENV, pr: { number: 9 }, notify: "boss", opts: {}, apply: async (_, e) => applied.push(e), stage: "review", gh: timeline(by) });
   const good = await gate({ [FOUNDATION_LABEL]: person("kirk") });
-  assert.deepEqual([good.ok, good.foundation, good.inputs.harness, good.inputs.reviewerModel], [true, true, "claude", "claude-fable-5-2"], "the repository's defaults, foundation on");
+  assert.deepEqual([good.ok, good.foundation, good.inputs.harness, good.inputs.reviewerHarness, good.inputs.reviewerModel], [true, true, "claude", "codex", "gpt-6.3-astra"], "the repository's defaults (the reviewer on Codex, #1050), foundation on");
   assert.equal(applied.length, 0);
   const bad = await gate({ [FOUNDATION_LABEL]: person("reader") });
   assert.equal(bad.ok, false);

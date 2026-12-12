@@ -561,14 +561,18 @@ const RUNNING_TOTALS = new Set(["claude", "codex", "copilot"]);
 // cost (`unknown`, usage.mjs UNKNOWN_WHY), and the passes still running (`open`), each with the session it resumed. What
 // the progress comment's spend line carries until the stage records its final figure. `dir` and `harness`: the stage's
 // usage directory and harness, from its first pass.
-const STAGE_SPEND = { done: 0, unknown: 0, open: new Map(), dir: null, harness: null, decisions: 0, billing: null, doneBy: {}, capped: false, reserve: 0, reserved: 0 };
+const STAGE_SPEND = { done: 0, unknown: 0, open: new Map(), dir: null, harness: null, decisions: 0, billing: null, billingOf: {}, doneBy: {}, capped: false, reserve: 0, reserved: 0 };
 
 /**
  * The stage credential's billing (usage.mjs BILLING, credentialEnv's), set by the stage once it reads its credential:
- * each pass's record is stamped with its own (usage.mjs passBilling) as it ends, and its dollars are booked by it.
+ * each pass's record is stamped with its own (usage.mjs passBilling) as it ends, and its dollars are booked by it. With
+ * `harness`, the billing of that harness's passes alone: a review stage's reviewer on another harness, on its own
+ * credential (#1050).
  */
-export function setStageBilling(kind) {
-  STAGE_SPEND.billing = BILLING.includes(kind) ? kind : null;
+export function setStageBilling(kind, harness = null) {
+  const k = BILLING.includes(kind) ? kind : null;
+  if (harness) STAGE_SPEND.billingOf[harness] = k;
+  else STAGE_SPEND.billing = k;
 }
 
 /**
@@ -663,7 +667,8 @@ export function meterPass({ session = null, label = "run", harness = null, model
     end: (rec) => {
       if (!STAGE_SPEND.open.delete(token)) return;
       // Stamped with its billing once the stage has read its credential (setStageBilling); a record with none names none.
-      if (rec && STAGE_SPEND.billing) rec.billing = passBilling(STAGE_SPEND.billing, rec);
+      const billing = harness && Object.hasOwn(STAGE_SPEND.billingOf, harness) ? STAGE_SPEND.billingOf[harness] : STAGE_SPEND.billing;
+      if (rec && billing) rec.billing = passBilling(billing, rec);
       if (typeof rec?.usd === "number" && Number.isFinite(rec.usd)) {
         STAGE_SPEND.done += Math.max(0, rec.usd);
         if (decision) STAGE_SPEND.decisions += Math.max(0, rec.usd);

@@ -1186,9 +1186,12 @@ async function startLocked(run, ctx, { stage, pr: wanted, cue }) {
   await primeWriters(repo, opts, { maintainers: inputs.maintainers });
   // The gateway key from this launcher's inputs: main() has taken the secrets out of its environment by now.
   // Over the repository's defaults, never an earlier start's choice in `inputs`.
-  const chosen = await objectiveInputs({ repo, issue: n, env: process.env, opts, gateway: !!inputs.codexVercelGatewayKey });
+  // The cloud sandbox is prepared for one harness: a review's reviewer stays on the work harness here (#1050), and one a
+  // label or the repository's reviewer_harness puts on another Blocks before any sandbox spend.
+  const chosen = await objectiveInputs({ repo, issue: n, env: process.env, opts, gateway: !!inputs.codexVercelGatewayKey, ready: () => false });
   if (!chosen.ok) return out(await block(run, `launcher: ${chosen.reason}`, "setup", chosen.fix));
   Object.assign(inputs, run.defaults, chosen.inputs);
+  if (stage === "review" && inputs.reviewerHarness !== inputs.harness) return out(await block(run, `launcher: the cloud sandbox runs a review's reviewer on the work's harness (${inputs.harness}) only, and this Objective's reviewer harness is ${inputs.reviewerHarness}`, "setup", "Remove the `pendulum:reviewer-harness:` label or the repository's reviewer_harness, or run the Objective on GitHub Actions or in local mode; then resume through Draft."));
   // The account (#267): with accounts declared, the one the labels pick must be the one the job's account step picked,
   // whose credential alone this job holds; else the launcher Blocks here, before any sandbox spend.
   const acct = await routeAccountCheck({ repo, issue: n, harness: inputs.harness, labels: chosen.names, env: process.env, opts });

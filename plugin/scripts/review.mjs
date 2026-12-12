@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
 import { AGENT_DIRS, PLUGIN_ROOT, branchIdentity, installCommand, installDeps, installPlugin, installTools, openRegeneration, runnerFileEnv, runSetup } from "./lib/checkout.mjs";
-import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits, startFloorUsd } from "./lib/harness.mjs";
+import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, setStageBilling, srtBack, stageLimits, startFloorUsd } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
@@ -34,7 +34,7 @@ import { routeInputs, stageMoves } from "./lib/accounts.mjs";
 import { routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
-import { ranWith } from "./lib/choice.mjs";
+import { chosenInputs, ranWith, reviewerStageEnv } from "./lib/choice.mjs";
 import { credentialChecks } from "./doctor.mjs";
 import { exitFromOut, handoverChecker, handoverPosted, handoverRebase, noReviewReason, openHandoff, postNote, postReplies, publishPr, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewMissed, reviewPost, reviewRerun, reviewRetry, reviewsCover } from "./lib/handoff.mjs";
 import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey } from "./lib/triage.mjs";
@@ -1291,6 +1291,8 @@ async function main() {
   const defaultBranch = pr.base?.ref || "main";
 
   let cred = { env: {} };
+  // The reviewer's own credential when it runs on another harness than the work's (#1050): masked as `cred` is.
+  let reviewerCred = { env: {} };
   // The edit check's own credential read (readyDecisionEnv in worker.mjs; here the edit check's), masked like `cred` in everything the stage saves.
   let decisionCred = {};
   // What the stage's dollars are (usage.mjs BILLING), from its credential (credentialEnv): null until one is read.
@@ -1325,7 +1327,7 @@ async function main() {
     cancelledEnd(sig, {
       usageDir,
       mask: [eventsFile, join(usageDir, CALL_LOG)],
-      secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey],
+      secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey],
       fields: () => ({ progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), account: process.env.PENDULUM_STAGE_ACCOUNT ?? null, spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, passes, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null }),
       sessionOf: (recs) => ({ harness: inputs.harness, sessionId: session.id, also: stageThreads(recs), checkout }),
     }),
@@ -1347,10 +1349,10 @@ async function main() {
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
     const workerKey = relay ? relay.totals() : null;
-    const masked = maskFile(eventsFile, [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const masked = maskFile(eventsFile, [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
     // The gateway relay's call log (uploaded with the usage directory) carries text the caller chose: masked the same way.
-    const maskedLog = maskFile(join(usageDir, CALL_LOG), [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
+    const maskedLog = maskFile(join(usageDir, CALL_LOG), [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (maskedLog) log(`masked ${maskedLog} secret occurrence(s) in ${CALL_LOG}`);
     // The gateway decision calls' prices still settling are awaited (bounded) before the usage is written, and a
     // decision call asked outside the stage's decider (the edit check when the harness's credential could not be read) is written now.
@@ -1358,7 +1360,7 @@ async function main() {
     await flushDecisionSpend(repo, token, { role: "review" });
     let usage;
     try {
-      usage = writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: session.id, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      usage = writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: session.id, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1540,7 +1542,7 @@ async function main() {
   // The stopped stage's end when the usual one runs out of time (session.mjs stopStage): written at once, its stream
   // masked first, its usage only if the usual end did not write it, and its live spend in its progress line.
   const endNow = (recs, why) => {
-    const secrets = [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
+    const secrets = [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey];
     maskFile(eventsFile, secrets);
     maskFile(join(usageDir, CALL_LOG), secrets);
     if (!existsSync(join(usageDir, "result.json"))) writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records: recs, passes, exit: "stopped", reason: why, credentialBasis: "see worker", billing: credentialBilling, reentry, rerun: rerunRecord(), judgeOnly, workerKey: relay ? relay.totals() : null });
@@ -1605,6 +1607,25 @@ async function main() {
     await finish("blocked", acct.reason);
     return;
   }
+  // The reviewer on its own harness (#1050): its credential checked too, as its calls read it (local mode's reviewer
+  // setup laid over this stage's env: choice.mjs reviewerStageEnv). Pendulum's default reviewer harness with none usable
+  // gives way to the work harness, said in the log; one a label or the repository named Blocks, as the work's does.
+  const reviewerBaseEnv = reviewerStageEnv(process.env);
+  if (inputs.reviewerHarness !== inputs.harness) {
+    const fails = (await credentialChecks({ inputs: { ...inputs, harness: inputs.reviewerHarness }, env: reviewerBaseEnv })).filter((c) => c.status === "FAIL");
+    if (fails.length && inputs.reviewerFrom === "default") {
+      log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, has no credential this stage can use (${doctorBlock(fails).reason}); the reviewer runs on ${inputs.harness}, the work's harness`);
+      const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
+      if (back.ok) Object.assign(inputs, back.inputs);
+    } else if (fails.length) {
+      const block = doctorBlock(fails);
+      log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);
+      await dropLabel();
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...block, notify: inputs.notify }, token);
+      await finish("blocked", block.reason);
+      return;
+    }
+  }
   progress.ran(ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT));
   limits = local || !acct.account ? null : routeLimits({ repo, issue, stage: "review", pr: pr.number, harness: inputs.harness, account: acct.account, pinned: acct.pinned, opts: token });
   if (limits) LIMIT.elsewhere = limits.elsewhere;
@@ -1624,6 +1645,9 @@ async function main() {
     await finish("blocked", block.reason);
     return;
   }
+  // Whether the reviewer's calls run on another harness than the fix and answer passes (#1050).
+  const split = inputs.reviewerHarness !== inputs.harness;
+  if (split) log(`review: the reviewer runs on ${inputs.reviewerHarness} (${{ label: "its label", setting: "the repository's reviewer_harness", default: "Pendulum's default" }[inputs.reviewerFrom] ?? inputs.reviewerFrom}); the fix and answer passes on ${inputs.harness}`);
   // The stage's start read (lib/objective-cap.mjs stageStart): whether it is the first stage after a Block, and the
   // Objective-wide dollar cap (max_objective_usd): its known spend at or past it, the review starts nothing and the
   // Objective Blocks naming the cap and the total.
@@ -1640,7 +1664,8 @@ async function main() {
   // worker secret) once the hand-off is open; before it, for the edit check alone, the env every child starts from with
   // this harness's credential, read only when a question is due.
   let decisionEnv = null;
-  const decisionStage = { harness: inputs.harness, model: inputs.reviewerModel || inputs.model, env: () => decisionEnv, record: (r) => records.push(r) };
+  // On the work harness whatever harness the reviewer runs on (#1050): its own reviewer model then.
+  const decisionStage = { harness: inputs.harness, model: (split ? inputs.workReviewerModel : inputs.reviewerModel) || inputs.model, env: () => decisionEnv, record: (r) => records.push(r) };
   // The edit check (lib/edit-check.mjs): on decision_route off nothing is read for it.
   const editCheck = async () => {
     if (inputs.decisionRoute === "off") return openEditCheck({ inputs });
@@ -1707,7 +1732,9 @@ async function main() {
     await finish("blocked", lfs.reason);
     return;
   }
-  await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: inputs.reviewerModel }, env: childBase });
+  await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.harness, models: { subagent: inputs.subagentModel, reviewer: split ? inputs.workReviewerModel : inputs.reviewerModel }, env: childBase });
+  // The reviewer's harness's own agents and skills (#1050), its model pinned in them, set up as its calls run.
+  if (split) await installPlugin(checkout, PLUGIN_ROOT, { harness: inputs.reviewerHarness, models: { reviewer: inputs.reviewerModel }, env: scrubbedEnv(reviewerStageEnv(childBase, process.env)) });
   // What already listens on loopback is no service of the setup's: Claude Code's commands reach only what it starts.
   if (inputs.harness === "claude" && access.agent) noteSetupStart();
   if (inputs.setup) {
@@ -1790,14 +1817,22 @@ async function main() {
     return;
   }
   // Codex through the Vercel AI Gateway: the stint's session id, the one the worker's passes sent (harness.mjs gatewaySession).
-  const gatewayId = inputs.harness === "codex" && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
+  const gatewayId = [inputs.harness, inputs.reviewerHarness].includes("codex") && inputs.codexVercelGatewayKey ? gatewaySession({ repo: repo.full, issue, since: await listComments(repo, issue, token).then((c) => epochIn(issueNow, c), () => null) }) : null;
   cred = await credentialEnv({ harness: inputs.harness, credential: inputs.credential, inputs, session: gatewayId });
   credentialBilling = cred.billing;
   progress.billing(credentialBilling);
+  // The reviewer's own credential (#1050), read from the env its calls start from; its passes are billed by it.
+  if (split) {
+    reviewerCred = await credentialEnv({ harness: inputs.reviewerHarness, credential: inputs.credential, inputs, env: reviewerBaseEnv, session: gatewayId });
+    for (const v of Object.values(reviewerCred.env)) mask(v);
+    setStageBilling(reviewerCred.billing, inputs.reviewerHarness);
+  }
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   io.set({ decisions, prNumber: pr.number });
   const harnessEnv = { ...childBase, ...cred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
+  // The reviewer's calls' env (#1050): the same, on the reviewer harness's own setup and credential where it is another.
+  const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reviewerCred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
   // The decision calls from here run on the harness env (decisionStage).
   decisionEnv = harnessEnv;
   // The drift advisory (lib/drift.mjs) on the answer and fix passes: advice only.
@@ -1811,7 +1846,7 @@ async function main() {
   const answerAsk = answerDecider({ inputs, stage: decisionStage });
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): the fix and answer passes
   // continue the worker's session, so they get them as the work stage's passes do (passEnv). The reviewer never does: it
-  // runs on harnessEnv, and its calls are marked `reviewer` (runHarness strips them there too).
+  // runs on harnessEnv (reviewerEnv on its own harness, #1050), and its calls are marked `reviewer` (runHarness strips them there too).
   // An opted-in Vercel AI Gateway key stays in this process behind the relay; the passes get its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });
   relay = opened.relay;
@@ -1883,8 +1918,8 @@ async function main() {
   reentry = restored ? { resumed: !!restored.id, from: restored.from ?? null, reason: restored.id ? null : restored.reason } : { resumed: false, from: null, reason: "resume policy is fresh" };
   const entered = reentry.resumed ? `resumed session ${restored.id.slice(0, 8)} from ${reentry.from}` : `fresh (${reentry.reason})`;
   await progress(`re-entry: ${entered}`, { step: "setup", session: entered, resumed: !!reentry.resumed });
-  for (const m of new Set([inputs.reviewerModel, inputs.model].filter(Boolean))) {
-    const unpriced = unpricedCodex(inputs.harness, m, { gateway: !!inputs.codexVercelGatewayKey });
+  for (const [h, m] of new Map([[inputs.reviewerHarness || inputs.harness, inputs.reviewerModel], [inputs.harness, inputs.model]].filter(([, m]) => m).map(([h, m]) => [`${h} ${m}`, [h, m]])).values()) {
+    const unpriced = unpricedCodex(h, m, { gateway: !!inputs.codexVercelGatewayKey });
     if (unpriced) {
       log(`warning: ${unpriced}`);
       await progress(`unpriced: ${unpriced}`, { step: "setup", unpriced });
@@ -2068,8 +2103,8 @@ async function main() {
   const handoverPatch = (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
   if (!alreadyReviewed) {
     // The reviewer's effort is passed on its call: no harness applies its reviewer agent file's effort to this run.
-    log(`reviewer on ${inputs.reviewerModel || `${inputs.harness}'s default model`} at ${inputs.reviewerEffort || `${inputs.harness}'s default effort`}`);
-    await progress(`reviewer ${inputs.reviewerModel || inputs.harness}${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, beside: !!overlap?.besideText() });
+    log(`reviewer on ${inputs.reviewerHarness}: ${inputs.reviewerModel || `${inputs.reviewerHarness}'s default model`} at ${inputs.reviewerEffort || `${inputs.reviewerHarness}'s default effort`}`);
+    await progress(`reviewer ${inputs.reviewerModel || inputs.reviewerHarness}${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness, beside: !!overlap?.besideText() });
   }
   // A foundation Objective's second pass (foundationReview). Where the backend keeps each harness run apart (local mode,
   // backend.mjs `apart`), it starts beside the first (#906): neither reads the other's answer, so the review takes about
@@ -2080,7 +2115,7 @@ async function main() {
   // holds its cap waits for that call to be booked (besideShare). Its failure stops the first pass's call
   // (`firstStop`) and ends the stage once that call returns; the stage ending first stops it and waits (endFoundation).
   const lanes = { review: { on: !alreadyReviewed, cap: null, booked: null }, foundation: { on: false, cap: null, booked: null } };
-  const floor = startFloorUsd(inputs.harness);
+  const floor = startFloorUsd(inputs.reviewerHarness);
   const capFor = (lane) => {
     const other = lanes[lane === "review" ? "foundation" : "review"];
     return besideCap({ left: Math.max(0, passCap() - sumSpend(records).usd), otherCap: other.cap ?? 0, otherWaiting: other.on && other.cap === null, floor });
@@ -2114,8 +2149,8 @@ async function main() {
           lanes.foundation.on = true;
           const signal = overlap?.signal ? AbortSignal.any([overlap.signal, stop]) : stop;
           log("foundation Objective: the foundation pass checks the shared contracts the diff changes against their callers");
-          await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.harness, foundation: true, beside: !!overlap?.besideText() });
-          const foundationLive = liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
+          await progress(`reviewer foundation pass${overlap ? overlap.besideText() : ""}`, { step: "review", model: inputs.reviewerModel || null, harness: inputs.reviewerHarness, foundation: true, beside: !!overlap?.besideText() });
+          const foundationLive = liveActivity(progress, { harness: inputs.reviewerHarness, model: inputs.reviewerModel });
           try {
             return await foundationReview({
               model: inputs.reviewerModel,
@@ -2129,15 +2164,15 @@ async function main() {
                 try {
                   const rec = await runHarness(
                     foundationCall({
-                      harness: inputs.harness,
+                      harness: inputs.reviewerHarness,
                       model,
                       effort,
                       label,
                       timeoutMs,
-                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy, generated }),
+                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, policy: inputs.reviewPolicy, generated }),
                       maxUsd: lanes.foundation.cap,
                       cwd: checkout,
-                      env: harnessEnv,
+                      env: reviewerEnv,
                       eventsFile,
                       onLine: foundationLive.onLine,
                       onPass: foundationLive.onPass,
@@ -2173,22 +2208,22 @@ async function main() {
       throw e;
     });
   const firstSignal = overlap ? AbortSignal.any([overlap.signal, firstStop.signal]) : firstStop.signal;
-  const reviewLive = alreadyReviewed ? null : liveActivity(progress, { harness: inputs.harness, model: inputs.reviewerModel });
+  const reviewLive = alreadyReviewed ? null : liveActivity(progress, { harness: inputs.reviewerHarness, model: inputs.reviewerModel });
   const firstCap = alreadyReviewed ? null : await claim("review");
   if (!alreadyReviewed && firstCap === null) {
     await endFoundation();
     return blockedAtCap("the reviewer");
   }
   const reviewRec = alreadyReviewed ? { ok: true, noRun: true, finalText: "", usd: null, tokens: { input: null, output: null, cached: null }, basis: "no reviewer run: already reviewed" } : await firstCall(reviewerCall(io, {
-    harness: inputs.harness,
+    harness: inputs.reviewerHarness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+    prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
-    agent: inputs.harness === "codex" ? undefined : "reviewer",
+    agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
     reviewer: true,
     cwd: checkout,
-    env: harnessEnv,
+    env: reviewerEnv,
     timeoutMs: reviewTimeout,
     eventsFile,
     label: "review",
@@ -2230,7 +2265,7 @@ async function main() {
   else if (missed && reviewRec.refusal) log(usageLimited(reviewRec.refusal) ? `reviewer reached its subscription's usage limit (${refusalFields(reviewRec.refusal)}): no other model of the same subscription runs it` : `reviewer was refused by the provider (${reviewRec.error}): it is not run again`);
   else if (reviewRerun({ missed, refusal: reviewRec.refusal, retryTimeout })) {
     const again = reviewRetry({ model: inputs.reviewerModel, effort: inputs.reviewerEffort, fallback: inputs.reviewerFallback });
-    log(`reviewer on ${inputs.reviewerModel || inputs.harness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.harness}${again.effort ? ` at ${again.effort}` : ""}`);
+    log(`reviewer on ${inputs.reviewerModel || inputs.reviewerHarness} ended in ${reviewCallEnd(reviewRec, reviewOf(reviewRec))}${reviewRec.ok && reviewOf(reviewRec).parsed ? " that judged no acceptance entry" : ""}${reviewRec.error ? ` (${reviewRec.error})` : ""}; running it once more on ${again.model || inputs.reviewerHarness}${again.effort ? ` at ${again.effort}` : ""}`);
     const retryCap = over() || overBudget ? null : await claim("review");
     if (retryCap === null) {
       await endFoundation();
@@ -2243,15 +2278,15 @@ async function main() {
       log("reviewer's rerun waited for the foundation pass's call and the stage's time cap is now reached: it is not run again");
     } else {
       retryRec = await firstCall(reviewerCall(io, {
-        harness: inputs.harness,
+        harness: inputs.reviewerHarness,
         model: again.model,
         effort: again.effort,
-        prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+        prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
-        agent: inputs.harness === "codex" ? undefined : "reviewer",
+        agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
         reviewer: true,
         cwd: checkout,
-        env: harnessEnv,
+        env: reviewerEnv,
         timeoutMs: retryNow,
         eventsFile,
         label: again.label,
@@ -2423,11 +2458,11 @@ async function main() {
   // items a reply may leave a finding to (finding-check.mjs laterItem, #1006).
   const findingCheck = openFindingCheck({
     stage: {
-      harness: inputs.harness,
+      harness: inputs.reviewerHarness,
       model: inputs.reviewerModel,
       effort: inputs.reviewerEffort,
-      agent: inputs.harness === "codex" ? undefined : "reviewer",
-      env: harnessEnv,
+      agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
+      env: reviewerEnv,
       cwd: checkout,
       eventsFile,
       maxUsd: () => (over() || overBudget ? 0 : Math.max(0, passCap() - sumSpend(records).usd)),

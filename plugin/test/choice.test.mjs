@@ -29,12 +29,13 @@ test("choice labels: one of each kind sets that input; none is the repository's 
 });
 
 test("chosenInputs: no label is the defaults; a harness label takes that harness's defaults; a model label overrides only its own input", () => {
-  assert.deepEqual(pick(chosenInputs({ env: ENV }).inputs), pick(resolveInputs({ env: ENV })), "an issue with no label runs on the defaults, as today");
+  // The reviewer's own harness (#1050, reviewer-harness.test.mjs) aside: `ready` false keeps it on the work harness.
+  assert.deepEqual(pick(chosenInputs({ env: ENV, ready: () => false }).inputs), pick(resolveInputs({ env: ENV })), "an issue with no label runs on the defaults, as today");
   const codex = chosenInputs({ env: { ...ENV, PENDULUM_EFFORT: "high" }, choice: { harness: "codex" } }).inputs;
   assert.deepEqual(pick(codex), { harness: "codex", model: "gpt-6.1-sol", subagentModel: "gpt-6.1-sol", reviewerModel: "gpt-6.3-astra" });
   assert.equal(codex.effort, "", "the env block's effort is its own harness's");
   assert.equal(codex.reviewerEffort, "high", "Codex's own reviewer effort");
-  const sonnet = chosenInputs({ env: ENV, choice: { model: "claude-sonnet-5-5" } }).inputs;
+  const sonnet = chosenInputs({ env: ENV, choice: { model: "claude-sonnet-5-5" }, ready: () => false }).inputs;
   assert.deepEqual(pick(sonnet), { harness: "claude", model: "claude-sonnet-5-5", subagentModel: "claude-sonnet-5-5", reviewerModel: "claude-fable-5-2" });
   // Two Objectives at once on one repository, on two worker models and one on another harness: no workflow edit.
   const runs = [{}, { model: "claude-haiku-5-5" }, { harness: "copilot" }].map((choice) => chosenInputs({ env: ENV, choice }).inputs);
@@ -116,7 +117,7 @@ test("local mode: harnessFor runs on the labels as the trust check takes them, a
   // The trust check itself is choiceTrusted (above), reached through objectiveInputs (objective-hosts.test.mjs).
   const src = readFileSync(join(import.meta.dirname, "..", "scripts", "local.mjs"), "utf8");
   const fn = src.slice(src.indexOf("  async harnessFor("));
-  assert.match(fn, /^ {2}async harnessFor\([^]*?\n {4}const chosen = await objectiveInputs\(\{ repo: this\.repo, issue, args, env, opts: this\.opts, gh: read \}\);\n {4}if \(!chosen\.ok\) return chosen;\n {4}const harness = chosen\.inputs\.harness;/);
+  assert.match(fn, /^ {2}async harnessFor\([^]*?\n {4}const chosen = await objectiveInputs\(\{ repo: this\.repo, issue, args, env, opts: this\.opts, gh: read(, [^\n]*)? \}\);\n {4}if \(!chosen\.ok\) return chosen;\n {4}const harness = chosen\.inputs\.harness;/);
 });
 
 test("harness version: each harness's pin, else the newest release at least 3 days old; an unreadable registry Blocks the stage", async () => {

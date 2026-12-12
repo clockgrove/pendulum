@@ -22,6 +22,7 @@ A few at most, each built from the figures as the JSON gives them, in four parts
    - On real Objectives: an A/B. Label each arm's Objectives `pendulum:experiment:<name>`, and set each arm's choice itself, by a label on each of its Objectives or the workflow setting:
      - `pendulum:model:<id>`: the worker, and its fix and answer passes (`PENDULUM_MODEL`);
      - `pendulum:reviewer-model:<id>`: the reviewer (`PENDULUM_REVIEWER_MODEL`);
+     - `pendulum:reviewer-harness:<name>`: the reviewer's harness (`PENDULUM_REVIEWER_HARNESS`);
      - `pendulum:subagent-model:<id>`: the implementer sub-agents (`PENDULUM_SUBAGENT_MODEL`);
      - `pendulum:harness:<name>`: `claude`, `codex` or `copilot` (`PENDULUM_HARNESS`; the models no label names become that harness's defaults).
 

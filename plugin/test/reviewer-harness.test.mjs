@@ -1,0 +1,130 @@
+// #1050: a review stage's reviewer calls on their own harness (by default Codex), its fix and answer passes on the work's.
+import "./temp.mjs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { REVIEWER_HARNESS_DEFAULT, REVIEWER_STAGE_ENV, chosenInputs, choiceOf, preparedHarnesses, ranWith, reviewerHarnessOf, reviewerOverlay, reviewerStageEnv, routeProblem } from "../scripts/lib/choice.mjs";
+import { choiceGate } from "../scripts/lib/objective-trust.mjs";
+import { installReviewer } from "../scripts/objective-harness.mjs";
+import { meterPass, scrubbedEnv, setStageBilling } from "../scripts/lib/harness.mjs";
+import { harnessCell } from "../../bench/lib/objective.mjs";
+import { stageModels } from "../scripts/local.mjs";
+
+const repo = { owner: "acme", name: "app", full: "acme/app" };
+const ENV = { GITHUB_REPOSITORY: "acme/app", PENDULUM_HARNESS: "claude" };
+const reviewer = (i) => ({ harness: i.harness, reviewerHarness: i.reviewerHarness, reviewerFrom: i.reviewerFrom, reviewerModel: i.reviewerModel, reviewerEffort: i.reviewerEffort, workReviewerModel: i.workReviewerModel });
+
+test("#1050 reviewerHarnessOf: a label, else the repository's setting, else Codex where it can run, else the work's harness", () => {
+  const never = () => assert.fail("a label or a setting is never weighed against the route");
+  assert.equal(REVIEWER_HARNESS_DEFAULT, "codex");
+  assert.deepEqual([reviewerHarnessOf({ label: "copilot", setting: "codex", workHarness: "claude", ready: never })].map((r) => [r.harness, r.from]), [["copilot", "label"]]);
+  assert.deepEqual([reviewerHarnessOf({ setting: "claude", workHarness: "codex", ready: never })].map((r) => [r.harness, r.from]), [["claude", "setting"]]);
+  const split = reviewerHarnessOf({ workHarness: "claude", ready: (h) => h === "codex" });
+  assert.deepEqual([split.harness, split.from, split.note], ["codex", "default", ""]);
+  const back = reviewerHarnessOf({ workHarness: "claude", ready: () => false });
+  assert.deepEqual([back.harness, back.from, !!back.note], ["claude", "work", true], "the default gives way, and the log says so");
+  assert.deepEqual([reviewerHarnessOf({ workHarness: "codex", ready: never }).harness], ["codex"], "Codex work: no split to weigh");
+});
+
+test("#1050 chosenInputs: the reviewer's model, effort and fallback are its own harness's; the work's reviewer model is kept for the decision calls", () => {
+  const split = chosenInputs({ env: ENV, ready: () => true });
+  assert.deepEqual(reviewer(split.inputs), { harness: "claude", reviewerHarness: "codex", reviewerFrom: "default", reviewerModel: "gpt-6.3-astra", reviewerEffort: "high", workReviewerModel: "claude-fable-5-2" });
+  assert.equal(split.inputs.reviewerFallback, null, "Codex has no fallback reviewer");
+  assert.equal(split.inputs.model, "claude-opus-5-5", "the fix and answer passes keep the work harness's model");
+  const back = chosenInputs({ env: ENV, ready: () => false });
+  assert.deepEqual(reviewer(back.inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
+  assert.equal(back.inputs.reviewerFallback.model, "claude-opus-5-5");
+  // The repository's reviewer_model and reviewer_effort are the work harness's: never another harness's, whoever chose it.
+  for (const extra of [{}, { PENDULUM_REVIEWER_HARNESS: "codex" }]) {
+    const own = chosenInputs({ env: { ...ENV, ...extra, PENDULUM_REVIEWER_MODEL: "claude-fable-5-2", PENDULUM_REVIEWER_EFFORT: "max" } });
+    assert.deepEqual([own.ok, own.inputs.reviewerModel, own.inputs.reviewerEffort], [true, "gpt-6.3-astra", "high"], "a Claude id never reaches Codex");
+  }
+  // A stage that runs no reviewer: the work harness's reviewer, the reviewer's own choice still checked.
+  assert.deepEqual(reviewer(chosenInputs({ env: ENV, reviewing: false }).inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
+  assert.equal(chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2" }, reviewing: false }).ok, false);
+  // A reviewer model label is checked against the reviewer's harness, not the work's.
+  const claudeOnCodex = chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2" } });
+  assert.equal(claudeOnCodex.ok, false);
+  const onClaude = chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2", reviewer_harness: "claude" } });
+  assert.deepEqual([onClaude.ok, onClaude.inputs.reviewerHarness, onClaude.inputs.reviewerModel], [true, "claude", "claude-fable-5-2"]);
+  assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "gemini" } }).ok, false, "a setting naming no harness Pendulum runs");
+});
+
+test("#1050 choiceOf reads the reviewer harness label; two of them or an unknown harness refuse", () => {
+  assert.deepEqual(choiceOf(["pendulum:reviewer-harness:Codex"]).choice, { reviewer_harness: "codex" });
+  assert.equal(choiceOf(["pendulum:reviewer-harness:codex", "pendulum:reviewer-harness:claude"]).ok, false);
+  assert.equal(choiceOf(["pendulum:reviewer-harness:gemini"]).ok, false);
+});
+
+test("#1050 routeProblem: a review stage needs both its harnesses prepared; a work stage its own", () => {
+  assert.deepEqual(preparedHarnesses(" Claude , codex,claude"), ["claude", "codex"]);
+  assert.equal(routeProblem("claude,codex", "claude", "codex"), null);
+  assert.equal(routeProblem("claude", "claude"), null);
+  assert.equal(routeProblem("", "claude", "codex"), null, "a route that prepares every harness alike");
+  assert.notEqual(routeProblem("claude", "claude", "codex"), null);
+  assert.notEqual(routeProblem("claude,codex", "copilot", "codex"), null);
+});
+
+test("#1050 choiceGate: the default reviewer harness only where the route prepared it; a label naming one it did not Blocks", async () => {
+  const gate = async (prepared, labels = ["pendulum:objective"], gh = {}) => {
+    const applied = [];
+    const g = await choiceGate({ repo, issue: 7, labels, env: { ...ENV, PENDULUM_STAGE_HARNESS: prepared }, pr: null, notify: "boss", opts: {}, apply: async (_, e) => applied.push(e), stage: "review", gh });
+    return { g, applied };
+  };
+  assert.equal((await gate("claude,codex")).g.inputs.reviewerHarness, "codex");
+  const back = await gate("claude");
+  assert.deepEqual([back.g.ok, back.g.inputs.reviewerHarness, back.g.inputs.reviewerFrom], [true, "claude", "work"]);
+  const by = { labelers: async (_, __, names) => Object.fromEntries(names.map((l) => [l, { at: "2026-12-11T10:00:00Z", actor: { login: "kirk", id: 1, type: "User" } }])), permission: async () => "admin" };
+  const named = await gate("claude", ["pendulum:objective", "pendulum:reviewer-harness:codex"], by);
+  assert.equal(named.g.ok, false);
+  assert.deepEqual([named.applied[0].exit, named.applied[0].cause], ["blocked", "setup"]);
+  // The work stage never weighs the reviewer against its route.
+  const work = await choiceGate({ repo, issue: 7, labels: ["pendulum:objective"], env: { ...ENV, PENDULUM_STAGE_HARNESS: "claude" }, pr: null, notify: "boss", opts: {}, apply: async () => assert.fail("no Block"), stage: "work", gh: {} });
+  assert.equal(work.ok, true);
+});
+
+test("#1050 the Action installs the reviewer's harness from the label, the setting, or Codex where its credential reached the job", () => {
+  const creds = (codex) => ({ PENDULUM_STAGE_CREDENTIALS: `claude=true,codex=${codex},copilot=false` });
+  assert.deepEqual([installReviewer({ work: "claude", env: creds(true) })].map((r) => [r.harness, r.from]), [["codex", "default"]]);
+  assert.deepEqual([installReviewer({ work: "claude", env: creds(false) })].map((r) => [r.harness, r.from]), [["claude", "work"]]);
+  assert.deepEqual([installReviewer({ work: "claude", label: "Copilot", env: creds(false) })].map((r) => [r.harness, r.from]), [["copilot", "label"]]);
+  // with: over the repository variable over the env block, each only when it names a harness.
+  const set = { ...creds(false), PENDULUM_INPUT_REVIEWER_HARNESS: "", PENDULUM_VARIABLE_REVIEWER_HARNESS: "nope", PENDULUM_REVIEWER_HARNESS: "copilot" };
+  assert.deepEqual([installReviewer({ work: "claude", env: set })].map((r) => [r.harness, r.from]), [["copilot", "setting"]]);
+  assert.equal(installReviewer({ work: "claude", env: { ...set, PENDULUM_VARIABLE_REVIEWER_HARNESS: "codex" } }).harness, "codex");
+});
+
+test("#1050 local mode hands the reviewer's own setup over as an overlay no child gets", () => {
+  const stage = { PATH: "/bin", CLAUDE_CONFIG_DIR: "/h/.claude-a", PENDULUM_LOCAL_SANDBOX: "{\"a\":1}", PENDULUM_STAGE_HARNESS: "claude" };
+  const mine = { PATH: "/bin", CODEX_HOME: "/h/.codex-b", PENDULUM_LOCAL_SANDBOX: "{\"b\":2}", PENDULUM_STAGE_HARNESS: "codex" };
+  const overlay = reviewerOverlay(stage, mine);
+  assert.deepEqual(overlay, { set: { CODEX_HOME: "/h/.codex-b", PENDULUM_LOCAL_SANDBOX: "{\"b\":2}" }, unset: ["CLAUDE_CONFIG_DIR"] });
+  const env = { ...stage, [REVIEWER_STAGE_ENV]: JSON.stringify(overlay) };
+  const on = reviewerStageEnv(env);
+  assert.deepEqual([on.CODEX_HOME, on.CLAUDE_CONFIG_DIR, on.PENDULUM_LOCAL_SANDBOX, on.PATH, REVIEWER_STAGE_ENV in on], ["/h/.codex-b", undefined, "{\"b\":2}", "/bin", false]);
+  // A child's env made from the stage's: the overlay comes from the stage's own env, and never reaches the child.
+  const child = scrubbedEnv(env);
+  assert.equal(REVIEWER_STAGE_ENV in child, false);
+  assert.equal(reviewerStageEnv(child, env).CODEX_HOME, "/h/.codex-b");
+  assert.deepEqual(reviewerStageEnv({ A: "1" }), { A: "1" }, "no overlay (a runner): the env as it is");
+  // The work account's quota is ranked on what the work harness runs in the review stage.
+  assert.deepEqual(stageModels(chosenInputs({ env: ENV, ready: () => true }).inputs, "review"), ["claude-fable-5-2", "claude-opus-5-5"]);
+});
+
+test("#1050 each harness's passes are billed by their own credential", () => {
+  setStageBilling("subscription");
+  setStageBilling("api", "codex");
+  const work = { harness: "claude", usd: 1 };
+  const review = { harness: "codex", usd: 2 };
+  meterPass({ harness: "claude" }).end(work);
+  meterPass({ harness: "codex" }).end(review);
+  assert.deepEqual([work.billing, review.billing], ["subscription", "api"]);
+});
+
+test("#1050 what ran names the reviewer's harness where it is not the work's", () => {
+  const split = chosenInputs({ env: ENV, ready: () => true }).inputs;
+  assert.equal(ranWith(split).reviewerHarness, "codex");
+  assert.equal("reviewerHarness" in ranWith(chosenInputs({ env: ENV, ready: () => false }).inputs), false);
+  const cell = (reviewerHarness) => harnessCell({ harness: "claude", models: { worker: "claude-opus-5-5", reviewer: "gpt-6.3-astra", reviewerHarness } });
+  assert.notEqual(cell("codex"), cell(null));
+  assert.equal(cell("claude"), cell(null), "the work's own harness is not named twice");
+});

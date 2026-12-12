@@ -37,7 +37,7 @@ import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
 import { appIdSetLine, appIdWhyText, learnAppId } from "./lib/app-id.mjs";
 import { AGENT_HOME, AGENT_USER, agentHomeProblem, agentLauncher } from "./lib/agent.mjs";
 import { parseUsage, promoCodex, unpricedCodex } from "./lib/usage.mjs";
-import { CHOICE_PREFIXES, HOST_PREFIX, hostsOf, resolveHarnessVersion } from "./lib/choice.mjs";
+import { CHOICE_PREFIXES, HOST_PREFIX, REVIEWER_HARNESS_DEFAULT, hostsOf, resolveHarnessVersion } from "./lib/choice.mjs";
 import { drive } from "./lib/steps.mjs";
 import { TRIAGE_MODEL, triageKey } from "./lib/triage.mjs";
 import { DRIFT_MODEL } from "./lib/drift.mjs";
@@ -172,12 +172,30 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
 }
 
 /**
+ * The reviewer's harness's credential (#1050) when it is another than the work's, checked as the work harness's is
+ * (credentialChecks). Pendulum's default reviewer harness with one missing is a WARN: its reviews run on the work
+ * harness then. One the repository's reviewer_harness names keeps its FAIL: those reviews Block.
+ */
+export async function reviewerCredentialChecks({ inputs, probe = false, local, env = process.env }) {
+  const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
+  if (rh === inputs.harness) return [];
+  const rows = (await credentialChecks({ inputs: { ...inputs, harness: rh }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
+  if (inputs.reviewerHarness) return rows;
+  return rows.map((c) => (c.status === "FAIL" ? WARN(c.name, `${c.detail}: Pendulum's default reviewer harness (${rh}) cannot run, so reviews run on ${inputs.harness}`, c.fix) : c));
+}
+
+/**
  * The repository's harness and models (the workflow's env block, or this shell's in local mode): its defaults, which an
  * Objective's harness and model labels override for that Objective alone (lib/choice.mjs).
  */
 export function defaultsCheck(inputs) {
   const m = (v) => v || `${inputs.harness}'s own default`;
-  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}, reviewer ${m(inputs.reviewerModel)}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
+  // The reviewer's harness (#1050): the repository's reviewer_harness, else Pendulum's default where its credential reaches
+  // the review stage; on another harness than the work's, the reviewer's model is that harness's own default unless the
+  // repository's reviewer_harness chose it (its reviewer_model then goes with it).
+  const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
+  const reviewer = rh === inputs.harness ? `reviewer ${m(inputs.reviewerModel)}` : `reviewer on ${rh}${inputs.reviewerHarness ? "" : ` (Pendulum's default; on ${inputs.harness} where no ${rh} credential reaches the review)`} with ${inputs.reviewerHarness && inputs.reviewerModel ? inputs.reviewerModel : `${rh}'s own default`}, its fix and answer passes on ${inputs.harness}`;
+  return PASS("defaults", `harness ${inputs.harness}, worker ${m(inputs.model)}, sub-agents ${m(inputs.subagentModel)}, ${reviewer}: the repository's defaults; an Objective overrides any of them for itself with a ${Object.values(CHOICE_PREFIXES).map((p) => `${p}<${p === CHOICE_PREFIXES.harness ? "name" : "id"}>`).join(", ")} label (docs/USAGE.md); one on another harness needs that harness's credential too, and Blocks naming it when it is missing`);
 }
 
 /**
@@ -2016,8 +2034,9 @@ export async function setupFilesCheck({ inputs, checkout, list = protectedPaths(
 /**
  * The harness CLI version each harness installs off local mode, and why (choice.mjs resolveHarnessVersion over
  * harness_version and harness_min_age_days, `registry` the npm registry's documents): one row per harness. None chosen
- * is a FAIL for the workflow's harness (`workflowHarness`), whose stages Block on it, and a WARN for the others, which
- * Block only an Objective whose label or override picks them. Local mode runs this machine's own CLIs and installs none.
+ * is a FAIL for the workflow's harness (`workflowHarness`) and the repository's reviewer_harness (#1050), whose stages
+ * Block on it, and a WARN for the others, which Block only an Objective whose label or override picks them (Pendulum's
+ * default reviewer harness gives way to the work's). Local mode runs this machine's own CLIs and installs none.
  */
 export async function harnessVersionChecks({ inputs, workflowHarness: own = workflowHarness(), registry, now } = {}) {
   const rows = [];
@@ -2025,7 +2044,7 @@ export async function harnessVersionChecks({ inputs, workflowHarness: own = work
     const r = await resolveHarnessVersion({ harness: h, pkg: c.pkg, spec: inputs.harnessVersion, workflowHarness: own, minAgeDays: inputs.harnessMinAgeDays, ...(registry ? { registry } : {}), ...(now ? { now } : {}) });
     const name = `harness version (${h})`;
     if (r.version) rows.push(PASS(name, `${c.pkg}@${r.version}: ${r.why}`));
-    else rows.push((h === own ? FAIL : WARN)(name, r.problem.reason, r.problem.fix));
+    else rows.push((h === own || h === inputs.reviewerHarness ? FAIL : WARN)(name, r.problem.reason, r.problem.fix));
   }
   return rows;
 }
@@ -2839,6 +2858,7 @@ async function main() {
   const { wf, committed, env, stage, inputs, layers, listed, checks: source } = await doctorSettings({ args, checkout, repo, token, varsToken, committed: found, local });
   const results = [defaultsCheck(inputs), ...(previous ? [FAIL("key folder", previous, `mv ${join(homedir(), ".config", PREVIOUS_NAME)} ${pendulumKeyDir(homedir())}`)] : []), ...(linked ? [linked] : []), ...source, ...settingsRows(layers, { verbose: !!args.verbose }), timeZoneCheck(stage), ...ownerLimitChecks({ inputs, local, stage })];
   results.push(...(await credentialChecks({ inputs, probe: !!args.probe, local })));
+  results.push(...(await reviewerCredentialChecks({ inputs, probe: !!args.probe, local })));
   results.push(...workerSecretChecks({ inputs, env }));
   results.push(...gatewayRelayChecks({ inputs, env }));
   results.push(...localDomainChecks({ inputs, env, local }));

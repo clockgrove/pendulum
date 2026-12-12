@@ -5,13 +5,13 @@
 // objectiveSha), so one added, removed or changed after the plan stops the Objective like an edit.
 // A `pendulum:host:<host>` label (#278) opens one more network host to that Objective's sandboxes alone, under the same
 // rule: it counts once a person who can push applied it, and the plan's record covers it.
-import { DEFAULTS, resolveInputs } from "./inputs.mjs";
+import { DEFAULTS, MODEL_DEFAULTS, resolveInputs } from "./inputs.mjs";
 import { CODEX_PRICES, bareModel, codexRow } from "./usage.mjs";
 import { isSandboxHost, wildcardRefusal } from "./local.mjs";
 
 export const HARNESSES = ["claude", "codex", "copilot"];
 /** Each choice's label prefix, keyed by the input it overrides; the rest of the name is the harness or the model id. */
-export const CHOICE_PREFIXES = Object.freeze({ harness: "pendulum:harness:", model: "pendulum:model:", subagent_model: "pendulum:subagent-model:", reviewer_model: "pendulum:reviewer-model:" });
+export const CHOICE_PREFIXES = Object.freeze({ harness: "pendulum:harness:", model: "pendulum:model:", subagent_model: "pendulum:subagent-model:", reviewer_model: "pendulum:reviewer-model:", reviewer_harness: "pendulum:reviewer-harness:" });
 /**
  * GitHub's limit on a label name's length, which it enforces itself when the label is made: an id fits in 50 less its
  * prefix (33 for a harness, 35 for a worker model, 26 for a sub-agent or reviewer model). USAGE.md says so.
@@ -39,7 +39,7 @@ export const EXPERIMENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,29}$/;
 export const isExperimentLabel = (name) => typeof name === "string" && name.toLowerCase().startsWith(EXPERIMENT_PREFIX) && EXPERIMENT_NAME.test(name.slice(EXPERIMENT_PREFIX.length));
 
 /** The words a reason uses for each choice. */
-const WHAT = { harness: "harness", model: "worker model", subagent_model: "sub-agent model", reviewer_model: "reviewer model" };
+const WHAT = { harness: "harness", model: "worker model", subagent_model: "sub-agent model", reviewer_model: "reviewer model", reviewer_harness: "reviewer harness" };
 const tick = (s) => `\`${s}\``;
 
 /**
@@ -70,10 +70,10 @@ export function choiceOf(names = []) {
     if (list.length > 1) return { ok: false, labels, reason: `the issue has ${list.length} ${WHAT[kind]} labels (${list.map(tick).join(", ")}), so Pendulum cannot tell which one this Objective runs on`, fix: "Keep one of them, then resume through Draft." };
     const value = list[0].slice(CHOICE_PREFIXES[kind].length).trim();
     if (!value) return { ok: false, labels, reason: `${tick(list[0])} names no ${WHAT[kind]}`, fix: `Name one after the prefix (${tick(`${CHOICE_PREFIXES[kind]}<${kind === "harness" ? "name" : "id"}>`)}) or remove the label, then resume through Draft.` };
-    if (kind === "harness") {
+    if (kind === "harness" || kind === "reviewer_harness") {
       const h = value.toLowerCase();
-      if (!HARNESSES.includes(h)) return { ok: false, labels, reason: `${tick(list[0])} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: `Use \`pendulum:harness:claude\`, \`pendulum:harness:codex\` or \`pendulum:harness:copilot\`, then resume through Draft.` };
-      choice.harness = h;
+      if (!HARNESSES.includes(h)) return { ok: false, labels, reason: `${tick(list[0])} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: `Use ${HARNESSES.map((x) => tick(`${CHOICE_PREFIXES[kind]}${x}`)).join(", ")}, then resume through Draft.` };
+      choice[kind] = h;
     } else choice[kind] = value;
   }
   return { ok: true, choice, labels };
@@ -127,8 +127,61 @@ export function modelProblem(harness, model, { gateway = false } = {}) {
   return { reason: `no harness ${tick(harness)}`, fix: `Use one of ${HARNESSES.join(", ")}.` };
 }
 
+/**
+ * The harness a review stage's reviewer calls run on when neither a `pendulum:reviewer-harness:` label nor the repository's
+ * reviewer_harness names one (#1050): the work on one vendor's model, its review on another's.
+ */
+export const REVIEWER_HARNESS_DEFAULT = "codex";
+
+/**
+ * The harness the reviewer calls run on (#1050): the review pass, the foundation pass, the reviewer's rerun and the
+ * finding check. The fix, answer and validation passes and the decision calls stay on the work harness. The label's
+ * (`label`, choiceOf's reviewer_harness), else the repository's reviewer_harness (`setting`), else
+ * REVIEWER_HARNESS_DEFAULT; the default alone gives way to the work harness (`workHarness`) where it cannot run (`ready`
+ * false: no credential or CLI for it on this route), and `note` says so for the stage's log. {harness, from, note}:
+ * `from` is "label", "setting", "default" or "work" (the default gave way).
+ */
+export function reviewerHarnessOf({ label = "", setting = "", workHarness, ready = () => true }) {
+  if (label) return { harness: label, from: "label", note: "" };
+  if (setting) return { harness: setting, from: "setting", note: "" };
+  const d = REVIEWER_HARNESS_DEFAULT;
+  if (d === workHarness || ready(d)) return { harness: d, from: "default", note: "" };
+  return { harness: workHarness, from: "work", note: `review: ${d}, Pendulum's default reviewer harness, cannot run here (no credential or CLI for it), so the reviewer runs on ${workHarness}, the work's harness` };
+}
+
+/**
+ * Local mode's hand-over of the reviewer's own harness setup to a review stage (#1050): what the env its reviewer calls
+ * run on changes from the stage's own (the reviewer harness's sandbox settings, outer sandbox, login folder and account),
+ * as {set, unset}. A control variable (inputs.mjs PENDULUM_CONTROL_KEYS): no child ever gets it.
+ */
+export const REVIEWER_STAGE_ENV = "PENDULUM_REVIEWER_STAGE_ENV";
+const OVERLAY_KEEP = new Set([REVIEWER_STAGE_ENV, "PENDULUM_STAGE_HARNESS"]);
+
+/** What `reviewer` (the reviewer harness's stage env) changes from `stage` (the stage's own): {set, unset}. */
+export function reviewerOverlay(stage, reviewer) {
+  const set = Object.fromEntries(Object.entries(reviewer).filter(([k, v]) => !OVERLAY_KEEP.has(k) && stage[k] !== v));
+  const unset = Object.keys(stage).filter((k) => !OVERLAY_KEEP.has(k) && !(k in reviewer));
+  return { set, unset };
+}
+
+/**
+ * The env a review stage reads its reviewer's credential from and starts its reviewer calls from (#1050): `base` (the
+ * stage's process env, or a child's env made from it) with the overlay local mode handed the stage in `from`
+ * (REVIEWER_STAGE_ENV, reviewerOverlay) applied, or a copy of `base` where none was handed (a runner, where each
+ * harness's setup is the call's own: harness.mjs claudeRunner, codexRunner, copilotRunner). Never the overlay itself.
+ */
+export function reviewerStageEnv(base, from = base) {
+  const out = { ...base };
+  delete out[REVIEWER_STAGE_ENV];
+  const raw = from[REVIEWER_STAGE_ENV];
+  if (!raw) return out;
+  const { set = {}, unset = [] } = JSON.parse(raw);
+  for (const k of unset) delete out[k];
+  return { ...out, ...set };
+}
+
 /** The inputs an Objective's choice sets (inputs.mjs resolveInputs): its harness, and the models and efforts that go with it. */
-export const CHOSEN_FIELDS = ["harness", "model", "effort", "subagentModel", "reviewerModel", "reviewerEffort", "reviewerFallback"];
+export const CHOSEN_FIELDS = ["harness", "model", "effort", "subagentModel", "reviewerModel", "reviewerEffort", "reviewerFallback", "reviewerHarness", "reviewerFrom", "workReviewerModel"];
 
 /** The settings that belong to a harness: a switch of harness takes the new one's own defaults for each. */
 const HARNESS_BOUND = ["model", "subagent_model", "reviewer_model", "reviewer_effort", "effort"];
@@ -141,8 +194,14 @@ const FIELD = { model: "model", subagent_model: "subagentModel", reviewer_model:
  * set for the run's; one naming the workflow's own harness (PENDULUM_HARNESS) keeps the env block's. Returns {ok, inputs} (the CHOSEN_FIELDS only), or {ok: false, reason, fix} naming the label,
  * or the harness label whose defaults these are, when the harness cannot run a model (modelProblem). `gateway`: whether
  * Codex has the Vercel AI Gateway key, when `env` no longer holds it (the launcher).
+ * The reviewer's harness (#1050, reviewerHarnessOf over `ready`, whether a harness can run on this route) goes in
+ * `reviewerHarness`, with `reviewerFrom`; on another harness than the work's, the reviewer's model, effort and fallback
+ * are that harness's (reviewerOn), its model checked against it, and `workReviewerModel` keeps the work harness's
+ * reviewer model, which the stage's decision calls run on. `note`: the default reviewer harness gave way, for the log.
+ * `reviewing` false (a stage that runs no reviewer: the work stage) checks the reviewer's choice the same, so a bad one
+ * Blocks before any spend, but hands back the work harness's reviewer fields: that stage's agent files and record.
  */
-export function chosenInputs({ args = {}, env = process.env, choice = {}, gateway } = {}) {
+export function chosenInputs({ args = {}, env = process.env, choice = {}, gateway, ready = () => true, reviewing = true } = {}) {
   const base = resolveInputs({ args, env });
   const switched = !!choice.harness && choice.harness !== base.harness;
   // The run's harness's models and efforts are not the chosen harness's: a run's own (a flag, `with:`) always go; the
@@ -153,14 +212,43 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const keep = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !bound(k)));
   const r = resolveInputs({ args: { ...keep(args), ...choice }, env: keep(env) });
   const viaGateway = gateway ?? !!r.codexVercelGatewayKey;
+  const setting = base.reviewerHarness;
+  if (setting && !HARNESSES.includes(setting)) return { ok: false, reason: `reviewer_harness ${tick(setting)} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: "Set PENDULUM_REVIEWER_HARNESS in .github/workflows/pendulum.yml (or the repository variable of that name) to claude, codex or copilot, or remove it; then resume through Draft." };
+  const rh = reviewerHarnessOf({ label: choice.reviewer_harness, setting, workHarness: r.harness, ready });
+  const split = rh.harness !== r.harness;
+  const reviewer = split ? reviewerOn(rh, { choice }) : { reviewerModel: r.reviewerModel, reviewerEffort: r.reviewerEffort, reviewerFallback: r.reviewerFallback };
   for (const kind of Object.keys(FIELD)) {
+    // A reviewer on its own harness: its model label is checked against that harness, below.
+    if (split && kind === "reviewer_model") continue;
     const m = choice[kind] || (switched ? r[FIELD[kind]] : "");
     if (!m) continue;
     const p = modelProblem(r.harness, m, { gateway: viaGateway });
     const label = choice[kind] ? `${CHOICE_PREFIXES[kind]}${m}` : `${CHOICE_PREFIXES.harness}${choice.harness}`;
     if (p) return { ok: false, reason: `${tick(label)} asks ${r.harness} for a model it cannot run here${choice[kind] ? "" : ` (its ${WHAT[kind]}, ${tick(m)})`}: ${p.reason}`, fix: `${p.fix} Then resume through Draft.` };
   }
-  return { ok: true, inputs: Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, r[k]])) };
+  if (split && reviewer.reviewerModel) {
+    const p = modelProblem(rh.harness, reviewer.reviewerModel, { gateway: viaGateway });
+    const label = choice.reviewer_model ? `${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}` : rh.from === "label" ? `${CHOICE_PREFIXES.reviewer_harness}${rh.harness}` : "";
+    const who = label ? tick(label) : `The reviewer harness ${tick(rh.harness)} (${rh.from === "setting" ? "reviewer_harness" : "Pendulum's default"})`;
+    if (p) return { ok: false, reason: `${who} asks ${rh.harness} for a reviewer model it cannot run here (${tick(reviewer.reviewerModel)}): ${p.reason}`, fix: `${p.fix} Then resume through Draft.` };
+  }
+  const work = { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, r[k]])), workReviewerModel: r.reviewerModel };
+  if (!reviewing) return { ok: true, inputs: { ...work, reviewerHarness: r.harness, reviewerFrom: "work" }, note: "" };
+  return { ok: true, inputs: { ...work, ...reviewer, reviewerHarness: rh.harness, reviewerFrom: rh.from }, note: rh.note };
+}
+
+/**
+ * The reviewer's model, effort and fallback on a harness other than the work's: a `pendulum:reviewer-model:` label's
+ * model, else that harness's own defaults (MODEL_DEFAULTS). The repository's reviewer_model and reviewer_effort are the
+ * work harness's (setup writes them for it), so they never reach another harness.
+ */
+function reviewerOn(rh, { choice }) {
+  const md = MODEL_DEFAULTS[rh.harness] || {};
+  return {
+    reviewerModel: choice.reviewer_model || md.reviewer_model || md.model || "",
+    reviewerEffort: md.reviewer_effort || "",
+    reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
+  };
 }
 
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -264,21 +352,31 @@ export function versionProblem(raw) {
 /**
  * Why a stage cannot run on `harness` where its route prepared another (`prepared`: PENDULUM_STAGE_HARNESS, the harness the
  * Action installed, the launcher gave the sandbox the credential of, or the local loop set the sandbox up for), or null.
+ * A review stage names its reviewer's harness too (`reviewerHarness`, #1050): both must be among those prepared.
  */
-export function routeProblem(prepared, harness) {
-  const p = String(prepared ?? "").trim().toLowerCase();
-  if (!p || p === harness) return null;
-  return { reason: `this stage was prepared for ${p} (its CLI, credential and sandbox) but the Objective now runs on ${harness}: its harness label changed while the stage started`, fix: "Resume through Draft: the next stage is prepared for the harness the labels name." };
+export function routeProblem(prepared, harness, reviewerHarness = null) {
+  const have = preparedHarnesses(prepared);
+  if (!have.length) return null;
+  const missing = [...new Set([harness, reviewerHarness].filter(Boolean))].filter((h) => !have.includes(h));
+  if (!missing.length) return null;
+  return { reason: `this stage was prepared for ${have.join(" and ")} (its CLI, credential and sandbox) but the Objective now runs on ${missing.join(" and ")}: its harness label changed while the stage started`, fix: "Resume through Draft: the next stage is prepared for the harness the labels name." };
 }
 
 /**
+ * The harnesses a stage's route prepared (PENDULUM_STAGE_HARNESS: one, or for a review stage whose reviewer runs on
+ * another harness, #1050, both, comma separated), lower case; none on a route that prepares every harness alike.
+ */
+export const preparedHarnesses = (prepared) => [...new Set(String(prepared ?? "").toLowerCase().split(",").map((h) => h.trim()).filter(Boolean))];
+
+/**
  * What a stage records of the harness, models and reasoning efforts it ran and the hosts its labels opened (the usage
- * record's `ran`, the progress comment's harness line), and in local mode the account it ran on (`account`:
+ * record's `ran`, the progress comment's harness line), the reviewer's harness where it is not the work's
+ * (`reviewerHarness`, #1050), and in local mode the account it ran on (`account`:
  * PENDULUM_STAGE_ACCOUNT, accounts.mjs), by name only.
  */
 export const ranWith = (inputs, labels = [], account = null) => {
   const h = hostsOf(labels);
-  return { harness: inputs.harness, worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: inputs.reviewerModel || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, reviewerEffort: inputs.reviewerEffort || null, ...(stageAccountName(account) ? { account } : {}) };
+  return { harness: inputs.harness, ...(inputs.reviewerHarness && inputs.reviewerHarness !== inputs.harness ? { reviewerHarness: inputs.reviewerHarness } : {}), worker: inputs.model || null, subagent: inputs.subagentModel || null, reviewer: inputs.reviewerModel || null, labels: choiceLabels(labels), hosts: h.ok ? h.hosts : [], effort: inputs.effort || null, reviewerEffort: inputs.reviewerEffort || null, ...(stageAccountName(account) ? { account } : {}) };
 };
 /**
  * The three models of a stage's `ran` (ranWith), each as `seen` has it where `seen` has the role (usage.mjs copilotRan:

@@ -14,7 +14,7 @@ import { log } from "./inputs.mjs";
 import { keptLine } from "./edit-check.mjs";
 import { activationEvents, RESUME_OBJECTIVE } from "./activation.mjs";
 import { goTrust, labelTrust } from "./stop.mjs";
-import { choiceLabels, choiceOf, chosenInputs, foundationLabel, hostsOf, hostsProblem, isChoiceLabel, routeProblem, versionProblem } from "./choice.mjs";
+import { choiceLabels, choiceOf, chosenInputs, foundationLabel, hostsOf, hostsProblem, isChoiceLabel, preparedHarnesses, routeProblem, versionProblem } from "./choice.mjs";
 import { planComment, planTextMarker, stampPlan } from "./handoff.mjs";
 import { waitOnAccounts } from "./account-wait.mjs";
 import { ACCOUNT_LABEL_PREFIX, NO_ACCOUNT, accountLabelNote, routeAccount, routeAccounts, routeAutoAccounts, routeTwoLine } from "./accounts.mjs";
@@ -178,7 +178,7 @@ export async function authorGate({ repo, issue, issueData, pr = null, notify, op
 }
 
 /** The Blocked reason and fix when the Objective's text changed after its plan was made (planGate). */
-export const EDITED_REASON = "the Objective's title, body or harness, model and host labels (`pendulum:harness:`, `pendulum:model:`, `pendulum:subagent-model:`, `pendulum:reviewer-model:`, `pendulum:host:`) changed after its plan was made, and its plan and code follow the earlier ones, so Pendulum does not go on with the two mixed";
+export const EDITED_REASON = "the Objective's title, body or harness, model and host labels (`pendulum:harness:`, `pendulum:model:`, `pendulum:subagent-model:`, `pendulum:reviewer-model:`, `pendulum:reviewer-harness:`, `pendulum:host:`) changed after its plan was made, and its plan and code follow the earlier ones, so Pendulum does not go on with the two mixed";
 export const EDITED_FIX = `To work from the issue as it is now, ${RESUME_OBJECTIVE}. The worker makes its plan again from the current text and harness, model and host labels, on the same branch and PR.`;
 
 /** Pendulum's own login, read once (logic.mjs selfLogin): unknown, no plan comment could be told apart, so a stage stops. */
@@ -441,16 +441,17 @@ export async function foundationTrusted(repo, issue, names, opts, gh = {}) {
 /**
  * The inputs an Objective runs on before any stage starts (the launcher, the local loop): its labels read now,
  * choiceTrusted, then choice.mjs chosenInputs over `args` and `env` (`gateway`: whether Codex has the Vercel AI Gateway key, when
- * `env` no longer holds it). {ok, inputs, labels, hosts, names} or {ok: false, reason, fix}: `hosts` those its approved
+ * `env` no longer holds it; `ready`, whether a harness can run on this route, for Pendulum's default reviewer harness,
+ * #1050). {ok, inputs, labels, hosts, names, choice, note} or {ok: false, reason, fix}: `hosts` those its approved
  * host labels open (local mode's loop sets the stage's sandboxes up with them), `names` every label the read found.
  * `gh` (issue, labelers, permission) is a test's own.
  */
-export async function objectiveInputs({ repo, issue, args = {}, env = process.env, opts, gateway, gh = {} }) {
+export async function objectiveInputs({ repo, issue, args = {}, env = process.env, opts, gateway, gh = {}, ready }) {
   const names = ((await (gh.issue ?? getIssue)(repo, issue, opts))?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
   const t = await choiceTrusted(repo, issue, names, opts, gh);
   if (!t.ok) return t;
-  const c = chosenInputs({ args, env, choice: t.choice, gateway });
-  return c.ok ? { ...c, labels: t.labels, hosts: t.hosts, names } : c;
+  const c = chosenInputs({ args, env, choice: t.choice, gateway, ready });
+  return c.ok ? { ...c, labels: t.labels, hosts: t.hosts, names, choice: t.choice } : c;
 }
 
 /**
@@ -555,9 +556,16 @@ const ROUTE_PIN_FIX = `Have a person who can push remove the account label or ap
 
 export async function choiceGate({ repo, issue, labels, args = {}, env = process.env, pr = null, notify, opts, apply, before = null, stage, gh }) {
   const t = await choiceTrusted(repo, issue, labels, opts, gh);
-  const c = t.ok ? chosenInputs({ args, env, choice: t.choice }) : t;
-  const refusal = c.ok ? routeProblem(env.PENDULUM_STAGE_HARNESS, c.inputs.harness) || versionProblem(env.PENDULUM_STAGE_VERSION_PROBLEM) || hostsProblem(env.PENDULUM_STAGE_HOSTS, t.hosts) : c;
-  if (!refusal) return { ...c, labels: t.labels, hosts: t.hosts, foundation: t.foundation };
+  // A review stage's reviewer may run on another harness than its work (#1050): Pendulum's default reviewer harness only
+  // where the route prepared it (PENDULUM_STAGE_HARNESS; a route that names none prepares every harness alike), else the
+  // reviewer stays on the work harness; a label or setting naming one the route did not prepare Blocks (routeProblem).
+  const prepared = preparedHarnesses(env.PENDULUM_STAGE_HARNESS);
+  const ready = stage === "review" && prepared.length ? (h) => prepared.includes(h) : () => true;
+  // A stage that runs no reviewer keeps the work harness's reviewer fields (its agent files, its record).
+  const c = t.ok ? chosenInputs({ args, env, choice: t.choice, ready, reviewing: stage === "review" }) : t;
+  const refusal = c.ok ? routeProblem(env.PENDULUM_STAGE_HARNESS, c.inputs.harness, stage === "review" ? c.inputs.reviewerHarness : null) || versionProblem(env.PENDULUM_STAGE_VERSION_PROBLEM) || hostsProblem(env.PENDULUM_STAGE_HOSTS, t.hosts) : c;
+  if (!refusal && stage === "review" && c.note) log(c.note);
+  if (!refusal) return { ...c, labels: t.labels, hosts: t.hosts, foundation: t.foundation, choice: t.choice };
   if (before) await before();
   await apply(repo, { issue, pr, exit: "blocked", reason: refusal.reason, fix: refusal.fix, cause: "setup", notify, stage }, opts);
   return { ok: false, reason: refusal.reason };
