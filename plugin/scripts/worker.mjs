@@ -24,7 +24,7 @@ import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolv
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
 import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
-import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
+import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective } from "./lib/stop.mjs";
@@ -795,6 +795,9 @@ async function main() {
   // 3. Branch, plugin, git identity. Pendulum's git runs only in its own mirror (lib/outbox.mjs); what the agent's
   // checkout needs (the default branch, the Objective's branch, Pendulum's rebase) reaches it as a bundle, and every git
   // command there runs in the agent's sandbox (backend.mjs sandbox.git).
+  // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep): the mirror, the
+  // branch and a Git LFS download can take many minutes, and an Objective marked Running showed nothing meanwhile.
+  const preparing = await checkoutStep(progress);
   const repoData = await getRepo(repo, token);
   const defaultBranch = repoData.default_branch || "main";
   const branch = `pendulum/${issue}`;
@@ -808,6 +811,7 @@ async function main() {
     outbox.beforePush = () => beforeExit?.();
   } catch (e) {
     if (e.code !== "ref-collision") throw e;
+    preparing.end();
     log(e.message);
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
     await finish("blocked", e.message);
@@ -854,6 +858,7 @@ async function main() {
       : await putOn();
   } catch (e) {
     if (e?.code !== "clone-clean") throw e;
+    preparing.end();
     log(e.message);
     await applyExit(repo, { maxParts: inputs.maxParts, issue, pr: null, exit: "blocked", reason: e.message, cause: "setup", notify: inputs.notify, stage: "branch" }, token);
     await finish("blocked", e.message);
@@ -864,7 +869,8 @@ async function main() {
   if (continued) log(`continuing the work pass paused in ${continued.from} on its kept checkout${continued.carry ? `, in a fresh session (${continued.carry})` : ""}`);
   log(`branch ${branch} from ${defaultBranch}@${base.slice(0, 7)}${resumed ? " (existing branch resumed)" : ""}`);
   // Git LFS before any harness: filters set up in the checkout, the branch's objects handed over (outbox.mjs lfsSetup).
-  const lfs = await outbox.lfsSetup(resumed ? outbox.expected() : base, { timeoutMs: remainingMs(deadlineAt) });
+  const lfs = await outbox.lfsSetup(resumed ? outbox.expected() : base, { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
+  preparing.end();
   // Pendulum's own git work on the checkout is done: locally its git state is recorded, and checked before each harness start.
   backend(childBase).sandbox.pinGitState(childBase);
   // A runner's harness: the same state, put back before each start (lib/claude-runner.mjs), since the repository's
@@ -932,7 +938,8 @@ async function main() {
       rebasedTo = await outbox.rebase(botWho);
       rebaseConflict = !rebasedTo;
       rebaseStage = { conflict: rebaseConflict };
-      // Before the stage's first progress write: its card is a Rebase's from that write on.
+      // Its card is a Rebase's from its next write on: posted at the stage's start (#1072), it read Work while the
+      // checkout was prepared, since only the mirror says whether the branch is behind.
       progress.rebaseStage();
       // Validation runs on it.
       if (rebasedTo) await takeRebase(rebasedTo);

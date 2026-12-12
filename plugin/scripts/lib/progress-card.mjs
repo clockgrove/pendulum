@@ -78,6 +78,18 @@ const time = (v) => (Number.isFinite(v) ? v : null);
 const code = (v) => (typeof v === "string" && /^[a-z][a-z-]{0,30}$/.test(v) ? v : null);
 const tally = (v) => (v && typeof v === "object" ? { a: count(v.proven ?? v.resolved), of: count(v.of), off: count(v.failed ?? v.unjudged) } : null);
 const clip = (s, max) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+const bytes = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+/** Bytes as whole megabytes (1,048,576 bytes each, as git-lfs and `du -m` count them), at least 1 for any byte. */
+const megabytes = (n) => (n > 0 ? Math.max(1, Math.round(n / 1048576)) : 0).toLocaleString("en-US");
+/**
+ * A checkout step's Git LFS download in words (#1072): "430 of 993 MB" while it runs or when it ended short, "993 MB"
+ * once all of it arrived; null with no total yet or nothing to download.
+ */
+export function lfsWords(e) {
+  if (!e || !(e.lfsTotal > 0)) return null;
+  const done = Math.min(e.lfsDone ?? 0, e.lfsTotal);
+  return done >= e.lfsTotal ? `${megabytes(e.lfsTotal)} MB` : `${megabytes(done)} of ${megabytes(e.lfsTotal)} MB`;
+}
 const firstClause = (s) => String(s ?? "").split(/[;:(]/)[0].trim();
 
 /**
@@ -93,6 +105,9 @@ export function stepOf(step, t, line = "") {
   switch (s.step) {
     case "setup":
       Object.assign(e, { first: s.first === true, installFailed: s.installFailed === true, session: text(s.session, 400), resumed: s.resumed === true, unpriced: text(s.unpriced, 600), account: text(s.account, 600) });
+      // The stage's first step (#1072, session.mjs checkoutStep): its checkout prepared, and the Git LFS download's
+      // bytes done of its total once known (null before; a total of 0: nothing to download).
+      Object.assign(e, { checkout: s.checkout === true, lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
       break;
     case "edit":
       e.kept = s.kept === true;
@@ -312,6 +327,8 @@ function rowDetail(r, { at, max, data }) {
   switch (r.kind) {
     case "setup":
       if (ev.some((e) => e.first)) w.push("first clone on this machine");
+      // What the stage's checkout step downloaded (#1072): all of it, or how much of it when the download ended short.
+      if (ev.some((e) => e.checkout && e.lfsTotal > 0)) w.push(`${lfsWords(last((e) => e.checkout && e.lfsTotal > 0))} of Git LFS files downloaded`);
       if (ev.some((e) => e.installFailed)) w.push("install failed; the agent finishes it");
       break;
     case "build":
@@ -534,7 +551,9 @@ export const nowRecord = (now) => (now ? `\n${recordLine("now", { step: now.step
 /** The words of the Now row's step, its model and what its agent last reported. */
 function nowWords(d) {
   const c = d.current;
-  const [, doing] = ROWS[c.kind];
+  // The stage's first step names itself: its checkout is prepared, with the Git LFS download's size once known (#1072).
+  const lfs = c.checkout ? lfsWords(c) : null;
+  const doing = c.checkout ? `preparing the checkout${lfs ? ` · downloading Git LFS files, ${lfs}` : ""}` : ROWS[c.kind][1];
   const model = d.snapNow?.model ? modelName(d.snapNow.model) : c.model ? modelName(c.model) : null;
   const s = d.snapNow?.snap;
   // What the step's agent last reported (its run's activity snapshot), else how long the step has run. An ended run's

@@ -90,6 +90,7 @@ import {
   postHandedOff,
   isValidated,
   progressReporter,
+  checkoutStep,
   remainingMs,
   ownReviewIds,
   unaddressedReviewComments,
@@ -1715,6 +1716,8 @@ async function main() {
   // token; locally nothing.
   const childBase = scrubbedEnv(process.env, { CI: "true", TMPDIR: access.agent ? access.agent.tmp : tmp.agent, ...branchIdentity(branch) });
   const srt = srtConfined(inputs.harness, process.env);
+  // The progress card, on the issue before the checkout is prepared (#1072, session.mjs checkoutStep).
+  const preparing = await checkoutStep(progress);
   const outbox = await openOutbox({ branch, defaultBranch, checkout, remote: `https://github.com/${repo.full}.git`, token: keeper.getter, agentEnv: childBase, seed: access.agent ? join(pendulumTree, ".git") : null, local: backend().name === "local", sandboxed: true, srt, protectedList, toolchain: setupPaths(inputs, { env: process.env, roots: [checkout] }), toolchainPaths: inputs.toolchainPaths, setup: inputs.setup, setupContext: { env: process.env, roots: [checkout] }, deadlineAt, base: tmp.pendulum });
   // Before each push, the issue once more: a stopped or restarted Objective pushes nothing (stop.mjs confirmRunning).
   outbox.beforePush = () => beforeExit?.();
@@ -1728,7 +1731,8 @@ async function main() {
   const onBranch = await outbox.putOn(`refs/remotes/origin/${branch}`);
   if (onBranch.code !== 0) throw commandFailed(`the checkout could not be put on ${branch}`, { code: onBranch.code, stderr: onBranch.error });
   // Git LFS before validation and any fix pass: filters set up in the checkout, the branch's objects handed over.
-  const lfs = await outbox.lfsSetup(outbox.expected(), { timeoutMs: remainingMs(deadlineAt) });
+  const lfs = await outbox.lfsSetup(outbox.expected(), { timeoutMs: remainingMs(deadlineAt), onProgress: preparing.onProgress });
+  preparing.end();
   // Pendulum's own git work on the checkout is done: locally its git state is recorded, and checked before each harness start.
   backend(childBase).sandbox.pinGitState(childBase);
   // A runner's harness: the same state, put back before each start (lib/claude-runner.mjs), since the repository's

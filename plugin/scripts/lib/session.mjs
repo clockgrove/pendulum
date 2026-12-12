@@ -1222,7 +1222,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let triage = null;
   let asked = null;
   let rebase = null;
-  // The stage is a send-back's rebase (progress.rebaseStage), known before its rebase line: the card names it so.
+  // The stage is a send-back's rebase (progress.rebaseStage), known before its rebase line: the card names it so from
+  // its next write (the card posted at the stage's start, #1072, is a Work stage's until the mirror says).
   let rebasing = false;
   // A review stage's findings record (#546): the reviews it posted and how each finding it handled ended.
   let findings = null;
@@ -1247,6 +1248,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let landedLines = 0;
   // Lines or a move asked since the last write began, waiting for the stage's next wait (ask).
   let due = false;
+  // The next line is written at once, as the card's first is (progress.nextAtOnce).
+  let atOnce = false;
   // When the card was first posted (#1018), and whether it has been posted again since, below a newer comment of
   // Pendulum's: a write then posts it anew (moveDue) and deletes the one above, and it records its first post, which
   // the readers take for the stage's start (logic.mjs firstPostedAt). `stale`: the cards above not deleted yet, deleted
@@ -1480,7 +1483,10 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    * way's successor when one is asked (#911), or at the stage's next wait on GitHub (onQuiet), a pass's start or its end.
    */
   const ask = () => {
-    if (!batch || lastWrite === 0) return queued();
+    if (!batch || lastWrite === 0 || atOnce) {
+      atOnce = false;
+      return queued();
+    }
     if (!next) due = true;
   };
   const stopQuiet = batch ? onQuiet(() => {
@@ -1567,6 +1573,22 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   progress.heartbeat = (fn) => {
     heart = typeof fn === "function" ? fn : null;
     arm();
+  };
+  /**
+   * The card as it stands, written again (#1072): at most every `everyMs`, not while another write is queued or in
+   * flight, and never once the stage has ended. For a step that changes with no new line (the checkout step's download).
+   */
+  progress.refresh = ({ everyMs = LIVE_EVERY_MS } = {}) => {
+    if (ended !== null || lastWrite === 0 || Date.now() - lastWrite < everyMs || pending > 0 || liveQueued) return;
+    liveQueued = true;
+    return queued(() => (liveQueued = false)).catch((e) => log(`progress: ${String(e?.message || e).slice(0, 120)}`));
+  };
+  /**
+   * The stage's next line is written at once, as its first was before the card was posted at the stage's start (#1072):
+   * the step that follows the checkout step is on the card when it begins, not at the stage's next wait on GitHub.
+   */
+  progress.nextAtOnce = () => {
+    atOnce = true;
   };
   /** A run with no usage artifact (local mode) records its final dollars here, where any dispatcher can sum them. */
   /**
@@ -1667,6 +1689,37 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
     subject ??= { label, url };
   };
   return progress;
+}
+
+/**
+ * The stage's first step and the card's first write (#1072): the progress card is on the issue before the checkout is
+ * prepared (Pendulum's mirror, the branch, the Git LFS download), not when the first step after it begins. The step is a
+ * Set up step that names itself; while it runs the card is written again at the live line's cadence (LIVE_EVERY_MS),
+ * no oftener, with the download's megabytes once the outbox reports them. Returns {step, onProgress, end}:
+ * `onProgress({doneBytes, totalBytes})` is outbox.lfsSetup's; `end()` closes the step, and the stage's next line is
+ * written at once.
+ */
+export async function checkoutStep(progress) {
+  const step = { step: "setup", span: true, checkout: true };
+  await progress("setup: preparing the checkout", step);
+  progress.heartbeat?.(() => progress.refresh?.());
+  let ended = false;
+  return {
+    step,
+    onProgress: ({ doneBytes, totalBytes } = {}) => {
+      if (ended || !Number.isSafeInteger(totalBytes) || totalBytes < 0) return;
+      step.lfsTotal = totalBytes;
+      step.lfsDone = Number.isSafeInteger(doneBytes) && doneBytes >= 0 ? Math.min(doneBytes, totalBytes) : 0;
+      progress.refresh?.();
+    },
+    end: () => {
+      if (ended) return;
+      ended = true;
+      step.end = Date.now();
+      progress.heartbeat?.(null);
+      progress.nextAtOnce?.();
+    },
+  };
 }
 
 /**
