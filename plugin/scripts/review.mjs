@@ -127,7 +127,7 @@ import {
   redLines,
 } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
-import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
+import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -1385,8 +1385,8 @@ async function main() {
       // The stage's sessions, saved and masked first: its faults are read from them with its harness stream.
       const session = await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] });
       // The stage's faults (#1110, faults.mjs), its one decision call asked before the decision calls' prices settle, so
-      // it is in this record.
-      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir), check: sandboxCheck, outage: !!outage, reds: stageReds(), issue, repo }).catch((e) => {
+      // it is in this record; none once the stage is stopped, whose end is bounded (stop.mjs STOP_EXIT_MS).
+      const faults = await stageFaults({ streams: stageStreams(eventsFile, usageDir, session), check: sandboxCheck, outage: !!outage, stopped: !!stageStopped(), signal: stageStopSignal(), reds: stageReds(), issue, repo }).catch((e) => {
         log(`faults: ${String(e?.message || e).slice(0, 120)}`);
         return null;
       });

@@ -9,9 +9,10 @@
 //   failure's text.
 // The record is the usage record's `faults` and the progress comment's faults line (faultsMarker), written on every route.
 import { randomBytes } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join } from "node:path";
+import { extname, isAbsolute, join } from "node:path";
+import { MAX_ROLLOUT_BYTES } from "./codex-threads.mjs";
 import { openDecider } from "./decider.mjs";
 import { FAILURE_LINES } from "./failure-lines.mjs";
 import { redactSecrets } from "./inputs.mjs";
@@ -35,32 +36,56 @@ const contentText = (c) => (Array.isArray(c) ? c.map((p) => (typeof p?.text === 
  * the harness's own fields: a Codex command item whose status is failed or whose exit code is not 0 (its exec stream's
  * `item.completed` and a rollout's `item_completed`), a Claude Code Bash call whose result is an error, a Copilot shell
  * call that did not succeed or exited non-zero. `[{command, output}]` in the order seen; a line that is not JSON is skipped.
+ * The stream and the saved sessions hold the same calls, so each counts once, by the harness's own id: Claude Code's
+ * `tool_use_id`, Copilot's `toolCallId`, a Codex rollout item's `id`. Codex's exec stream names its items apart from the
+ * rollout's (`item_1` in each run), so a thread whose rollout is among `texts` is read from its rollout alone; the exec
+ * stream counts only the items of a thread with none (its `thread.started` names the thread).
  */
 export function failedCommands(texts) {
+  const parsed = (texts || []).map((text) =>
+    String(text || "")
+      .split("\n")
+      .map((line) => {
+        try {
+          const e = JSON.parse(line);
+          return e && typeof e === "object" ? e : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean),
+  );
+  const rolloutItem = (e) => (e.type === "event_msg" && e.payload?.type === "item_completed" && e.payload.item?.type === "CommandExecution" ? e.payload.item : null);
+  const rolled = new Set(parsed.flat().filter(rolloutItem).map((e) => e.payload.thread_id).filter(Boolean));
+  const failed = (item) => item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
   const out = [];
+  const seen = new Set();
+  const once = (key, f) => {
+    if (key !== null && seen.has(key)) return;
+    if (key !== null) seen.add(key);
+    out.push(f);
+  };
   const claude = new Map();
   const copilot = new Map();
-  for (const text of texts || []) {
-    for (const line of String(text || "").split("\n")) {
-      let e;
-      try {
-        e = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!e || typeof e !== "object") continue;
-      const codex = e.type === "item.completed" && e.item?.type === "command_execution" ? e.item : e.type === "event_msg" && e.payload?.type === "item_completed" && e.payload.item?.type === "CommandExecution" ? e.payload.item : null;
-      if (codex) {
-        if (codex.status === "failed" || (typeof codex.exit_code === "number" && codex.exit_code !== 0)) out.push({ command: commandText(codex.command), output: String(codex.aggregated_output ?? "") });
+  for (const events of parsed) {
+    // The thread the exec stream's items belong to: the last `thread.started` before them in this stream.
+    let thread = null;
+    for (const e of events) {
+      const rollout = rolloutItem(e);
+      if (e.type === "thread.started") thread = typeof e.thread_id === "string" ? e.thread_id : null;
+      else if (rollout) {
+        if (failed(rollout)) once(typeof rollout.id === "string" && rollout.id ? `codex:${rollout.id}` : null, { command: commandText(rollout.command), output: String(rollout.aggregated_output ?? "") });
+      } else if (e.type === "item.completed" && e.item?.type === "command_execution") {
+        if (failed(e.item) && !(thread && rolled.has(thread))) out.push({ command: commandText(e.item.command), output: String(e.item.aggregated_output ?? "") });
       } else if (e.type === "assistant" && Array.isArray(e.message?.content)) {
         for (const c of e.message.content) if (c?.type === "tool_use" && CLAUDE_SHELL.has(c.name)) claude.set(c.id, String(c.input?.command ?? ""));
       } else if (e.type === "user" && Array.isArray(e.message?.content)) {
-        for (const c of e.message.content) if (c?.type === "tool_result" && c.is_error === true && claude.has(c.tool_use_id)) out.push({ command: claude.get(c.tool_use_id), output: contentText(c.content) });
+        for (const c of e.message.content) if (c?.type === "tool_result" && c.is_error === true && claude.has(c.tool_use_id)) once(`claude:${c.tool_use_id}`, { command: claude.get(c.tool_use_id), output: contentText(c.content) });
       } else if (e.type === "tool.execution_start" && COPILOT_SHELL.has(e.data?.toolName)) {
         copilot.set(e.data.toolCallId, String(e.data.arguments?.command ?? ""));
       } else if (e.type === "tool.execution_complete" && copilot.has(e.data?.toolCallId)) {
         const exit = e.data.shellExecution?.exitCode;
-        if (e.data.success === false || (typeof exit === "number" && exit !== 0)) out.push({ command: copilot.get(e.data.toolCallId), output: String(e.data.error?.message ?? contentText(e.data.result?.content)) });
+        if (e.data.success === false || (typeof exit === "number" && exit !== 0)) once(`copilot:${e.data.toolCallId}`, { command: copilot.get(e.data.toolCallId), output: String(e.data.error?.message ?? contentText(e.data.result?.content)) });
       }
     }
   }
@@ -68,27 +93,26 @@ export function failedCommands(texts) {
 }
 
 /**
- * The stage's harness stream (`eventsFile`) and every session it saved (`<usageDir>/transcript/`, saveTranscript: Codex's
- * sub-agent threads among them), as texts for failedCommands; a file that cannot be read is left out.
+ * The stage's harness stream (`eventsFile`) and the sessions saveTranscript saved (`session`, its record: the files it
+ * names under `<usageDir>/transcript/`, `files` and each of `others`' `files`, a named folder's files within it), as texts
+ * for failedCommands. Nothing else there is read: on the local route that folder is writable from the sandbox. Each file
+ * is read only when it is a regular file (never a link) of at most MAX_ROLLOUT_BYTES, the largest session file Pendulum
+ * reads anywhere (codex-threads.mjs; the context report's bound too); a larger one, or one that cannot be read, is left out.
  */
-export function stageStreams(eventsFile, usageDir) {
+export function stageStreams(eventsFile, usageDir, session = null) {
   const read = (f) => {
     try {
-      return readFileSync(f, "utf8");
-    } catch {
-      return "";
-    }
-  };
-  const walk = (dir) => {
-    let entries = [];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
+      const st = lstatSync(f);
+      if (st.isFile()) return st.size <= MAX_ROLLOUT_BYTES ? [readFileSync(f, "utf8")] : [];
+      if (!st.isDirectory()) return [];
+      return readdirSync(f, { withFileTypes: true }).flatMap((d) => (d.isDirectory() || (d.isFile() && extname(d.name) === ".jsonl") ? read(join(f, d.name)) : []));
     } catch {
       return [];
     }
-    return entries.flatMap((d) => (d.isDirectory() ? walk(join(dir, d.name)) : d.isFile() && extname(d.name) === ".jsonl" ? [read(join(dir, d.name))] : []));
   };
-  return [read(eventsFile), ...walk(join(usageDir, "transcript"))].filter(Boolean);
+  const root = join(usageDir, "transcript");
+  const named = [...(session?.files || []), ...(session?.others || []).flatMap((o) => o?.files || [])].filter((rel) => typeof rel === "string" && rel && !isAbsolute(rel) && !rel.split(/[\\/]/).includes(".."));
+  return [...read(eventsFile), ...[...new Set(named)].flatMap((rel) => read(join(root, rel)))].filter(Boolean);
 }
 
 /** The one question a stage's failed commands are asked. */
@@ -135,14 +159,15 @@ export function sandboxInput(failed, tag = randomBytes(8).toString("hex")) {
 /**
  * The sandbox check: `{off, judge}`, asked through the one decision interface (decider.mjs openDecider) with red-check
  * triage's model and floor, the stage's harness answering when the gateway has no key (`stage`). `off`: why no decider
- * can answer. `judge(failed)` asks once and returns `{verdict, error}`: `sandbox_failed` at the confidence floor or more,
- * `commands_ran`, or no verdict (a call that failed, or a `sandbox_failed` below the floor).
+ * can answer. `judge(failed, {signal})` asks once and returns `{verdict, error}`: `sandbox_failed` at the confidence floor
+ * or more, `commands_ran`, or no verdict (a call that failed or that `signal`, the stage's stop, ended; a `sandbox_failed`
+ * below the floor).
  */
 export function openSandboxCheck({ inputs = {}, env = process.env, home = homedir(), stage = null, decider = null } = {}) {
   const ask = openDecider({ inputs, env, home, model: inputs?.triageModel || TRIAGE_MODEL, stage, decider });
   if (ask.off) return { off: ask.off };
-  const judge = async (failed, { issue = null, repo = null } = {}) => {
-    const a = await Promise.resolve(ask.decide(sandboxInput(failed).text, SANDBOX_QUESTION, { issue, repo })).catch(() => ({ verdict: null, error: "vendor" }));
+  const judge = async (failed, { issue = null, repo = null, signal = null } = {}) => {
+    const a = await Promise.resolve(ask.decide(sandboxInput(failed).text, SANDBOX_QUESTION, { issue, repo, ...(signal ? { signal } : {}) })).catch(() => ({ verdict: null, error: "vendor" }));
     if (a?.verdict === "commands_ran") return { verdict: "commands_ran", error: null };
     if (a?.verdict === "sandbox_failed" && typeof a.confidence === "number" && a.confidence >= confidenceFloor(inputs, ask).min) return { verdict: "sandbox_failed", error: null };
     return { verdict: null, error: a?.verdict === "sandbox_failed" ? "below_floor" : a?.error || "no_answer" };
@@ -188,15 +213,16 @@ export async function checkReds(runs, { stepOf, annotationsOf }) {
 
 /**
  * The stage's faults record: `kinds` (FAULT_KINDS the stage met), `unjudged` (those a decider could not judge: none
- * answering, a failed call, an answer below the floor, a stage ending on an outage), `failed` (the commands its harness
- * reported failed) and `reds` (its validation reds' identities). The sandbox question is asked only when a command
- * failed, never through an outage.
+ * answering, a failed call, an answer below the floor, a stage ending on an outage or stopped), `failed` (the commands
+ * its harness reported failed) and `reds` (its validation reds' identities). The sandbox question is asked only when a
+ * command failed, never through an outage nor once the stage was stopped (`stopped`): a stop's end is bounded
+ * (stop.mjs STOP_EXIT_MS), so it waits on no decision call. `signal`, the stage's stop, ends a call in flight.
  */
-export async function stageFaults({ streams = [], check = null, outage = false, reds = [], issue = null, repo = null } = {}) {
+export async function stageFaults({ streams = [], check = null, outage = false, stopped = false, signal = null, reds = [], issue = null, repo = null } = {}) {
   const failed = failedCommands(streams);
   const record = { kinds: [], unjudged: [], failed: failed.length, reds };
   if (!failed.length) return record;
-  const a = outage || !check?.judge ? null : await check.judge(failed, { issue, repo });
+  const a = outage || stopped || signal?.aborted || !check?.judge ? null : await check.judge(failed, { issue, repo, signal });
   if (a?.verdict === "sandbox_failed") record.kinds.push("sandbox-start");
   else if (a?.verdict !== "commands_ran") record.unjudged.push("sandbox-start");
   return record;

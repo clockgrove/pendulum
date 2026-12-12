@@ -3,13 +3,13 @@
 // several Objectives, Blocks whose recorded cause is Pendulum's, and Objectives rebased more than once.
 import "./temp.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { FINDINGS_MAX, harnessMarker, rebaseCostMarker, spendMarker } from "../scripts/lib/logic.mjs";
 import { exitsBody, exitsRetire } from "../scripts/lib/reconcile.mjs";
-import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaults } from "../scripts/lib/faults.mjs";
+import { checkReds, failedCommands, faultsMarker, faultsOf, openSandboxCheck, stageFaults, stageStreams } from "../scripts/lib/faults.mjs";
 import { progressTail, writeUsage } from "../scripts/lib/session.mjs";
 import { MIN_CONFIDENCE } from "../scripts/lib/triage.mjs";
 import { reportOf } from "./fixtures/report-read.mjs";
@@ -36,7 +36,7 @@ const decider = (verdict, confidence = 0.95, error = null) => {
 // The shapes of a Codex stage's records: its exec stream's command items, and a sub-agent's rollout in its saved sessions.
 const SANDBOX_OUT = "error building bubblewrap command: No such file or directory (os error 2)\n";
 const execItem = (command, output, exit) => JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: `/bin/bash -lc '${command}'`, aggregated_output: output, exit_code: exit, status: exit === 0 ? "completed" : "failed" } });
-const rolloutItem = (command, output, exit) => JSON.stringify({ timestamp: "2026-12-10T22:35:22.722Z", type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution", command: ["/bin/bash", "-lc", command], source: "unified_exec_startup", status: exit === 0 ? "completed" : "failed", aggregated_output: output, exit_code: exit } } });
+const rolloutItem = (command, output, exit, { id = undefined, thread = undefined } = {}) => JSON.stringify({ timestamp: "2026-12-10T22:35:22.722Z", type: "event_msg", payload: { type: "item_completed", thread_id: thread, item: { type: "CommandExecution", id, command: ["/bin/bash", "-lc", command], source: "unified_exec_startup", status: exit === 0 ? "completed" : "failed", aggregated_output: output, exit_code: exit } } });
 
 test("faults: a sandbox that fails to start commands is named from the stages' records on the day it begins, before any Objective Blocks on it", async () => {
   // Four stages of two Objectives on the first day: three whose sandbox failed (two seen in the exec stream, one only in a
@@ -83,6 +83,51 @@ test("faults: each harness's failed commands are read from its own fields, never
     { command: "/bin/bash -lc 'make'", output: "codex out" },
     { command: "make", output: "rollout out" },
   ]);
+});
+
+test("faults: a failed command in both the harness stream and a saved session counts once, by the harness's own id", () => {
+  const lines = (list) => list.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n");
+  const claude = [{ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "make" } }] } }, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "claude out" }] } }];
+  const copilot = [{ type: "tool.execution_start", data: { toolCallId: "c1", toolName: "bash", arguments: { command: "make" } } }, { type: "tool.execution_complete", data: { toolCallId: "c1", success: false, error: { message: "copilot out" } } }];
+  // Codex: the main thread's exec stream (its own item ids) and its rollout; a sub-agent's rollout that copied the
+  // parent's item; and a thread whose rollout was not saved, read from the exec stream.
+  const stream = [{ type: "thread.started", thread_id: "T1" }, execItem("make", "main out", 1), { type: "thread.started", thread_id: "T3" }, execItem("ls", "unsaved out", 1)];
+  const main = [rolloutItem("make", "main out", 1, { id: "exec-a", thread: "T1" })];
+  const child = [rolloutItem("make", "main out", 1, { id: "exec-a", thread: "T2" }), rolloutItem("npm test", "child out", 1, { id: "exec-b", thread: "T2" })];
+  const got = failedCommands([lines([...claude, ...copilot, ...stream]), lines(claude), lines(copilot), lines(main), lines(child)]);
+  assert.deepEqual(got.map((f) => f.output), ["claude out", "copilot out", "unsaved out", "main out", "child out"]);
+});
+
+test("faults: only the sessions the stage saved are read, each a regular file within the bound", () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-streams-"));
+  const t = join(dir, "transcript");
+  mkdirSync(join(t, "s", "sub"), { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), "stream");
+  writeFileSync(join(t, "main.jsonl"), "main");
+  writeFileSync(join(t, "s", "sub", "agent.jsonl"), "sub-agent");
+  writeFileSync(join(t, "s", "notes.txt"), "not a session");
+  writeFileSync(join(t, "planted.jsonl"), "planted");
+  symlinkSync(join(dir, "events.jsonl"), join(t, "link.jsonl"));
+  const session = { harness: "claude", id: "x", files: ["main.jsonl", "s", "link.jsonl"], others: [{ id: "y", files: ["../events.jsonl"] }] };
+  assert.deepEqual(stageStreams(join(dir, "events.jsonl"), dir, session).sort(), ["main", "stream", "sub-agent"]);
+  // No session record: the stream alone.
+  assert.deepEqual(stageStreams(join(dir, "events.jsonl"), dir, null), ["stream"]);
+});
+
+test("faults: a stopped stage asks nothing, and a stop during the question ends it; either records the fault unjudged", async () => {
+  const failed = [execItem("make", SANDBOX_OUT, 1)];
+  const asked = decider("sandbox_failed");
+  const f = await stageFaults({ streams: failed, check: asked.check, stopped: true });
+  assert.deepEqual([f.kinds, f.unjudged, asked.asked.length], [[], ["sandbox-start"], 0]);
+  // The stop comes while the call is in flight: the call is given the stage's stop signal and ends without a verdict.
+  const stop = new AbortController();
+  let given = null;
+  const check = openSandboxCheck({ decider: { name: "fake", decide: (input, question, opts) => ((given = opts.signal), new Promise((done) => opts.signal.addEventListener("abort", () => done({ verdict: null, confidence: null, error: "aborted" })))) } });
+  const pending = stageFaults({ streams: failed, check, signal: stop.signal });
+  stop.abort();
+  const g = await pending;
+  assert.equal(given, stop.signal);
+  assert.deepEqual([g.kinds, g.unjudged], [[], ["sandbox-start"]]);
 });
 
 test("faults: the sandbox fault is recorded only on the decision model's answer at the floor; any other end of a stage with a failed command is unjudged", async () => {
