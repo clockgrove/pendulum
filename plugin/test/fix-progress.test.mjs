@@ -166,6 +166,15 @@ test("#1103: an Objective fixing a red the default branch shares keeps its fix p
   assert.deepEqual([exitOf(r.result).exit, exitOf(r.result).cause], ["blocked", "work"]);
 });
 
+test("#1103: with Git LFS on the default branch a command's red goes to its fix pass with nothing asked of triage and nothing run there", async () => {
+  const asked = [];
+  const note = (name, answer) => async () => (asked.push(name), answer);
+  const triage = { same: note("same", { same: true }), commandOwn: note("commandOwn", []), commandBase: note("commandBase", { ok: true, why: "" }) };
+  const baseRuns = openBaseRuns({ checkout: null, branch: "main", head: () => "c".repeat(40), routed: async () => true, run: note("run", { results: [] }) });
+  const r = await commandsLoop({ commands: [needs("fixed")], steps: [{ write: { fixed: "ok\n" }, commit: true }], more: { triage, baseRuns } });
+  assert.deepEqual([r.result.green, r.calls, asked], [true, 1, []]);
+});
+
 test("#964: a time or dollar cap the fix passes reach while their progress is unknown names why, and the red", () => {
   const progressUnknown = "the same jobs fail with the same folded failure lines, which folded lines cannot tell from another failure, and no decision model can judge it: progress unknown, so the next pass goes on; failing: npm test";
   const capped = (harness) => decideExit({ harness: { ok: true, ...harness }, pr: { exists: true, draft: true, body: "" }, commits: 1 });

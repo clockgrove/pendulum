@@ -47,4 +47,6 @@ test("#1103: a default-branch head that routes files through Git LFS is not run 
   assert.deepEqual([typeof lfs.skipped, lfs.runs.size, ran.length], ["string", 0, 0]);
   const plain = await reading(false).of({ commands: ["npm test"], env: {}, timeoutMs: 1000 });
   assert.deepEqual([plain.skipped, plain.ran, ran.length], [null, ["npm test"], 1]);
+  // Known before the red is asked about: the validation loop then spends no decision call on it.
+  assert.deepEqual([await reading(true).unread(), await reading(false).unread()], [lfs.skipped, null]);
 });

@@ -2234,6 +2234,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const same = triage?.off ? null : (triage?.same ?? null);
     if (!same) return none("no same-failure check to ask (triage is off)");
     if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
+    // A default branch that will not be run (Git LFS): said before triage is asked anything about the red.
+    const unread = await baseRuns.unread?.();
+    if (unread) return none(unread);
     const own = triage.commandOwn ? await Promise.resolve().then(() => triage.commandOwn(names)).catch(() => []) : [];
     if (own.length) return none(`triage read ${own.join(", ")} as the change's own on this pull request`);
     const touched = triage.commandBase ? ((await outbox?.touched?.().catch(() => null))?.paths ?? []) : [];
