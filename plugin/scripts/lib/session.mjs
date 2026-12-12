@@ -81,6 +81,7 @@ import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
 import { RELAUNCH_MAX } from "./relaunch.mjs";
 import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mjs";
+import { proofFacts, proofsNote } from "./proofs.mjs";
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
@@ -110,7 +111,7 @@ import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandNames, commandWindow, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
-import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
+import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, planDecidedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
 
@@ -812,9 +813,12 @@ export function fixClosingText({ commands = [], setupGuard = null } = {}) {
   return `Fix the cause in the code (never weaken, skip or delete a test unless the issue asks)${commands.length ? ", run the validation commands yourself" : ""} and commit on the same branch; Pendulum pushes it. Then update the Validation section of \`$PENDULUM_OUT/pr.md\`. A failing policy check (license allowlist, vulnerability or supply-chain policy, budget, required CI configuration) is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy; if meeting it needs a policy change, change nothing for it, say so in pr.md, and your exit record asks that Question.${note ? ` ${note}` : ""} Ask no other questions.`;
 }
 
-export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined, lfsLeftOut = null }) {
+export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], decided = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined, lfsLeftOut = null }) {
   const template = readFileSync(templatePath, "utf8");
-  const card = renderTaskCard(template, taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, harness, ciChecks, setupGuard, maxParts, issueBody }));
+  // What proves an acceptance entry on this route (proofs.mjs): the commands Pendulum runs, the required checks, and the
+  // entries a maintainer decision answered (`decided`, proofs.mjs decidedEntries).
+  const proofs = proofsNote(proofFacts({ validation, ciChecks, withChecks: backend().gate.commandsWithChecks, decided }));
+  const card = renderTaskCard(template, { ...taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, harness, ciChecks, setupGuard, maxParts, issueBody }), proofs });
   // What the backend's sandbox asks of the model (local: scratch files under TMPDIR, databases through pendulum-db).
   const recorded = decisionsSection(decisions);
   return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}${lfsCardNote(lfsLeftOut)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;
@@ -1095,8 +1099,8 @@ export const stageProgressRun = (env = process.env) => (/^[A-Za-z0-9-]{1,60}$/.t
  * logic.mjs ledgerMarker: written only beside a spend line), rebase, decisions read, triage, plan-time asks and, on a
  * review stage, its findings record (logic.mjs findingsMarker, #546).
  */
-export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, read = null, triage = null, asked = null, findings = null } = {}) =>
-  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
+export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, read = null, triage = null, asked = null, decided = null, findings = null } = {}) =>
+  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
 /** The progress comment's line naming the hosts an Objective's host labels open (choice.mjs ranWith `hosts`), or "". */
 export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ? `Network: this Objective's sandboxes also reach ${hosts.map((h) => `\`${h}\``).join(", ")} (its \`pendulum:host:\` labels).` : "");
 /**
@@ -1250,6 +1254,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let read = null;
   let triage = null;
   let asked = null;
+  let decided = null;
   let rebase = null;
   // The stage is a send-back's rebase (progress.rebaseStage), known before its rebase line: the card names it so.
   let rebasing = false;
@@ -1351,7 +1356,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       return `Pendulum ${stage} ${where}: started ${clock(started)}, ${Math.round((now - started) / 60000)} min at the last line.\n${hosts ? `${hosts}\n` : ""}${kept.join("\n")}`;
     };
     // The marker lines after Run details, unchanged, then the carried decision-spend text.
-    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, read, triage, asked, findings })}${carried}`;
+    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, read, triage, asked, decided, findings })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
@@ -1703,12 +1708,23 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   progress.self = async () => selfLogin() || (await primeSelf({ token }));
   /**
-   * The repositories this run's plan-time Question asked about (one-repo.mjs planNeeds), with the time: a later run
-   * reads them back (logic.mjs planAskedOf) and does not ask again about one a maintainer has answered since.
+   * The repositories and acceptance entries this run's plan-time Question asked about (one-repo.mjs planNeeds,
+   * proofs.mjs askKey), with the time: a later run reads them back (logic.mjs planAskedOf) and does not ask again about
+   * one a maintainer has answered since.
    */
   progress.planAsked = async (repos) => {
     const now = new Date().toISOString();
     asked = mergeRead(asked, Object.fromEntries((repos || []).map((r) => [String(r).toLowerCase(), now])));
+    await queued();
+  };
+  /**
+   * The plan-time Questions the plan-answer check found answered this run (plan-answer.mjs judgedAnswers' Map), each
+   * with the decision that answered it: a later run reads them back (logic.mjs planDecidedOf) and never judges them
+   * again.
+   */
+  progress.planDecided = async (answered) => {
+    if (!answered?.size) return;
+    decided = { ...(decided || {}), ...Object.fromEntries(answered) };
     await queued();
   };
   /** The heads and failure signatures this run's triage reran (triage.mjs), for later jobs; written with the next line. */

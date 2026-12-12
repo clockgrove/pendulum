@@ -41,7 +41,7 @@
  * `node bench/drill.mjs --repo OWNER/NAME --scenario NAME`: one scratch scenario (bench/lib/scenarios.mjs), a GitHub
  * path proven by a real run: happy-path, behind-no-queue (#744), merge-race (#760), person-thread (#752), conflict-pass
  * (#740, #763), cross-os-sandbox, split-question (#798), safety-only (#736, #796), hand-over (#691, #705), base-red (#727)
- * or unproven-entry (#792). It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
+ * or unproven-entry (#792, #1107). It files its Objectives as the drill does, drives GitHub around them, prints its time bound at
  * the start and stops past it, restores every repository setting it changed and closes what it opened on every exit,
  * and prints one PASS, FAIL or NOT EXERCISED line with its evidence (issue, PR, merge time, the finish card's dollars). It starts only
  * on a scratch repository with no open issue or PR. Exit 0 pass, 1 fail (a scenario that needs credentials or a route

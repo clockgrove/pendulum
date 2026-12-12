@@ -1185,7 +1185,7 @@ export const UNPROVEN_MAX = 10;
 
 /**
  * An exit record's `unproven` (#792): each acceptance entry the worker could not prove through its stated path, as
- * {entry, command, why, hosts, check?}. Absent, null or [] is none. `check` (#811) is the required check the worker names as
+ * {entry, command, why, hosts, check?}, `entry` its id (acceptance.json's, as plan.json names it). Absent, null or [] is none. `check` (#811) is the required check the worker names as
  * running the entry's command, kept as written (trimmed); unprovenBlocked decides whether it is one the repository lists. A string item is an entry with no command; an object needs
  * `entry` or `command` text; any other item is dropped. `why` outside UNPROVEN_WHY is "other"; `hosts` keeps host names
  * only (deniedHostsOf). Fails closed: a value that is not a list, or a list of which no item could be read, is one
@@ -1219,11 +1219,14 @@ const UNPROVEN_CLIP = 100;
  * (backend.mjs deniedFix, deniedHostsFix: the host label or the setting). Cause `work`. Null for any other record.
  * An entry whose `check` is one of `ciChecks` (PENDULUM_CI_CHECKS) is proven by that required check, which the merge
  * already waits for (#811): it holds nothing. One naming a check the repository does not list still holds, and says so.
+ * So does an entry in `answered` (ids: proofs.mjs decidedEntries), whose proof a maintainer decision placed elsewhere.
+ * The Block's `unprovenEntries` names the entries it holds on (proofs.mjs lateQuestion reads it).
  */
-export function unprovenBlocked(record, ciChecks = []) {
+export function unprovenBlocked(record, ciChecks = [], answered = []) {
   if (!record || record.exit === "blocked" || !record.unproven?.length) return null;
   const listed = (ciChecks || []).filter(Boolean);
-  const list = record.unproven.filter((u) => !(u.check && listed.includes(u.check)));
+  const settled = new Set((answered || []).map(entryKey));
+  const list = record.unproven.filter((u) => !(u.check && listed.includes(u.check)) && !settled.has(entryKey(u.entry)));
   if (!list.length) return null;
   const checksNote = listed.length ? `the required checks are ${listed.map((c) => `\`${c}\``).join(", ")}` : "the repository lists no required checks";
   const tick = (h) => `\`${h}\``;
@@ -1242,7 +1245,7 @@ export function unprovenBlocked(record, ciChecks = []) {
   const n = list.length === 1 ? "1 acceptance entry" : `${list.length} acceptance entries`;
   const qs = record.exit === "question" ? record.questions || [] : [];
   const asked = qs.length ? `. It also asks: ${qs.slice(0, UNPROVEN_NAMED).map((q) => `"${clip(q, UNPROVEN_CLIP)}"`).join("; ")}${more(qs)}` : "";
-  return { exit: "blocked", reason: `${record.exit === "question" ? "a Question" : "delivered"} with ${n} not proven through its stated path: ${list.slice(0, UNPROVEN_NAMED).map(one).join("; ")}${more(list)}${asked}`, cause: "work", ...(deniedHosts.length ? { deniedHosts } : {}) };
+  return { exit: "blocked", reason: `${record.exit === "question" ? "a Question" : "delivered"} with ${n} not proven through its stated path: ${list.slice(0, UNPROVEN_NAMED).map(one).join("; ")}${more(list)}${asked}`, cause: "work", unprovenEntries: list.map((u) => u.entry), ...(deniedHosts.length ? { deniedHosts } : {}) };
 }
 
 /** Whether `host` is on a sandbox allow list: named exactly, or under a `*.` entry. */
@@ -1342,11 +1345,13 @@ export function exitValidation(validation) {
  *  lfsRefused: boolean, the refusal was Git LFS's (quota, storage, cap, pointers)
  *  lfsQuota:   boolean, that refusal was GitHub's Git LFS quota or storage (outbox.mjs errorKind "lfs-quota")
  *  lfsPlain:   string[], files .gitattributes routes to Git LFS but committed as plain blobs
- *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds): a
- *              Question, asked whether or not the run committed, before any other check but the hard stops
+ *  planNeeds:  string, why the plan needs another repository (one-repo.mjs planNeeds) or states a proof no stage here
+ *              can run (proofs.mjs planQuestion): a Question, asked whether or not the run committed, before any other
+ *              check but the hard stops
  *  sessionCap: string, sessionCapNote: the sandbox vendor's session cut this stage's wall clock; a time cap names it
  *  handoverRefused: string, why the worker's hand-over could not go out (handover.mjs handoverRefusedReason)
  *  ciChecks:   string[], the required checks (PENDULUM_CI_CHECKS): an unproven entry naming one as its `check` holds nothing (#811)
+ *  answered:   string[], the ids of the entries a maintainer decision answered (proofs.mjs decidedEntries): unproven, they hold nothing
  *  handoverOnly: boolean, the run left a hand-over Pendulum accepted and nothing to push; it Blocks as the
  *              hand-over (`handoverOnly: true` on the result) only when the harness ended ok and the record is delivered
  * Nothing here reads prose: the record is JSON the harness wrote (or answered with), the
@@ -1357,7 +1362,7 @@ export function exitValidation(validation) {
  * likewise `missingSecrets`, the variables its shell lacked (worker-secrets.mjs missingSecretsFix).
  * A worker's reason and question are shortened on a word boundary (clip).
  */
-export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, ciChecks = [] }) {
+export function decideExit({ harness, pr, commits = 0, validation, protectedHits = [], record = null, recordBasis = "", question, reviewUnaddressed = 0, pushRejected = "", pushCause = null, unresolved = "", lfsRefused = false, lfsQuota = false, lfsPlain = [], planNeeds = "", sessionCap = "", handoverRefused = "", handoverOnly = false, ciChecks = [], answered = [] }) {
   // Git LFS first: the branch on GitHub lacks the work (a refused upload) or carries a binary LFS should hold.
   // GitHub's Git LFS quota or storage (the outbox's `lfs-quota` refusal) is a plan limit a person raises; any other LFS refusal is setup.
   if (lfsRefused) return { exit: "blocked", reason: pushRejected || "Git LFS refused the upload (quota or storage)", cause: lfsQuota ? "provider-quota" : "setup" };
@@ -1385,7 +1390,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (protectedHits.length) return { exit: "blocked", reason: protectedReason(protectedHits), cause: "work" };
   // The worker's hand-over could not go out (handover.mjs handoverProblem, outbox.mjs handover).
   if (handoverRefused) return { exit: "blocked", reason: handoverRefused, cause: "work" };
-  // The plan needs another repository: the owner decides, so no commit (the plan-time stop) is no Block.
+  // The plan needs another repository, or a proof no stage here can run: the owner decides, so no commit (the plan-time stop) is no Block.
   if (planNeeds) return { exit: "question", reason: planNeeds };
   if (!pr?.exists) {
     // A worker that stopped because the sandbox denied a host it needs, or its shell lacked a secret: its own reason and
@@ -1417,7 +1422,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // default branch's red, so a worker that stopped to ask would never be answered).
     if (validation.baseFailure) {
       if (!validation.baseWait) return { exit: "blocked", reason: `${validation.baseFailure}; Pendulum's Block, not the work's: it has no job to wait for there`, cause: "pendulum" };
-      const own = record?.exit === "blocked" ? workerBlocked(record) : (unprovenBlocked(record, ciChecks) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
+      const own = record?.exit === "blocked" ? workerBlocked(record) : (unprovenBlocked(record, ciChecks, answered) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
       return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait };
     }
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
@@ -1454,7 +1459,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (reviewUnaddressed > 0 && !open) return { exit: "blocked", reason: `${reviewUnaddressed} reviewer finding(s) still open after the answer pass`, cause: "work", findingsOpen: true };
   if (record?.exit === "blocked") return workerBlocked(record);
   // An exit naming acceptance entries it could not prove (unprovenOf) holds before review and merge (#792), a Question's too.
-  const unproven = unprovenBlocked(record, ciChecks);
+  const unproven = unprovenBlocked(record, ciChecks, answered);
   if (unproven) return unproven;
   if (open) return openQuestion(record);
   if (harness && !harness.ok) return cutOff ?? { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
@@ -2310,6 +2315,16 @@ export const entryKey = (id) =>
  * dropped; a position a label or an earlier entry took gives way to the next free one); nested items and continuation lines join their
  * entry's text. [] when the issue has no such section: the reviewer then names the entries from the issue text itself.
  */
+/**
+ * An acceptance list item's own label (`**A2:**`, `B.`, `3)`), or null, and its words after the label: the entry as
+ * written, whatever it is labelled (proofs.mjs askKey keys an entry's answer on these).
+ */
+export function entryLabel(text) {
+  const t = String(text ?? "").trim();
+  const m = /^\*\*([A-Za-z0-9]{1,3})[:.)]?\*\*:?\s*|^([A-Z]|\d{1,2})[:.)]\s+/.exec(t);
+  return { label: m ? m[1] || m[2] : null, words: m ? t.slice(m[0].length).trim() : t };
+}
+
 export function acceptanceEntries(body) {
   const entries = [];
   // The section's heading level while inside it, else 0.
@@ -2332,8 +2347,7 @@ export function acceptanceEntries(body) {
     if (!level) continue;
     const item = /^\s{0,1}(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(raw);
     if (item) {
-      const label = /^\*\*([A-Za-z0-9]{1,3})[:.)]?\*\*:?\s*|^([A-Z]|\d{1,2})[:.)]\s+/.exec(item[1]);
-      current = { id: label ? label[1] || label[2] : null, text: item[1].trim() };
+      current = { id: entryLabel(item[1]).label, text: item[1].trim() };
       entries.push(current);
     } else if (current && raw.trim()) {
       current.text += ` ${raw.trim()}`;
@@ -3298,8 +3312,8 @@ export function decisionsReadOf(comments, { issue, self }) {
   return mergeRead(...reads);
 }
 /**
- * The plan-time Questions a run asked (one-repo.mjs planNeeds): each repository asked about (lower-cased) and
- * when. Recorded as a hidden line in the run's progress comment on the issue, read back by planAskedOf.
+ * The plan-time Questions a run asked: each repository (one-repo.mjs planNeeds) and acceptance entry (proofs.mjs
+ * askKey) asked about, lower-cased, and when. Recorded as a hidden line in the run's progress comment on the issue, read back by planAskedOf.
  */
 export const planAskedMarker = (asked) => `<!-- pendulum:plan-asked ${JSON.stringify(asked || {}).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 const PLAN_ASKED = /^<!-- pendulum:plan-asked (\{[^\n]*\}) -->$/m;
@@ -3308,21 +3322,42 @@ const PLAN_ASKED = /^<!-- pendulum:plan-asked (\{[^\n]*\}) -->$/m;
  * progress comments, written by `self`, as decisionsReadOf. Anyone else's record counts for nothing. Without `self`, none.
  */
 export function planAskedOf(comments, { issue, self }) {
-  if (!self) return {};
+  const asked = ownRecords(comments, { issue, self }, PLAN_ASKED).map((r) => Object.fromEntries(Object.entries(r).filter(([k, t]) => typeof k === "string" && Number.isFinite(Date.parse(t))).map(([k, t]) => [k.toLowerCase(), t])));
+  return mergeRead(...asked);
+}
+/** The JSON objects a `marker` line holds in Pendulum's own progress comments on the issue (written by `self`), oldest first; none without `self`. */
+function ownRecords(comments, { issue, self }, marker) {
+  if (!self) return [];
   const progress = `<!-- pendulum:${issue}:progress:`;
-  const asked = [];
+  const out = [];
   for (const c of comments || []) {
     if (loginKey(c?.user?.login) !== loginKey(self) || !(c.body || "").startsWith(progress)) continue;
-    const m = PLAN_ASKED.exec(c.body || "");
+    const m = marker.exec(c.body || "");
     if (!m) continue;
     try {
       const r = JSON.parse(m[1]);
-      if (r && typeof r === "object" && !Array.isArray(r)) asked.push(Object.fromEntries(Object.entries(r).filter(([k, t]) => typeof k === "string" && Number.isFinite(Date.parse(t))).map(([k, t]) => [k.toLowerCase(), t])));
+      if (r && typeof r === "object" && !Array.isArray(r)) out.push(r);
     } catch {
-      // a malformed record: nothing asked
+      // a malformed record: nothing read
     }
   }
-  return mergeRead(...asked);
+  return out;
+}
+/**
+ * The plan-time Questions the plan-answer check found answered (plan-answer.mjs judgedAnswers): each asked key (as
+ * planAskedMarker's) and the key of the maintainer decision that answered it. Recorded as a hidden line in the run's
+ * progress comment, so a later run takes the answer as given and never judges it again; read back by planDecidedOf.
+ */
+export const planDecidedMarker = (decided) => `<!-- pendulum:plan-decided ${JSON.stringify(decided || {}).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+const PLAN_DECIDED = /^<!-- pendulum:plan-decided (\{[^\n]*\}) -->$/m;
+/**
+ * Every answered plan-time Question record on the issue, merged (a later comment's over an earlier's): only from
+ * Pendulum's own progress comments, written by `self`, as planAskedOf. Anyone else's record counts for nothing.
+ */
+export function planDecidedOf(comments, { issue, self }) {
+  const out = {};
+  for (const r of ownRecords(comments, { issue, self }, PLAN_DECIDED)) for (const [k, d] of Object.entries(r)) if (typeof d === "string" && d) out[k.toLowerCase()] = d;
+  return out;
 }
 /**
  * The decisions no pass has read yet: never read, or edited after the version a pass read. These have not reached

@@ -23,7 +23,7 @@ import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, h
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, planDecidedOf, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor, validationOutweighs } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, protectedRebase, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -51,6 +51,8 @@ import { hunksOf } from "./lib/kept.mjs";
 import { drive } from "./lib/steps.mjs";
 import { beginStage, endLease, endStage, keepLease } from "./lib/act.mjs";
 import { claimOf, partBrief } from "./lib/ledger.mjs";
+import { recordedAnswers } from "./lib/plan-answer.mjs";
+import { decidedEntries } from "./lib/proofs.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
@@ -2953,8 +2955,12 @@ async function main() {
     // answer, findings still open past their answer rounds); a delivered exit merges nothing and goes to the dispatcher's
     // send-back, whose rebase brings it back to review, where open findings within their rounds get their answer (#677).
     const conflict = !!validation.conflict;
+    // The entries a maintainer decision answered, as Pendulum's own progress records hold them (logic.mjs planDecidedOf)
+    // while that decision stands, as the work stage reads them: listed unproven by the answer pass, they hold nothing.
+    const answeredEntries = decidedEntries(recordedAnswers(planDecidedOf(commentsNow, { issue, self: await progress.self() }), decisions), acceptanceEntries(issueData.body)).map((d) => d.entry);
     const exitArgs = {
       ciChecks: inputs.ciChecks,
+      answered: answeredEntries,
       harness: validation.harness ?? (answerRun ? { ...answerRun, ok: answerOk } : { ok: true }),
       pr: { exists: true, draft: pr.draft, body: pr.body },
       commits: after.delta.count,
