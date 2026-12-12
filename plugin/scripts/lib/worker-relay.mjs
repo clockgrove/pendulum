@@ -12,6 +12,7 @@ import { nameLabel } from "./worker-secrets.mjs";
 import { holdSecrets, log } from "./inputs.mjs";
 import { SAFE_PATH, agentUser, exec, processRecord, whichSync } from "./proc.mjs";
 import { copilotRelayExtra, copilotRelayShimIn, localCopilotRelayShim, writeRelayShim } from "./relay-shim.mjs";
+import { openSandboxProxy } from "./sandbox-proxy.mjs";
 import { COPILOT_RUNNER_HOME, bakeCopilotRelay, copilotRunnerLayout } from "./copilot-runner.mjs";
 
 /** The relay's directory on a runner and in a cloud sandbox: Pendulum's user owns it, the agent may only pass through. */
@@ -336,6 +337,21 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
     relay.copilotShim = at;
   }
   else if (sandboxed) relay.shimDir = writeRelayShim(join(dir, "bin"), { bwrap, socat, socket: relay.socketPath, port: relay.port });
+  // Claude Code 2.1.346 and later start the system's bubblewrap, not the shim (#1053): its commands reach the relay
+  // through Pendulum's own proxy instead (sandbox-proxy.mjs), named in its settings' httpProxyPort and bridged into the
+  // harness's namespace at launch. The shim stays first on PATH for an older Claude Code, which still calls it.
+  if (sandboxed && inputs.harness === "claude") {
+    try {
+      relay.proxy = await openSandboxProxy({ socketPath: join(relay.socketDir, "proxy.sock"), relaySocket: relay.socketPath, onRequest: () => relay.ping(), group, chgrp });
+      relay.proxyPort = relay.port;
+      relay.socat = socat;
+    } catch (e) {
+      await relay.close().catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+      if (made) rmSync(made, { recursive: true, force: true });
+      return out({ shell: rest, relay: null, blocked: `the gateway relay for ${relayedAs} could not start its sandbox proxy: ${String(e?.message || e).slice(0, 200)}` });
+    }
+  }
   holdSecrets([relay.token]);
   setActiveRelay(relay);
   log(`gateway relay: ${relayedAs} stays in Pendulum's process; the worker's shell gets a relay token in its place and the relay's address in PENDULUM_GATEWAY_URL, and each call counts against max_usd`);
@@ -346,6 +362,7 @@ export async function openWorkerRelay({ inputs, shell, usageDir, env = process.e
 export async function closeWorkerRelay(relay) {
   if (!relay) return;
   setActiveRelay(null);
+  await relay.proxy?.close().catch(() => {});
   await relay.close().catch(() => {});
   rmSync(relay.dir, { recursive: true, force: true });
   if (relay.socketDir && relay.socketDir !== relay.dir) rmSync(relay.socketDir, { recursive: true, force: true });

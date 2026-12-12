@@ -1570,6 +1570,11 @@ export async function openRelay({ key, dir, socketDir = null, group = null, chgr
     socketDir: socketDir ?? dir,
     token,
     probeId,
+    /** A command reached the relay's way in another than its forwarder (sandbox-proxy.mjs): counted as the forwarder's ping is. */
+    ping() {
+      s.pings += 1;
+      if (s.pass) s.pass.pings += 1;
+    },
     /**
      * A harness pass starts: calls are relayed while the key's reported spend in it stays under `budget` (null: no cap).
      */

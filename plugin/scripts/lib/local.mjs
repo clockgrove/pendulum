@@ -1321,7 +1321,7 @@ export const CLAUDE_SECRET_ENV = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
  * directory and `addDirs` (acceptEdits). Local mode, the Actions runner and the cloud sandbox VM
  * use it alike (claudeRunnerSettings).
  */
-export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, home = homedir(), env = process.env, credentials = null, readOnly = [], writable = [], readable = [], secrets = credentials ?? credentialPaths(home, env, { own: stageLogin("claude", env, home) }), secretEnv = CLAUDE_SECRET_ENV, ripgrep = null } = {}) {
+export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, home = homedir(), env = process.env, credentials = null, readOnly = [], writable = [], readable = [], secrets = credentials ?? credentialPaths(home, env, { own: stageLogin("claude", env, home) }), secretEnv = CLAUDE_SECRET_ENV, ripgrep = null, proxyPort = null } = {}) {
   // readOnly: Pendulum's own helpers inside a writable directory (pendulum-db in the usage dir): no write, no edit.
   const guards = [...(clone ? [...gitGuards(clone), ...harnessConfigPaths(clone)] : []), ...readOnly];
   return {
@@ -1332,7 +1332,9 @@ export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, hom
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
-      network: { allowedDomains: [...new Set(domains)] },
+      // proxyPort: a stage that relays a gateway key sends its commands' HTTP and HTTPS through Pendulum's proxy
+      // (sandbox-proxy.mjs), which then enforces these domains itself; Claude Code's SOCKS proxy still does too.
+      network: { allowedDomains: [...new Set(domains)], ...(proxyPort ? { httpProxyPort: proxyPort } : {}) },
       // /proc: no sandboxed command reads another process's environment or command line.
       // writable: the package caches, for shell commands only (no file tool, and no CLAUDE.md read from them).
       // readable: the stage's node, package manager and repository tools, read-only (local.mjs stageEnv, #137, #371): its sandbox shows nothing of
@@ -1363,8 +1365,8 @@ export function claudeLocalSettings({ domains = LOCAL_DOMAINS, clone = null, hom
  * directory, which its own git reads outside the sandbox), nor anything else in the agent's home.
  * No credential store is hidden: the agent's home holds only its read-only GitHub token, which is for its commands.
  */
-export function claudeRunnerSettings({ domains = LOCAL_DOMAINS, clone, writable, readOnly = [], secretEnv = CLAUDE_SECRET_ENV }) {
-  return claudeLocalSettings({ domains, clone, writable, readOnly, secrets: [], secretEnv });
+export function claudeRunnerSettings({ domains = LOCAL_DOMAINS, clone, writable, readOnly = [], secretEnv = CLAUDE_SECRET_ENV, proxyPort = null }) {
+  return claudeLocalSettings({ domains, clone, writable, readOnly, secrets: [], secretEnv, proxyPort });
 }
 
 /**

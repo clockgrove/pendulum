@@ -1244,7 +1244,7 @@ export function unprovenBlocked(record, ciChecks = []) {
 }
 
 /** Whether `host` is on a sandbox allow list: named exactly, or under a `*.` entry. */
-const allowedBy = (host, domains) => domains.some((d) => d === host || (typeof d === "string" && d.startsWith("*.") && host.endsWith(d.slice(1))));
+export const allowedBy = (host, domains) => domains.some((d) => d === host || (typeof d === "string" && d.startsWith("*.") && host.endsWith(d.slice(1))));
 
 /**
  * The fix line of a Block whose worker named the hosts its sandbox denied. For this Objective alone: a person who can
