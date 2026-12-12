@@ -25,7 +25,7 @@ import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
-import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
+import { baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
 import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
 import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
@@ -1678,6 +1678,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
             const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
+              // Held by the merge order: a holder that stops later this tick wakes it (orderReleases); unread, a retry.
+              const why = orderWaitOf(back);
+              if (why === "held") orderHeld.push(issue.number);
+              if (why === "retry") retry(`#${issue.number}'s merge order`);
               continue;
             }
             log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);

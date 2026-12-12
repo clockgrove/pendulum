@@ -8,9 +8,9 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { marker, setPendulumApp, setSelf, setWriters } from "../scripts/lib/logic.mjs";
-import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt, tendedHere } from "../scripts/lib/overlap.mjs";
+import { endDriveSteps, gateSteps, orderNote, orderSteps, overlapMarker, overlapOf, readyAt, stageTends, tendedHere } from "../scripts/lib/overlap.mjs";
 import { exitsBody, leaseBody } from "../scripts/lib/reconcile.mjs";
-import { baseRefresh, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
+import { baseRefresh, orderWaitOf, resumeBaseWait } from "../scripts/lib/base-wait.mjs";
 import { TrialUnread } from "../scripts/lib/outbox.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
 import { HEAD, SELF, mergeOf, prOf } from "./fixtures/merge-steps.mjs";
@@ -294,7 +294,16 @@ test("#1101: a base wait for local validation commands (#1103) that resumes as t
   const moved = { resume: "moved", tip: sha("c") };
   // No repository to call: an update-branch would throw, so a result means no call was made.
   const resume = (answer) => resumeBaseWait({ repo: null, pr: prFor(70), wait, state: moved, opts: {}, ordered: async () => answer });
-  assert.equal((await resume({ action: "wait", held: { on: 40, pr: 41, why: "turn" } })).resumed, false);
+  // The dispatcher reads which (orderWaitOf): a hold is woken when its holder stops this tick, an unread order by a retry.
+  const held = await resume({ action: "wait", held: { on: 40, pr: 41, why: "turn" }, why: "it waits its turn behind #40" });
+  assert.deepEqual([held.resumed, orderWaitOf(held)], [false, "held"]);
   // The order could not be read: the wait stays for the next tick, never an update past a sibling.
-  assert.equal((await resume({ action: "wait", retry: "merge order" })).resumed, false);
+  const unread = await resume({ action: "wait", retry: "merge order" });
+  assert.deepEqual([unread.resumed, orderWaitOf(unread)], [false, "retry"]);
+});
+
+test("#1101: a review stage's end trusts the notes of the Objectives its route tends on Actions and when a serve launched it; a one-shot local run trusts none", () => {
+  assert.equal(stageTends({}), tendedHere);
+  assert.equal(stageTends({ PENDULUM_LOCAL: "1", PENDULUM_SERVE_STAGE: "1" }), tendedHere);
+  assert.equal(stageTends({ PENDULUM_LOCAL: "1" }), undefined);
 });

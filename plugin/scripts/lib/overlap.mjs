@@ -410,6 +410,13 @@ export const tendedHere = (issue) => backend().trigger.routes(issue);
 const tendsNone = () => false;
 
 /**
+ * The `tends` a review stage's end passes (review.mjs): tendedHere on the Actions route, whose dispatcher always ticks,
+ * and for a local stage a serve launched (PENDULUM_SERVE_STAGE, a control variable only serve sets); none for a
+ * one-shot local `run`, which only a live lease holds.
+ */
+export const stageTends = (env = process.env) => (backend(env).name !== "local" || env.PENDULUM_SERVE_STAGE === "1" ? tendedHere : undefined);
+
+/**
  * Whether Pendulum drives sibling Objective `issue`'s open PR `pr` now, on positive, current evidence only. It must be
  * able to move (moving), and one of these must hold, from the issue's `comments` (null: unread) at `now` (GitHub's clock):
  * - a stage runs on it: the Objective's live lease (reconcile.mjs leaseOf), on any route;

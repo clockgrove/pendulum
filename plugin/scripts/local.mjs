@@ -2031,7 +2031,7 @@ export class Local {
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
     // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
