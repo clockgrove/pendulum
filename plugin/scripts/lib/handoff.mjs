@@ -311,8 +311,8 @@ export function namedTest(test) {
  * with `"fixed": true` says the finding is fixed in the code, and carries the test it names (`test`, namedTest), if any,
  * for the finding check (finding-check.mjs); `"pr_body": true` beside it says the fix is in the PR body (pr.md), so the
  * check shows the body's change (`prBody`, #584). A reply with no fix that leaves the finding to a plan item a later part
- * delivers names that item's id in `"later"` (`later`, #1006; an id as ledger.mjs ITEM_ID shapes one), which the
- * finding check holds against the plan ledger (finding-check.mjs laterItem).
+ * delivers names that item's id in `"later"` (`later`, #1006; an id as ledger.mjs ITEM_ID shapes one), which marks the
+ * reply; the finding check shows every open plan item and checks the ones its verdict names (finding-check.mjs deferredTo).
  */
 export function parseReplies(text, allowed) {
   let list;

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
+import { FOUND, RECHECK_LABEL, answerFedSteps, checkAnswers, checkSteps, followUpSteps, handledDue, findingInput, judgeAnswers, listedFindings, namedTestRunner, openFindingCheck, parseRecheck, recheckPrompt, redOnHead, recheckResults, TEST_ONLY_NOTE, testFactLines } from "../scripts/lib/finding-check.mjs";
 import { dropHeldSecrets, holdSecrets } from "../scripts/lib/inputs.mjs";
 import { resolveSteps, threadsOf } from "../scripts/lib/github.mjs";
 import { parseReplies, replyOf, reviewPost } from "../scripts/lib/handoff.mjs";
@@ -982,7 +982,7 @@ test("#546: the real finding check writes each finding's outcome into the review
   try {
     const comments = [{ id: 1, user: app, author_association: "NONE", body: stage, created_at: "2026-11-17T10:00:00Z", updated_at: "2026-11-17T10:00:00Z", issue_url: "https://api.github.com/repos/acme/app/issues/7" }];
     const r = buildReport(reportRead(comments), { now: "2026-11-18T00:00:00Z" });
-    const outcomes = (o) => ({ "fixed-test": 0, "fixed-verdict": 0, answered: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
+    const outcomes = (o) => ({ "fixed-test": 0, "fixed-verdict": 0, answered: 0, deferred: 0, "not-fixed": 0, "not-checkable": 0, open: 0, ...o });
     const api = (n) => ({ usd: { api: n, subscription: 0, credits: 0, unknown: 0, sandbox: 0 }, unknownRuns: 0, unknownDecisionCalls: 0, unknownUnsplitRuns: 0, unknownWhy: [] });
     assert.deepEqual(r.findings.totals, { findings: 7, outcomes: outcomes({ "fixed-test": 1, "fixed-verdict": 1, answered: 1, "not-fixed": 2, "not-checkable": 1, open: 1 }), reviewStages: 1, cost: api(0.5), unnamed: 0 });
     assert.deepEqual(r.findings.byReviewer, [
@@ -1335,15 +1335,34 @@ test("#911: in a round the stage takes itself, answers with no verdict still put
     assert.deepEqual([d.names.includes("label"), d.result.relabelled, d.result.stay, d.result.rerun], [true, true, undefined, true]);
   }));
 
-test("#1006: on a split part that is not the last, a reply naming a plan item the ledger holds open for a later part has that item shown to the re-check; on the last part, or naming an item delivered or unknown, it is judged as any other", async () => {
-  const open = [{ id: "i2", text: "fixture personalities and both-pack proofs", acceptance: ["2"] }];
-  const notLast = { number: 1, last: false, claimed: [], deferred: [], left: ["i2"], open };
-  const seen = [];
-  const check = { model: "m", judge: async (items) => (seen.push(items[0].later ?? null), items.map((it) => ({ id: it.id, verdict: "unresolved", reason: "" }))) };
-  const judge = (part, later) => judgeAnswers({ repoFull: REPO.full, prNumber: 12, findings: [{ id: 5, path: "a.js", line: 1, body: "acceptance 2: no fixture personalities" }], repliesText: JSON.stringify([{ id: 5, body: "Plan item i2 delivers this.", later }]), check, part });
-  await judge(notLast, "i2");
-  await judge({ ...notLast, last: true }, "i2");
-  // i1 was booked by an earlier part's merge (or was never in the plan): the ledger does not hold it open.
-  await judge(notLast, "i1");
-  assert.deepEqual(seen, [open[0], null, null]);
+test("#1092: on a split part that is not the last, the re-check is shown every claimed and open plan item, and a deferred verdict resolves a finding only to items open for a later part", async () => {
+  // clockgrove#1096's shape: part i4 claims acceptance 5; i3 and i5 stay open; the reply names only i3.
+  const claimed = [{ id: "i4", text: "record per-failure results", acceptance: ["5"] }];
+  const open = [
+    { id: "i3", text: "cognition, isolation, storm and summary faults", acceptance: ["2", "3", "4"] },
+    { id: "i5", text: "platform hibernation and workflow retry", acceptance: ["3", "4"] },
+  ];
+  const part = { number: 4, last: false, claimed, deferred: ["3", "4"], left: ["i3", "i5"], open };
+  const run = async (verdict, p = part) => {
+    const ctxs = [];
+    const check = { model: "m", judge: async (items, ctx) => (ctxs.push(ctx.split), items.map((it) => ({ id: it.id, ...verdict, error: null }))) };
+    const out = await judgeAnswers({ repoFull: REPO.full, prNumber: 1096, findings: [{ id: 5, path: "a.ts", line: 1, body: "acceptance 3: no hibernation fault" }], repliesText: JSON.stringify([{ id: 5, body: "i3 and i5 deliver this.", later: "i3" }]), check, part: p });
+    return { split: ctxs[0], how: out.how.get("5") ?? null, found: out.found.map((f) => f.kind) };
+  };
+  const both = await run({ verdict: "deferred", items: ["i3", "i5"], reason: "" });
+  assert.deepEqual(both.split, { claimed, open });
+  assert.equal(both.how, "deferred");
+  // A claimed item, an unknown one or none defers nothing: the finding stays open.
+  for (const items of [["i4"], ["i9"], ["i5", "i9"], []]) {
+    const r = await run({ verdict: "deferred", items, reason: "" });
+    assert.deepEqual([r.how, r.found], [null, [FOUND.notFixed]], String(items));
+  }
+  // The last part has no open item: nothing is shown and nothing defers.
+  const last = await run({ verdict: "deferred", items: ["i5"], reason: "" }, { ...part, last: true, left: [], open: [] });
+  assert.equal(last.split, null);
+  assert.equal(last.how, null);
+  // The prompt offers `deferred` only with the items, and parseRecheck keeps the ids it names.
+  const prompt = (split) => recheckPrompt({ repo: REPO.full, prNumber: 1096, items: [], split }, "t");
+  assert.ok(prompt({ claimed, open }).length > prompt(null).length);
+  assert.deepEqual(parseRecheck('{"findings": [{"id": "5", "verdict": "deferred", "items": ["i5", 3], "reason": "r"}]}', ["5"]).get("5"), { verdict: "deferred", reason: "r", items: ["i5"] });
 });
