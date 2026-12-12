@@ -84,7 +84,8 @@ export const DEFAULTS = {
   review_policy: "all", // all | safety-only: which review findings can hold a merge (reviewPolicySetting, session.mjs openFindingsExit)
   cross_os_workflow: "", // the repository's CI workflow file the work stage runs on the branch for its macOS and Windows legs (lib/cross-os.mjs); empty: off
   cross_os_checks: "", // the check names of those legs, one per line; empty: off
-  cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs)
+  cross_os_wait_minutes: "60", // how long the work stage waits for those legs on a head (lib/cross-os.mjs), and for a path check's workflow
+  path_checks: "", // checks the work stage runs on a change that touches the paths the default branch's .gitattributes names for them (lib/path-checks.mjs); empty: none
   harness_version: "latest", // choice.mjs harnessPins: one exact version for the workflow's harness, or `claude=<version>,codex=<version>`
   harness_min_age_days: String(HARNESS_MIN_AGE_DAYS), // choice.mjs resolveHarnessVersion: `latest` is the newest release at least this old
   allowed_domains: "", // The harness's sandbox (Claude Code, Codex, Copilot) on Actions and in a cloud sandbox: hosts its commands may reach beyond GitHub and the npm and Yarn registries (local.mjs runnerDomains)
@@ -234,7 +235,7 @@ export const WORKFLOW_ONLY_SETTINGS = new Set(
   [
     ...["CREDENTIAL", "AUTO_MERGE", "NOTIFY", "MAINTAINERS", "PROTECTED_PATHS", "ALLOWED_DOMAINS", "LOCAL_DOMAINS", "WORKER_SECRETS", "LOCAL_ENV", "SANDBOX", "HARNESS_VERSION", "HARNESS_MIN_AGE_DAYS", "SETUP", "INSTALL", "BUDGET_COMMAND", "REGENERATE", "LOCAL_SETUP", "LOCAL_DB"],
     ...["THIRD_PARTY_REVIEWERS", "THIRD_PARTY_WAIT_MINUTES", "REVIEW_POLICY", "CI_CHECKS", "PG_BIN", "NODE_VERSION", "PROJECT"],
-    ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES"],
+    ...["CROSS_OS_WORKFLOW", "CROSS_OS_CHECKS", "CROSS_OS_WAIT_MINUTES", "PATH_CHECKS"],
     ...["APP_ID", "ANTHROPIC_OIDC_EXCHANGE_URL", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID", "IMAGE_OWED"],
     ...["PUBLISH_TRANSCRIPTS"],
   ].map((n) => `PENDULUM_${n}`),
@@ -779,6 +780,8 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     crossOsWorkflow: get("cross_os_workflow").trim(),
     crossOsChecks: String(get("cross_os_checks") || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
     crossOsWaitMs: ((m) => (m <= CROSS_OS_WAIT_MAX_MINUTES ? m : 60))(above0(get("cross_os_wait_minutes"), 60)) * 60_000,
+    // Path checks (lib/path-checks.mjs pathChecks reads it): the reviewed workflow file's YAML, never the branch's.
+    pathChecks: String(get("path_checks") || ""),
     harnessVersion: get("harness_version"),
     harnessMinAgeDays: harnessMinAgeDays(get("harness_min_age_days")),
     objectiveLabel: get("objective_label"),

@@ -30,7 +30,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 2. Create a fine-grained token on GitHub (Settings, Developer settings, Fine-grained tokens):
    - **Repository access:** this one repository only.
    - **Permissions:** Contents, Issues and Pull requests read and write; Actions read; Variables read.
-     Give Actions read and write for red-check triage (it reruns failed CI jobs) or cross-OS CI (INSTALL.md, Cross-OS CI).
+     Give Actions read and write for red-check triage (it reruns failed CI jobs) or dispatched workflows (INSTALL.md, Cross-OS CI).
      Without Variables read, `serve` and doctor warn once and the workflow's values stand (INSTALL.md, Settings in layers).
    - **Optional, for the Project board:** on an organization's repository, make the organization the resource owner and add Organization permissions, Projects: Read and write.
      Without it, labels carry the state.

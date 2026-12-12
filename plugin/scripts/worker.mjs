@@ -57,6 +57,7 @@ import { openFenceCheck } from "./lib/fence-check.mjs";
 import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
+import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
@@ -1485,6 +1486,14 @@ async function main() {
     const cross = pr && !(rebaseMode && !rebaseConflict) && (crossSet.setting || crossSet.problem)
       ? { problem: crossSet.problem, checks: crossSet.setting ? crossOsChecks({ setting: crossSet.setting, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) : null }
       : null;
+    // Path checks (lib/path-checks.mjs), when the repository declares any and there is a PR: on each head this stage
+    // validates, those whose paths the change touches, as the default branch's .gitattributes names them (read against the
+    // base the regeneration check reads), a send-back's clean rebase included, since no CI runs them before the merge. A
+    // workflow's checks wait as cross-OS CI's legs do, for cross_os_wait_minutes per head.
+    const pathSet = pathChecks(inputs);
+    const paths = pr && (pathSet.checks.length || pathSet.problem)
+      ? openPathChecks({ setting: pathSet, touched: () => outbox.touched(regenerateAt()), attributes: (list) => outbox.attributes(list, CHECK_ATTR, regenerateAt()), dispatch: ({ workflow, checks, kind }) => crossOsChecks({ setting: { workflow, checks, waitMs: inputs.crossOsWaitMs }, kind, repo, issue, prNumber: pr.number, branch, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall }) })
+      : null;
     validation = await workValidation({
       usageDir,
       regeneration,
@@ -1516,7 +1525,7 @@ async function main() {
       // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
       // (green checks are what outweigh its error).
       handOff: !!rec.ok && !rebaseMode && !!pr,
-    }, cross);
+    }, { cross, paths });
     records.push(...validation.usage);
     passes += validation.passes;
     if (validation.died) died += 1;

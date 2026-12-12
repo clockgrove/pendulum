@@ -8,7 +8,8 @@
 // minutes bill at a higher rate than Linux ones. A cloud sandbox stage holds only the App's token, which has no Actions
 // write: it asks its launcher job to dispatch the run (launcherRelay, stage.mjs, launch.mjs relayCrossOs), as it asks
 // for fresh tokens, and the launcher dispatches exactly the configured workflow on the stage's own branch and head with
-// its job token (launcherDispatch), then hands the run's id back.
+// its job token (launcherDispatch), then hands the run's id back. A path check that names a workflow (path-checks.mjs)
+// is dispatched and waited for by this same machinery, under the same rules and bound.
 import { stageRoute } from "./backend.mjs";
 import { githubNow, rest } from "./github.mjs";
 import { BLOCK_CAUSES } from "./logic.mjs";
@@ -16,6 +17,22 @@ import { parseYaml, workflowEvents, writeGrants } from "./yaml.mjs";
 
 /** A workflow file in .github/workflows, by its file name: what GitHub's workflow dispatch takes. */
 const WORKFLOW_FILE = /^[A-Za-z0-9._-]+\.ya?ml$/;
+
+/**
+ * A setting's workflow (`given`, as `<file>` or `.github/workflows/<file>`) as GitHub's workflow dispatch takes it: its
+ * file name, or null when it names no workflow file in .github/workflows.
+ */
+export function workflowFile(given) {
+  const workflow = String(given ?? "").trim().replace(/^\.github\/workflows\//, "");
+  return WORKFLOW_FILE.test(workflow) ? workflow : null;
+}
+
+/**
+ * What a dispatched run is to the person reading its lines and Blocks, and the settings that name it (`title`, `wait`,
+ * `workflowSetting`, `checksSetting`, `what`), and its steps' flag on the progress card (progress-card.mjs): cross-OS CI's.
+ * path-checks.mjs names its own (PATH_CHECKS).
+ */
+export const CROSS_OS = Object.freeze({ title: "cross-OS CI", wait: "cross-OS", workflowSetting: "cross_os_workflow", checksSetting: "cross_os_checks", what: "cross-OS legs", flag: "crossOs" });
 
 /**
  * The setting from resolved inputs (inputs.mjs resolveInputs): `setting` {workflow, checks, waitMs} when it is on, null
@@ -28,8 +45,8 @@ export function crossOs(inputs = {}) {
   if (!given && !checks.length) return { setting: null, problem: null };
   if (!given) return { setting: null, problem: "cross_os_checks names the cross-OS legs, but cross_os_workflow, the workflow that runs them, is empty; set both, or neither to turn cross-OS CI off" };
   if (!checks.length) return { setting: null, problem: `cross_os_workflow names ${given}, but cross_os_checks, the legs that count, is empty; Pendulum never infers them from job names: list each leg's check name, one per line` };
-  const workflow = given.replace(/^\.github\/workflows\//, "");
-  if (!WORKFLOW_FILE.test(workflow)) return { setting: null, problem: `cross_os_workflow ${JSON.stringify(given)} is no workflow file name in .github/workflows (such as ci.yml)` };
+  const workflow = workflowFile(given);
+  if (!workflow) return { setting: null, problem: `cross_os_workflow ${JSON.stringify(given)} is no workflow file name in .github/workflows (such as ci.yml)` };
   return { setting: { workflow, checks, waitMs: inputs.crossOsWaitMs }, problem: null };
 }
 
@@ -45,15 +62,15 @@ export const crossOsRoute = (env = process.env) => stageRoute(env) ?? "actions";
  * default branch; a 422 GitHub's refusal of the dispatch itself (a workflow with no `workflow_dispatch` trigger); any of
  * them a setup gap. A throttled call is the provider's quota; anything else (5xx, the network) an outage.
  */
-export function dispatchRefusal(e, { workflow, branch, route = "actions" }) {
+export function dispatchRefusal(e, { workflow, branch, route = "actions", kind = CROSS_OS }) {
   const status = e?.status ?? null;
-  const head = `cross-OS CI: GitHub refused to run ${workflow} on ${branch}${status ? ` (${status})` : ""}`;
+  const head = `${kind.title}: GitHub refused to run ${workflow} on ${branch}${status ? ` (${status})` : ""}`;
   if (e?.rateLimited) return { reason: `${head}: rate limited; resume through Draft once the limit resets`, cause: "provider-quota" };
   if (status === 403) {
     const fix = route === "sandbox" ? "the launcher dispatches it for a cloud sandbox stage with its job token: give the workflow's launch-event job `actions: write`" : route === "local" ? "give the repository token Actions read and write" : "give the workflow's work job `actions: write`";
     return { reason: `${head}: the token cannot dispatch a workflow (Actions write); ${fix}, then resume through Draft`, cause: "setup" };
   }
-  if (status === 404) return { reason: `${head}: no workflow .github/workflows/${workflow} on the default branch; fix cross_os_workflow, then resume through Draft`, cause: "setup" };
+  if (status === 404) return { reason: `${head}: no workflow .github/workflows/${workflow} on the default branch; fix ${kind.workflowSetting}, then resume through Draft`, cause: "setup" };
   if (status === 422) return { reason: `${head}: ${String(e?.message || "").replace(/^.*?failed \(422\): /, "").slice(0, 200)}; give the workflow a \`workflow_dispatch:\` trigger, then resume through Draft`, cause: "setup" };
   return { reason: `${head}: ${String(e?.message || e).slice(0, 200)}`, cause: "outage" };
 }
@@ -62,13 +79,13 @@ export function dispatchRefusal(e, { workflow, branch, route = "actions" }) {
  * The latest check run of each leg in `runs` (session.mjs's run shape: name, status, conclusion), as one progress line
  * naming each leg's result: its conclusion when completed, else its status, else `not reported`.
  */
-export function legsLine({ workflow, names, sha, runs = [] }) {
+export function legsLine({ workflow, names, sha, runs = [], kind = CROSS_OS }) {
   const latest = (n) => runs.filter((r) => r.name === n).sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")) || (b.id ?? 0) - (a.id ?? 0))[0];
   const each = names.map((n) => {
     const r = latest(n);
     return `${n}: ${!r ? "not reported" : r.status === "completed" ? r.conclusion || "completed" : r.status || "pending"}`;
   });
-  return `cross-OS CI (${workflow}) on ${String(sha).slice(0, 7)}: ${each.join("; ")}`;
+  return `${kind.title} (${workflow}) on ${String(sha).slice(0, 7)}: ${each.join("; ")}`;
 }
 
 /**
@@ -113,27 +130,27 @@ export const legRuns = (suites, runs) => (suites.size ? runs.filter((r) => suite
  * run: {reason, cause} for a Block (the work's when another job of the run failed, as a `needs:` failure skips a leg;
  * else setup), or null.
  */
-export function legsVerdict(setting, sha, runs) {
+export function legsVerdict(setting, sha, runs, kind = CROSS_OS) {
   const legs = setting.checks.map((n) => ({ n, r: runs.filter((r) => r.name === n).sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")) || (b.id ?? 0) - (a.id ?? 0))[0] }));
   const skipped = legs.filter((l) => NOT_RUN.includes(l.r?.conclusion));
   if (!skipped.length) return null;
   const failed = runs.filter((r) => r.status === "completed" && !["success", ...NOT_RUN].includes(r.conclusion) && !setting.checks.includes(r.name));
   const what = skipped.map((l) => `${l.n} ${l.r.conclusion}`).join("; ");
   return failed.length
-    ? { reason: `cross-OS CI: ${what} on ${sha.slice(0, 7)}, so ${skipped.length > 1 ? "they" : "it"} did not run: the run's job ${failed.map((r) => `${r.name} ended ${r.conclusion}`).join(", ")} first; read that job on GitHub, fix the branch, then resume through Draft`, cause: "work" }
-    : { reason: `cross-OS CI: ${what} on ${sha.slice(0, 7)}, so ${skipped.length > 1 ? "they" : "it"} did not run; run the leg on workflow_dispatch in ${setting.workflow}, then resume through Draft`, cause: "setup" };
+    ? { reason: `${kind.title}: ${what} on ${sha.slice(0, 7)}, so ${skipped.length > 1 ? "they" : "it"} did not run: the run's job ${failed.map((r) => `${r.name} ended ${r.conclusion}`).join(", ")} first; read that job on GitHub, fix the branch, then resume through Draft`, cause: "work" }
+    : { reason: `${kind.title}: ${what} on ${sha.slice(0, 7)}, so ${skipped.length > 1 ? "they" : "it"} did not run; run the leg on workflow_dispatch in ${setting.workflow}, then resume through Draft`, cause: "setup" };
 }
 
 /**
  * Once the dispatched `run` on `sha` has completed, not cancelled, the legs it did not make (none among `runs`) are
  * missing for good: {reason, cause: setup} for a Block naming the run, the head and those legs, or null.
  */
-export function legsUnmade(setting, run, sha, runs) {
+export function legsUnmade(setting, run, sha, runs, kind = CROSS_OS) {
   // A cancelled run is left to the wait's own reading: its concurrency group's newer run may replace it (locate).
   if (run?.status !== "completed" || run.conclusion === "cancelled") return null;
   const missing = setting.checks.filter((n) => !runs.some((r) => r.name === n));
   if (!missing.length) return null;
-  return { reason: `cross-OS CI: workflow run ${run.id} of ${setting.workflow} on ${sha.slice(0, 7)} completed ${run.conclusion} without ${missing.length > 1 ? "the legs" : "the leg"} ${missing.join("; ")}; fix cross_os_checks or the workflow, then resume through Draft; a change to cross-OS CI since this stage started applies to stages started after it is read (in local mode, once serve starts again)`, cause: "setup" };
+  return { reason: `${kind.title}: workflow run ${run.id} of ${setting.workflow} on ${sha.slice(0, 7)} completed ${run.conclusion} without ${missing.length > 1 ? "the legs" : "the leg"} ${missing.join("; ")}; fix ${kind.checksSetting} or the workflow, then resume through Draft; a change to ${kind.title} since this stage started applies to stages started after it is read (in local mode, once serve starts again)`, cause: "setup" };
 }
 
 /**
@@ -155,8 +172,11 @@ export function legsUnmade(setting, run, sha, runs) {
  * - `unmade(sha, runs)`: once that run has completed, not cancelled, the legs it did not make are missing for good (no other workflow or
  *   app reports a leg: `select`): {reason, cause: setup} for a Block naming the run, the head and those legs, or null.
  * - `resultLine(sha, runs)` (legsLine), `boundMs` (the wait on one head) and `boundText`.
+ * - `flag`: the field its steps carry for the progress card (`kind.flag`).
+ * `kind` (CROSS_OS by default) names the run in its lines and Blocks: path-checks.mjs waits for a path check's workflow
+ * through this same machinery.
  */
-export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, actionsToken = token, stall, route = crossOsRoute(), relay = route === "sandbox" ? launcherRelay() : null, now = githubNow }) {
+export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, actionsToken = token, stall, route = crossOsRoute(), relay = route === "sandbox" ? launcherRelay() : null, now = githubNow, kind = CROSS_OS }) {
   const { workflow } = setting;
   const actions = { token: actionsToken };
   // Per head: the run ({id, suites, since, run}), once requested.
@@ -188,7 +208,7 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
     }
     return h;
   };
-  const refused = (reason, cause = "setup") => ({ refused: { reason: `cross-OS CI: ${reason}`, cause } });
+  const refused = (reason, cause = "setup") => ({ refused: { reason: `${kind.title}: ${reason}`, cause } });
   return {
     repo,
     issue,
@@ -197,10 +217,11 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
     token,
     actionsToken,
     stall,
-    what: "cross-OS legs",
+    what: kind.what,
+    flag: kind.flag,
     workflow,
     boundMs: setting.waitMs,
-    boundText: `the cross-OS wait on this head reached its bound, ${Math.round(setting.waitMs / 60_000)} min (cross_os_wait_minutes)`,
+    boundText: `the ${kind.wait} wait on this head reached its bound, ${Math.round(setting.waitMs / 60_000)} min (cross_os_wait_minutes)`,
     request: async (sha, { remainingMs: left = Infinity } = {}) => {
       if (heads.has(sha)) return { ok: true, again: true };
       // The copy of the workflow a dispatched run on this head runs.
@@ -208,7 +229,7 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
       try {
         doc = parseYaml(String(await rest(`repos/${repo.full}/contents/.github/workflows/${encodeURIComponent(workflow)}?ref=${sha}`, { token: actionsToken, raw: "Accept: application/vnd.github.raw+json" })));
       } catch (e) {
-        return e.status === 404 ? refused(`no workflow .github/workflows/${workflow} on ${sha.slice(0, 7)}; fix cross_os_workflow, then resume through Draft`) : refused(`.github/workflows/${workflow} could not be read on ${sha.slice(0, 7)}: ${String(e.message || e).slice(0, 160)}`, e.status === 403 ? "setup" : "outage");
+        return e.status === 404 ? refused(`no workflow .github/workflows/${workflow} on ${sha.slice(0, 7)}; fix ${kind.workflowSetting}, then resume through Draft`) : refused(`.github/workflows/${workflow} could not be read on ${sha.slice(0, 7)}: ${String(e.message || e).slice(0, 160)}`, e.status === 403 ? "setup" : "outage");
       }
       const problem = workflowProblem(doc, workflow);
       if (problem) return refused(`${problem}; fix the workflow, then resume through Draft`);
@@ -243,7 +264,7 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
       try {
         made = await rest(`repos/${repo.full}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, { ...actions, method: "POST", body: { ref: branch, return_run_details: true } });
       } catch (e) {
-        return { refused: dispatchRefusal(e, { workflow, branch, route }) };
+        return { refused: dispatchRefusal(e, { workflow, branch, route, kind }) };
       }
       heads.set(sha, h);
       const id = Number(made?.workflow_run_id);
@@ -261,9 +282,9 @@ export function crossOsChecks({ setting, repo, issue, prNumber, branch, token, a
     },
     select: async (sha, runs) => legRuns((await locate(sha))?.suites ?? new Set(), runs),
     runOf: (sha) => heads.get(sha)?.run ?? null,
-    verdict: (sha, runs) => legsVerdict(setting, sha, runs),
-    unmade: (sha, runs) => legsUnmade(setting, heads.get(sha)?.run, sha, runs),
-    resultLine: (sha, runs) => legsLine({ workflow, names: setting.checks, sha, runs }),
+    verdict: (sha, runs) => legsVerdict(setting, sha, runs, kind),
+    unmade: (sha, runs) => legsUnmade(setting, heads.get(sha)?.run, sha, runs, kind),
+    resultLine: (sha, runs) => legsLine({ workflow, names: setting.checks, sha, runs, kind }),
   };
 }
 
@@ -293,24 +314,27 @@ export function crossOsAsk(m) {
 }
 
 /**
- * The launcher's answer as the stage takes it (`a`, from the socket): {sha, run, suite, reused} with the run's id and
- * check suite (either null when the launcher could not name them), {sha, again: true} (GitHub's reads or the dispatch
- * failed for now: ask again), or {sha, refused: {reason, cause}}; null when `a` is not one.
+ * The launcher's answer as the stage takes it (`a`, from the socket), for the workflow it was asked to run (`workflow`):
+ * {sha, workflow, run, suite, reused} with the run's id and check suite (either null when the launcher could not name
+ * them), {sha, workflow, again: true} (GitHub's reads or the dispatch failed for now: ask again), or {sha, workflow,
+ * refused: {reason, cause}}; null when `a` is not one.
  */
 export function crossOsAnswer(a) {
   if (!a || typeof a !== "object" || !SHA.test(String(a.sha))) return null;
+  const workflow = typeof a.workflow === "string" && a.workflow.length <= 200 ? a.workflow : "";
   if (a.refused) {
-    const reason = typeof a.refused.reason === "string" && a.refused.reason ? a.refused.reason.slice(0, 600) : "cross-OS CI: the launcher refused the dispatch";
-    return { sha: a.sha, refused: { reason, cause: Object.hasOwn(BLOCK_CAUSES, a.refused.cause) ? a.refused.cause : "pendulum" } };
+    const reason = typeof a.refused.reason === "string" && a.refused.reason ? a.refused.reason.slice(0, 600) : "the launcher refused the dispatch";
+    return { sha: a.sha, workflow, refused: { reason, cause: Object.hasOwn(BLOCK_CAUSES, a.refused.cause) ? a.refused.cause : "pendulum" } };
   }
-  if (a.again === true) return { sha: a.sha, again: true };
-  return { sha: a.sha, run: id(a.run), suite: id(a.suite), reused: a.reused === true };
+  if (a.again === true) return { sha: a.sha, workflow, again: true };
+  return { sha: a.sha, workflow, run: id(a.run), suite: id(a.suite), reused: a.reused === true };
 }
 
 /**
  * The stage's side of the relay: `relay({workflow, ref, sha, boundMs})` sends the ask to stage.mjs over `send` (the
- * IPC channel) and resolves with the launcher's answer for `sha` (crossOsAnswer) once it is final: a refusal, or a run
- * with its check suite, which is what the stage waits on with no Actions read of its own. An answer that names neither
+ * IPC channel) and resolves with the launcher's answer for `workflow` on `sha` (crossOsAnswer) once it is final (a
+ * stage asks for each workflow it waits for in turn, so an answer for another one on the head is not this ask's): a
+ * refusal, or a run with its check suite, which is what the stage waits on with no Actions read of its own. An answer that names neither
  * (`again`, a run with no suite, no run) is asked again after `againMs`, when the launcher reuses the run it made; an
  * ask with no answer, after `retryMs`. Past `boundMs`, {timedOut: true}. Each ask names itself (`ask`, ms), so the
  * launcher answers each once. Null without a channel.
@@ -334,7 +358,7 @@ export function launcherRelay({ send = typeof process.send === "function" ? proc
       function listen(m) {
         if (m?.type !== "pendulum-cross-os") return;
         const a = crossOsAnswer(m);
-        if (a?.sha !== sha) return;
+        if (a?.sha !== sha || a.workflow !== workflow) return;
         if (a.refused || (a.run && a.suite)) done(a);
         else later(againMs);
       }
@@ -354,27 +378,45 @@ export function launcherRelay({ send = typeof process.send === "function" ? proc
 }
 
 /**
+ * The workflows the launcher dispatches for a sandbox stage by its own settings (`inputs`), each with its kind
+ * (crossOsChecks `kind`): cross-OS CI's, when it is on. path-checks.mjs dispatchable adds the path checks' workflows.
+ */
+export function crossOsWorkflows(inputs) {
+  const { setting } = crossOs(inputs);
+  return setting ? [{ workflow: setting.workflow, kind: CROSS_OS }] : [];
+}
+
+/**
  * The launcher's dispatch for a sandbox stage of Objective `issue` that asked (`ask`: {workflow, ref, sha}): the answer
- * crossOsAnswer reads. Only the configured workflow (crossOs(inputs)) on the stage's own branch `pendulum/<issue>`, and
- * only while that branch is at `sha`: anything else is refused, and what is dispatched is the launcher's own setting and
- * branch name, never the ask's. The workflow as `sha` has it must pass workflowProblem. A dispatched, not cancelled run
- * of it on `sha` is reused; else it is dispatched with `actionsToken` (the launch job's token, Actions write), the run
+ * crossOsAnswer reads, naming the workflow asked for. Only a workflow its settings name (`workflows`: crossOsWorkflows,
+ * or path-checks.mjs dispatchable) on the stage's own branch `pendulum/<issue>`, and only while that branch is at
+ * `sha`: anything else is refused, and what is dispatched is the launcher's own setting and branch name, never the
+ * ask's. The workflow as `sha` has it must pass workflowProblem. A dispatched, not cancelled run of it on `sha` is
+ * reused; else it is dispatched with `actionsToken` (the launch job's token, Actions write), the run
  * GitHub names checked to be on `sha` and read (`tries` reads, `pauseMs` apart) until it names its check suite, or found
  * on `sha` when GitHub names none. `token` (the App's) reads the branch and the workflow file. A read or a dispatch that
  * failed for now (no status, 5xx, rate limited: every call here throws at once, `noRateWait`) is no answer of its own:
  * {again}, and the stage asks again, when a run the failed dispatch made anyway is reused.
  */
-export async function launcherDispatch({ inputs, repo, issue, ask = {}, token, actionsToken, now = githubNow, tries = 3, pauseMs = 5000 }) {
+export async function launcherDispatch(args) {
+  const answer = await launcherAnswer(args);
+  return { ...answer, workflow: typeof args.ask?.workflow === "string" ? args.ask.workflow.slice(0, 200) : "" };
+}
+
+/** launcherDispatch's answer before it names the workflow asked for. */
+async function launcherAnswer({ inputs, repo, issue, ask = {}, token, actionsToken, workflows = crossOsWorkflows(inputs), now = githubNow, tries = 3, pauseMs = 5000 }) {
   const sha = SHA.test(String(ask.sha)) ? ask.sha : null;
   const branch = `pendulum/${issue}`;
-  const no = (reason, cause = "pendulum") => ({ sha: sha ?? "0".repeat(40), refused: { reason: `cross-OS CI: ${reason}`, cause } });
+  const kind = workflows.find((w) => w.workflow === ask.workflow)?.kind ?? CROSS_OS;
+  const no = (reason, cause = "pendulum") => ({ sha: sha ?? "0".repeat(40), refused: { reason: `${kind.title}: ${reason}`, cause } });
   const again = { sha, again: true };
   const passing = (e) => !e?.status || e.status >= 500 || !!e.rateLimited;
   const pause = () => new Promise((r) => setTimeout(r, pauseMs));
-  const refusal = (more = {}) => askRefusal({ inputs, issue, ask, actionsToken, ...more });
+  const refusal = (more = {}) => askRefusal({ inputs, issue, ask, actionsToken, workflows, ...more });
   const first = refusal();
   if (first) return first;
-  const { workflow } = crossOs(inputs).setting;
+  // The launcher's own name for it, which the ask matched.
+  const { workflow } = workflows.find((w) => w.workflow === ask.workflow);
   const app = { token, noRateWait: true };
   const actions = { token: actionsToken, noRateWait: true };
   let head;
@@ -392,7 +434,7 @@ export async function launcherDispatch({ inputs, repo, issue, ask = {}, token, a
     doc = parseYaml(String(await rest(`repos/${repo.full}/contents/.github/workflows/${encodeURIComponent(workflow)}?ref=${sha}`, { ...app, raw: "Accept: application/vnd.github.raw+json" })));
   } catch (e) {
     if (passing(e)) return again;
-    return e.status === 404 ? no(`no workflow .github/workflows/${workflow} on ${sha.slice(0, 7)}; fix cross_os_workflow, then resume through Draft`, "setup") : no(`.github/workflows/${workflow} could not be read on ${sha.slice(0, 7)} (${e.status})`, "setup");
+    return e.status === 404 ? no(`no workflow .github/workflows/${workflow} on ${sha.slice(0, 7)}; fix ${kind.workflowSetting}, then resume through Draft`, "setup") : no(`.github/workflows/${workflow} could not be read on ${sha.slice(0, 7)} (${e.status})`, "setup");
   }
   const granted = refusal({ head, doc });
   if (granted) return granted;
@@ -412,7 +454,7 @@ export async function launcherDispatch({ inputs, repo, issue, ask = {}, token, a
   try {
     made = await rest(`repos/${repo.full}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, { ...actions, method: "POST", body: { ref: branch, return_run_details: true } });
   } catch (e) {
-    return passing(e) ? again : { sha, refused: dispatchRefusal(e, { workflow, branch, route: "sandbox" }) };
+    return passing(e) ? again : { sha, refused: dispatchRefusal(e, { workflow, branch, route: "sandbox", kind }) };
   }
   const runId = id(Number(made?.workflow_run_id));
   if (runId) {
@@ -437,20 +479,25 @@ export async function launcherDispatch({ inputs, repo, issue, ask = {}, token, a
 
 /**
  * Why the launcher refuses a sandbox stage's ask (launcherDispatch: `ask` {workflow, ref, sha}, `actionsToken`), as its
- * answer ({sha, refused: {reason, cause}}), or null. Before any read: cross-OS CI off in the launcher's settings, another
- * workflow than its setting's, another ref than the stage's own branch `pendulum/<issue>`, no head, no job token. Then,
- * once read: the branch's `head` (null: gone) not the asked one, and the workflow as the head has it (`doc`) failing
- * workflowProblem.
+ * answer ({sha, refused: {reason, cause}}), or null. Before any read: no workflow in the launcher's settings
+ * (`workflows`, launcherDispatch's), another workflow than theirs, another ref than the stage's own branch
+ * `pendulum/<issue>`, no head, no job token. Then, once read: the branch's `head` (null: gone) not the asked one, and the
+ * workflow as the head has it (`doc`) failing workflowProblem.
  */
-export function askRefusal({ inputs, issue, ask = {}, actionsToken, head = undefined, doc = undefined }) {
+export function askRefusal({ inputs, issue, ask = {}, actionsToken, workflows = crossOsWorkflows(inputs), head = undefined, doc = undefined }) {
   const sha = SHA.test(String(ask.sha)) ? ask.sha : null;
   const branch = `pendulum/${issue}`;
-  const no = (reason, cause = "pendulum") => ({ sha: sha ?? "0".repeat(40), refused: { reason: `cross-OS CI: ${reason}`, cause } });
-  const { setting } = crossOs(inputs);
-  if (!setting) return no("the launcher's settings have cross-OS CI off (cross_os_workflow, cross_os_checks), so it dispatches nothing; set both in the workflow's env block, then resume through Draft", "setup");
-  const { workflow } = setting;
-  // A stage that read another setting than the launcher's (cross_os_workflow changed while it ran) asks for another file.
-  if (ask.workflow !== workflow) return no(`the stage asked the launcher for another workflow than ${workflow}, the one cross_os_workflow names in the launcher's settings and the only one it dispatches; when that setting changed while the stage ran, resume through Draft`, "setup");
+  const mine = workflows.find((w) => w.workflow === ask.workflow);
+  const no = (reason, cause = "pendulum") => ({ sha: sha ?? "0".repeat(40), refused: { reason: `${(mine?.kind ?? workflows[0]?.kind ?? CROSS_OS).title}: ${reason}`, cause } });
+  if (!workflows.length) return no("the launcher's settings have cross-OS CI off and no path check that runs a workflow (cross_os_workflow, cross_os_checks, path_checks), so it dispatches nothing; set them in the workflow's env block, then resume through Draft", "setup");
+  // A stage that read other settings than the launcher's (one changed while it ran) asks for another file.
+  if (!mine) {
+    const names = [...new Set(workflows.map((w) => w.workflow))];
+    const settings = [...new Set(workflows.map((w) => w.kind.workflowSetting))];
+    const many = names.length > 1;
+    return no(`the stage asked the launcher for another workflow than ${names.join(", ")}, the ${many ? "ones" : "one"} ${settings.join(" and ")} ${settings.length > 1 ? "name" : "names"} in the launcher's settings and the only ${many ? "ones" : "one"} it dispatches; when that setting changed while the stage ran, resume through Draft`, "setup");
+  }
+  const { workflow } = mine;
   if (ask.ref !== branch) return no(`the stage asked the launcher for another ref than its branch ${branch}, the only one it dispatches on; resume through Draft`);
   if (!sha) return no(`the stage asked the launcher with no head; resume through Draft`);
   if (!actionsToken) return no(`the launch job has no token of its own (github_token) to dispatch ${workflow} with; give the workflow's launch-event job \`actions: write\`, then resume through Draft`, "setup");

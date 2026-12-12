@@ -28,6 +28,7 @@ import { REVIEW_LABEL, commandRefs, commandText, dependenciesRefused, parseMaint
 import { SAFE_PATH, agentUser, exec, onPath, whichSync } from "./lib/proc.mjs";
 import { RELAYED_LABEL, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
+import { CHECK_ATTR, namesOf, pathChecks } from "./lib/path-checks.mjs";
 import { unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
 import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
@@ -916,6 +917,8 @@ export async function githubChecks({ inputs, repo, token, app, notice = false, e
   if (runner) out.push(runner);
   // Cross-OS CI (lib/cross-os.mjs): its workflow's dispatch trigger, the route's token, and the runner minutes' cost.
   out.push(...(await crossOsRows({ inputs, repo, branch, token, local })));
+  // Path checks (lib/path-checks.mjs): the setting, and each workflow a check runs as the default branch has it.
+  out.push(...(await pathCheckRows({ inputs, repo, branch, token, local })));
   // Sandbox mode resumes a stage on workflow_run, which filters by workflow name: a name no workflow has never fires.
   const wanted = (() => {
     try {
@@ -1007,6 +1010,44 @@ export async function crossOsRows({ inputs, repo, branch, token, local = backend
     readError = e.status ? `HTTP ${e.status}` : String(e.message || e).slice(0, 80);
   }
   return [crossOsRow(inputs, { doc, readError, route })];
+}
+
+/**
+ * Doctor's rows for the path checks' setting (lib/path-checks.mjs), from the resolved inputs, each workflow a check runs
+ * as the default branch has it (`docs`: the file name to {doc, readError}, as crossOsRow takes them) and the route: none
+ * declared, nothing; a setting that cannot be read, FAIL; a workflow that cannot be dispatched (cross-os.mjs
+ * workflowProblem), FAIL; one it could not read, WARN; else a PASS naming each check, and the token that dispatches a
+ * workflow. Which paths name them is repositoryChecks' (pathCheckAttrRows).
+ */
+export function pathCheckRow(inputs, { docs = {}, route = "actions" } = {}) {
+  const { checks, problem } = pathChecks(inputs);
+  if (!checks.length && !problem) return [];
+  if (problem) return [FAIL("path checks", problem, "write path_checks in the workflow's env block as `<name>: <command>` or `<name>: {workflow: <file>, checks: [<check name>]}`, one check per line (docs/INSTALL.md, Path checks)")];
+  const workflows = [...new Set(checks.filter((c) => c.workflow).map((c) => c.workflow))];
+  const out = [];
+  for (const w of workflows) {
+    const { doc = null, readError = "" } = docs[w] ?? {};
+    const bad = doc === null ? null : workflowProblem(doc, w);
+    if (doc === null) out.push(WARN("path checks", `could not read .github/workflows/${w}${readError ? ` (${readError})` : ""}`, "check path_checks names a workflow file on the default branch"));
+    else if (bad) out.push(FAIL("path checks", bad, "give the workflow a `workflow_dispatch:` trigger running those checks, and read-only permissions at the top and on every job: each scope `read` or `none`, or `read-all` or `{}`; no scope at `write` and no `write-all`"));
+  }
+  if (out.length) return out;
+  const token = route === "local" ? "the repository token's Actions read and write" : route === "sandbox" ? "the launch-event job's `actions: write`" : "the work job's `actions: write`";
+  return [PASS("path checks", `${checks.map((c) => (c.workflow ? `${c.name}: ${c.workflow} (${c.checks.join("; ")})` : `${c.name}: ${c.command}`)).join(", ")}${workflows.length ? `; a workflow is dispatched with ${token}` : ""}`)];
+}
+
+/** pathCheckRow for this repository: each workflow a check runs read from the default branch (`branch`) with `token`. */
+export async function pathCheckRows({ inputs, repo, branch, token, local = backend().name === "local" }) {
+  const route = local ? "local" : inputs.sandbox ? "sandbox" : "actions";
+  const docs = {};
+  for (const w of new Set(pathChecks(inputs).checks.filter((c) => c.workflow).map((c) => c.workflow))) {
+    try {
+      docs[w] = { doc: parseYaml(String(await rest(`repos/${repo.full}/contents/.github/workflows/${encodeURIComponent(w)}?ref=${encodeURIComponent(branch)}`, { token, raw: "Accept: application/vnd.github.raw+json" }))) ?? {} };
+    } catch (e) {
+      docs[w] = { doc: null, readError: e.status ? `HTTP ${e.status}` : String(e.message || e).slice(0, 80) };
+    }
+  }
+  return pathCheckRow(inputs, { docs, route });
 }
 
 /**
@@ -1883,17 +1924,58 @@ export async function commandCheck(row, command, { checkout, env = process.env, 
  * is regenerated. Neither: no row.
  */
 export async function regenerateChecks({ inputs, checkout, env = process.env }) {
-  const gitEnv = scrubbedEnv(env);
-  const script = 'r="$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" || git -C "$1" rev-parse -q --verify "HEAD^{commit}")" || exit 3; git -C "$1" ls-tree -r -z --name-only "$r" | git -C "$1" check-attr --source="$r" -z --stdin "$2"';
-  const attrs = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, GENERATED_ATTR], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
-  const f = String(attrs.stdout || "").split("\0");
-  let declared = 0;
-  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified" && f[i + 2] !== "unset") declared += 1;
+  const attrs = await defaultBranchAttributes(checkout, GENERATED_ATTR, env);
+  const declared = attrs?.size ?? 0;
   const command = inputs.regenerate || "";
   if (!command) return declared ? [WARN("regenerate", `${declared} path(s) of the default branch carry the \`${GENERATED_ATTR}\` attribute and no regeneration command is set, so a conflict on one is judged like any file`, "set PENDULUM_REGENERATE in the workflow's env block to the command that writes them (docs/INSTALL.md, Generated files)")] : [];
-  if (attrs.code !== 0) return [WARN("regenerate", `${command}: the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)`, "run doctor from a clone of the repository")];
+  if (!attrs) return [WARN("regenerate", `${command}: the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)`, "run doctor from a clone of the repository")];
   if (!declared) return [WARN("regenerate", `${command}: no path of the default branch carries the \`${GENERATED_ATTR}\` attribute, so the command never runs`, `declare the generated paths in .gitattributes on the default branch (\`<pattern> ${GENERATED_ATTR}\`; docs/INSTALL.md, Generated files)`)];
   return [await commandCheck("regenerate", command, { checkout, env, missing: "setup may install it", pass: ` (${declared} declared generated path(s); doctor did not run it)` })];
+}
+
+/**
+ * Every path of the default branch's commit as the checkout has it (`origin/HEAD`, else HEAD) that gives attribute
+ * `attr`, with its value (`set` for a bare one), its tree listed and its attributes read by git (`git ls-tree`, `git
+ * check-attr --source`) in the agent's sandbox with no secret, as Pendulum's other git on a checkout runs (checkout.mjs
+ * runValidation): a Map, or null when git could not read them.
+ */
+async function defaultBranchAttributes(checkout, attr, env = process.env) {
+  const gitEnv = scrubbedEnv(env);
+  const script = 'r="$(git -C "$1" rev-parse -q --verify "refs/remotes/origin/HEAD^{commit}" || git -C "$1" rev-parse -q --verify "HEAD^{commit}")" || exit 3; git -C "$1" ls-tree -r -z --name-only "$r" | git -C "$1" check-attr --source="$r" -z --stdin "$2"';
+  const r = await exec(...backend(gitEnv).sandbox.git(["sh", "-c", script, "sh", checkout, attr], gitEnv), { env: gitEnv, maxBytes: 64 * 1024 * 1024 }).catch(() => ({ code: null, stdout: "" }));
+  if (r.code !== 0) return null;
+  const f = String(r.stdout || "").split("\0");
+  const out = new Map();
+  for (let i = 0; i + 2 < f.length; i += 3) if (f[i + 2] !== "unspecified" && f[i + 2] !== "unset") out.set(f[i], f[i + 2]);
+  return out;
+}
+
+/**
+ * Path checks (docs/INSTALL.md): the checks path_checks declares and the names the default branch's paths give them
+ * (CHECK_ATTR, defaultBranchAttributes) go together. A name a path gives that no check declares FAILs, since a change to
+ * that path Blocks; a bare attribute, which names none, and a declared check no path names, which never runs, WARN; each
+ * command check gets a command's row, never run. Neither declared nor named: no row.
+ */
+export async function pathCheckAttrRows({ inputs, checkout, env = process.env }) {
+  const { checks, problem } = pathChecks(inputs);
+  const attrs = await defaultBranchAttributes(checkout, CHECK_ATTR, env);
+  if (!attrs) return checks.length ? [WARN("path checks", "the default branch's attributes could not be read (git check-attr --source, git 2.40 or later)", "run doctor from a clone of the repository")] : [];
+  const named = new Set();
+  const bare = [];
+  for (const [path, value] of attrs) {
+    const names = namesOf(value);
+    if (!names.length) bare.push(path);
+    for (const n of names) named.add(n);
+  }
+  const out = [];
+  const declared = new Set(checks.map((c) => c.name));
+  const undeclared = [...named].filter((n) => !declared.has(n));
+  if (undeclared.length && !problem) out.push(FAIL("path checks", `the default branch's .gitattributes names ${undeclared.join(", ")} (\`${CHECK_ATTR}\`), which path_checks does not declare, so a change to those paths Blocks`, "declare each in path_checks in the workflow's env block, or fix the attribute (docs/INSTALL.md, Path checks)"));
+  if (bare.length) out.push(WARN("path checks", `${bare.length} path(s) of the default branch carry \`${CHECK_ATTR}\` with no check name, which names none: ${bare.slice(0, 3).join(", ")}`, `write \`<pattern> ${CHECK_ATTR}=<name>\``));
+  const unnamed = checks.filter((c) => !named.has(c.name)).map((c) => c.name);
+  if (unnamed.length) out.push(WARN("path checks", `no path of the default branch names ${unnamed.join(", ")} (\`${CHECK_ATTR}=<name>\` in .gitattributes), so ${unnamed.length > 1 ? "they never run" : "it never runs"}`, "give the paths each one covers the attribute in .gitattributes on the default branch (docs/INSTALL.md, Path checks)"));
+  for (const c of checks.filter((x) => x.command)) out.push(await commandCheck(`path check ${c.name}`, c.command, { checkout, env, missing: "setup may install it" }));
+  return out;
 }
 
 export async function repositoryChecks({ inputs, checkout, env = process.env, runSetup = false, local = false, wf = readWorkflowEnv(checkout) }) {
@@ -1921,6 +2003,7 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
     }
   }
   out.push(...(await regenerateChecks({ inputs, checkout, env })));
+  out.push(...(await pathCheckAttrRows({ inputs, checkout, env })));
   // `local`: the developer's own checkout in local mode (doctor --local). A worker job's checkout in local mode is the
   // agent's clone, which local.mjs init() has already covered from the developer's checkout.
   if (local) out.push(...localDatabaseChecks({ checkout, env, wf }));

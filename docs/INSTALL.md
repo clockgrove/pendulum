@@ -1,6 +1,6 @@
 # Install, tune, upgrade, uninstall
 
-What Pendulum adds to a repository, how to set it up and check it, the inputs that tune cost, and how to upgrade or remove it. [USAGE.md](USAGE.md) covers filing and following Objectives; [LOCAL.md](LOCAL.md) covers local mode.
+What Pendulum adds, and how to set it up, check, tune, upgrade or remove it. [USAGE.md](USAGE.md) covers Objectives; [LOCAL.md](LOCAL.md), local mode.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ The rest of this page is the Actions route.
 | A Pendulum GitHub App | Secrets `PENDULUM_APP_ID` and `PENDULUM_APP_PRIVATE_KEY`, and the variable `PENDULUM_APP_ID`, which `pendulum report` reads ([REPORT.md](REPORT.md)). Permissions: contents, pull requests, issues, projects: write; checks, commit statuses: read; actions: read, optional (cloud-sandbox logs and session restore); nothing else, never workflows. Every write uses its short-lived installation token for this one repository. |
 | A model credential | Claude Code: `ANTHROPIC_API_KEY`, workload identity federation (`id-token: write`), or your subscription ([Claude on your subscription](#claude-on-your-subscription)). Codex: `CODEX_API_KEY`, or a Vercel AI Gateway key as `PENDULUM_CODEX_VERCEL_GATEWAY_KEY`, which wins and bills gateway credits. Copilot: `COPILOT_GITHUB_TOKEN`, a fine-grained token with only the Copilot Requests permission from a user with a Copilot seat; doctor checks it cannot write to the repository. Only the harness step gets it. |
 | Ruleset, labels, Project board, read-only default workflow token | GitHub settings that setup applies. The board exists only on an organization's repository. |
-| An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry) the work job's install fetched, keyed by your lockfiles' hash. The next stage's install still runs, with nothing new to fetch. Delete it in the repository's Actions caches at any time. |
+| An Actions cache, `pendulum-store-<os>-<hash>` | The package managers' download stores (npm, pnpm, Yarn, Go, uv, Poetry) the work job's install fetched, keyed by your lockfiles' hash, so the next stage's install fetches nothing new. Delete it any time. |
 | `merge_group:` in your CI workflow | Add it under `on:` if missing. |
 | Pendulum's skills (optional) | Setup offers to commit them; the agents' cloud sessions need them. [Uninstall](#uninstall) lists their paths. |
 
@@ -92,6 +92,18 @@ The command runs from the repository root with a validation command's environmen
 
 An undeclared conflicting file is judged like any text file; a hunk over 64 KiB Blocks, naming this fix. Doctor's `regenerate` row checks the command and warns when the command and the declared paths do not come as a pair.
 
+## Path checks
+
+A check CI runs only after merge can run before delivery on a change to the paths it covers. Name each path's checks in `.gitattributes` on the default branch (`src/server/** pendulum-check=slow`, several as `=slow,nightly`); the branch's never count. Map each name in `path_checks` (`PENDULUM_PATH_CHECKS`, file only) to a command, or a workflow and its check names:
+
+```yaml
+  PENDULUM_PATH_CHECKS: |
+    slow: pnpm run test:slow
+    nightly: {workflow: nightly.yml, checks: [db tests]}
+```
+
+Once a head's other validation passes, the work stage runs the checks its changed paths name, a command as a validation command and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment names each check, passed or not needed. An undeclared name on a path, or an unreadable setting, Blocks; doctor flags both, and checks no path names.
+
 ## Claude on your subscription
 
 On a repository of your own, Claude Code can bill your Claude subscription instead of an API key: the `plan` credential.
@@ -112,7 +124,7 @@ Every Claude call then uses only this token; an `ANTHROPIC_API_KEY` beside it go
 - Codex: `codex plugin marketplace add clockgrove/pendulum`, then `codex plugin add pendulum@clockgrove`
 - Copilot CLI: `copilot plugin marketplace add clockgrove/pendulum`, then `copilot plugin install pendulum@clockgrove`
 
-Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, not your Action's tag, and stays at its version until you update it ([Upgrade](#upgrade)). Doctor and `pendulum serve` warn when it is older than the workflow's pin. The plugin cannot be installed at a release tag; to run setup at exactly a release, use the scripts from a clone at that tag ([Set it up](#set-it-up)).
+Commands: `/pendulum:pendulum-` followed by `file`, `status`, `stop`, `restart`, `run`, `serve`, `review-here`, `kick`, `handover`, `score`, `report`, `doctor` or `setup`. The plugin installs from `main`, never a release tag, and stays at its version until you update it ([Upgrade](#upgrade)); doctor and `pendulum serve` warn when it is older than the workflow's pin. To run setup at exactly a release, use a clone at that tag ([Set it up](#set-it-up)).
 
 ## Check and run
 
@@ -122,9 +134,9 @@ node <pendulum clone>/plugin/scripts/doctor.mjs --repo OWNER/NAME --checkout .  
 gh workflow run pendulum.yml -f issue=811                                         # one Objective now
 ```
 
-Until the setup PR merges, doctor warns that the workflow file is not on the default branch; that warning is expected.
+Until the setup PR merges, doctor's warning that the workflow file is not on the default branch is expected.
 
-Each job uploads `pendulum-usage-<issue>` (`-review` for a review job):
+Each job uploads `pendulum-usage-<issue>` (`-review` for review):
 
 - `result.json`: harness and version, models, tokens, dollars, `usdByPass`, `exit`, turns and sessions. `ran` names the models and the labels that chose them; `ran.pendulum` names the Pendulum build (`0.10.2`, `0.10.2+main`, `0.10.2+8a783bda3cca`).
 - The harness's event stream and sessions, sealed on a public repository ([PRIVACY.md](PRIVACY.md#what-goes-to-github)).
@@ -133,9 +145,9 @@ Each job uploads `pendulum-usage-<issue>` (`-review` for a review job):
 
 ### GitHub API traffic in hosted logs
 
-A hosted controller writes one `Hosted GitHub HTTP responses` JSON line to its job log on exit. Its `routes` group GitHub client responses by credential role, method and route family. `job` identifies the default workflow token, `app` an installation token minted by that process, and `other` an override or unrecognized credential. For each route, `n` counts responses other than 304 and `free` counts 304s. The last available `quotas` headers show shared bucket limit, used, remaining and reset by resource. Response counts measure traffic; individual requests can consume different quota amounts.
+On exit, a hosted controller writes one `Hosted GitHub HTTP responses` JSON line to its job log. `routes` groups its shared GitHub client's responses by credential (`job`: the default workflow token; `app`: an installation token it minted; `other`: anything else), method and route family: `n` counts responses other than 304, `free` the 304s. `quotas` holds the last rate-limit headers per resource: limit, used, remaining, reset. Responses are traffic, not quota: requests cost differently.
 
-These figures cover the controller's shared GitHub client. App token minting, external actions, CLI subprocesses, failed connections and redirected downloads fall outside that measurement. A hard cancellation or lost log can prevent the final line. Local service logs retain their hourly summary.
+App token minting, external actions, CLI subprocesses, failed connections and redirected downloads are not counted; a hard cancellation or lost log drops the line. Local service logs keep their hourly summary.
 
 ## Inputs that tune cost
 
@@ -153,7 +165,7 @@ A repository variable may set every input in this section except those marked "F
 
 - **Counting:** each stage writes its spend into its progress comment. The caps, the day's total and the finish card count that spend line. The day's total and `max_objective_usd` also count the sandbox's vendor cost and decision calls made outside a stage.
 - **Drift reserve:** a job's passes get `max_usd` less 10% (at least $0.30, at most `max_usd`), which only the drift advisory spends.
-- **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes include a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced gateway call. No cap counts it, so only your provider's own budget bounds that spend.
+- **Unknown cost:** a run whose cost was not reported shows as "plus N runs of unknown cost", never $0 or an estimate. Causes include a run killed before it reported, a zeroed Claude Code result, a resumed session on Claude Code before 2.1.277, a Codex model with no price, unreported Copilot credits, and an unpriced gateway call. No cap counts it; only your provider's budget bounds it.
 
 Each figure also names its billing (`billing` and `usdByBilling` in `result.json`):
 
@@ -170,7 +182,7 @@ The caps count every figure whatever its billing.
 | `reviewer_effort` | The reviewer's effort. Codex defaults to `high`; Claude Code and Copilot to the CLI's default. A missed Claude review reruns on `claude-opus-5-5` at `xhigh`. |
 | `compaction_window` | Tokens at which sessions compact; Claude Code and Codex only. Default: `action.yml`. |
 | `sibling_hold` | `on`: a reviewed PR waits to enter the merge queue while a sibling's PR in it conflicts with it ([USAGE.md](USAGE.md#siblings-that-touch-the-same-files)). `off`: the queue takes it out on conflict. |
-| `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses the fixed rule [ADAPTERS.md](ADAPTERS.md#decision-model) lists: a fix pass's toolchain change outside its plan's `Files:` lines is refused, and a plan-time Question about another repository is answered by no comment (it says so and names the split). A harness call is capped at two minutes, and at $0.30 on Claude Code and Copilot. On Copilot each call is a premium request. A gateway call has no cap but the key's own budget. Details: [ADAPTERS.md](ADAPTERS.md#decision-model). |
+| `decision_route` | Who answers decision calls such as red-check triage and the drift advisory. `auto`: the Vercel AI Gateway with `vercel_ai_gateway_key`, else the stage's own harness and credential. `gateway`: the gateway only. `off`: none; each check uses its fixed rule. Caps, costs and each check's rule: [ADAPTERS.md](ADAPTERS.md#decision-model). |
 | `toolchain_paths` | Extra paths a fix pass treats as toolchain, like lockfiles: changed only when the plan's `Files:` lines or a review comment's file list them, or the fence check judges the change part of the fix. Comma-separated; a trailing `/` is a directory from the root; a file name matches at any depth unless it starts with `/`. |
 | `rebase_limit` | `5`: rebases in 24 hours a PR gets, each a billed run, before its Objective Blocks. |
 | `guess_hours` | `1, 4, 24`: hours automatic account choice skips an account whose limit gave no reset, for the first, second, and later in a row. At most 192 each. |
@@ -197,7 +209,7 @@ Each layer overrides the one before it:
 3. Repository variables named `PENDULUM_<NAME>`, such as `gh variable set PENDULUM_MAX_CONCURRENT --body 6`. Anyone who can push, or a token with Variables write, can set them with no review.
 4. In local mode, the machine's environment ([LOCAL.md](LOCAL.md#configuration)).
 
-These settings are workflow file only, because they steer trust, money, merges, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT` are read from the workflow file alone too.
+These settings are workflow file only, because they steer trust, money, merges, network reach, publishing or setup: `PENDULUM_CREDENTIAL`, `PENDULUM_AUTO_MERGE`, `PENDULUM_PUBLISH_TRANSCRIPTS`, `PENDULUM_NOTIFY`, `PENDULUM_MAINTAINERS`, `PENDULUM_THIRD_PARTY_REVIEWERS`, `PENDULUM_THIRD_PARTY_WAIT_MINUTES`, `PENDULUM_REVIEW_POLICY`, `PENDULUM_CI_CHECKS`, `PENDULUM_CROSS_OS_WORKFLOW`, `PENDULUM_CROSS_OS_CHECKS`, `PENDULUM_CROSS_OS_WAIT_MINUTES`, `PENDULUM_PATH_CHECKS`, `PENDULUM_PROTECTED_PATHS`, `PENDULUM_ALLOWED_DOMAINS`, `PENDULUM_LOCAL_DOMAINS`, `PENDULUM_WORKER_SECRETS`, `PENDULUM_LOCAL_ENV`, `PENDULUM_SANDBOX`, `PENDULUM_HARNESS_VERSION`, `PENDULUM_HARNESS_MIN_AGE_DAYS`, `PENDULUM_SETUP`, `PENDULUM_INSTALL`, `PENDULUM_BUDGET_COMMAND`, `PENDULUM_REGENERATE`, `PENDULUM_LOCAL_SETUP`, `PENDULUM_LOCAL_DB`, `PENDULUM_PG_BIN`, `PENDULUM_NODE_VERSION`, `PENDULUM_PROJECT`, `PENDULUM_APP_ID`, `PENDULUM_ANTHROPIC_OIDC_EXCHANGE_URL`, `PENDULUM_VERCEL_TEAM_ID`, `PENDULUM_VERCEL_PROJECT_ID`, `PENDULUM_IMAGE_OWED`. `PENDULUM_ACCOUNTS` and `PENDULUM_AUTO_ACCOUNT` are read from the workflow file alone too.
 
 The job log, `serve` and doctor name and ignore a variable that sets one of these, names no setting, or holds a value Pendulum would not take (a non-numeric cap, an unknown harness).
 
@@ -302,7 +314,7 @@ The progress comment, `ran.account` and the scorecard name each stage's account.
 
 ## Upgrade
 
-Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publishes no floating tag such as `v0` or `v1`, and release tags cannot be moved or deleted, so what runs changes only when you upgrade.
+Your workflow pins an exact tag (`clockgrove/pendulum@vX.Y.Z`). Pendulum publishes no floating tag (`v0`, `v1`), and release tags cannot be moved or deleted, so what runs changes only when you upgrade.
 
 1. Read the release notes between your tag and the new one.
 2. Re-render the workflow with the new release's setup: `node <pendulum clone at vX.Y.Z>/plugin/scripts/setup.mjs --repo OWNER/NAME --apply workflow --action clockgrove/pendulum@vX.Y.Z --yes`. It keeps your env lines as written and moves the pin. A commit-pinned file gets `@<sha> # <tag>` on every `uses:` line. Re-render on every upgrade, because an older file lacks jobs the new Action expects.
