@@ -1939,9 +1939,10 @@ async function main() {
   const part = partBrief(ledgerNow, claimOf(exitsNow, pr.number), { parts: mergedPartsOf(exitsNow).filter((n) => n !== pr.number).length });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
-  // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept);
-  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now(), written: handover.written() }, token).catch((e) => {
+  // The answer pass may change the hand-over too (handoff.mjs handoverChecker); one that cannot go out Blocks. A new
+  // one goes out only once validated with its change applied (#1105): every publish holds back one not yet validated.
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt);
+  const publish = async (current) => publishPr(repo, { branch, base: defaultBranch, issue, prText: io.files()["pr.md"], splitPart, pr: current, handover: await handover.now({ hold: true }), written: handover.written() }, token).catch((e) => {
     log(`PR body: ${e.message.slice(0, 160)}`);
     if (e.code === "closing-refs") publishRefused = e.message;
     return e.pr || current;
@@ -2004,10 +2005,10 @@ async function main() {
     records.push(...pre.usage);
     if (pre.usage.length) fixTexts.push(...(pre.given ?? []), pre.lastOutput);
     passes += pre.passes;
-    if (pre.usage.length) {
-      await outbox.push();
-      pr = await publish(pr);
-    }
+    // A hand-over validated here goes out now with its record (#1105), fix passes or not.
+    const handoverNews = await handover.news();
+    if (pre.usage.length) await outbox.push();
+    if (pre.usage.length || handoverNews) pr = await publish(pr);
     if (pre.conflict) {
       // Not red: the PR conflicts after a sibling merged. Unlabelled and In review, the dispatcher sends it back for a rebase.
       const reason = `PR #${pr.number} conflicts with ${defaultBranch} after a sibling merged; the dispatcher sends it back for a rebase`;
@@ -2089,7 +2090,7 @@ async function main() {
   if (!marks.validated) {
     await installed();
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`);
-    const preArgs = { usageDir, regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff };
+    const preArgs = { usageDir, regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff, handoverLeg: handover };
     let pre;
     if (preArgs.checks && (!alreadyReviewed || answerBeside)) {
       overlap = preOverlap = reviewOverlap({ run: (more) => validationLoop({ ...preArgs, ...more }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty" });
@@ -2883,15 +2884,15 @@ async function main() {
     if (!validating) passes += besideHeldPasses;
     if (validating) await installed();
     const validation = validating
-      ? await validationLoop({ usageDir, regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress })
+      ? await validationLoop({ usageDir, regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress, handoverLeg: handover })
       : { green: true, passes: 0, usage: [] };
     records.push(...validation.usage);
     passes += validation.passes;
     if (validation.usage.length) fixTexts.push(...(validation.given ?? []), validation.lastOutput);
-    if (validation.usage.length) {
-      if (!(await outbox.push())) log(`push refused: ${outbox.error}`);
-      if (!outbox.failed) pr = await publish(pr);
-    }
+    // A hand-over validated here goes out now with its record (#1105), fix passes or not.
+    const handoverNews = validating && (await handover.news());
+    if (validation.usage.length && !(await outbox.push())) log(`push refused: ${outbox.error}`);
+    if ((validation.usage.length || handoverNews) && !outbox.failed) pr = await publish(pr);
     if (validating && validation.green && !outbox.failed) validatedHead = outbox.expected() || pr.head.sha;
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;

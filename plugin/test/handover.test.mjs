@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { PLUGIN_ROOT } from "../scripts/lib/checkout.mjs";
 import { PENDULUM_PROTECTED, decideExit, protectedPaths } from "../scripts/lib/logic.mjs";
-import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
+import { HANDOVER_LABEL, carriesHandover, closedHarnessText, entriesProblem, handoverLine, handoverMarker, handoverName, handoverOf, handoverText, handoverValidated, patchFiles, patchTextProblem, plannedHandovers, rawEntries, shellQuote, withoutHandoverLine } from "../scripts/lib/handover.mjs";
 import { OUT_FILES, appliedFrom, carriedHandover, handoverChecker, handoverLabel, inFiles, parsePrText, prFooter, prTextOf, upFrontText } from "../scripts/lib/handoff.mjs";
 import { applyHandover, gitFailure, handoverPrBody, handoverVerdict, prCreated } from "../scripts/local.mjs";
 import { checkHandover, openOutbox } from "../scripts/lib/outbox.mjs";
@@ -479,7 +479,7 @@ test("hand-over: a publish that keeps it keeps a person's text below Pendulum's 
   const carried = { number: 70, title: "#7: t", body: `${line}\n\nharness text\n\nA note a person added.\n\nCloses #7\n` };
   // Kept: the PR is left as it is, and the label goes on again (a write GitHub refused before is made now).
   const kept = carriedHandover(undefined, posted);
-  assert.deepEqual(kept, { patch: r.patch, files: patchFiles(r.patch) });
+  assert.deepEqual(kept, { patch: r.patch, files: patchFiles(r.patch), validation: null });
   assert.equal(handoverLabel({ handover: undefined, current: kept, applied: false, posted }), true);
   const same = prTextOf({ issue: 7, existing: carried, line: handoverLine({ issue: 7, url: posted.html_url, files: kept.files }), footer });
   assert.deepEqual([same.title, same.body], [carried.title, carried.body], "nothing to rewrite");
@@ -536,7 +536,7 @@ test("hand-over: a line or paragraph separator never makes a name: the patch is 
   assert.doesNotMatch(text.split("\n")[0], /e\.example|@someone/);
   assert.match(text.split("\n")[0], /^Pendulum: the hand-over for #7: `\.github\/workflows\/ci\.yml`\./);
   const src = readFileSync(join(PLUGIN_ROOT, "scripts", "lib", "handoff.mjs"), "utf8");
-  assert.match(src, /handoverText\(\{ issue, pr: existing\?\.number \?\? true, patch, files: current\.files, defaultBranch: base \}\)/);
+  assert.match(src, /handoverText\(\{ issue, pr: existing\?\.number \?\? true, patch, files: current\.files, defaultBranch: base, validation: current\.validation \}\)/);
   assert.match(src, /handoverLine\(\{ issue, url: [^\n]*, files: current\.files, applied: label === null \}\)/);
 });
 
@@ -576,8 +576,12 @@ test("hand-over: the checker gives git's patch, none, or keeps the published one
   built = "";
   assert.equal(await c.now(), "");
   built = "Pendulum's diff of the directory";
-  assert.deepEqual(await c.now(), { patch: "git's own\n", files: [] }, "what Pendulum publishes is git's read-back");
+  assert.deepEqual(await c.now(), { patch: "git's own\n", files: [], validation: null }, "what Pendulum publishes is git's read-back");
   assert.equal(c.refused(), "");
+  // #1105: a publish before the stage's validation holds a new hand-over back; once validated, it goes with its record.
+  assert.equal(await c.now({ hold: true }), undefined, "not validated: the published one stands");
+  c.record(built, { head: "abc1234", passed: ["npm test"] });
+  assert.deepEqual(await c.now({ hold: true }), { patch: "git's own\n", files: [], validation: handoverValidated(built, { head: "abc1234", passed: ["npm test"] }) });
   built = "app.txt";
   assert.equal(await c.now(), undefined);
   assert.equal(c.refused(), "the hand-over ($PENDULUM_HANDOVER) changes 1 file(s) outside the protected paths (commit those); Pendulum did not publish it");
@@ -628,12 +632,12 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
   assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
-  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept\);/);
+  assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
-  assert.match(worker, /handoverRefused: handover\.refused\(\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
+  assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed,\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);
   assert.match(worker, /if \(decision\.handoverOnly \|\| handoverLeft === ""\) await handoverOnIssue\(/, "on the issue for the hand-over-only Block, and its withdrawal with no PR (#875 finding 8)");
   const review = src("review.mjs");
-  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\), written: handover\.written\(\) \}, token\)/);
+  assert.match(review, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const publish = async \(current\) => publishPr\(repo, \{[^\n]*handover: await handover\.now\(\{ hold: true \}\), written: handover\.written\(\) \}, token\)/);
   // publishPr says what the comment holds only from a write that succeeded (syncHandover onWritten), on any later failure too.
   const handoff = src("lib/handoff.mjs");
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
@@ -694,7 +698,7 @@ test("hand-over: `pendulum handover` shows the trusted hand-over and touches no 
   const title = "#7: the change Pendulum handed over";
   assert.deepEqual(steps, [
     ["git", ["-C", person, "push", "origin", `${commit}:refs/heads/pendulum-handover/7`]],
-    ["gh", ["pr", "create", "--repo", "acme/app", "--base", "main", "--head", "pendulum-handover/7", "--title", title, "--body", handoverPrBody({ issue: 7, url: trusted.url })]],
+    ["gh", ["pr", "create", "--repo", "acme/app", "--base", "main", "--head", "pendulum-handover/7", "--title", title, "--body", handoverPrBody({ issue: 7, url: trusted.url, defaultBranch: "main", base: git(r.origin, "rev-parse", "main") })]],
   ]);
   assert.equal(git(person, "log", "-1", "--format=%P %s", commit), `${git(r.origin, "rev-parse", "main")} ${title}`);
   execFileSync(steps[0][0], steps[0][1], { env });

@@ -3,7 +3,7 @@
 // setup commands, and the commit guard for protected paths.
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { putFiles, readAgentTree } from "./handoff.mjs";
+import { copyCheckout, dropCopy, overlayCopy, putFiles, readAgentTree } from "./handoff.mjs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentUser, exec } from "./proc.mjs";
@@ -386,6 +386,47 @@ export async function runValidation(checkout, commands, opts = {}) {
     if (failures.length) return { green: false, results, failed: failures[0], failures, head };
   }
   return { green: true, results, failed: null, failures: [], head };
+}
+
+/** What a command of the hand-over's validation is called (runHandoverLeg): the command, with the hand-over applied. */
+export const withHandover = (command) => `${command} (with the hand-over applied)`;
+
+/**
+ * The repository's validation with a hand-over's change applied (#1105), never in the checkout: Pendulum never puts a
+ * protected path there. A copy of the checkout in the agent's own temp directory (handoff.mjs copyCheckout: the agent's
+ * sandbox, as the agent), the hand-over's files written onto it (`h.kept`, outbox.mjs checkHandover's bytes), committed
+ * there on its HEAD by the sandbox's git with no hook, no signing and a fixed identity and time (HEAD's own), so the
+ * same head and hand-over always make the same commit; then `commands` run in it as runValidation runs them, in the
+ * same sandbox the checkout's validation uses. The copy is removed after, whatever happened. Returns runValidation's
+ * result, each command named withHandover, with `base` (the checkout's HEAD it was applied to); or {problem} when the
+ * copy could not be made ready (no command ran).
+ */
+export async function runHandoverLeg(checkout, commands, h, { env = process.env, timeoutMs, keepDir = null, run = runValidation } = {}) {
+  const gitEnv = scrubbedEnv(env);
+  const git = (args, more = {}) => exec(...backend(gitEnv).sandbox.git(["git", "-C", copyDir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false", ...args], gitEnv), { env: { ...gitEnv, ...more } }).catch((e) => ({ code: null, stdout: "", stderr: String(e?.message || e) }));
+  if (Object.values(h.kept || {}).some((e) => e && e.mode !== "100644" && e.mode !== "100755")) return { problem: "the hand-over holds a file that is no regular one" };
+  let copyDir = null;
+  try {
+    const made = await copyCheckout(checkout, env, Math.max(120_000, Math.min(timeoutMs ?? 0, 30 * 60_000)));
+    copyDir = made.dir ?? null;
+    if (!copyDir || made.problem) return { problem: made.problem || "the checkout could not be copied" };
+    const base = (await git(["rev-parse", "--verify", "HEAD^{commit}"])).stdout.trim();
+    const at = (await git(["log", "-1", "--format=%ct", "HEAD"])).stdout.trim();
+    if (!base || !at) return { problem: "the copy's HEAD could not be read" };
+    await overlayCopy(copyDir, h.kept, env);
+    const when = `@${at} +0000`;
+    const who = { GIT_AUTHOR_NAME: "Pendulum", GIT_AUTHOR_EMAIL: "pendulum@users.noreply.github.com", GIT_COMMITTER_NAME: "Pendulum", GIT_COMMITTER_EMAIL: "pendulum@users.noreply.github.com", GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
+    const paths = Object.keys(h.kept);
+    // Added first, so a file the hand-over makes is one git knows; the commit takes those paths only (--only).
+    const added = await git(["add", "-A", "-f", "--", ...paths]);
+    const done = added.code === 0 ? await git(["commit", "-q", "--no-verify", "--only", "-m", "The hand-over, applied to validate it", "--", ...paths], who) : added;
+    if (done.code !== 0) return { problem: `the hand-over could not be committed in the copy: ${String(done.stderr).trim().split("\n").at(-1)?.slice(0, 160) ?? ""}` };
+    const r = await run(copyDir, commands, { env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null });
+    const named = (x) => ({ ...x, command: withHandover(x.command), plain: x.command });
+    return { ...r, results: r.results.map(named), failures: r.failures.map(named), failed: r.failed ? named(r.failed) : null, base };
+  } finally {
+    if (copyDir) await dropCopy(copyDir, env).catch((e) => log(`the hand-over's validation copy was not removed: ${String(e?.message || e).slice(0, 120)}`));
+  }
 }
 
 /**

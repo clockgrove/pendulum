@@ -245,15 +245,17 @@ An Objective that needs a change in another repository stops with a Question on 
 
 ## Changes to protected paths
 
-Pendulum never pushes a change on a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there, and under `.github/workflows/` its token has no Workflows permission either. When an Objective needs such a change (a workflow, an issue form, `dependabot.yml`, a skill, harness configuration), that part is handed over and the rest lands as usual.
+Pendulum never pushes a change on a protected path, on any route: `.github/`, `CODEOWNERS`, `.agents/skills/`, `.claude/`, `.codex/` and your `protected_paths`. The worker never commits there. When an Objective needs such a change (a workflow, `dependabot.yml`, a skill), that part is handed over and the rest lands as usual.
 
-- **Before any code,** a plan that needs a protected path (a `Needs-Handover:` line) gets a comment on the issue saying so. A need found later shows up in the PR.
-- **The hand-over** is Pendulum's issue comment holding the exact change, with the `pendulum:handover` label. The PR's first line points to it. It holds only text a person can read: a binary file, a symlink or a patch over 30,000 characters Blocks the stage, so add such a file yourself.
-- **Apply it** after the PR merges: `pendulum handover <issue>` in a clone. It accepts the comment only from the App you name with `--app <id>` (`PENDULUM_APP_ID` or `PENDULUM_LOCAL_APP_ID`) or from someone who can write. It shows the diff and stops; nothing in your clone changes.
-- **Read the diff before you push.** Workflows run with the repository's secrets, and an `on: push` workflow runs as soon as its branch is pushed. `.github/hooks/`, `.github/copilot/` and `.claude/` or `.codex/` settings run code on the machine of anyone whose agent works in a clone. `copilot-instructions.md`, `.github/agents/`, `.github/skills/` and `.agents/skills/` instruct every later AI agent. `CODEOWNERS` and `dependabot.yml` change who reviews and what gets updated.
-- **Then** `pendulum handover <issue> --push` commits that diff without a checkout, pushes it as `pendulum-handover/<issue>` and opens the PR. Remove `pendulum:handover` once it merges.
-- **When the hand-over is all there is,** there is no PR; the Objective is Blocked until you apply it and close the issue.
-- **On the scorecard,** file the Objective whole, protected part included. Pass the owner step's time to the scorer as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
+- **Before any code,** a plan with a `Needs-Handover:` line gets a comment saying so.
+- **The hand-over** is Pendulum's issue comment holding the exact change, labelled `pendulum:handover`; the PR's first line points to it. Only readable text: a binary file, a symlink or a patch over 30,000 characters Blocks the stage.
+- **Validated first:** your validation commands run again with it applied, in a temporary copy of the checkout inside the stage's sandbox; a red goes to a fix pass. The comment names what passed, on which head.
+- **Owed until applied:** `pendulum status` lists it under Owed hand-overs, closed Objectives included, with its age and whether it still applies to the default branch's head (if stale, which files conflict). Once the default branch holds it, it is not owed, label or not. The merged card and a `pendulum wait` event announce it.
+- **Apply it:** `pendulum handover <issue>` in a clone shows the diff and changes nothing. It takes the comment only from the App named by `--app <id>` (`PENDULUM_APP_ID` or `PENDULUM_LOCAL_APP_ID`) or someone who can write.
+- **Read the diff before you push.** Workflows run with the repository's secrets, an `on: push` one as soon as its branch is pushed. Hooks and `.claude/` or `.codex/` settings run code on agents' machines; instructions and skills steer later agents.
+- **Then** `pendulum handover <issue> --push` commits it without a checkout, pushes `pendulum-handover/<issue>` and opens the PR. It refuses until the Objective's own PR has merged. Remove the label once yours merges.
+- **A hand-over alone** Blocks the Objective until you apply it and close the issue.
+- **On the scorecard,** pass the owner step's time as `--owner-minutes <issue>=<minutes>` ([bench/README.md](../bench/README.md), Workflow hand-over).
 
 To have Pendulum build on a protected change, land that change yourself first.
 

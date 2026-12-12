@@ -273,7 +273,7 @@ export function* pagedReads(path, budget, what, { stop = null, into = [], planne
 export const githubReads = (repo, opts, { download = downloadArtifactResult } = {}) => async (step) => {
   if (step.read === "download") return download(repo, step.artifact, opts.token);
   if (step.read === "permission") return collaboratorPermission(repo, step.login, opts);
-  if (step.read === "linked") return graphql(step.query, step.variables, opts);
+  if (step.read === "linked" || step.read === "graphql") return graphql(step.query, step.variables, opts);
   const o = step.token !== undefined ? { ...opts, token: step.token } : opts;
   if (!step.page) return rest(step.path, o);
   let link = null;

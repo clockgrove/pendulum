@@ -67,6 +67,7 @@ import { ENTRIES_FILE, PLAN_FILE, claimOf, faultText, planExit, planIn, planRefu
 import { applyExit, latestCommit, deadline as stageDeadline, remainingMs, noticePost, servedSilent, reviewerSilent, commitAuthor, gitIdentity, queueState, queueTimeoutMin, mirrorDiff, objectiveDecisions, progressReporter, rebaseMarkers, ownReviewIds, unaddressedReviewComments } from "./lib/session.mjs";
 import { checkHandover, handoverBuild, handoverLay, openOutbox, scratchHistory } from "./lib/outbox.mjs";
 import { HANDOVER_LABEL, HANDOVER_RISK, handoverBranch, handoverMarker, handoverOf, shellQuote } from "./lib/handover.mjs";
+import { handoverOrder } from "./lib/owed.mjs";
 import { appendOwn, dropOwned, privateTmp } from "./lib/fsafe.mjs";
 import { git as gitIn } from "./lib/proc.mjs";
 import { BACKENDS } from "./lib/backend.mjs";
@@ -5668,11 +5669,14 @@ export async function deliverReplies(repo, prNumber, issue, text, opts) {
  * The body of the pull request `pendulum handover <issue> --push` opens: it names the Objective (Refs, not Closes: the
  * Objective's own PR closes it), links Pendulum's hand-over comment, and says the person read the change before pushing.
  */
-export function handoverPrBody({ issue, url = "" }) {
+export function handoverPrBody({ issue, url = "", defaultBranch = "", base = "", order = { pr: null } }) {
   return [
     `Refs #${issue}`,
     "",
     `The change to protected paths Pendulum handed over for #${issue}: Pendulum never pushes a protected path, so a person applies it. ${url ? `Pendulum's hand-over comment: ${url}` : `Pendulum's hand-over comment is on #${issue}.`}`,
+    "",
+    `Derived from: that hand-over, checked against \`${defaultBranch}\`${base ? ` at ${base}` : ""} and applied there exactly.`,
+    `Depends on: ${order.pr ? `PR #${order.pr}, the Objective's own, which it applies after: it merged first${order.mergedAt ? `, at ${order.mergedAt}` : ""}.` : `no other PR: the hand-over is the whole change of #${issue}.`}`,
     "",
     `The person who pushed this branch reviewed the change before pushing it: \`pendulum handover ${issue}\` showed it, and \`pendulum handover ${issue} --push\` committed and pushed it only once the hand-over was exactly the diff shown.`,
   ].join("\n");
@@ -5937,13 +5941,17 @@ async function handoverForPerson(issue, flags) {
   log(`#${issue}: the hand-over is ${trusted.who}'s comment${trusted.url ? ` (${trusted.url})` : ""}`);
   // The protected paths as the default branch's workflow sets them: the hand-over may change only files under them.
   const protectedList = protectedPaths((await committedInputs(dir, repo.full, defaultBranch)).protectedAdditions);
-  const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push, env });
+  // #1104: the Objective's PR that carries the hand-over merges first; until it has, the diff is shown and not pushed.
+  const order = handoverOrder((await rest(`repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:pendulum/${issue}`)}&per_page=100`, { ...opts, paginate: true })) || [], issue);
+  const r = await applyHandover({ dir, issue, repoFull: repo.full, trusted, defaultBranch, protectedList, push: !!flags.push && order.push, order, env });
   if (r.why) return fail(r.why);
   const branch = handoverBranch(issue);
   if (!r.steps) {
     process.stdout.write(r.shown);
+    if (flags.push) return fail(`${order.why}; the diff above is shown, and nothing was committed or pushed`);
     log(`#${issue}: above is the hand-over (${trusted.who}'s) against ${defaultBranch}; nothing is committed or pushed, and your working tree is as it was.`);
-    log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch} and open its pull request.`);
+    if (!order.push) log(`Not yet to push: ${order.why}.`);
+    else log(`Read the diff above before you push it: ${HANDOVER_RISK}. When you have, run \`pendulum handover ${issue} --push\` to commit it on ${defaultBranch}, push it as ${branch} and open its pull request.`);
     return 0;
   }
   for (const [cmd, args] of r.steps) {
@@ -5994,10 +6002,10 @@ export const handoverShownRef = (issue) => `refs/pendulum/handover-shown/${issue
  * default branch, so no hook runs and nothing signs it) and {steps}, the push of that commit to
  * `pendulum-handover/<issue>` and the pull request (`gh pr create`) the caller runs, each value one argument. A branch
  * already there with that tree on the default branch (an earlier --push whose pull request step failed) is not pushed
- * again; one with anything else is refused. Neither touches the working tree, the index or HEAD.
- * A refusal is {why}.
+ * again; one with anything else is refused. `order` (owed.mjs handoverOrder) is what the PR's body says it depends on.
+ * Neither touches the working tree, the index or HEAD. A refusal is {why}.
  */
-export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
+export async function applyHandover({ dir, issue, repoFull, trusted, defaultBranch, protectedList, push = false, order = { push: true, pr: null }, env = { ...process.env, GIT_TERMINAL_PROMPT: "0" } }) {
   const branch = handoverBranch(issue);
   const git = (args, o = {}) => exec("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", ...args], { env: o.env ?? env, input: o.input, maxBytes: 64 * 1024 * 1024 });
   git.env = () => env;
@@ -6027,7 +6035,7 @@ export async function applyHandover({ dir, issue, repoFull, trusted, defaultBran
     // The tree is the one the check built, compared as trees (no diff text, so no attribute of this clone counts),
     // whatever this clone's apply.* settings did.
     if (tree !== checked.tree) return { why: `git applied the hand-over here as something other than the diff shown (check this clone's apply settings); ${nothing}` };
-    const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url })]];
+    const pr = ["gh", ["pr", "create", "--repo", repoFull, "--base", defaultBranch, "--head", branch, "--title", title, "--body", handoverPrBody({ issue, url: trusted.url, defaultBranch, base, order })]];
     // A branch already there is this hand-over pushed by an earlier --push whose pull request step failed (its tree on
     // the default branch as it is now: only the PR is left to open), or anything else, which is refused.
     const there = await git(["ls-remote", "origin", `refs/heads/${branch}`]);
@@ -6140,6 +6148,8 @@ async function waitForQueue(flags) {
   // Once it has run an hour, and each hour after: its GitHub calls by purpose, the 304s apart, and the quota left (#715).
   logCallsHourly();
   const r = await waitQueue(repoOf(repoFull), {
+    // Pendulum's App, whose hand-over comments count as Pendulum's beside the token's own login (as `pendulum status`).
+    appId: localAppIdOf(repoFull, process.env),
     // At --timeout a read in flight is ended, not waited for (lib/wait.mjs: the timeout line, exit 3).
     opts: { token: sessionToken(repoFull), deadlineAt: deadline, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) },
     objectiveLabel,
@@ -6204,6 +6214,12 @@ export async function reportCommand(flags, { out = (t) => process.stdout.write(t
   return report.source.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
+/** Pendulum's App id for a read of `repoFull`'s comments: PENDULUM_LOCAL_APP_ID, else local mode's saved one, else null. */
+function localAppIdOf(repoFull, env) {
+  const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
+  return envAppId ?? readLocalAppId(repoFull).id ?? null;
+}
+
 /**
  * `pendulum status`: the repository's open issues as a read-only triage view (lib/status.mjs) of the repository (--repo,
  * else the clone's origin; with --repo it runs outside a clone too), read with the local token, else the gh login. JSON
@@ -6229,8 +6245,7 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
   logTo(process.stderr);
   const { objectiveLabel } = resolveInputs({ args: { repo: repoFull }, env });
-  const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
-  const appId = flags.app ?? envAppId ?? readLocalAppId(repoFull).id ?? null;
+  const appId = flags.app ?? localAppIdOf(repoFull, env);
   const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
   out(flags.json ? `${JSON.stringify(view, null, 2)}\n` : renderStatus(view));
   return view.stoppedAt === null ? 0 : STOPPED_EXIT;

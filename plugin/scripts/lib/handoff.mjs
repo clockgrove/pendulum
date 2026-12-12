@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { backend } from "./backend.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { addLabels, collaboratorPermission, closingIssues, createPr, findPr, getPr, listComments, postReply, removeLabel, rest, updatePr, upsertComment } from "./github.mjs";
-import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, patchFiles, rebaseHandoverText, withoutHandoverLine } from "./handover.mjs";
+import { HANDOVER_FILE, HANDOVER_LABEL, closedHarnessText, handoverLine, handoverMarker, handoverOf, handoverRefusedReason, handoverText, handoverValidated, patchFiles, rebaseHandoverText, validationOf, withoutHandoverLine } from "./handover.mjs";
 import { FINDING_ASKS, FINDING_CLASSES, SAFETY_ONLY, acceptanceEntries, classLine, decisionsSection, entryKey, findingLine, findingMark, isBodyFindingId, isSelf, marker, selfLogin, parseExitRecord, restartedAt, snapComments, trustedAuthor } from "./logic.mjs";
 import { refusalFields } from "./usage.mjs";
 import { exec } from "./proc.mjs";
@@ -431,6 +431,44 @@ if (op === "write") {
   if (!out.gone) walk("");
   out.files = files;
   out.odd = odd;
+} else if (op === "copy") {
+  // A copy of the checkout (dir) to validate a hand-over on (#1105): a new directory under this sandbox's temp
+  // directory, its directories, regular files and links as they are (a link copied as a link, never followed; anything
+  // else left out), each file cloned where the file system can. Its .git must be a directory of its own, so nothing
+  // done in the copy reaches the checkout's. Prints its path.
+  const dest = fs.mkdtempSync(path.join(require("os").tmpdir(), "pendulum-handover-"));
+  out.dir = dest;
+  const keep = (src) => { const st = fs.lstatSync(src); return st.isDirectory() || st.isFile() || st.isSymbolicLink(); };
+  fs.cpSync(dir, dest, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, mode: C.COPYFILE_FICLONE, filter: keep });
+  if (!isDir(path.join(dest, ".git"))) out.problem = "the checkout's .git is no directory of its own";
+} else if (op === "over") {
+  // A hand-over's files onto a copy (dir): each {b64, x} written at its path, each null removed; never through a link:
+  // each directory on the way must be a real one (made when missing), and what is at the path (a file, or a link,
+  // never its target) is removed first.
+  const files = JSON.parse(fs.readFileSync(0, "utf8"));
+  for (const [rel, f] of Object.entries(files)) {
+    const parts = rel.split("/");
+    if (parts.some((p) => !p || p === "." || p === "..")) throw new Error("not a relative path: " + rel);
+    let at = dir, gone = false;
+    for (const p of parts.slice(0, -1)) {
+      at = path.join(at, p);
+      const st = fs.lstatSync(at, { throwIfNoEntry: false });
+      if (!st && !f) { gone = true; break; }
+      if (!st) fs.mkdirSync(at);
+      else if (!st.isDirectory()) throw new Error(rel + ": a directory on its way is no directory");
+    }
+    if (gone) continue;
+    const file = path.join(dir, rel);
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (st && st.isDirectory()) throw new Error(rel + " is a directory");
+    if (st) fs.unlinkSync(file);
+    if (!f) continue;
+    const fd = fs.openSync(file, C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, f.x ? 0o755 : 0o644);
+    try { fs.writeSync(fd, Buffer.from(f.b64, "base64")); fs.fchmodSync(fd, f.x ? 0o755 : 0o644); } finally { fs.closeSync(fd); }
+  }
+} else if (op === "drop") {
+  // A copy "copy" made, removed: only a directory of that name directly under this sandbox's temp directory.
+  if (path.resolve(path.dirname(dir)) === path.resolve(require("os").tmpdir()) && path.basename(dir).startsWith("pendulum-handover-")) fs.rmSync(dir, { recursive: true, force: true });
 } else if (op === "mkdir") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
@@ -505,12 +543,22 @@ process.stdout.write(JSON.stringify(out));
 `;
 
 /**
+ * A copy of the checkout to validate a hand-over on (#1105), made as the agent, in its sandbox's temp directory: {dir},
+ * with `problem` when it is no copy to use (dropCopy removes it either way).
+ */
+export const copyCheckout = (checkout, env, timeoutMs = 120_000) => agentIo("copy", checkout, [], env, "", "command", 16 * 1024 * 1024, timeoutMs);
+/** A hand-over's files (outbox.mjs checkHandover `kept`: {path: {mode, bytes} | null}) written onto a copy, as the agent. */
+export const overlayCopy = (dir, kept, env) => agentIo("over", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(kept).map(([f, e]) => [f, e ? { b64: e.bytes.toString("base64"), x: e.mode === "100755" } : null]))));
+/** A copy copyCheckout made, removed, as the agent. */
+export const dropCopy = (dir, env) => agentIo("drop", dir, [], env);
+
+/**
  * Run one AGENT_IO operation in the agent's sandbox. `env` is the stage's child env (the sandbox settings ride in it);
  * `profile` "git" is the sandbox Pendulum's own work on the checkout runs in (backend.mjs sandbox.git).
  */
-async function agentIo(op, dir, names, env, input, profile = "command", maxBytes = 16 * 1024 * 1024) {
+async function agentIo(op, dir, names, env, input, profile = "command", maxBytes = 16 * 1024 * 1024, timeoutMs = 120_000) {
   const [cmd, args] = backend(env).sandbox[profile]([process.execPath, "-e", AGENT_IO, op, dir, ...names], env);
-  const r = await exec(cmd, args, { env, input, timeoutMs: 120_000, maxBytes });
+  const r = await exec(cmd, args, { env, input, timeoutMs, maxBytes });
   // The folder in the log alone: it is a path on this machine, which a Block never carries (commandFailed).
   if (r.code !== 0) {
     log(`the hand-off's ${op} in ${dir} failed`);
@@ -1016,7 +1064,7 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
   const wrote = () => written(patch ?? "");
   if (!patch && !posted) wrote();
   if (patch) {
-    comment = await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: existing?.number ?? true, patch, files: current.files, defaultBranch: base }), label, onWritten: wrote }, opts);
+    comment = await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: existing?.number ?? true, patch, files: current.files, defaultBranch: base, validation: current.validation }), label, onWritten: wrote }, opts);
     line = handoverLine({ issue, url: comment?.html_url || `https://github.com/${repo.full}/issues/${issue}`, files: current.files, applied: label === null });
   }
   const footer = prFooter(issue, splitPart);
@@ -1027,17 +1075,17 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
   out = await closingChecked(repo, out, { issue, splitPart, harnessBody, footer, head }, opts);
   // Now the PR's number is known: a new PR's comment names it; with no hand-over, an earlier notice or hand-over there
   // is put right (the PR carries none).
-  if (patch && !existing) await syncHandover(repo, { issue, posted: comment, text: handoverText({ issue, pr: out.number, patch, files: current.files, defaultBranch: base }), label, onWritten: wrote }, opts);
+  if (patch && !existing) await syncHandover(repo, { issue, posted: comment, text: handoverText({ issue, pr: out.number, patch, files: current.files, defaultBranch: base, validation: current.validation }), label, onWritten: wrote }, opts);
   else if (!patch && posted) await syncHandover(repo, { issue, posted, text: handoverText({ issue, pr: out.number }), label, onWritten: wrote }, opts);
   return out;
 }
 
 /**
  * The hand-over a publish carries (publishPr `handover`): the stage's checked one, none (""), or (undefined) the one
- * Pendulum's comment holds (`posted`, handoverPosted), its files read back from Pendulum's own text (patchFiles). Null
- * for none.
+ * Pendulum's comment holds (`posted`, handoverPosted), its files read back from Pendulum's own text (patchFiles) and
+ * its validation record kept when it was made for that patch (handover.mjs validationOf). Null for none.
  */
-export const carriedHandover = (handover, posted) => (handover === undefined ? (posted?.patch ? { patch: posted.patch, files: patchFiles(posted.patch) } : null) : handover || null);
+export const carriedHandover = (handover, posted) => (handover === undefined ? (posted?.patch ? { patch: posted.patch, files: patchFiles(posted.patch), validation: validationOf(posted.text, posted.patch) } : null) : handover || null);
 
 /**
  * The pendulum:handover label a publish leaves (syncHandover `label`): on (true) while the PR carries a hand-over
@@ -1105,19 +1153,29 @@ async function syncHandover(repo, { issue, posted, text, label, onWritten = () =
  * The stage's hand-over (handover.mjs), from `read()`: the patch Pendulum built from the hand-over directory
  * (handoverOutcome), checked in Pendulum's mirror against the branch as GitHub has it (outbox.mjs handover), once per
  * text. `now()`: undefined when there is nothing to decide (the one Pendulum published stands), "" when the published
- * one is dropped, or when the branch already has every change (none), else {patch, files}: git's own regenerated patch
- * and the files git read back; undefined too for one that cannot go out, which `refused()` then names
- * (handoverRefusedReason): its stage Blocks.
+ * one is dropped, or when the branch already has every change (none), else {patch, files, validation}: git's own
+ * regenerated patch, the files git read back and what the stage's validation said with it applied (#1105,
+ * handover.mjs handoverValidated; null before it ran); undefined too for one that cannot go out, which `refused()` then
+ * names (handoverRefusedReason): its stage Blocks. `now({hold: true})`, a publish before the stage's validation: a new
+ * hand-over not yet validated is held back (undefined: the one Pendulum's comment holds stands), so none is posted
+ * before its validation. `built()`: the hand-over the directory holds now as text (git's diff from its base), or null.
  */
-export function handoverChecker(read, outbox, keeper = () => null) {
+export function handoverChecker(read, outbox, keeper = () => null, built = async () => null) {
   const seen = new Map();
   let refused = "";
   // What the last now() gave to go out (`sent`: the patch, or "" for none) and what makes it S (handoverKept).
   let last = null;
+  // Each hand-over text's validation record (handoverValidated), and the one last written to the comment.
+  const validated = new Map();
+  let shown = null;
   const settle = (out) => {
     const sent = out === "" ? "" : out?.patch;
-    last = sent === undefined ? null : { sent, commit: keeper() };
+    last = sent === undefined ? null : { sent, commit: keeper(), validation: out?.validation ?? null };
     return out;
+  };
+  const check = async (text) => {
+    if (!seen.has(text)) seen.set(text, await outbox.handover(text).catch((e) => ({ ok: false, problem: `could not be checked: ${String(e?.message || e).slice(0, 120)}` })));
+    return seen.get(text);
   };
   return {
     refused: () => refused,
@@ -1129,10 +1187,31 @@ export function handoverChecker(read, outbox, keeper = () => null) {
     written: () => {
       const l = last;
       return (carried) => {
+        if (l && carried === l.sent) shown = l.validation;
         if (l?.commit && carried === l.sent) l.commit();
       };
     },
-    async now() {
+    /**
+     * The hand-over the stage's validation applies (session.mjs validationPasses `handoverLeg`): the directory's text,
+     * checked as it would go out with its files' bytes (outbox.mjs checkHandover `keep`): {text, patch, files, kept};
+     * null with none to validate.
+     */
+    async toValidate() {
+      const text = await Promise.resolve().then(built).catch(() => null);
+      if (!text) return null;
+      const c = await outbox.handover(text, { keep: true }).catch(() => null);
+      return c?.ok && c.patch ? { text, patch: c.patch, files: c.files, kept: c.kept } : null;
+    },
+    /** What the validation said of hand-over `text` (handoverValidated's fields): its record, which the next publish carries. */
+    record(text, fields) {
+      validated.set(text, handoverValidated(text, fields));
+    },
+    /** Whether a publish now would carry news: a validation record not yet in Pendulum's comment. */
+    async news() {
+      const text = await Promise.resolve().then(built).catch(() => null);
+      return !!text && validated.has(text) && validated.get(text) !== shown;
+    },
+    async now({ hold = false } = {}) {
       refused = "";
       last = null;
       const text = await Promise.resolve()
@@ -1143,11 +1222,22 @@ export function handoverChecker(read, outbox, keeper = () => null) {
         log(refused);
         return undefined;
       }
-      if (typeof text !== "string") return undefined;
+      if (typeof text !== "string") {
+        // The published one stands; once validated here, it goes out again with that record.
+        const now = validated.size ? await Promise.resolve().then(built).catch(() => null) : null;
+        const v = now ? validated.get(now) : undefined;
+        if (!v || v === shown) return undefined;
+        const checked = await check(now);
+        return checked.ok && checked.patch ? settle({ patch: checked.patch, files: checked.files, validation: v }) : undefined;
+      }
       if (!text) return settle("");
-      if (!seen.has(text)) seen.set(text, await outbox.handover(text).catch((e) => ({ ok: false, problem: `could not be checked: ${String(e?.message || e).slice(0, 120)}` })));
-      const checked = seen.get(text);
-      if (checked.ok) return settle(checked.patch ? { patch: checked.patch, files: checked.files } : "");
+      const checked = await check(text);
+      if (checked.ok) {
+        if (!checked.patch) return settle("");
+        const v = validated.get(text) ?? null;
+        if (hold && !v) return undefined;
+        return settle({ patch: checked.patch, files: checked.files, validation: v });
+      }
       refused = handoverRefusedReason(checked.problem);
       log(refused);
       return undefined;
@@ -1411,6 +1501,17 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     plan: () => planOut ?? plan,
     /** The hand-over $PENDULUM_HANDOVER holds now (handoverOutcome); undefined before it is laid (no pass ran). */
     handover: async () => (laid ? handoverIn(outbox, dirs.handover, laid, env) : undefined),
+    /**
+     * The hand-over $PENDULUM_HANDOVER holds now as text (outbox.mjs handoverBuild: git's diff from the base it was laid
+     * on), whatever was published; null before it is laid, or when it holds none or cannot be read.
+     */
+    handoverBuilt: async () => {
+      if (!laid) return null;
+      const read = await readHandover(dirs.handover, env, laid);
+      if (read.gone) return null;
+      const b = await outbox.handoverBuild(laid.base, read);
+      return b.ok && b.patch ? b.patch : null;
+    },
     /** What makes the hand-over `handover()` last gave S, for the publish that writes it (handoverKept). */
     handoverKept: () => handoverKept(laid),
     /** What this stage feeds the harness: the maintainers' decisions, the review comments to answer, the PR. */

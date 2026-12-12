@@ -1465,9 +1465,10 @@ async function main() {
   // it says Refs, which closes nothing; the exit reads them again, and its footer is the one that stands.
   const priorComments = await listComments(repo, issue, token).catch(() => null);
   const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
-  // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
-  const handover = handoverChecker(io.handover, outbox, io.handoverKept);
-  const handoverNow = handover.now;
+  // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage. A new one goes out
+  // only once validated with its change applied (#1105): every publish holds back one not yet validated.
+  const handover = handoverChecker(io.handover, outbox, io.handoverKept, io.handoverBuilt);
+  const handoverNow = () => handover.now({ hold: true });
   // A PR GitHub would read as closing anything but this Objective's issue Blocks the stage (handoff.mjs closingChecked).
   let publishRefused = "";
   const publish = async (current) =>
@@ -1529,16 +1530,34 @@ async function main() {
       // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
       // (green checks are what outweigh its error).
       handOff: !!rec.ok && !rebaseMode && !!pr,
+      // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
+      handoverLeg: handover,
     }, cross);
     records.push(...validation.usage);
     passes += validation.passes;
     if (validation.died) death(validation.harness);
+    // A hand-over validated here goes out now with its record, fix passes or not.
+    const handoverNews = await handover.news();
     if (validation.usage.length) {
       await outbox.push();
       ({ pr, delta } = await observe(repo, outbox, { branch, prNumber: pr?.number }, token));
-      // A refused push leaves GitHub without that pass's work: its pr.md does not describe the branch.
-      if ((pr || delta.count > 0) && !outbox.failed) pr = await publish(pr);
     }
+    // A refused push leaves GitHub without that pass's work: its pr.md does not describe the branch.
+    if ((validation.usage.length || handoverNews) && (pr || delta.count > 0) && !outbox.failed) pr = await publish(pr);
+  }
+  // Nothing pushed but a hand-over: validated with its change applied on the checkout as it is (#1105), before it goes
+  // on the issue; a red of its own goes to a fix pass, and one still red Blocks with it.
+  let handoverRed = "";
+  if (!pr && !delta.count && !planNeeds && rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.refusal && (await io.handoverBuilt().catch(() => null))) {
+    const headOf = async () => (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? null;
+    const before = await headOf();
+    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, handoverOnly: true });
+    records.push(...v.usage);
+    passes += v.passes;
+    if (v.died) death(v.harness);
+    if (!v.green) handoverRed = `the hand-over fails the repository's validation with its change applied${v.command ? ` (${v.command})` : ""}${v.stalled ? `: ${v.stalled}` : v.stuck ? `: ${v.stuck.reason}` : ""}`;
+    // The whole change is the hand-over: a fix pass that committed to the branch made it something else, unvalidated.
+    else if (v.usage.length && (await headOf()) !== before) handoverRed = "a fix pass of the hand-over's validation committed to the branch, though the whole change is the hand-over; nothing was pushed";
   }
 
   // 8. The exit. The harness's own verdict is its exit record (JSON it wrote, or answered with);
@@ -1580,7 +1599,7 @@ async function main() {
     planNeeds,
     sessionCap: sessionCapNote(process.env.PENDULUM_STAGE_SESSION_CAP),
     ciChecks: inputs.ciChecks,
-    handoverRefused: handover.refused(),
+    handoverRefused: handover.refused() || handoverRed,
     handoverOnly: !pr && !delta.count && !!handoverLeft,
   });
   if (publishRefused && decision.exit !== "blocked") Object.assign(decision, { exit: "blocked", reason: publishRefused, cause: "work" });

@@ -179,20 +179,21 @@ Marking a plan-time Question's PR ready starts a review that can merge the parti
 ### Waiting on the queue
 
 A session supervising the queue leaves source work to the assigned worker.
-A pick or Running label can appear before work begins; confirm a start by its recorded stage start or current lease.
+A pick or Running label can precede work; its stage start or lease confirms a start.
 
-`pendulum wait` is for such an agent: run it in the background and it exits when something needs a look.
-It reads GitHub, so it sees every route's Objectives, with the local token or else your `gh` login.
+`pendulum wait` is for such an agent: in the background, it exits when something needs a look.
+It reads GitHub, seeing every route's Objectives, with the local token or your `gh` login.
 
 Each event is one JSON line on stdout, `{"event", "issue", "title", "url", "at", "cursor"}`; logs go to stderr.
 - `blocked`, `question` and `in-review` when Pendulum sets that state label;
-- `merged` when the issue closes and the newest PR on `pendulum/<issue>` is merged, else `closed` (both with `"pr"`);
+- `merged` when the issue closes with the newest PR on `pendulum/<issue>` merged, else `closed` (both with `"pr"`);
+- `handover` once a hand-over waits for a person (its Objective's PR merged, or none), with `"files"`, `"command"`, `"standing"`;
 - `drained` (`"issue": null`, listing `"blocked"` and `"question"`) when nothing is Queued, Running or In review.
 
-Name issues to wait on those only; `--on blocked,question,merged,drained` filters the kinds.
+Name issues to wait on those only; `--on blocked,question,merged,handover,drained` filters the kinds.
 It exits 0 after the first read with events, or keeps going with `--follow`.
-`--timeout S` ends with a `timeout` line, exit 3; any other failure prints an `error` line, exit 1.
-Run it again with `--since <cursor>` to miss nothing and repeat nothing; `--since` also takes a time with its zone.
+`--timeout S` ends with a `timeout` line, exit 3; other failures, an `error` line, exit 1.
+Rerun with `--since <cursor>` to miss and repeat nothing; it also takes a zoned time.
 A cursor more than ten pages back gets a `gap` line: older events may be missing.
 Its 30-second conditional reads cost no rate limit while nothing changes.
 

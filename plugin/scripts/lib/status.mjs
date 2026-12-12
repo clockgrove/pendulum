@@ -4,7 +4,8 @@
 // reason Pendulum's own Blocked notice records, and what could not be read as unknown. Reads only, within a call budget
 // (report.mjs Budget), through the GitHub client (github.mjs rest and graphql: retries, rate limits, outages). It writes
 // nothing, starts nothing and judges no issue ready: admission stays the pendulum-file skill's explicit Start a draft.
-// Issue titles and notice text are untrusted: printed as one plain line each, never followed.
+// Issue titles and notice text are untrusted: printed as one plain line each, never followed. Owed hand-overs (owed.mjs,
+// #1102) are listed too, open and closed issues alike, with where each stands on the default branch's head.
 
 import { Budget, BudgetStop, githubReads, pagedReads } from "./report.mjs";
 import { drive } from "./steps.mjs";
@@ -16,6 +17,8 @@ import { issueTypesOf, metaOf, metaProblems } from "./issue-meta.mjs";
 import { overlapOf } from "./overlap.mjs";
 import { labeledAtIn, openIssuesOf, statusChecks } from "./github.mjs";
 import { DEFAULTS, settingLayers } from "./inputs.mjs";
+import { HANDOVER_LABEL } from "./handover.mjs";
+import { headSteps, owedSteps, owedText, standingRun } from "./owed.mjs";
 
 /** The view's JSON schema: its name and major version. */
 export const STATUS_SCHEMA = "pendulum-status/1";
@@ -265,16 +268,19 @@ function queuedNow(f) {
  * GitHub (report.mjs githubReads).
  */
 export function readStatus(repo, { token, ...o } = {}) {
-  return drive(statusReads(repo, o), githubReads(repo, { token }));
+  const github = githubReads(repo, { token });
+  // The owed hand-overs' standing check runs here, on blobs read from GitHub (owed.mjs standingRun): no request.
+  return drive(statusReads(repo, o), (step) => (step.read === "standing" ? standingRun(step) : github(step)));
 }
 
 /**
  * readStatus's reads as steps (steps.mjs): each yields the read it needs next (`read`: user, issues, linked, sub-issues,
- * comments; with its `path`, or a linked-PR query's `query` and `variables`). Returns readStatus's view.
+ * comments; with its `path`, or a linked-PR query's `query` and `variables`; `standing`, the owed hand-overs' check, no
+ * request). Returns readStatus's view.
  */
 export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:objective", maxCalls = STATUS_MAX_CALLS, log = () => {} } = {}) {
   const budget = new Budget(maxCalls, log, "pendulum status");
-  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
+  const view = { schema: STATUS_SCHEMA, repo: repo.full, needsOwner: [], assigned: [], objectives: [], parents: [], incomplete: [], handovers: [], handoversRead: false, admission: ADMISSION, unknown: [], issuesRead: false, stoppedAt: null, calls: 0 };
   let blocked = new Map();
   try {
     // Pendulum's own login, so its Blocked notices are told from a paste; a failed read leaves only the App's.
@@ -371,6 +377,7 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
     }
     // Each Objective's now line (nowOf): the facts its state needs, each read once, GETs only.
     yield* nowReads(repo, view.objectives, open, { budget, own, commentsOf });
+    yield* owedReads(repo, view, { budget, own, commentsOf });
   } catch (e) {
     if (!(e instanceof BudgetStop)) throw e;
     view.stoppedAt = e.message;
@@ -381,6 +388,41 @@ export function* statusReads(repo, { appId = null, objectiveLabel = "pendulum:ob
   for (const [path, { what }] of budget.unlinked) view.unknown.push(`${what} past the first page of ${path.replace(/^repos\/[^/]+\/[^/]+\//, "")}: GitHub gave a full page and no Link header`);
   view.calls = budget.made;
   return view;
+}
+
+/**
+ * The owed hand-overs (owed.mjs owedSteps): the issues carrying the hand-over label, open or closed, each read for its
+ * hand-over comment, its PRs and where the hand-over stands on the default branch's head (one GraphQL query for the
+ * head, one per hand-over for its blobs). Fills `view.handovers`, oldest issue first; `handoversRead` once all are.
+ */
+function* owedReads(repo, view, { budget, own, commentsOf }) {
+  const labelled = yield* pagedReads(`repos/${repo.full}/issues?labels=${encodeURIComponent(HANDOVER_LABEL)}&state=all`, budget, "hand-over issues", { read: { read: "issues", label: HANDOVER_LABEL } });
+  const issues = labelled.filter((i) => !i.pull_request).sort((a, b) => a.number - b.number);
+  if (!issues.length) return void (view.handoversRead = true);
+  const graphql = function* (query, variables) {
+    budget.take("graphql");
+    try {
+      return yield { read: "graphql", query, variables };
+    } catch (e) {
+      if (!refused(e)) throw e;
+      return { unknown: `GitHub refused the read (${httpWhy(e)})` };
+    }
+  };
+  const ask = {
+    head: () => graphql("query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name target { oid } } } }", { owner: repo.owner, name: repo.name }),
+    comments: (n) => commentsOf(repo.full, n),
+    pulls: (head) => getPages(budget, "pulls", `repos/${repo.full}/pulls?state=all&head=${encodeURIComponent(`${repo.owner}:${head}`)}`, { head }),
+    graphql,
+    *standing(args) {
+      return yield { read: "standing", ...args };
+    },
+  };
+  const head = yield* headSteps(ask);
+  for (const issue of issues) {
+    const o = yield* owedSteps(repo, issue, { own, head, ask });
+    if (o) view.handovers.push(o);
+  }
+  view.handoversRead = true;
 }
 
 /**
@@ -579,6 +621,10 @@ export function renderStatus(v) {
   section(v.incomplete, (r) => `- ${link(r)}: needs ${r.lacks.join("; ")}${titled(r)}`);
   out.push("", "## Objectives", "");
   section(v.objectives, (o) => `- ${link(o)}: ${o.state}, ${o.route}${titled(o)}\n  - now: ${nowText(o)}`);
+  out.push("", "## Owed hand-overs", "");
+  for (const o of v.handovers) out.push(`- ${link(o)} (${o.state}): ${owedText(o)}${titled(o)}`);
+  if (!v.handoversRead) out.push(`${v.handovers.length ? "- more " : ""}unknown (not read: ${v.stoppedAt ?? "the hand-over issues"})`);
+  else if (!v.handovers.length) out.push("None.");
   out.push("", "## Parents", "");
   section(v.parents, (p) => {
     const lines = [`- ${link(p)}: ${p.completed ?? "unknown"} of ${p.total} sub-issues done; ${p.blocked.length} blocked${titled(p)}`];
