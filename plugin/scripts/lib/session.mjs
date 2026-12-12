@@ -2036,7 +2036,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     let r = await wait();
     if (signal?.aborted) return { aborted: true };
     const command = `required checks ${checks.names.join(", ")} on ${sha.slice(0, 7)}`;
-    if (r.conflict) return { green: false, conflict: true, command };
+    if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
     // The wait's end, or {stuck} when it ended unfinished and stayed so (settleSteps). `ignoreIds`: a triage rerun's
     // replaced runs.
     const settle = (x, ignoreIds = null) =>
@@ -2050,7 +2050,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
               : postNoProgress(checks.repo, checks.prNumber, checks.issue, sha, { token: checks.token }),
       );
     r = await settle(r);
-    if (r.conflict) return { green: false, conflict: true, command };
+    if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
     if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
     // The fix pass committed nothing: the head is the one that was red, and its completed runs are that same red, not a
     // second one. No pass is counted and no fix pass follows: the failed jobs are rerun once for this head (triage.mjs
@@ -2072,7 +2072,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (a.rerun) {
         if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after rerunning its failed jobs`, (waitStep = { step: "ci", sha, wait: true, again: true }));
         r = await settle(await wait(a.ignoreIds), a.ignoreIds);
-        if (r.conflict) return { green: false, conflict: true, command };
+        if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
         // Passing on a rerun is not proof of a flake, as after a triage rerun: said where a person reads it.
         if (r.green) {
@@ -2124,7 +2124,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       if (t.rerun) {
         if (onPhase) await onPhase(`waiting for required checks again on ${sha.slice(0, 7)} after the triage rerun`, (waitStep = { step: "ci", sha, wait: true, again: true }));
         r = await settle(await wait(t.ignoreIds), t.ignoreIds);
-        if (r.conflict) return { green: false, conflict: true, command };
+        if (r.conflict) return { green: false, conflict: true, command, ranCommands: commandsNow };
         if (r.stuck) return { green: false, stuck: r.stuck, command, sha };
         // Passing on a rerun is not proof of a flake (an intermittent defect passes too): said where a person reads it.
         if (r.green && onPhase) await onPhase(`triage rerun on ${sha.slice(0, 7)} turned green: ${(t.jobs || []).join(", ")} passed on rerun with no change; if this failure comes back, it may be an intermittent defect, not a flake`, { step: "triage", sha, outcome: "rerun-green", jobs: t.jobs || [] });
@@ -2359,9 +2359,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }
     if (v.pushRefused) return { green: false, passes, lastOutput: "", command: "push", usage, pushRefused: v.pushRefused };
     // Not a failure in the code: no fix run. The stage ends for the dispatcher's send-back, which rebases first.
+    // `commandsGreen`: the repository's commands ran on this head and passed before its checks were awaited (a red from
+    // them ends the pass before the wait), which outweighs a harness error as green validation does (logic.mjs
+    // validationOutweighs).
     if (v.conflict) {
       log(`${label} pass ${passes}: the PR conflicts with the default branch; ending for a send-back rebase`);
-      return { green: false, passes, lastOutput: "", command: v.command, usage, conflict: true };
+      return { green: false, passes, lastOutput: "", command: v.command, usage, conflict: true, commandsGreen: !!v.ranCommands };
     }
     // Required checks with nothing failed and some not finished (GitHub has not started them, or they still run): no
     // red, so no fix pass, and the pass is not counted. The stage Blocks with the reason.

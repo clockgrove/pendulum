@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { appJwt, normalizePem } from "../scripts/lib/app-token.mjs";
 import { input, parseArgs, resolveInputs } from "../scripts/lib/inputs.mjs";
-import { EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
+import { EXIT_PROMPT, findingLine, acceptanceEntries, bodyFindings, reviewBody, capReached, commandPaths, decideExit, exitValidation, validationOutweighs, deniedHostsFix, fenceDecidable, isHostName, diffLines, entryKey, fixScopeReason, fixScopeRefused, isPlaceholder, marker, parseExitRecord, parseFindings, parseReview, protectedPaths, setupPaths, snapComments, pushRefusal, toolchainFile, workflowScopeRefused, workspaceDeclarations } from "../scripts/lib/logic.mjs";
 import { noReviewReason, reviewMissed, reviewAnswer, reviewCallEnd, reviewCallTimeout, reviewPost, reviewProduced, reviewRetry } from "../scripts/lib/handoff.mjs";
 import { exitRecord, scopeRefusal } from "../scripts/lib/session.mjs";
 import { settledOpen } from "../scripts/review.mjs";
@@ -794,9 +794,37 @@ test("#1108: a pass still cut off by its provider after its reruns Blocks as an 
   const stop = (more) => decideExit({ harness: { ok: false, error: "the provider's last word", providerOutage: outage, ...more }, pr: pr(), commits: 2, record: { exit: "delivered", reason: "", questions: [] } });
   assert.deepEqual([stop({ lostToOutage: 2 }).exit, stop({ lostToOutage: 2 }).cause], ["blocked", "outage"]);
   assert.notEqual(stop({ lostToOutage: 2 }).reason, stop({}).reason, "three runs read differently from one");
-  // Codex's failed turn counts as a death: two of them are the provider's stop too, as is a cut-off pass that left no commit.
-  assert.equal(stop({ died: 2 }).cause, "outage");
-  assert.equal(decideExit({ harness: { ok: false, error: "the provider's last word", providerOutage: outage }, pr: null, commits: 0 }).cause, "outage");
+  assert.equal(decideExit({ harness: { ok: false, error: "the provider's last word", providerOutage: outage }, pr: null, commits: 0 }).cause, "outage", "as is a cut-off pass that left no commit");
+  // Two deaths are the provider's stop only when each was a cut-off; one that died on its own keeps it Pendulum's. Both are named.
+  const cut = { error: "the provider's last word", providerOutage: outage, lostToOutage: 2 };
+  const own = { error: "killed by SIGKILL" };
+  assert.equal(stop({ died: 2, deaths: [cut, cut] }).cause, "outage");
+  const mixed = stop({ died: 2, deaths: [own, cut] });
+  assert.equal(mixed.cause, "pendulum");
+  assert.ok(mixed.reason.includes(own.error) && mixed.reason.includes(cut.error), mixed.reason);
+});
+
+test("#1108: a red whose fix pass died never delivers: it Blocks on the red and the death, as an outage only when the death was a cut-off", () => {
+  const outage = { harness: "codex", status: null, type: "retries_exhausted", code: null, message: "m", reset: null, retryAt: null };
+  // The validation's end as its loop returns it for a fix pass that died (session.mjs validationLoop), after a work pass that ended well.
+  const red = { green: false, passes: 1, lastOutput: "1 failing", command: "npm test", usage: [] };
+  const ended = (fix) => ({ ...red, harness: { ...fix, ok: false, died: 1 }, died: true });
+  const exit = (fix) => decideExit({ harness: { ok: true, died: 1, deaths: [fix] }, pr: pr(), commits: 2, validation: exitValidation(ended(fix)), record: { exit: "delivered", reason: "", questions: [] } });
+  const killed = { error: "killed by SIGKILL" };
+  const own = exit(killed);
+  assert.deepEqual([own.exit, own.cause], ["blocked", "pendulum"]);
+  assert.ok(own.reason.includes(red.command) && own.reason.includes(killed.error), own.reason);
+  assert.deepEqual([exit({ error: "e", providerOutage: outage }).exit, exit({ error: "e", providerOutage: outage }).cause], ["blocked", "outage"]);
+});
+
+test("#1108: a work pass still cut off, its commands green on the head a conflict then took, delivers for the send-back; with no command run it Blocks as an outage", () => {
+  const outage = { harness: "codex", status: null, type: "retries_exhausted", code: null, message: "m", reset: null, retryAt: null };
+  const rec = { ok: false, error: "the provider's last word", providerOutage: outage, lostToOutage: 2 };
+  // The work stage's exit as worker.mjs decides it: one validation command, an open PR, the loop ended on the conflict.
+  const exit = (validation) => decideExit({ harness: { ...rec, ok: rec.ok || validationOutweighs(validation, 1), died: 1, deaths: [rec] }, pr: pr(), commits: 2, validation: exitValidation(validation), record: { exit: "delivered", reason: "", questions: [] } });
+  assert.deepEqual(exit({ green: false, passes: 2, lastOutput: "", command: "required checks ci", usage: [], conflict: true, commandsGreen: true }), { exit: "delivered", reason: "" });
+  const none = exit({ green: false, passes: 1, lastOutput: "", command: "required checks ci", usage: [], conflict: true, commandsGreen: false });
+  assert.deepEqual([none.exit, none.cause], ["blocked", "outage"]);
 });
 
 test("Block causes: each Block carries a code from the one closed list; refusals, the cap and GitHub's unstarted job are external, the rest not", async () => {
