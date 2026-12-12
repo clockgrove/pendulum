@@ -707,8 +707,8 @@ const later = (a, b) => !!a && Date.parse(a) >= Date.parse(b);
 const mergeBlocks = { red: "work", edited: "work", threads: "work", dropped: null, refused: "pendulum" };
 /** The merge pass's answers that put the PR back to its review (mergeSteps re-applied the review label). */
 const MERGE_REVIEWS = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);
-/** The merge pass's answers that wait: on the PR's checks, the merge queue, or a person. */
-const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review", "not-open": "pr", queued: "queue", "in-queue": "queue", "queue-wait": "queue", held: "person", "person-threads": "person", stopped: "stop" };
+/** The merge pass's answers that wait: on the PR's checks, the merge queue, a sibling ahead in the merge order, or a person. */
+const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review", "not-open": "pr", queued: "queue", "in-queue": "queue", "queue-wait": "queue", "order-wait": "order", held: "person", "person-threads": "person", stopped: "stop" };
 
 /**
  * The Objective's state and next action from its facts (factsOf). Pure: no read, no write, no clock but `facts.now`.

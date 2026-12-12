@@ -2684,6 +2684,24 @@ export async function hasMergeQueue(repo, opts) {
   return false;
 }
 
+/**
+ * Whether the default branch's rules require a PR's branch to be up to date before it merges (GitHub's "require
+ * branches to be up to date"): an active rule on the branch (`rules/branches/{branch}`, which anyone who can read the
+ * repository reads) with `strict_required_status_checks_policy`, else branch protection's `required_status_checks.strict`
+ * where there is any (a 404: none). Null when the rules say nothing and protection cannot be read (an App token without
+ * Administration: read): unknown, so no turns, and the dispatcher says so. A failed read of the rules throws.
+ */
+export async function strictUpToDate(repo, opts) {
+  const branch = (await getRepo(repo, opts)).default_branch;
+  const rules = (await rest(`repos/${repo.full}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, { ...opts, paginate: true })) || [];
+  if (rules.some((r) => r?.type === "required_status_checks" && r.parameters?.strict_required_status_checks_policy === true)) return true;
+  try {
+    return (await rest(`repos/${repo.full}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`, opts))?.strict === true;
+  } catch (e) {
+    return e?.status === 404 ? false : null;
+  }
+}
+
 // -------------------------------------------------------------- repo facts
 
 export async function getRepo(repo, opts) {

@@ -559,6 +559,12 @@ const costCell = (r) => ((r.usd === null || r.usd === 0) && !r.unknown ? "—" :
  */
 export const nowRecord = (now) => (now ? `\n${recordLine("now", { step: now.step, ...(Number.isFinite(now.since) ? { since: new Date(now.since).toISOString().replace(/\.\d+Z$/, "Z") } : {}) })}` : "");
 
+/**
+ * The running stage's kind record (`<!-- pendulum:stage {kind} -->`, logic.mjs recordLine), which progressBody writes
+ * while the stage runs and its kind is known, and `pendulum status` reads (status.mjs progressNowOf). "" for none.
+ */
+export const stageRecord = (kind) => (kind ? `\n${recordLine("stage", { kind })}` : "");
+
 /** The words of the Now row's step, its model and what its agent last reported. */
 function nowWords(d) {
   const c = d.current;
@@ -581,9 +587,10 @@ function nowWords(d) {
  * `sandbox`, `local`), `detailMax` (the Step cells' clause: DETAIL_MAX, SHORT_DETAIL near the limit), `chart` (false: no
  * timeline chart), `explain` (false: Run details without its explanatory sentences), `table` (false: no table, near
  * GitHub's limit), `notes` (Run details' lines the
- * reporter adds: the ledger cut). Returns `{card, details, chart, now}`: the headline, action line and table; Run
+ * reporter adds: the ledger cut). Returns `{card, details, chart, now, kind}`: the headline, action line and table; Run
  * details' own lines (the Full log goes after them, progressBody); the timeline chart's block ("" for none); the Now
- * row's `{step, since}` (null for none), whose record progressBody writes (nowRecord).
+ * row's `{step, since}` (null for none), whose record progressBody writes (nowRecord); the running stage's kind
+ * (`work`, `rebase`, `review`, `merge`; null when ended or not known yet), whose record progressBody writes (stageRecord).
  */
 export function progressCard({ status = "", ran = null, harness = null, runId = null, runUrl = null, where = "local", detailMax = DETAIL_MAX, chart = true, explain = true, table: showTable = true, notes = [], ...args }) {
   const d = progressData(args);
@@ -639,7 +646,10 @@ export function progressCard({ status = "", ran = null, harness = null, runId = 
   const timed = d.rows.filter((r) => r.took !== null && r.spans.length);
   const gantt = chart && !running && timed.length >= 3 ? ganttChart(chartSections(timed), { zone: d.zone, days: d.crosses, leftPadding: SECTION_PAD, width: CHART_WIDTH }) : null;
   const chartBlock = gantt ? `<details><summary>Timeline chart</summary>\n\n${gantt}\n\nEvery bar's figures are in the table above.\n\n</details>` : "";
-  return { card: [...head, ...table].join("\n"), details: runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at }), chart: chartBlock, now };
+  // The stage's kind while it runs, as its headline names it (stageRecord): null once it ends, or while a work stage does
+  // not know yet whether it only rebases.
+  const kind = running && d.name !== null ? (d.name === "Rebase" ? "rebase" : d.stage) : null;
+  return { card: [...head, ...table].join("\n"), details: runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at }), chart: chartBlock, now, kind };
 }
 
 /** Every step of `kind` in the card's rows, in time order. */
@@ -721,9 +731,10 @@ function runDetails(d, { ran, harness, runId, runUrl, where, explain, notes, at 
 
 /**
  * The whole comment body after its key (pure): the card, the timeline chart, then Run details with its own lines and the
- * Full log (`log`: the stage's header and lines, as every reader reads them); the Now row's record (nowRecord), when the
- * card has one; `tail`, the marker lines (with the carried decision-spend text), after it, unchanged.
+ * Full log (`log`: the stage's header and lines, as every reader reads them); the Now row's record (nowRecord) and the
+ * stage's kind record (stageRecord), when the card has them; `tail`, the marker lines (with the carried decision-spend
+ * text), after it, unchanged.
  */
 export function progressBody(card, log, tail = "") {
-  return `${card.card}${card.chart ? `\n\n${card.chart}` : ""}\n\n<details><summary>Run details</summary>\n\n${card.details ? `${card.details}\n\n` : ""}**Full log**\n\n${log}\n\n</details>${nowRecord(card.now)}${tail}`;
+  return `${card.card}${card.chart ? `\n\n${card.chart}` : ""}\n\n<details><summary>Run details</summary>\n\n${card.details ? `${card.details}\n\n` : ""}**Full log**\n\n${log}\n\n</details>${nowRecord(card.now)}${stageRecord(card.kind)}${tail}`;
 }

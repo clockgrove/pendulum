@@ -1,21 +1,21 @@
-// Sibling Objectives that change the same files (#277, #340, #365, #366, #906). Every Objective with work to write
+// Sibling Objectives that change the same files (#277, #340, #365, #366, #906, #1101). Every Objective with work to write
 // starts: a work stage started beside a sibling costs at most one rebase later, while holding it holds the whole stage.
 // Every hand-off goes to review when it is ready, sibling or not: the review does not depend on the merge order, only
-// the merge does. What waits is the merge queue's entry (session.mjs queueAheadSteps): a PR whose head conflicts with
-// one already in the queue stays out until that one leaves, then its send-back rebases it and the review covers only
-// the change since its covered head. Whether two heads conflict is a trial merge of the two (git merge-tree in a scratch
-// mirror, siblingTrials), never a count of shared files. The send-backs of conflicting In-review PRs go in the release
-// order (sendBackOrder): one is sent back only when no sibling ahead of it, which merges first, would make it conflict
-// again. A start beside a sibling that shares files says so on the issue. Files come only from structure Pendulum
-// already has: an open PR's changed files (GitHub's list) and the plan comment's `Files:` lines
+// the merge does. What waits is the merge, and a conflicting PR's rebase, by the merge order (orderSteps): among
+// Pendulum's PRs the one that became ready first merges first. A PR whose head conflicts with a sibling's ahead of it in
+// that order waits while the sibling moves, then rebases once and its review covers only the change since its covered
+// head; where the default branch requires up-to-date branches and has no merge queue, every PR waits its turn. Whether
+// two heads conflict is a trial merge of the two (git merge-tree in a scratch mirror, siblingTrials), never a count of
+// shared files. A start beside a sibling that shares files says so on the issue. Files come only from structure
+// Pendulum already has: an open PR's changed files (GitHub's list) and the plan comment's `Files:` lines
 // (pendulum-objective-plan). An Objective with neither (a first run before its plan) has unknown files: it overlaps
 // nothing at its start.
-import { listComments, objectiveLabeledAt, rest, upsertComment } from "./github.mjs";
+import { getIssue, listComments, listReviews, rest } from "./github.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, isSelf, marker, priorityOf, selfLogin, trustedAuthor } from "./logic.mjs";
-import { accountWaitOf } from "./account-wait.mjs";
+import { STATE_LABELS, isSelf, marker, selfLogin, trustedAuthor } from "./logic.mjs";
+import { DRAFT_LABEL } from "./activation.mjs";
+import { RESTART_LABEL } from "./stop.mjs";
 import { TrialUnread, trialMerges } from "./outbox.mjs";
-import { waitOf, waitUntil } from "./third-party-review.mjs";
 import { drive } from "./steps.mjs";
 
 /** The plan line that names a checklist item's files (pendulum-objective-plan): `Files: a/b.mjs, c.md`. */
@@ -23,24 +23,18 @@ export const PLAN_FILES_KEY = "Files";
 /** At most this many paths are kept per Objective: a plan line or a PR past it is read as its first ones. */
 export const FILES_MAX = 200;
 /**
- * The new trial merges one PR's judgement computes at most (a send-back's tick, a merge pass's queue check):
- * a pair of heads already merged in this process is read from its cache and counts nothing, and each PR has its own
- * bound, so early PRs never use up a later one's. A tick's merges are bounded by the pairs of its PRs, at most once
- * each (the cache). A bound on one PR's git work, not a judgement: past it, a pair is unread. `max` is settable (tests).
+ * The new trial merges one PR's judgement computes at most (a merge order's check): a pair of heads already merged in
+ * this process is read from its cache and counts nothing, and each PR has its own bound, so early PRs never use up a
+ * later one's. A bound on one PR's git work, not a judgement: past it, a pair is unread. `max` is settable (tests).
  */
 export const TRIALS = { max: 50 };
-/**
- * The longest a rebase waits for siblings (from its record's start): then it rebases beside them.
- * The default of the repository's sibling_wait_hours (inputs.mjs resolveInputs `siblingWaitMs`), which every function
- * here that bounds a wait takes as `waitMaxMs`.
- */
-export const WAIT_MAX_MS = 6 * 3600_000;
 
 /**
  * The states of the siblings a starting Objective's note names: Running (a worker is on it), and In review only when
  * Pendulum merges reviewed PRs itself (`autoMerge`); without that, an In-review PR waits for a person, as long as they take.
  */
 export const activeStates = (autoMerge) => new Set(autoMerge ? ["Running", "In review"] : ["Running"]);
+
 
 /** Placeholders a plan may write where an item changes no file: never a path. */
 const PLACEHOLDER = /^\(?(?:none|n\/a|tbd|nothing|-+|—|–)\)?\.?$/i;
@@ -85,8 +79,8 @@ export function sharedFiles(a, b) {
  * The notes (pure): `candidates` are the Objectives that may start, in pick order, each `{number, files}` (null:
  * unknown); `siblings` the active ones, each `{number, files, state}`; `slots` how many start. Every candidate starts
  * while slots last, overlap or not: an Objective with known files has a plan, so its work stage has work of its own to
- * write, and waiting holds that whole stage where starting costs at most one rebase (the merge queue's entry waits instead,
- * session.mjs queueAheadSteps). One that shares files with a sibling, or an earlier starter of this tick, gets a note naming them.
+ * write, and waiting holds that whole stage where starting costs at most one rebase (its merge waits instead, in the
+ * merge order: orderSteps). One that shares files with a sibling, or an earlier starter of this tick, gets a note naming them.
  * Returns `{ready, notes: [{number, with: [{number, shared}]}]}`.
  */
 export function siblingOrder({ candidates, siblings, slots }) {
@@ -108,32 +102,19 @@ export function siblingOrder({ candidates, siblings, slots }) {
 /** A path for a comment: no backtick, angle bracket or line break of its own, so it ends no code span and starts no marker. */
 const safePath = (p) => String(p).replace(/`/g, "").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\r\n]+/g, " ");
 const list = (paths, max = 5) => `${paths.slice(0, max).map((p) => `\`${safePath(p)}\``).join(", ")}${paths.length > max ? ` and ${paths.length - max} more` : ""}`;
-/** A wait's bound in hours, as a note says it (6, 1.5). */
-const hours = (waitMaxMs) => Number((waitMaxMs / 3600_000).toFixed(2));
-
-/** What a trial merge found (`w.files`, the paths it conflicts in), after a wait's sibling and cause. */
-const found = (w, max) => (w.files?.length ? `: a trial merge of the two heads conflicts in ${w.files.length} file(s) (${list(w.files, max)})` : w.unread?.length || w.order ? "" : ": a trial merge of the two heads conflicts");
-const causeOf = (w) => (w.cause ? ` (${w.cause})` : "");
-
-/** Why a conflicting PR's rebase waits (sendBackOrder; the dispatcher's log line and its PR record). */
-export const rebaseWaitReason = (w) => `its rebase waits for #${w.on} to merge first${causeOf(w)}${found(w, 3)}`;
-
-/** The overlap comment's text on an Objective whose conflicting PR's rebase waits (its marker added by the caller). */
-export const rebaseWaitNote = (w, prNumber, waitMaxMs = WAIT_MAX_MS) =>
-  `Pendulum: PR #${prNumber} conflicts with the default branch, and its rebase waits for #${w.on} to merge first${causeOf(w)}${found(w, 5)}. Rebased now, it would need another rebase once #${w.on} merges. Once #${w.on} merges or stops, or after ${hours(waitMaxMs)} h of waiting at most, the dispatcher sends it back for its rebase.`;
 
 /**
  * The overlap comment's text on an Objective that starts beside siblings it shares files with; `hold` when Pendulum
- * merges, so a PR that conflicts with one in the merge queue waits to enter it.
+ * merges, so the merge order holds a PR whose change conflicts with one ahead of it.
  */
 export function besideNote(n, hold = false) {
   const each = n.with.map((o) => `#${o.number} (${list(o.shared, 3)})`).join("; ");
-  const wait = hold ? " Each is reviewed when it is ready; where their changes conflict, the second waits to enter the merge queue until the first merges, then rebases once and its review covers only that rebase's change." : "";
+  const wait = hold ? " Each is reviewed when it is ready; where their changes conflict, the one that became ready second waits to merge until the first merges, then rebases once and its review covers only that rebase's change." : "";
   return `Pendulum: this Objective starts beside ${each}, which change some of the same files. Whichever merges second rebases onto the other when they conflict; each rebase and its cost show in that stage's progress comment.${wait}`;
 }
 
 /** The overlap comment's text once a waiting Objective's wait is over. */
-export const clearedNote = (on) => `Pendulum: this Objective no longer waits for #${on}: no sibling ahead of it conflicts with it now.`;
+export const clearedNote = (on) => `Pendulum: this Objective no longer waits for #${on}.`;
 
 // What was read, across ticks of one process (a local loop's serve keeps its process; an Actions tick starts empty):
 // an issue's comments while its `updated_at` and comment count stay, a PR's files while its head stays.
@@ -251,11 +232,11 @@ export async function knownFiles(repo, issue, opts, prOf) {
   return { files: files.length ? files : null, comments: all };
 }
 
-/** The overlap comment's marker: its kind (`rebasewait-<sibling>-<since, epoch s>`, `beside`, `cleared`), read by overlapOf. */
+/** The overlap comment's marker: its kind (`beside`, `cleared-<sibling>`, or a wait's `<WAIT_KINDS>-<sibling>-<since, epoch s>-<sibling's PR>`), read by overlapOf. */
 export const overlapMarker = (n, kind) => marker(n, "overlap", kind);
 
 /**
- * Pendulum's own overlap comment on issue `n` among `comments`: {id, body, kind, on, since (ms), url}, or null. `own`:
+ * Pendulum's own overlap comment on issue `n` among `comments`: {id, body, kind, on, since (ms), pr, url}, or null. `own`:
  * whose comment counts (anyone can paste the marker): by default Pendulum's login, or before Pendulum knows its login, a
  * writer's (as upsertComment); `pendulum status` passes its own (finish-card.mjs pendulumOwn, the App's included).
  */
@@ -263,8 +244,8 @@ export function overlapOf(comments, n, own = (x) => (selfLogin() ? isSelf(x) : t
   const prefix = marker(n, "overlap").replace(/ -->$/, ":");
   const c = (comments || []).find((x) => own(x) && (x.body || "").startsWith(prefix));
   if (!c) return null;
-  const kind = /^([a-z]+)(?:-(\d+))?(?:-(\d+))? -->/.exec(c.body.slice(prefix.length));
-  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, url: c.html_url ?? null };
+  const kind = /^([a-z]+)(?:-(\d+))?(?:-(\d+))?(?:-(\d+))? -->/.exec(c.body.slice(prefix.length));
+  return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, pr: kind?.[4] ? Number(kind[4]) : null, url: c.html_url ?? null };
 }
 
 /** Write issue `n`'s overlap comment as `kind` and `text` over `old` (overlapOf), unless it already says exactly that. */
@@ -313,257 +294,197 @@ const readFiles = (repo, issue, opts, prOf, log) =>
     return { files: null, comments: null };
   });
 
-/**
- * The PR record of a send-back's wait (sendBackOrder, `sendback-wait`): a comment whose first line is `<prefix><on>-<since, epoch s>[-u<sha>] -->` while it waits, with `-released`
- * before ` -->` once its wait is over (`-over` instead when a send-back's wait ended with nothing left to rebase: its
- * bound ends with it); `u<sha>[.<sha>...]` names the sibling heads that could not be fetched for a trial
- * merge, so the next tick that cannot fetch them either goes on without them. Released records stay: they keep the
- * Objective's first wait start (the bound is per Objective).
- */
-const recordPrefix = (n, kind) => marker(n, kind).replace(/ -->$/, ":");
+// ------------------------------------------------------------------ the merge order (#1101)
+//
+// Among Pendulum's PRs, the one that became ready first merges first. Ready is the PR's first review by Pendulum
+// (readyAt): GitHub keeps a submitted review, so a rebase, a fix pass or a review again never moves the PR's place. A PR
+// waits for a sibling ahead of it in that order only while the sibling moves (moving: a stage runs on it, or it is ready
+// and waits to merge), and only when their heads conflict by a trial merge; where the default branch's rules require
+// up-to-date branches and it has no merge queue, every PR waits its turn (`turns`), conflict or not, since any merge puts
+// every other PR behind. A wait ends on a fact, never a timer: the sibling merges, Blocks, asks a Question, goes to
+// Draft or closes (a Block or a Question makes its PR a draft). The order is total (ready, then the issue number), so no
+// two PRs ever wait on each other. Every route decides by the same steps (gateSteps): the merge pass before a merge or an
+// enqueue (session.mjs mergeSteps), and act.mjs before a branch update or a send-back's rebase. PRs Pendulum did not
+// open are outside the order.
 
-/** The newest record of `kind` on a PR among its comments (Pendulum's own, or one by a writer who can push). */
-function waitRecordOf(comments, n, kind) {
-  const prefix = recordPrefix(n, kind);
-  const c = [...(comments || [])].reverse().find((x) => trustedAuthor(x) && String(x.body || "").startsWith(prefix));
-  const m = c && /^(\d+)-(\d+)(?:-u([0-9a-f]{40}(?:\.[0-9a-f]{40})*))?(-released|-over)? -->/.exec(c.body.slice(prefix.length));
-  return m ? { id: c.id, on: Number(m[1]), since: Number(m[2]) * 1000, unread: m[3] ? m[3].split(".") : [], released: !!m[4], over: m[4] === "-over", at: Date.parse(c.updated_at || c.created_at) || null } : null;
+/** The overlap note's kinds that say the Objective waits in the merge order (orderNote); `pendulum status` reads them. */
+export const WAIT_KINDS = Object.freeze(["rebasewait", "mergewait", "turnwait"]);
+
+/**
+ * When Objective `issue`'s PR became ready, from that PR's `reviews` (GitHub's list): its earliest review by Pendulum
+ * (a trusted author's, carrying the `pendulum:<issue>:review` marker, as the merge pass reads its review), in ms, or null
+ * when it has none yet.
+ */
+export function readyAt(reviews, issue) {
+  const times = (reviews || []).filter((r) => trustedAuthor(r) && String(r.body || "").includes(marker(issue, "review"))).map((r) => Date.parse(r.submitted_at)).filter(Number.isFinite);
+  return times.length ? Math.min(...times) : null;
+}
+
+/** Whether `a` (`{issue, ready}`) comes before `b` in the merge order: ready first, a PR not ready yet after every ready one, then the lower issue number. */
+export function ahead(a, b) {
+  const [x, y] = [a.ready ?? Infinity, b.ready ?? Infinity];
+  return x !== y ? x < y : a.issue < b.issue;
+}
+
+const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "string" ? l : l?.name));
+
+/** The labels of an Objective that has stopped moving: a person's stop or restart, a Block or a Question. */
+const STOPPED_LABELS = new Set([DRAFT_LABEL, RESTART_LABEL, ...Object.keys(STATE_LABELS).filter((l) => ["Blocked", "Question"].includes(STATE_LABELS[l]))]);
+
+/**
+ * Whether a sibling still moves, from its open PR (GitHub's REST fields) and its issue as GitHub has them: the PR open
+ * and not a draft (a Block or a Question makes it one), the issue open, carrying `objectiveLabel`, and none of a
+ * draft's, a restart's, a Block's or a Question's labels (STOPPED_LABELS: the label stands even where the PR could not
+ * be made a draft). A stage running on it, or a reviewed PR waiting on its checks, the queue or a person, all move.
+ */
+export function moving({ pr, issue }, objectiveLabel = "pendulum:objective") {
+  const labels = labelNames(issue);
+  return pr?.state === "open" && pr.draft !== true && issue?.state === "open" && labels.includes(objectiveLabel) && !labels.some((l) => STOPPED_LABELS.has(l));
 }
 
 /**
- * The PR's sendback-wait record (sendBackOrder) among its comments: `{id, on, since (ms), unread, released, over, at (ms,
- * its last write)}`, or null. Pendulum's own, or one by a writer who can push.
+ * The merge order's decision for Objective `issue`'s PR `prNumber` at `head`, as steps (steps.mjs): `{read: "open-prs"}`
+ * (Pendulum's open PRs, each `{issue, pr}`: objectiveOfPr), then with any other open and not a draft, `{read: "ready",
+ * issue, pr}` (readyAt of that PR's reviews; its own unless `ready` is given), `{read: "sibling", n}` (issue n as GitHub has it: 404 or 410, gone) and `{read:
+ * "trial", head, other}` (siblingTrials' `{conflict, files}`). The siblings ahead of it (ahead) are taken earliest first,
+ * and the first that moves (moving) and conflicts with `head`, or under `turns` any that moves, holds it: `{on, pr, why,
+ * files}`, `why` "conflict", "turn", or "unread" (no trial merge could be computed: taken as conflicting, so this pass
+ * waits). Null: nothing ahead holds it. A sibling that is a draft or has no review yet is ahead of nothing. A read that
+ * fails throws: the caller waits.
  */
-export const rebaseWaitOf = (comments, n) => waitRecordOf(comments, n, "sendback-wait");
-
-/**
- * A wait record's first line after its prefix (waitRecordOf's form): `<on>-<since, epoch s>`, `-u<sha>...` for the
- * sibling heads it could not fetch, then `-over` or `-released` once its wait is over.
- */
-export const recordHead = ({ on, since, unread = [], released = false, over = false }) => `${on}-${Math.floor(since / 1000)}${unread?.length ? `-u${unread.join(".")}` : ""}${over ? "-over" : released ? "-released" : ""} -->`;
-
-/** Write issue `n`'s PR record of `kind` (waitRecordOf's form), over Pendulum's earlier one. */
-function writeRecord(repo, n, prNumber, kind, wait, text, opts) {
-  return upsertComment(repo, prNumber, recordPrefix(n, kind), text, opts, { head: recordHead(wait) });
-}
-
-/** Whether a trusted comment among `comments` starts with marker `mark` (any id after it). */
-const hasMark = (comments, mark) => (comments || []).some((c) => trustedAuthor(c) && String(c.body || "").split("\n").some((l) => l.startsWith(mark.replace(/ -->$/, ":"))));
-/** Whether issue `n`'s PR was handed to review before (its worker's validated or handed-off marker, on any head). */
-const handedOff = (comments, n) => hasMark(comments, marker(n, "validated")) || hasMark(comments, marker(n, "handed-off"));
-
-/**
- * What sibling `n`'s own review waits for, from its PR's `comments`, or null: a record counts only while it is current.
- * A third-party wait (waitOf) is current on the PR's head (`pr`) and before its bound (waitUntil); an account wait
- * (accountWaitOf) while no review label went on since it was written; and either only while the review label's latest
- * time (read only when a record is there) is not after it, as the dispatcher's own resumes read them (waitState,
- * accountWaitResume): a record left behind once its wait was over says nothing about when the sibling merges. A label
- * history that cannot be read counts no record: the sibling is judged as if its review did not wait.
- */
-async function waitingCause(repo, n, pr, comments, opts, now) {
-  const third = waitOf(comments, n);
-  const account = accountWaitOf(comments, n);
-  const liveThird = third && third.sha === pr.head?.sha && now < waitUntil(third) ? third : null;
-  if (!liveThird && !account) return null;
-  const labelled = await objectiveLabeledAt(repo, pr.number, REVIEW_LABEL, opts).then((at) => (at ? Date.parse(at) : -Infinity), () => null);
-  if (labelled === null) return null;
-  if (liveThird && !(labelled >= liveThird.updatedAt)) return "its review waits for a third-party reviewer";
-  if (account && !(account.at && labelled > Date.parse(account.at))) return "its review waits for one account label";
+export function* orderSteps({ issue, prNumber, head, ready = undefined, turns = false, objectiveLabel = "pendulum:objective" }) {
+  const others = (yield { read: "open-prs" }).filter((s) => s.issue !== issue && s.pr?.state === "open" && s.pr.draft !== true && !!s.pr.head?.sha);
+  if (!others.length) return null;
+  const me = { issue, ready: ready === undefined ? yield { read: "ready", issue, pr: prNumber } : ready };
+  const ranked = [];
+  for (const s of others) {
+    const r = yield { read: "ready", issue: s.issue, pr: s.pr.number };
+    if (r !== null && ahead({ issue: s.issue, ready: r }, me)) ranked.push({ ...s, ready: r });
+  }
+  ranked.sort((a, b) => (ahead(a, b) ? -1 : 1));
+  for (const s of ranked) {
+    let i;
+    try {
+      i = yield { read: "sibling", n: s.issue };
+    } catch (e) {
+      if (e?.status === 404 || e?.status === 410) continue;
+      throw e;
+    }
+    if (!moving({ pr: s.pr, issue: i }, objectiveLabel)) continue;
+    const hold = { on: s.issue, pr: s.pr.number, files: [] };
+    if (turns) return { ...hold, why: "turn" };
+    let t;
+    try {
+      t = yield { read: "trial", head, other: s.pr.head.sha };
+    } catch (e) {
+      if (!(e instanceof TrialUnread || e instanceof TrialCap)) throw e;
+      return { ...hold, why: "unread" };
+    }
+    if (t.conflict) return { ...hold, why: "conflict", files: t.files || [] };
+  }
   return null;
 }
 
-/** A sibling's PR, its records and what its own review waits for now (waitingCause), read once per `memo`. */
-function siblingState(repo, n, opts, prOf, memo, now = Date.now()) {
-  if (!memo.has(n))
-    memo.set(
-      n,
-      (async () => {
-        const pr = await prOf(n);
-        if (!pr) return { pr: null, record: null, rebaseWait: null, cause: null };
-        const comments = await listComments(repo, pr.number, opts);
-        const cause = await waitingCause(repo, n, pr, comments, opts, now);
-        return { pr, ...siblingRecords(comments, n), cause };
-      })(),
-    );
-  return memo.get(n);
+/** What a trial merge found (`hold.files`), after the sibling a wait names. */
+const found = (hold) => (hold.why === "unread" ? ": no trial merge of the two heads could be computed this time, so they are taken as conflicting" : hold.files?.length ? `: a trial merge of the two heads conflicts in ${hold.files.length} file(s) (${list(hold.files, 5)})` : "");
+const stops = (on) => `once #${on} merges, Blocks, asks a Question, goes to Draft or closes`;
+
+/** The overlap note's text for a wait of kind `k` (WAIT_KINDS) on `hold` (orderSteps), for PR `prNumber`. */
+export function orderWaitText(k, hold, prNumber) {
+  const them = `#${hold.on} (PR #${hold.pr})`;
+  if (k === "turnwait") return `Pendulum: PR #${prNumber} is ready and waits its turn: the default branch requires up-to-date branches and has no merge queue, so Pendulum's PRs merge one at a time, the one ready first first. ${them} was ready first; this PR merges ${stops(hold.on)}.`;
+  if (k === "rebasewait") return `Pendulum: PR #${prNumber} conflicts with the default branch, and its rebase waits for ${them}, which was ready first${found(hold)}. Rebased now, it would need another rebase once that one merged; it goes back for its rebase ${stops(hold.on)}.`;
+  return `Pendulum: PR #${prNumber} is ready, and its merge waits for ${them}, which was ready first${found(hold)}. It merges ${stops(hold.on)}; a conflict that merge leaves sends it back for one rebase.`;
+}
+
+/** The merge order's wait in a log line or a merge pass's reason (`kind` "merge" or "rebase"). */
+export const orderWaitReason = (hold, kind = "merge") => (hold.why === "turn" ? `it waits its turn behind #${hold.on} (PR #${hold.pr}), ready first: the default branch requires up-to-date branches and has no merge queue` : `its ${kind === "rebase" ? "rebase" : "merge"} waits for #${hold.on} (PR #${hold.pr}), ready first${found({ ...hold, files: hold.files?.slice(0, 3) })}`);
+
+/**
+ * The issue's overlap note for the merge order's answer (pure): for a wait (`hold`), the note naming it, of kind
+ * `turnwait`, else `rebasewait` (`kind` "rebase": a send-back's) or `mergewait`, its marker carrying the sibling, the
+ * wait's start and the sibling's PR; the start is the `old` note's while it names the same wait, else `now`. With no
+ * wait, `cleared` when the old note says it waits. `{kind, text, old}` to write, or null when the note says it already.
+ */
+export function orderNote({ issue, prNumber, hold, kind = "merge", old = null, now = Date.now() }) {
+  if (!hold) return WAIT_KINDS.includes(old?.kind) ? { kind: `cleared-${old.on}`, text: clearedNote(old.on), old } : null;
+  const k = hold.why === "turn" ? "turnwait" : kind === "rebase" ? "rebasewait" : "mergewait";
+  const since = old?.kind === k && old.on === hold.on && old.pr === hold.pr && Number.isFinite(old.since) ? old.since : now;
+  const mark = `${k}-${hold.on}-${Math.floor(since / 1000)}-${hold.pr}`;
+  const text = orderWaitText(k, hold, prNumber);
+  return old?.body === `${overlapMarker(issue, mark)}\n${text}` ? null : { kind: mark, text, old };
 }
 
 /**
- * What sibling `n`'s PR `comments` say of it (siblingState): its send-back's record (`rebaseWait`), and `sentBack`,
- * whether it was handed to review before (its validated or handed-off marker) and sent back for a rebase (its rebase marker).
+ * The merge order at one gate (orderSteps' steps), then its note on the issue (orderNote): `{read: "comments", issue}`
+ * (the issue's; unread, the note is left as it is) and `{write: "overlap", issue, kind, text, old}` when it changes; a
+ * note that cannot be written is said in the log, and decides nothing. `kind`: "merge" (a merge, an enqueue or a branch
+ * update) or "rebase" (a send-back). Returns orderSteps' answer.
  */
-export const siblingRecords = (comments, n) => ({ rebaseWait: rebaseWaitOf(comments, n), sentBack: handedOff(comments, n) && hasMark(comments, marker(n, "rebase")) });
-
-/** A wait's cause when sibling heads could not be fetched. */
-const unreadCause = (unread) => `${unread.length > 1 ? `${unread.length} sibling heads` : "its head"} could not be fetched for a trial merge`;
-
-/** The release order of siblings (sendBackOrder): priority, then number. */
-export const byRelease = (a, b) => priorityOf(a) - priorityOf(b) || a.number - b.number;
-
-/**
- * The trial merge of `head` with a sibling's `theirs` as a step (`{check: "trial", scope, head, theirs}`: `scope`, whose
- * judgement it counts toward, siblingTrials scope): `{conflict, files}`, or `{unread: theirs}` when the server did not
- * have the sibling's head (a push in flight, a branch moved), or null when that same head could not be fetched last time
- * either (`skip`, the heads the waiting PR's record names): it is left out. Anything else unread throws.
- */
-function* trialSteps(scope, head, theirs, skip = []) {
+export function* gateSteps({ kind = "merge", now = Date.now(), log = () => {}, ...args }) {
+  const hold = yield* orderSteps(args);
+  let comments;
   try {
-    return yield { check: "trial", scope, head, theirs };
-  } catch (e) {
-    if (!(e instanceof TrialUnread) || !e.missing.includes(theirs) || e.missing.includes(head)) throw e;
-    return skip.includes(theirs) ? null : { unread: theirs };
+    comments = yield { read: "comments", issue: args.issue };
+  } catch {
+    return hold;
   }
+  const note = orderNote({ issue: args.issue, prNumber: args.prNumber, hold, kind, old: overlapOf(comments, args.issue), now });
+  if (note) {
+    try {
+      yield { write: "overlap", issue: args.issue, ...note };
+    } catch (e) {
+      log(`#${args.issue}: its merge-order note could not be written (${String(e?.message || e).slice(0, 120)})`);
+    }
+  }
+  return hold;
 }
 
+// Each PR's ready time, across calls of one process: a submitted review stays, so once known it never changes.
+const readyCache = new Map();
+
 /**
- * The I/O of this file's steps: `{check: "stuck", issue}` asks `stuck`; `{check: "trial", scope}` merges in that scope of
- * `trials()` (a siblingTrials, one scope per `scope` key); `{read: "pr", n}` asks `prOf`; `{read: "sibling", n}` reads
- * siblingState, once per `memo`; `{read: "note", issue}` the issue's comments (commentsOf); `{write: "note"}` writes the
- * overlap comment (say); the rest are the GitHub reads and writes they name.
+ * The reads and writes of gateSteps on GitHub, for repository `repo`: `trials()` gives the siblingTrials the trial merges
+ * run in (opened by the caller, who closes it).
  */
-function overlapIO(repo, opts, { prOf = null, memo = new Map(), trials = null, stuck = () => false, log = () => {}, now = Date.now() } = {}) {
-  const scopes = new Map();
-  return (s) => {
-    if (s.check === "stuck") return stuck(s.issue);
-    if (s.check === "trial") {
-      if (!scopes.has(s.scope)) scopes.set(s.scope, trials().scope());
-      return scopes.get(s.scope).conflicts(s.head, s.theirs);
+export function orderIO(repo, opts, { trials, log = () => {} }) {
+  return async (s) => {
+    if (s.write === "overlap") return say(repo, s.issue, s.old, s.kind, s.text, opts, log);
+    switch (s.read) {
+      case "open-prs":
+        return ((await rest(`repos/${repo.full}/pulls?state=open&per_page=100`, { ...opts, paginate: true })) || []).map((pr) => ({ issue: objectiveOfPr(pr, repo.full), pr })).filter((x) => x.issue);
+      case "ready": {
+        const key = `${repo.full}#${s.pr}`;
+        if (readyCache.has(key)) return readyCache.get(key);
+        const r = readyAt(await listReviews(repo, s.pr, opts), s.issue);
+        if (r !== null) remember(readyCache, key, r);
+        return r;
+      }
+      case "sibling":
+        return getIssue(repo, s.n, opts);
+      case "trial":
+        return trials().conflicts(s.head, s.other);
+      case "comments":
+        return listComments(repo, s.issue, opts);
+      default:
+        throw new Error(`no such merge-order step: ${JSON.stringify(s)}`);
     }
-    if (s.read === "pr") return prOf(s.n);
-    if (s.read === "sibling") return siblingState(repo, s.n, opts, prOf, memo, now);
-    if (s.read === "note") return commentsOf(repo, s.issue, opts);
-    if (s.write === "record") return writeRecord(repo, s.n, s.pr, s.kind, s.wait, s.text, opts);
-    if (s.write === "note") return say(repo, s.n, s.old, s.kind, s.text, opts, log);
-    throw new Error(`no such step: ${JSON.stringify(s)}`);
   };
 }
 
-/** Issue `issue`'s old overlap comment, as steps (its comments read, a failed read none: null). */
-function* oldNote(issue) {
+/**
+ * gateSteps on GitHub for Objective `issue`'s PR (act.mjs: a branch update, a send-back): its trial merges in the
+ * caller's siblingTrials (`trials`, a function giving it: the dispatcher's tick's), else in a scratch mirror of their
+ * own, closed at the end. With `write` false (a dry run) only orderSteps' reads, no note. Returns orderSteps' answer; a
+ * read that fails throws.
+ */
+export async function orderGate(repo, { trials: shared = null, write = true, ...args }, opts, { log = () => {} } = {}) {
+  let own = null;
   try {
-    return overlapOf(yield { read: "note", issue }, issue.number);
-  } catch {
-    return null;
+    return await drive(write ? gateSteps({ ...args, log }) : orderSteps(args), orderIO(repo, opts, { trials: () => shared?.() ?? (own ??= siblingTrials(repo, opts)), log }));
+  } finally {
+    own?.close();
   }
-}
-
-/**
- * When a send-back wait's bound counts from (sendBackOrder), at `now`: the start of the Objective's wait still running
- * (its sendback-wait record not released), else of the last one, when it ended within WAIT_MAX_MS; else now. A wait
- * that ended with nothing left to rebase (`over`: the conflict went away) ends the bound: a new wait starts now.
- */
-export function waitStart({ rebaseWait = null }, now = Date.now(), waitMaxMs = WAIT_MAX_MS) {
-  if (rebaseWait && !rebaseWait.released) return rebaseWait.since;
-  if (rebaseWait && !rebaseWait.over && rebaseWait.at && now - rebaseWait.at < waitMaxMs) return rebaseWait.since;
-  // A new wait starts at the second its record can name.
-  return Math.floor(now / 1000) * 1000;
-}
-
-/**
- * The dispatcher's send-backs (dispatch.mjs, #366): `dirty` the In-review PRs this tick sends back for a rebase (each
- * `{issue, pr, rebaseWait}`, staleDecision "rebase", with the PR's record); `issues`, `statuses` and `landed` the
- * tick's; `stuck(s)` whether a sibling will merge
- * nothing soon (two account labels, a usage-limit hold, red checks, a person took it out of the merge queue); a sibling
- * whose own review waits now (waitingCause: a third-party reviewer, an account label) will not either. Each dirty PR, in the release order
- * (priority, then number), is sent back unless a sibling ahead of it would make it conflict again once that sibling
- * merges: one earlier in the release order that is In review or Running the send-back rebase of a PR that went to
- * review, whose head conflicts with this PR's head by a trial merge against the
- * default branch. Such a PR waits, at most WAIT_MAX_MS from waitStart: rebased now, it would be rebased again after that
- * merge. The order is fixed, so no two wait on each other. A sibling head that cannot be fetched holds it once (its
- * record names the head), then is left out. When the trial merges cannot be computed (past TRIALS.max, a fetch that
- * fails), the release order alone decides: the first dirty PR goes back and the later ones wait. Returns the dirty PRs
- * in the release order, each with `wait` (`{on, files, since, unread, cause}`, or null: sent back) and `since`.
- */
-export async function sendBackOrder(repo, { dirty, issues, statuses = {}, landed = [], stuck = () => false, prOf, memo = new Map(), trials, waitMaxMs = WAIT_MAX_MS }, opts, { log = () => {}, now = Date.now() } = {}) {
-  return drive(sendBackSteps({ dirty, issues, statuses, landed, waitMaxMs }, { log, now }), overlapIO(repo, opts, { prOf, memo, trials: () => trials, stuck, log, now }));
-}
-
-/**
- * Whether sibling `s`, earlier in the release order than a dirty PR and conflicting with its head, holds its send-back
- * (sendBackOrder), from what its PR says (siblingState: `sentBack`; `cause`, why its own review waits now) and `state`,
- * its state: not while its own review waits (a third-party reviewer, an account label); Running, only while it rebases a
- * PR that went to review (its send-back).
- */
-export function sendBackVerdict({ cause = null, state, sentBack = false }) {
-  if (cause) return false;
-  return !(state === "Running" && !sentBack);
-}
-
-/**
- * sendBackOrder as steps (steps.mjs; per sibling: stuck, pr, trial, sibling), its whole decision; each
- * dirty PR's trial merges are a scope of their own (its issue's number). Returns what sendBackOrder says, each with
- * `gaveUp` too: its wait passed `waitMaxMs` from waitStart, so it goes back now whatever is ahead.
- */
-export function* sendBackSteps({ dirty, issues, statuses = {}, landed = [], waitMaxMs = WAIT_MAX_MS }, { log = () => {}, now = Date.now() } = {}) {
-  const sorted = [...dirty].sort((a, b) => byRelease(a.issue, b.issue));
-  const out = [];
-  for (const [i, d] of sorted.entries()) {
-    const head = d.pr?.head?.sha;
-    const since = waitStart({ rebaseWait: d.rebaseWait }, now, waitMaxMs);
-    let wait = null;
-    if (now - since < waitMaxMs) {
-      // This PR's own trial merges (its scope of the tick's), and the sibling heads its record says could not be fetched.
-      const skip = d.rebaseWait && !d.rebaseWait.released ? d.rebaseWait.unread : [];
-      const unread = [];
-      let first = null;
-      try {
-        const earlier = issues.filter((s) => s.number !== d.issue.number && byRelease(s, d.issue) < 0 && !landed.includes(s.number) && ["In review", "Running"].includes(statuses[s.number])).sort(byRelease);
-        for (const s of head ? earlier : []) {
-          if (yield { check: "stuck", issue: s }) continue;
-          const theirs = yield { read: "pr", n: s.number };
-          if (!theirs?.head?.sha || theirs.draft) continue;
-          const r = yield* trialSteps(d.issue.number, head, theirs.head.sha, skip);
-          if (!r || (!r.unread && !r.conflict)) continue;
-          const { sentBack, cause } = yield { read: "sibling", n: s.number };
-          if (!sendBackVerdict({ cause, state: statuses[s.number], sentBack })) continue;
-          if (r.unread) {
-            unread.push(r.unread);
-            first ??= s.number;
-            continue;
-          }
-          wait = { on: s.number, files: r.files, since, unread, cause: null };
-          break;
-        }
-        if (!wait && unread.length) wait = { on: first, files: [], since, unread, cause: unreadCause(unread) };
-      } catch (e) {
-        // Unread: the release order alone. The first dirty PR goes back; a later one waits for the one before it.
-        log(`  #${d.issue.number}: its trial merges with the siblings ahead are unread (${String(e?.message || e).slice(0, 120)}); the release order decides`);
-        wait = i === 0 ? null : { on: sorted[i - 1].issue.number, files: [], since, unread: [], order: true, cause: "the trial merges could not be computed this tick, so the release order decides" };
-      }
-    }
-    out.push({ ...d, wait, since, gaveUp: now - since >= waitMaxMs });
-  }
-  return out;
-}
-
-/**
- * A conflicting PR's send-back waiting (sendBackOrder): its sendback-wait record on the PR (unless it already says this)
- * and the note on its issue, both written only when their text changed. A failed write throws.
- */
-export async function sayRebaseWait(repo, { issue, prNumber, wait, record }, opts, { log = () => {}, waitMaxMs = WAIT_MAX_MS } = {}) {
-  const head = { on: wait.on, since: wait.since, unread: wait.unread ?? [] };
-  if (!record || record.released || record.on !== head.on || record.since !== Math.floor(head.since / 1000) * 1000 || record.unread.join(".") !== head.unread.join(".")) await writeRecord(repo, issue.number, prNumber, "sendback-wait", head, `Pendulum: ${rebaseWaitReason(wait)}.`, opts);
-  const comments = await commentsOf(repo, issue, opts).catch(() => null);
-  await say(repo, issue.number, overlapOf(comments, issue.number), `rebasewait-${wait.on}-${Math.floor(wait.since / 1000)}`, rebaseWaitNote(wait, prNumber, waitMaxMs), opts, log);
-}
-
-/**
- * A send-back wait that is over: its sendback-wait record released and the issue's note cleared. `how`: "sent" (sent
- * back now), "gaveUp" (sent back at WAIT_MAX_MS) or "over" (the PR conflicts no more, or left review: nothing to rebase).
- */
-export async function clearRebaseWait(repo, { issue, prNumber, record, how = "sent" }, opts, { log = () => {}, waitMaxMs = WAIT_MAX_MS } = {}) {
-  await drive(clearSteps({ issue, prNumber, record, how }, { waitMaxMs }), overlapIO(repo, opts, { log }));
-}
-
-/**
- * clearRebaseWait as steps: `{write: "record"}`, the sendback-wait record released (`over` for "over"); the issue's
- * comments (`{read: "note"}`); and `{write: "note"}`, the note cleared, only when it says the rebase waits.
- */
-export function* clearSteps({ issue, prNumber, record, how = "sent" }, { waitMaxMs = WAIT_MAX_MS } = {}) {
-  const text = { sent: `this Objective's rebase no longer waits for #${record.on}; it rebases now`, gaveUp: `this Objective's rebase stopped waiting for #${record.on} after ${hours(waitMaxMs)} h, the longest Pendulum holds one for a sibling; it rebases now`, over: `this Objective's PR no longer waits for #${record.on} to rebase: it conflicts no more, or left review` }[how];
-  yield { write: "record", n: issue.number, pr: prNumber, kind: "sendback-wait", wait: { on: record.on, since: record.since, unread: record.unread, released: true, over: how === "over" }, text: `Pendulum: ${text}.` };
-  const old = yield* oldNote(issue);
-  if (old?.kind === "rebasewait") yield { write: "note", n: issue.number, old, kind: "cleared", text: `Pendulum: ${text}.` };
 }
 
 /**
@@ -581,6 +502,6 @@ export async function announceStarts(repo, { started, issues, order = null }, op
     const old = overlapOf(comments, n);
     const note = order?.notes?.find((x) => x.number === n);
     if (note) await say(repo, n, old, "beside", besideNote(note, note.hold), opts, log);
-    else if (old?.kind === "rebasewait") await say(repo, n, old, "cleared", clearedNote(old.on), opts, log);
+    else if (WAIT_KINDS.includes(old?.kind)) await say(repo, n, old, `cleared-${old.on}`, clearedNote(old.on), opts, log);
   }
 }

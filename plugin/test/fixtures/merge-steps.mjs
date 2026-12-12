@@ -21,7 +21,7 @@ export const GREEN = { failed: [], green: true, pending: [], missing: [] };
 /**
  * GitHub's answers, by step name (fixtures/steps.mjs inOrder: a list is answered in turn, its last entry kept, so an
  * answer that is itself a list goes in one), for a merge pass on PR #12 that merges: open, reviewed by Pendulum at
- * HEAD, its checks green, no unread comment, no edit since the plan, no queue drop, no open thread and an empty merge queue. `more` replaces
+ * HEAD, its checks green, no unread comment, no edit since the plan, no queue drop, no open thread and no sibling ahead in the merge order. `more` replaces
  * any of them.
  */
 export const mergeAnswers = (more = {}) => ({
@@ -38,8 +38,12 @@ export const mergeAnswers = (more = {}) => ({
   edit: "same",
   removals: [[]],
   threads: [[]],
-  // The merge queue before the enqueue (queueAheadSteps): empty.
-  queue: { base: "b".repeat(40), entries: [] },
+  // The merge order (overlap.mjs orderSteps): no other open PR of Pendulum's, and the default branch requires no
+  // up-to-date branches (read with no merge queue only).
+  "open-prs": [[]],
+  strict: false,
+  // The issue's comments: no overlap note of the merge order's to clear.
+  comments: [[]],
   // A split part: PR #12 claims i1 and the plan leaves i2, so its squash commit says Refs (reconcile.mjs closesWith).
   ledger: [{ ledger: { items: [{ id: "i1", text: "a", acceptance: ["1"] }, { id: "i2", text: "b", acceptance: ["2"] }], revisions: [] }, exits: [{ kind: "delivered", pr: 12, delivers: ["i1"] }] }],
   merge: (s) => (s.queue ? "queued" : "merged"),

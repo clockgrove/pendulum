@@ -127,17 +127,6 @@ test("#243: a PR the merge queue took out for a conflict waits while a PR in the
   assert.equal((await steps({ queue: { base: "d", entries: [] }, comments: [[]], "queue-conflict": refusal(502) })).value, "pending");
 });
 
-test("#906: a reviewed PR whose head conflicts with a sibling's PR in the merge queue waits out of the queue for it, rather than enqueue and bounce off it", async () => {
-  await asSelf(async () => {
-    // PR #13 (the sibling) is in the queue at `theirs`; a trial merge of the two heads conflicts in store.mjs.
-    const theirs = sha("c");
-    const queue = { base: sha("b"), entries: [{ pr: 13, head: theirs }] };
-    const trial = (s) => ({ conflict: s.other === theirs, files: s.other === theirs ? ["src/store.mjs"] : [] });
-    const r = await mergeOf({}, { queue, trial });
-    assert.deepEqual([r.value, r.names.includes("merge")], ["queue-wait", false]);
-  });
-});
-
 test("#2647 #744 #2669: a merge GitHub refuses is read again: a conflict, a fall behind, another pass's merge or enqueue each explain it, never a thrown error or a Block", async () => {
   await asSelf(async () => {
     // GraphQL's refusal of an enqueue carries no status.
@@ -513,6 +502,14 @@ test("#744: local --wait has GitHub update a PR behind main, as the dispatcher's
   assert.equal(behind.value, true);
   assert.deepEqual(behind.names.slice(2, 5), ["merge", "flush", "pr"]);
   assert.match(behind.lines, /was behind; branch updated by GitHub/);
+});
+
+test("#1101: local --wait keeps following a PR the merge order holds while the sibling ahead moves, past any bound, and merges it once that wait ends", async () => {
+  const merged = prOf({ merged_at: "2026-11-20T15:00:00Z" });
+  const held = (s) => ((s.report.reason = "PR #12: its merge waits for #40"), (s.report.order = { on: 40, pr: 41, why: "conflict" }), "order-wait");
+  const r = await followOf({ merge: (s, min) => (min >= 300 ? { action: "finish" } : held(s)), pr: (s, min) => (min >= 300 ? merged : prOf()) }, { pollMs: 30 * 60_000 });
+  assert.equal(r.value, true);
+  assert.ok(r.minutes >= 300, "past the queue's check timeout and the hung bound");
 });
 
 test("#575: a review the merge path sends back to (code scanning's comment) that pauses on this machine's network ends the --wait review paused, never delivered, so run exits 75, not 0", async () => {

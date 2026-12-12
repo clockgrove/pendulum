@@ -3,11 +3,11 @@
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blockedReasonOf, nowOf, nowText, progressNowOf, questionOf } from "../scripts/lib/status.mjs";
+import { blockedReasonOf, nowOf, nowText, progressNowOf, questionOf, sendBackOf } from "../scripts/lib/status.mjs";
 import { progressBody, progressCard } from "../scripts/lib/progress-card.mjs";
-import { overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
-import { blockMarker, questionMarker } from "../scripts/lib/logic.mjs";
-import { questionNotice } from "../scripts/lib/session.mjs";
+import { orderNote, overlapMarker, overlapOf } from "../scripts/lib/overlap.mjs";
+import { blockMarker, questionMarker, rebaseCostMarker } from "../scripts/lib/logic.mjs";
+import { questionNotice, rebaseNotice } from "../scripts/lib/session.mjs";
 
 const ME = { login: "pendulum-dev", type: "User" };
 const own = (c) => c.user === ME;
@@ -24,7 +24,26 @@ test("running: the stage and the Now row of Pendulum's own newest progress comme
   const card = progressCard({ stage: "review", issue: 535, started: t0, now: t0 + 300_000, lines, zone: "America/Los_Angeles", runId: "r1", spend: 0, parts: { running: true } });
   const body = `<!-- pendulum:535:progress:review:r1 -->\n${progressBody(card, "- the log")}\n<!-- pendulum:spend {"usd":0,"running":true} -->`;
   const comments = [{ user: ME, created_at: "2026-12-10T06:09:00Z", updated_at: "2026-12-10T06:14:00Z", html_url: "u1", body }, { user: { login: "stranger" }, created_at: "2026-12-10T06:20:00Z", html_url: "u2", body: "<!-- pendulum:535:progress:work:x -->\n| 1 PM<!-- 2026-12-10T06:20:00Z --> | **Now:** merging | running | — |" }];
-  assert.deepEqual(nowOf({ state: "Running", progress: progressNowOf(comments, 535, own) }), { kind: "running", stage: "review", step: "waiting for CI on `d95e570` · 4 min", since: "2026-12-10T06:10:00Z", asOf: "2026-12-10T06:14:00Z", url: "u1", ended: null });
+  assert.deepEqual(nowOf({ state: "Running", progress: progressNowOf(comments, 535, own) }), { kind: "running", stage: "review", stageKind: "review", rebase: null, step: "waiting for CI on `d95e570` · 4 min", since: "2026-12-10T06:10:00Z", asOf: "2026-12-10T06:14:00Z", url: "u1", ended: null });
+});
+
+test("#1109 running: a send-back's rebase names itself, which rebase of the Objective it is and its send-back's count in the rebase_limit window", () => {
+  const t0 = at("2026-12-12T19:50:00Z");
+  const lines = [[t0 + 5_000, "harness claude attempt 1", { step: "work", attempt: 1, rebase: true }]];
+  const card = progressCard({ stage: "work", rebase: true, issue: 954, started: t0, now: t0 + 60_000, lines, zone: "UTC", runId: "r7", spend: 0, parts: { running: true } });
+  const progress = (n, body, time) => ({ user: ME, created_at: time, updated_at: time, html_url: `p${n}`, body: `<!-- pendulum:954:progress:work:r${n} -->\n${body}` });
+  // Two rebase stages ended before it, each with its rebase line; the running one has none yet.
+  const ended = [1, 2].map((n) => progress(n, `ended\n${rebaseCostMarker({ usd: 1, conflict: true })}`, `2026-12-12T1${n}:00:00Z`));
+  const comments = [...ended, progress(3, `${progressBody(card, "- the log")}\n<!-- pendulum:spend {"usd":0,"running":true} -->`, "2026-12-12T19:51:00Z")];
+  const p = progressNowOf(comments, 954, own);
+  assert.deepEqual([p.kind, p.rebase], ["rebase", { number: 3 }]);
+  // Its PR's send-back notice records which send-back of the window it is; a stranger's paste of it does not count.
+  const pr = { number: 1043, head: { sha: SHA }, base: { ref: "main" }, mergeable_state: "dirty" };
+  const notices = [{ user: ME, created_at: "2026-12-12T19:49:00Z", body: rebaseNotice(954, pr, 2, 5) }, { user: { login: "stranger" }, created_at: "2026-12-12T19:55:00Z", body: rebaseNotice(954, pr, 0, 50) }];
+  const sendBack = sendBackOf(notices, 954, own);
+  assert.deepEqual(sendBack, { n: 3, limit: 5 });
+  const now = nowOf({ state: "Running", progress: p, sendBack });
+  assert.deepEqual([now.stageKind, now.rebase], ["rebase", { number: 3, sendBack: { n: 3, limit: 5 } }]);
 });
 
 test("waiting on a required check: its name, the head and the oldest pending required run's start", () => {
@@ -36,10 +55,11 @@ test("waiting on a required check: its name, the head and the oldest pending req
   assert.deepEqual(nowOf({ state: "In review", number: 929, wait: null, pr: { number: 940, sha: SHA }, required: ["quality", "tests"], checks }), { kind: "check-waiting", check: "quality", sha: SHA, since: "2026-12-10T06:05:00Z", reported: true, pr: 940 });
 });
 
-test("waiting on another Objective: the sibling and why, from Pendulum's own overlap note", () => {
-  const since = at("2026-12-09T20:00:00Z") / 1000;
-  const comments = [{ user: ME, html_url: "n1", body: `${overlapMarker(911, `waits-902-${since}`)}\nPendulum: PR #915 is ready, and its review waits for #902 to merge.` }];
-  assert.deepEqual(nowOf({ state: "In review", number: 911, wait: overlapOf(comments, 911, own) }), { kind: "waiting-on", issue: "#902", issues: ["#902"], why: "its review waits for #902 to merge (Pendulum's overlap note)", since: "2026-12-09T20:00:00Z", url: "n1" });
+test("waiting on another Objective: the sibling ahead in the merge order, its PR and the wait's kind, from Pendulum's own overlap note", () => {
+  const note = orderNote({ issue: 911, prNumber: 915, hold: { on: 902, pr: 905, why: "conflict", files: ["a.mjs"] }, now: at("2026-12-09T20:00:00Z") });
+  const comments = [{ user: ME, html_url: "n1", body: `${overlapMarker(911, note.kind)}\n${note.text}` }];
+  const now = nowOf({ state: "In review", number: 911, wait: overlapOf(comments, 911, own) });
+  assert.deepEqual([now.kind, now.issues, now.wait, now.on, now.since, now.url], ["waiting-on", ["#902"], "mergewait", 905, "2026-12-09T20:00:00Z", "n1"]);
 });
 
 test("queued: an open dependency holds it, else max_concurrent when the repository's Running ones fill it", () => {

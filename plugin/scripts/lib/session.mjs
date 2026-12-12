@@ -29,6 +29,7 @@ import {
   inMergeQueue,
   mergeQueueEntry,
   mergeQueueHeads,
+  strictUpToDate,
   mergeGroupRuns,
   mergeQueueRemovals,
   mergeVerified,
@@ -82,7 +83,7 @@ import { DIFF_FILE, checkFile, prFooter, putFiles, sanitize } from "./handoff.mj
 import { closesWith, exitsOf, ledgerOf, partCap, settle as settleState, writeExit } from "./reconcile.mjs";
 import { CODE_SCANNING, answeredReviewers, namedReviewer, thirdPartyComment, waitOf, writerComment } from "./third-party-review.mjs";
 import { accountWaitOf } from "./account-wait.mjs";
-import { TrialCap, plannedFiles, rebaseWaitOf, siblingTrials } from "./overlap.mjs";
+import { TrialCap, gateSteps, orderIO, orderWaitReason, plannedFiles, readyAt, siblingTrials } from "./overlap.mjs";
 import { EDITED_REASON, editedSincePlan } from "./objective-trust.mjs";
 import { versionKey } from "./answer-check.mjs";
 import { listFollowUps } from "./finding-check.mjs";
@@ -4378,17 +4379,17 @@ export function* rebaseSeen({ issue, pr }, now = Date.now()) {
   }
   // The PR's third-party wait record (third-party-review.mjs waitOf), read from the same comments.
   // Its account-wait record (account-wait.mjs): a review waiting on two account labels.
-  // Its rebase-wait record (overlap.mjs sendBackOrder): a send-back waiting for a sibling ahead of it to merge.
   // Its base-wait record (base-wait.mjs, #727): a stage that ended waiting for the default branch to pass a check again.
-  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), rebaseWait: rebaseWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue) };
+  return { effective: pushed.length, recent, already: markers.some(here), since, record, stuck, wait: waitOf(listed, issue), accountWait: accountWaitOf(listed, issue), baseWait: baseWaitRecord(listed, issue) };
 }
 
 /**
  * The send-back's notice on the PR: its marker (naming the head it saw), why the worker rebases it, and which of the
- * `limit` send-backs in 24 h (rebase_limit) this is (`recent`, rebaseMarkers: the ones before it that pushed).
+ * `limit` send-backs in 24 h (rebase_limit) this is (`recent`, rebaseMarkers: the ones before it that pushed), also as
+ * its `sendback` record `{n, limit}` (sendBackOf), which `pendulum status` reads.
  */
 export function rebaseNotice(issue, pr, recent = 0, limit = REBASE_LIMIT) {
-  return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${pr.mergeable_state === "dirty" ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (rebase ${recent + 1} of at most ${limit} in 24 h; the issue's progress comments show each rebase's cost).`;
+  return `${marker(issue, "rebase", pr.head.sha)}\nPendulum: the branch ${pr.mergeable_state === "dirty" ? "conflicts with" : "is behind"} \`${pr.base?.ref || "main"}\` after other PRs merged; sending it back to the worker to rebase and revalidate (rebase ${recent + 1} of at most ${limit} in 24 h; the issue's progress comments show each rebase's cost).\n${recordLine("sendback", { n: recent + 1, limit })}`;
 }
 
 /**
@@ -4853,35 +4854,6 @@ export function queueConflictRecord(comments, issue) {
 
 /** The merge queue's state as one string: the default branch's head and each entry's PR and head, in order. */
 export const queueState = ({ base, entries }) => [base ?? "", ...entries.map((e) => `${e.pr}:${e.head}`)].join(" ");
-
-/**
- * Before a PR first enters the merge queue (mergeSteps, sibling_hold on, #906): `{read: "queue", base}` (mergeQueueEntries),
- * then for each other entry a trial merge of its head with this `head` (`{read: "trial", head, other}`). The first that
- * conflicts: "queue-wait", and the PR stays out until that one leaves (a sibling's merge or drop ticks the dispatcher).
- * A queue or a trial merge that cannot be read holds nothing: null, and the PR is enqueued as before.
- */
-export function* queueAheadSteps({ issue, prNumber, head, base }) {
-  let queue = null;
-  try {
-    queue = yield { read: "queue", base };
-  } catch (e) {
-    log(`#${issue}: ${base}'s merge queue could not be read (${errCode(e)}); it is enqueued, and the queue answers`);
-    return null;
-  }
-  try {
-    for (const e of queue?.entries ?? []) {
-      if (e.pr === prNumber) continue;
-      const { conflict, files } = yield { read: "trial", head, other: e.head };
-      if (!conflict) continue;
-      log(`#${issue}: PR #${prNumber} conflicts with PR #${e.pr} in the merge queue (${files.slice(0, 5).join(", ") || "no file named"}); it enters the queue once that one leaves`);
-      return "queue-wait";
-    }
-  } catch (e) {
-    if (!(e instanceof TrialUnread || e instanceof TrialCap)) throw e;
-    log(`#${issue}: no trial merge with the queue's PRs could be computed (${String(e.message).slice(0, 160)}); it is enqueued, and the queue answers`);
-  }
-  return null;
-}
 
 /**
  * A PR the merge queue took out for a conflict (logic.mjs queueRetry `conflict`) and that does not conflict with the
@@ -5516,17 +5488,18 @@ export function mergeGate(issueNow, objectiveLabel) {
 
 const LEASE_HELD = Symbol("lease held");
 /**
- * Whether a merge step (mergeSteps) writes to GitHub: every `write`, the pause after a refused merge, and "cleared"
- * (the comment check's read record). The lease is asked for before the first of them (mergeReadyOne's `lease`).
+ * Whether a merge step (mergeSteps) writes to GitHub: every `write` but the merge order's note on the issue (overlap.mjs
+ * gateSteps, written by whichever pass decides, as the dispatcher's overlap notes are), the pause after a refused merge,
+ * and "cleared" (the comment check's read record). The lease is asked for before the first of them (mergeReadyOne's `lease`).
  */
-export const mergeStepWrites = (s) => "write" in s || "wait" in s || s.read === "cleared";
+export const mergeStepWrites = (s) => ("write" in s && s.write !== "overlap") || "wait" in s || s.read === "cleared";
 
 /**
  * Merge the PR when, and only when, its head is the one recorded as mergeable (or GitHub's signed update-branch merge
  * of it), its required checks are green on that head, the review is done and no maintainer decision is unread, or the
  * unread ones ask for nothing (unreadCleared). Returns
  * what happened: "merged", "queued", "pending" (checks not done yet, or the drops would Block and whether a hung removal
- * counts waits for its step's job: clearSlowHangs; `report.retry` when a job read failed), "queue-wait" (the queue took it out for a conflict with a PR ahead of it: queueConflictSteps), "in-queue", "not-recorded", "re-review" (a new
+ * counts waits for its step's job: clearSlowHangs; `report.retry` when a job read failed), "queue-wait" (the queue took it out for a conflict with a PR ahead of it: queueConflictSteps), "order-wait" (a sibling's PR ready before it holds the merge or the enqueue: overlap.mjs orderSteps; `report.order` the hold, `report.reason` it said), "in-queue", "not-recorded", "re-review" (a new
  * head: the review label goes back on), "unread" (a maintainer's comment no pass has read that `commentCheck`, the
  * comment check this process can ask (comment-check.mjs openCommentCheck), did not read as asking nothing: the review
  * runs again to apply it),
@@ -5574,6 +5547,8 @@ export async function mergeReadyOne(repo, ctx, opts) {
   const { issue, prNumber, checkNames = null, report = {}, actionsToken = null, cache = {}, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", editCheck = null, commentCheck = null, lease = null } = ctx;
   // The trial merges of a PR the queue took out for a conflict (queueConflictSteps), opened at the first one.
   let trials = null;
+  // The merge order's own reads and its note (overlap.mjs orderIO); its trial merges are this call's.
+  const order = orderIO(repo, opts, { trials: () => ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts)), log });
   const merge = (s) => mergeVerified(repo, prNumber, s.sha, { queue: s.queue, title: s.title, message: s.message }, opts);
   const perform = async (s) => {
     // The Objective's lease, taken at the first step that writes (mergeStepWrites) when the caller does not hold it
@@ -5644,7 +5619,14 @@ export async function mergeReadyOne(repo, ctx, opts) {
       case "queue":
         return mergeQueueHeads(repo, s.base, opts);
       case "trial":
-        return (trials ??= siblingTrials(repo, opts)).conflicts(s.head, s.other);
+        return (ctx.trials?.() ?? (trials ??= siblingTrials(repo, opts))).conflicts(s.head, s.other);
+      case "strict":
+        return strictUpToDate(repo, opts);
+      case "ready":
+      case "open-prs":
+      case "sibling":
+      case "overlap":
+        return order(s);
       case "queue-conflict":
         return upsertComment(repo, issue, marker(issue, "queue-conflict"), s.text, opts);
       case "queue-red":
@@ -5709,9 +5691,11 @@ export async function mergeReadyOne(repo, ctx, opts) {
  * (clearSlowHangs), "requeue-wait" (`body`), "queue-red" (writeQueueRed of `rec`), "not-started" and "failure-lines"
  * (queueNotStarted, queueFailureLines), queueConflictSteps' and conversationSteps', "ledger" (the Objective's plan ledger and exit records, reconcile.mjs ledgerOf and exitsOf),
  * "merge" (mergeVerified of `sha`, with `queue`, `title` and `message`), "pr-settled" (getPrSettled) and
- * "requeue-notice" (`tryNo`, `body`). Returns what mergeReadyOne says.
+ * "requeue-notice" (`tryNo`, `body`), "strict" (github.mjs strictUpToDate, unless `strict` is given; read only with no
+ * merge queue) and the merge order's (overlap.mjs gateSteps: "ready", "open-prs", "sibling", "trial", "comments", the
+ * "overlap" note). Returns what mergeReadyOne says.
  */
-export function* mergeSteps({ issue, prNumber, queue, siblingHold = true, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
+export function* mergeSteps({ issue, prNumber, queue, strict = undefined, checkNames = null, report = {}, hungMs = null, queueTimeout = undefined, stall = STALL_DEFAULTS, objectiveLabel = "pendulum:objective", issueData = null, issueEvents = undefined, thirdParty = [], reviewPolicy = "all" }) {
   const pr = yield { read: "pr" };
   if (pr.state !== "open" || pr.draft) return "not-open";
   // A stopped Objective (its label removed, its issue closed, a restart asked for, a draft: stop.mjs stopCause) never merges, whoever runs this pass:
@@ -6035,15 +6019,21 @@ export function* mergeSteps({ issue, prNumber, queue, siblingHold = true, checkN
   const conversations = { issue, prNumber, base: pr.base?.ref || "main", thirdParty, objectiveLabel, policy: reviewPolicy };
   const held = yield* conversationSteps(conversations, report);
   if (held) return held;
+  // The merge order (overlap.mjs orderSteps, #1101): a sibling's PR ready before this one that still moves and that this
+  // head conflicts with holds the merge, and the enqueue, until it merges or stops; where the default branch requires
+  // up-to-date branches and has no merge queue (`strict`, read from its rules), any such sibling holds it: its turn.
+  const turns = !queue && (strict === undefined ? yield { read: "strict" } : strict) === true;
+  const ahead = yield* gateSteps({ issue, prNumber, head: sha, ready: readyAt(reviews, issue), turns, objectiveLabel, kind: "merge", log });
+  if (ahead) {
+    report.reason = `PR #${prNumber}: ${orderWaitReason(ahead)}`;
+    report.order = ahead;
+    return "order-wait";
+  }
+  // Nothing ahead holds it: a "behind" below is updated with no second look at the order (act.mjs ordered).
+  report.ordered = true;
   // No merge queue and the PR fell behind the default branch (a sibling merged a moment ago): strict required checks
   // refuse the merge, so it is not asked for; GitHub's update-branch, the caller's, brings it up to date (#744).
   if (!queue && pr.mergeable_state === "behind") return "behind";
-  // A sibling's PR in the merge queue that this head conflicts with (#906): the entry waits for it to leave, rather than
-  // bounce off it; once it merges, this PR conflicts with the default branch and its send-back rebases it.
-  if (queue && siblingHold) {
-    const ahead = yield* queueAheadSteps({ issue, prNumber, head: sha, base: pr.base?.ref || "main" });
-    if (ahead) return ahead;
-  }
   // The squash commit says what Pendulum says: the PR's title, and the Objective's closing line (or `Refs` for a split part).
   // Whether the merge closes the Objective is the plan ledger's (reconcile.mjs closesWith): a part that leaves plan
   // items says Refs. A ledger or exit records that cannot be read close nothing: the finish that follows the merge
