@@ -1,60 +1,63 @@
-// #1127: when Pendulum updates an Objective's PR again with no merge between (GitHub's update-branch, or a send-back
-// its worker rebases), one comment on the issue says so, edited in place at each later update and ended by the merge
-// (updates.mjs). The count is Pendulum's own records on the PR since its first review; the steps are driven with
-// GitHub's answers as plain values (fixtures/steps.mjs).
+// #1127: when Pendulum moves an Objective's PR's branch onto the default branch again with no merge between (GitHub's
+// update-branch, a rebase, a pass's own rebase), one comment on the issue says so, edited in place at each later move
+// and ended by the merge (updates.mjs). The count is Pendulum's own records of its moves since its first review: a
+// stage's progress comment for what the stage pushed, the issue's merge-order note for an update-branch; the steps are
+// driven with GitHub's answers as plain values (fixtures/steps.mjs).
 import "./temp.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setSelf } from "../scripts/lib/logic.mjs";
-import { rebaseNotice } from "../scripts/lib/session.mjs";
-import { orderNote, orderWaitOn, overlapMarker } from "../scripts/lib/overlap.mjs";
-import { endUpdateSteps, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
+import { marker, movedIn, movedLine, setSelf } from "../scripts/lib/logic.mjs";
+import { noteBody, orderNote, orderWaitOn, overlapMarker } from "../scripts/lib/overlap.mjs";
+import { endUpdateSteps, updateLineBody, updateLineRecord, updateSteps } from "../scripts/lib/updates.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
 import { SELF } from "./fixtures/merge-steps.mjs";
 
 const ME = { login: SELF, type: "Bot" };
 const T = (iso) => Date.parse(iso);
 const sha = (c) => c.repeat(40);
-/** Objective 40's PR #41, as on 12 December: first reviewed by Pendulum on 11 December, then updated again and again. */
+/** Objective 40's PR #41, as on 12 December: first reviewed by Pendulum on 11 December, then moved again and again. */
 const READY = "2026-12-11T13:48:41Z";
-const pr = (head, state = "dirty") => ({ number: 41, head: { sha: head }, base: { ref: "main" }, mergeable_state: state });
-/** A send-back notice on PR #41 by `user`, posted at `at`, after the merge order held it for `after`. */
-const notice = (id, head, at, user = ME, after = null) => ({ id, user, created_at: at, body: rebaseNotice(40, pr(head), 0, 5, after) });
+/** A move of PR #41's branch onto `main` (logic.mjs movedIn). */
+const move = (at, how, on, from, to, after = null) => ({ at, pr: 41, how, on, from: sha(from), to: to ? sha(to) : null, ...(after ? { after } : {}) });
+/** A stage's progress comment on issue 40 that records `moves`, by `user`. */
+const card = (id, run, moves, user = ME) => ({ id, user, created_at: moves[0].at, body: `${marker(40, "progress", `work:${run}`)}\nPendulum work: a rebase.\n${movedLine(moves)}` });
+/** The merge order's gate: Pendulum's own overlap note on issue 40, as it held PR #41 for #50 (PR #51). */
+const wait = orderNote({ issue: 40, prNumber: 41, head: sha("1"), hold: { on: 50, pr: 51, why: "conflict", files: ["src/store.mjs"] }, kind: "rebase", now: T("2026-12-11T14:00:00Z") });
+const waitNote = { id: 7, user: ME, created_at: "2026-12-11T14:00:00Z", body: `${overlapMarker(40, wait.kind)}\n${wait.text}` };
 
-/** GitHub's answers to updateSteps' reads; a write answers with the comment as GitHub keeps it. */
-const answers = ({ prComments = [], issueComments = [], ready = T(READY) }) => (s) => {
-  if (s.read === "pr-comments") return prComments;
+/** GitHub's answers to the steps' reads; a write answers with the comment as GitHub keeps it. */
+const answers = ({ issueComments = [], ready = T(READY) }) => (s) => {
   if (s.read === "ready") return ready;
   if (s.read === "issue-comments") return issueComments;
-  if (s.write) return { id: s.id ?? (s.write === "line" ? 900 : 500), user: ME, body: s.body };
+  if (s.write) return { id: s.id ?? 900, user: ME, body: s.body };
   throw new Error(`unexpected step ${JSON.stringify(s)}`);
 };
 const lineWrite = (run) => run.asked.find((s) => s.write === "line") ?? null;
 
-test("#1127: a PR updated twice with no merge carries the line with count 2; a third update edits the same line to 3; the merge ends it", async () => {
+test("#1127: a PR moved twice with no merge carries the line, with the mention once; a third move edits it to 3; the merge ends it", async () => {
   setSelf(SELF);
-  // Update 1: a send-back, once the merge order let it go: Pendulum's own overlap note had it wait for #50 (PR #51).
-  const wait = orderNote({ issue: 40, prNumber: 41, head: sha("1"), hold: { on: 50, pr: 51, why: "conflict", files: ["src/store.mjs"] }, kind: "rebase", now: T("2026-12-11T14:00:00Z") });
-  const waited = orderWaitOn([{ id: 7, user: ME, body: `${overlapMarker(40, wait.kind)}\n${wait.text}` }], 40);
-  // One update since the first review: nothing on the issue.
-  const n1 = notice(1, sha("1"), "2026-12-11T15:02:00Z", ME, waited);
-  const one = await stepsOf(updateSteps({ issue: 40, prNumber: 41, posted: n1 }), answers({}));
+  // Move 1: the send-back's rebase stage, once the merge order let it go, pushes Pendulum's rebase: its progress comment
+  // records it, with what its notice said it waited on. One move since the first review: nothing on the issue.
+  const m1 = move("2026-12-11T15:02:00Z", "rebase", "conflict", "1", "2", orderWaitOn([waitNote], 40));
+  const stage1 = card(11, "1", [m1]);
+  const one = await stepsOf(updateSteps({ issue: 40, prNumber: 41, move: m1, notify: "owner" }), answers({ issueComments: [waitNote, stage1] }));
   assert.deepEqual([one.value, lineWrite(one)], [{ count: 1 }, null]);
 
-  // Update 2: GitHub's update-branch, recorded on the PR, and the line is made on the issue.
-  const two = await stepsOf(updateSteps({ issue: 40, prNumber: 41, branchUpdate: { at: "2026-12-11T18:10:00Z", on: "behind", from: sha("2") } }), answers({ prComments: [n1] }));
-  const record = two.asked.find((s) => s.write === "branch-updates");
+  // Move 2: GitHub's update-branch, which the dispatcher recorded on the order note: the line is made, with the mention.
+  const m2 = move("2026-12-11T18:10:00Z", "update", "behind", "2", null);
+  const note = { ...waitNote, body: `${waitNote.body}\n${movedLine([m2])}` };
+  const two = await stepsOf(updateSteps({ issue: 40, prNumber: 41, move: m2, notify: "owner" }), answers({ issueComments: [note, stage1] }));
   const made = lineWrite(two);
-  assert.deepEqual([two.value.count, record.id, made.id], [2, null, null]);
+  const updates = [m1, m2].map((m) => ({ at: m.at, how: m.how, on: m.on, after: m.after ?? null }));
+  assert.deepEqual([two.value.count, made.id, made.body], [2, null, updateLineBody(40, { pr: 41, ready: T(READY), updates, at: "@owner " })]);
   assert.deepEqual(updateLineRecord(made.body).updates.map((u) => [u.how, u.on, u.after]), [["rebase", "conflict", { issue: 50, pr: 51 }], ["update", "behind", null]]);
 
-  // Update 3: another send-back. The same comment is edited, to 3.
-  const onPr = [n1, { id: 500, user: ME, created_at: "2026-12-11T18:10:00Z", body: record.body }];
+  // Move 3: an answer pass's own rebase, which the review stage pushed. The same comment is edited, to 3, with no mention.
   const line = { id: 900, user: ME, created_at: "2026-12-11T18:10:00Z", body: made.body };
-  const n3 = notice(3, sha("3"), "2026-12-12T09:30:00Z");
-  const three = await stepsOf(updateSteps({ issue: 40, prNumber: 41, posted: n3 }), answers({ prComments: onPr, issueComments: [line] }));
+  const m3 = move("2026-12-12T09:30:00Z", "pass", "behind", "3", "4");
+  const three = await stepsOf(updateSteps({ issue: 40, prNumber: 41, move: m3, notify: "owner" }), answers({ issueComments: [note, stage1, card(12, "2", [m3]), line] }));
   const edited = lineWrite(three);
-  assert.deepEqual([edited.id, updateLineRecord(edited.body).count, updateLineRecord(edited.body).merged], [900, 3, null]);
+  assert.deepEqual([edited.id, edited.body], [900, updateLineBody(40, { pr: 41, ready: T(READY), updates: [...updates, { at: m3.at, how: "pass", on: "behind", after: null }] })]);
 
   // The merge ends it: the same comment says it merged, with the count it had.
   const end = await stepsOf(endUpdateSteps({ issue: 40, prNumber: 41, mergedAt: "2026-12-12T22:00:00Z" }), answers({ issueComments: [{ ...line, body: edited.body }] }));
@@ -65,14 +68,25 @@ test("#1127: a PR updated twice with no merge carries the line with count 2; a t
   assert.equal(lineWrite(again), null);
 });
 
-test("#1127: only Pendulum's own updates since its first review count: not one before it, nor a pasted notice", async () => {
+test("#1127: only Pendulum's own moves of this PR since its first review count, each once", async () => {
   setSelf(SELF);
-  const before = notice(1, sha("1"), "2026-12-11T12:00:00Z");
-  const pasted = notice(2, sha("2"), "2026-12-11T16:00:00Z", { login: "someone", type: "User" });
-  const mine = notice(3, sha("3"), "2026-12-11T17:00:00Z");
-  const run = await stepsOf(updateSteps({ issue: 40, prNumber: 41, posted: mine }), answers({ prComments: [before, pasted] }));
+  const before = card(1, "1", [move("2026-12-11T12:00:00Z", "pass", "behind", "1", "2")]);
+  const pasted = card(2, "2", [move("2026-12-11T16:00:00Z", "rebase", "conflict", "2", "3")], { login: "someone", type: "User" });
+  const otherPr = card(3, "3", [{ ...move("2026-12-11T16:30:00Z", "rebase", "conflict", "3", "4"), pr: 39 }]);
+  const mine = move("2026-12-11T17:00:00Z", "rebase", "conflict", "4", "5");
+  // A progress comment posted again below a newer comment carries the same record until the one above is deleted.
+  const run = await stepsOf(updateSteps({ issue: 40, prNumber: 41, move: mine }), answers({ issueComments: [before, pasted, otherPr, card(4, "4", [mine]), card(5, "4", [mine])] }));
   assert.deepEqual([run.value, lineWrite(run)], [{ count: 1 }, null]);
-  // A PR Pendulum has not reviewed yet has no update that counts.
-  const unready = await stepsOf(updateSteps({ issue: 40, prNumber: 41, posted: mine }), answers({ prComments: [before], ready: null }));
+  // A PR Pendulum has not reviewed yet has no move that counts.
+  const unready = await stepsOf(updateSteps({ issue: 40, prNumber: 41, move: mine }), answers({ ready: null }));
   assert.deepEqual(unready.value, { count: 0 });
+});
+
+test("#1127: the merge-order note keeps its record of update-branch calls whatever it says next", () => {
+  const m = move("2026-12-11T18:10:00Z", "update", "behind", "2", null);
+  const old = { body: `${waitNote.body}\n${movedLine([m])}` };
+  const next = orderNote({ issue: 40, prNumber: 41, head: sha("2"), hold: null, old, now: T("2026-12-11T19:00:00Z") });
+  assert.deepEqual(movedIn(noteBody(40, next.kind, next.text, old)), [{ ...m, after: null }]);
+  // The note it would write again, record and all, is no write.
+  assert.equal(orderNote({ issue: 40, prNumber: 41, head: sha("2"), hold: null, old: { ...old, body: noteBody(40, next.kind, next.text, old), kind: "merging", on: 40, pr: 41, head: sha("2"), since: T("2026-12-11T19:00:00Z") }, now: T("2026-12-11T19:05:00Z") }), null);
 });

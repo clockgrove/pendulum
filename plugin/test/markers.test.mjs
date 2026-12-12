@@ -11,7 +11,6 @@ import { test } from "node:test";
 const OWNERS = {
   "asked-again": ["lib/answer-check.mjs"],
   block: ["lib/logic.mjs"],
-  "branch-updates": ["lib/updates.mjs"],
   "decision-spend": ["lib/logic.mjs"],
   "decisions-read": ["lib/logic.mjs"],
   exits: ["lib/reconcile.mjs"],
@@ -22,6 +21,7 @@ const OWNERS = {
   hold: ["lib/route-holds.mjs"],
   image: ["lib/image.mjs"],
   lease: ["lib/reconcile.mjs"],
+  moved: ["lib/logic.mjs", "lib/overlap.mjs"],
   ledger: ["lib/logic.mjs"],
   now: ["lib/progress-card.mjs", "lib/status.mjs"],
   posted: ["lib/logic.mjs", "lib/session.mjs"],

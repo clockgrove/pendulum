@@ -9,7 +9,7 @@ import { applyExit, mergeBlockReason, mergeReadyOne, rebaseBlock, rebaseNotice }
 import { bookLedger } from "./handoff.mjs";
 import { REBASE_LIMIT } from "./logic.mjs";
 import { orderGate, orderWaitOn, orderWaitReason } from "./overlap.mjs";
-import { endUpdates, noteUpdate } from "./updates.mjs";
+import { branchUpdated, endUpdates } from "./updates.mjs";
 
 /** The actions that start each stage. A send-back is a work stage's (its rebase); an answer pass is the stage its decision names. */
 const STARTS = { work: new Set(["start work", "send back"]), review: new Set(["start review"]) };
@@ -131,8 +131,9 @@ export async function endLease(repo, issue, who, opts, { env = process.env } = {
  *  - "finish": the Objective's issue closed when its last PR's merge left it open.
  * A merge followed (a next part, a finish, the split's cap) books its claim on the plan ledger first (`decision.books`,
  * handoff.mjs bookLedger): only a merge books, and a booking written twice changes nothing. It also ends the issue's
- * line on Pendulum's updates of that PR, and each branch update or send-back is counted with the PR's others: from the
- * second with no merge between, that line says so (updates.mjs). Neither decides anything.
+ * line on Pendulum's updates of that PR, and each branch update is recorded and counted with the PR's other moves onto
+ * the default branch (a send-back's rebase is recorded by the stage that makes it): from the second with no merge
+ * between, that line says so (updates.mjs). Neither decides anything.
  * Returns `{action, state, how, report, applied, retry}`: the action finally taken and the state it leaves; `how`, the
  * merge call's answer; `applied`, a Block's `{exit, reason}`; `retry`, GitHub failed for now and the next pass tries;
  * `sendBack`, a send-back's `{n, limit}` (which of the rebase_limit window's send-backs it is).
@@ -170,8 +171,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       try {
         await updatePrBranch(repo, facts.pr.number, opts);
         log(`  #${issue}: PR #${facts.pr.number} was behind its base; branch updated by GitHub`);
-        // Counted with Pendulum's other updates of the PR; from the second with no merge between, the issue says so.
-        await noteUpdate(repo, issue, { prNumber: facts.pr.number, branch: prData?.base?.ref, branchUpdate: { on: "behind", from: prData?.head?.sha ?? facts.pr.head ?? null, after: waitedFor(facts, issue) } }, opts, { log });
+        // Recorded and counted with Pendulum's other moves of the PR; from the second with no merge between, the issue says so.
+        await branchUpdated(repo, issue, { prNumber: facts.pr.number, branch: prData?.base?.ref, on: "behind", from: prData?.head?.sha ?? facts.pr.head ?? null, after: waitedFor(facts, issue) }, opts, { log, notify });
         return { ...out, updated: true };
       } catch (e) {
         if (transientError(e)) {
@@ -188,9 +189,8 @@ export async function act(repo, issue, facts, decision, ctx, opts) {
       const held = await ordered(repo, issue, facts, ctx, "rebase", opts);
       if (held) return { ...out, ...held };
       if (!ctx.rebase?.already && prData) {
-        const posted = await prComment(repo, facts.pr.number, rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue)), opts);
-        // The notice is Pendulum's record of this update, counted with its others (updates.mjs).
-        await noteUpdate(repo, issue, { prNumber: facts.pr.number, branch: prData.base?.ref, posted }, opts, { log });
+        // Its record names what the rebase waited on, which the rebase stage's record of its move carries (updates.mjs moveRecorder).
+        await prComment(repo, facts.pr.number, rebaseNotice(issue, prData, ctx.rebase?.recent ?? 0, ctx.rebaseLimit, waitedFor(facts, issue)), opts);
       }
       // Which send-back of the rebase_limit window this is, as its notice says (serve's tick line names it).
       return { ...out, sentBack: true, sendBack: { n: (ctx.rebase?.recent ?? 0) + 1, limit: ctx.rebaseLimit ?? REBASE_LIMIT } };

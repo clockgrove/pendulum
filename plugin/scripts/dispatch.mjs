@@ -1676,7 +1676,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           try {
             // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
             const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
-            const back = await resumeBaseWait({ repo, issue: issue.number, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
+            const back = await resumeBaseWait({ repo, issue: issue.number, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order, notify: inputs.notify });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
               // Held by the merge order: a holder that stops later this tick wakes it (orderReleases); unread, a retry.

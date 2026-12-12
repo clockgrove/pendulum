@@ -13,7 +13,7 @@
 import { getCommit, getIssue, githubNow, listComments, listReviews, onDefaultBranch, rest } from "./github.mjs";
 import { backend } from "./backend.mjs";
 import { planOf } from "./handoff.mjs";
-import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
+import { REVIEW_LABEL, STATE_LABELS, isPendulumAppBot, learnPendulumApp, marker, markerRecord, movedIn, movedLine, selfLogin, trustedAuthor, updateBranchHead } from "./logic.mjs";
 import { exitsOf, leaseOf, recordAuthor } from "./reconcile.mjs";
 import { DRAFT_LABEL } from "./activation.mjs";
 import { RESTART_LABEL } from "./stop.mjs";
@@ -258,9 +258,18 @@ export function overlapOf(comments, n, own = (x) => (selfLogin() ? recordAuthor(
   return { id: c.id, body: c.body, kind: kind?.[1] ?? null, on: kind?.[2] ? Number(kind[2]) : null, since: kind?.[3] ? Number(kind[3]) * 1000 : null, pr: kind?.[4] ? Number(kind[4]) : null, head: kind?.[5] ?? null, url: c.html_url ?? null };
 }
 
+/**
+ * Issue `n`'s overlap comment as `kind` and `text`, replacing `old` (overlapOf): the record of GitHub's update-branch
+ * calls that `old` carries (logic.mjs movedIn, recordMove) goes on with it, whatever the note now says.
+ */
+export const noteBody = (n, kind, text, old) => {
+  const moves = movedIn(old?.body);
+  return `${overlapMarker(n, kind)}\n${text}${moves.length ? `\n${movedLine(moves)}` : ""}`;
+};
+
 /** Write issue `n`'s overlap comment as `kind` and `text` over `old` (overlapOf), unless it already says exactly that. */
 async function say(repo, n, old, kind, text, opts, log) {
-  const body = `${overlapMarker(n, kind)}\n${text}`;
+  const body = noteBody(n, kind, text, old);
   if (old?.body === body) return;
   const c = await rest(old ? `repos/${repo.full}/issues/comments/${old.id}` : `repos/${repo.full}/issues/${n}/comments`, { ...opts, method: old ? "PATCH" : "POST", body: { body } }).catch((e) => log(`  #${n}: overlap comment: ${String(e.message).slice(0, 120)}`));
   commentCache.delete(`${repo.full}#${n}`);
@@ -277,6 +286,22 @@ const withWrites = (repo, n, comments) => {
   const old = overlapOf(comments, n);
   return [...comments.filter((x) => x.id !== c.id && x.id !== old?.id), c];
 };
+/**
+ * Record `move` (logic.mjs movedIn: GitHub's update-branch of Objective `n`'s PR, which the dispatcher asked) on the
+ * issue's overlap note, read fresh, as Pendulum's record of it (#1127, updates.mjs): the note the merge order's gate
+ * keeps before every branch update (act.mjs ordered). True once written; false when there is no note of Pendulum's own
+ * to carry it (without `auto_merge` no gate writes one), and nothing is written.
+ */
+export async function recordMove(repo, n, move, opts) {
+  const old = overlapOf(withWrites(repo, n, await listComments(repo, n, { ...opts, fresh: true })), n);
+  if (!old) return false;
+  const kept = old.body.split("\n").filter((l) => !markerRecord(l, "moved")).join("\n");
+  const c = await rest(`repos/${repo.full}/issues/comments/${old.id}`, { ...opts, method: "PATCH", body: { body: `${kept}\n${movedLine([...movedIn(old.body), move])}` } });
+  commentCache.delete(`${repo.full}#${n}`);
+  if (c?.id) written.set(`${repo.full}#${n}`, c);
+  return true;
+}
+
 // How many times this process ended a note that said Pendulum drives a PR (orderReleases): a PR held this tick may go now.
 let released = 0;
 /** How many order notes this process has ended (say): the dispatcher arms a retry wake when it ended one while a PR waited. */
@@ -565,7 +590,7 @@ export function orderNote({ issue, prNumber, head, hold, kind = "merge", old = n
   const same = old?.kind === k && old.on === on && old.pr === pr && old.head === head && Number.isFinite(old.since) && !endedSince(last, old.since);
   const mark = `${k}-${on}-${Math.floor((same ? old.since : now) / 1000)}-${pr}-${head}`;
   const text = hold ? orderWaitText(k, hold, prNumber) : driveText(k, prNumber);
-  return old?.body === `${overlapMarker(issue, mark)}\n${text}` ? null : { kind: mark, text, old };
+  return old?.body === noteBody(issue, mark, text, old) ? null : { kind: mark, text, old };
 }
 
 /** The note that ends a DRIVE_KINDS note `old` on issue `issue` (pure): `{kind, text, old}`, or null when `old` says no such thing. */

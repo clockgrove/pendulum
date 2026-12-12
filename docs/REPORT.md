@@ -230,8 +230,7 @@ At its end a stage records its faults in its usage record (`faults`) and progres
 - `repeated`: per kind, `stages`, `objectives`, `first`, `last`, `unjudged`; `unrecorded`: stages with no faults line.
 - `reds`: in more than one Objective.
 - `pendulumBlocks`: Blocks in the period with exit cause `pendulum`; `uncaused`: with none.
-- `rebases`: Objectives rebased more than once.
-- `updates`: PRs Pendulum updated again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), last update in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`.
+- `updates`: PRs Pendulum moved onto the default branch again with no merge between ([USAGE.md](USAGE.md#the-merge-order)), last move in the period: `issue`, `pr`, `updates`, `first`, `last`, `merged`.
 
 ## The context report
 

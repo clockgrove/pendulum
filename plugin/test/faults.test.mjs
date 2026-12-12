@@ -174,7 +174,7 @@ test("faults: a validation red in several Objectives is named by its check, fail
   ]);
 });
 
-test("faults: Blocks whose exit record names Pendulum's cause, and Objectives rebased more than once, are listed with their counts", async () => {
+test("faults: Blocks whose exit record names Pendulum's cause are listed with their stage and PR", async () => {
   const comments = [
     stage(60, "work", "w1", "2026-12-11T01:00:00Z", { faults: { kinds: [], unjudged: [], failed: 0, reds: [] } }),
     ...["r1", "r2", "r3"].map((k, i) => stage(60, "work", k, `2026-12-11T0${2 + i}:00:00Z`, { rebase: { usd: 0.1, conflict: i === 0, usdByBilling: { subscription: 0.1 }, billing: "subscription" } })),
@@ -185,7 +185,6 @@ test("faults: Blocks whose exit record names Pendulum's cause, and Objectives re
   ];
   const { json: r } = await report(world(comments, [60, 61]), "2026-12-11", "2026-12-12");
   assert.deepEqual(r.faults.pendulumBlocks, { rankBy: "at", items: [{ issue: 60, stage: "work", at: "2026-12-11T05:00:00Z", pr: 7 }, { issue: 61, stage: "review", at: "2026-12-11T09:00:00Z", pr: null }], uncaused: 1 });
-  assert.deepEqual(r.faults.rebases, { rankBy: "rebases", items: [{ issue: 60, rebases: 3 }] });
   // The stages that wrote no faults line are counted, never read as faultless.
   assert.equal(r.faults.repeated.unrecorded, 4);
 });

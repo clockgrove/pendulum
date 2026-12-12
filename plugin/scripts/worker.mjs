@@ -30,6 +30,7 @@ import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { DRAFT_LABEL, RESTART_LABEL, claimExit, draftActivationHold, goTrust, labelTrust, objectiveReader, commitExit, confirmRunning, holdIfStopped, parked, stopCause, watchObjective, stageStopSignal, stageStopped } from "./lib/stop.mjs";
 import { GENERATED_ATTR, openOutbox } from "./lib/outbox.mjs";
+import { moveRecorder, sendBacksOf } from "./lib/updates.mjs";
 import { allowAgentEnv, keepStore } from "./lib/agent.mjs";
 import { jobChecks } from "./doctor.mjs";
 import { routeInputs, stageMoves } from "./lib/accounts.mjs";
@@ -928,6 +929,11 @@ async function main() {
   // Read once: the covered record on it says what Pendulum's review covers (session.mjs coveredHead).
   const prComments = openPr ? await listComments(repo, openPr.number, token).catch(() => []) : [];
   const sentBack = prComments.some((c) => isSelf(c) && (c.body || "").includes(marker(issue, "rebase").replace(/ -->$/, "")));
+  // Each move of the PR's branch onto the default branch this stage pushes goes on its progress comment and is counted
+  // (#1127, updates.mjs moveRecorder): a send-back's rebase answered what its notice's record names; any other move (a pass's
+  // own rebase, Pendulum's rebase before the pass or its merge as it pushes) the default branch the PR had fallen behind.
+  const sendBack = sentBack ? (sendBacksOf(prComments, issue).at(-1) ?? null) : null;
+  outbox.onMoved = moveRecorder({ repo, issue, branch: defaultBranch, progress, prOf: () => pr?.number ?? openPr?.number ?? null, waited: () => (rebaseMode ? sendBack : null), notify: inputs.notify, log }, token);
   // A plan made again needs the harness: no rebase-only stage for it. A continued pause was no send-back: it goes on.
   // Pendulum's own clean rebase (outbox.mjs rebase): exactly that commit is pushed (with its merge of a default branch
   // that changed a workflow file meanwhile, if any), and the checkout is put on it.

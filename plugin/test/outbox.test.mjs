@@ -295,6 +295,29 @@ test("outbox: the checkout gets the default branch as a bundle; Pendulum's own c
   assert.equal(r.run(r.origin, "rev-parse", "pendulum/1"), sha);
 });
 
+test("#1127 outbox: a push that moves the branch onto the default branch is told to the stage; a push that adds a commit is not", async () => {
+  const r = repos();
+  r.put(r.work, "app.txt", "v2\n");
+  r.run(r.work, "commit", "-q", "-m", "work");
+  const moved = [];
+  const box = await open(r);
+  box.onMoved = (m) => moved.push(m);
+  assert.equal(await box.push(), true, box.error);
+  r.put(r.work, "app.txt", "v3\n");
+  r.run(r.work, "commit", "-q", "-m", "more");
+  assert.equal(await box.push(), true, box.error);
+  const from = r.run(r.origin, "rev-parse", "pendulum/1");
+  r.put(r.other, "other.txt", "x\n");
+  r.run(r.other, "commit", "-q", "-m", "sibling");
+  r.run(r.other, "push", "-q", "origin", "HEAD:main");
+  const main = r.run(r.other, "rev-parse", "HEAD");
+  const box2 = await open(r);
+  box2.onMoved = (m) => moved.push(m);
+  const sha = await box2.rebase({ name: "pendulum", email: "f@f" });
+  assert.equal(await box2.push({ sha }), true, box2.error);
+  assert.deepEqual(moved, [{ from, to: sha, onto: main, how: "rebase" }]);
+});
+
 test("outbox: a malformed object in the agent's bundle is refused by Pendulum's own object check", async () => {
   const r = repos();
   const tree = r.run(r.work, "write-tree");

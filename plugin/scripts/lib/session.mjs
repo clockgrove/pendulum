@@ -76,7 +76,7 @@ import { SHORT_DETAIL, progressBody, progressCard } from "./progress-card.mjs";
 import { carryDecisionSpend } from "./decision-spend.mjs";
 import { GATEWAY } from "./adapters/decider.mjs";
 import { RELAYED_NAMES } from "./gateway-relay.mjs";
-import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
+import { EXIT_PROMPT, SAFETY_ONLY, answerPassThread, findingClass, movedLine, recordLine, activityLine, checksWaitLine, latestRuns, answersComment, loginKey, blockMarker, pendulumReply, personAnswer, answerDuring, bodyFindingId, bodyFindings, conflictsAt, decisionsRead, decisionsReadMarker, decisionsReadOf, decisionsSection, harnessActivity, isPlaceholder, knownWriter, maintainerDecisions, pinnedMaintainer, marker, mergeChecked, mergeRead, parseExitRecord, questionCheckPrompt, refusalReason, renderTaskCard, setVerified, setupFilesNote, usageLimitReason, taskCardValues, unreadDecisions, verifiedWriter } from "./logic.mjs";
 import { REAP_NOW_MS, agentUser, atStop, exec, git, reapAgentNow, runnerCommand, trapStops } from "./proc.mjs";
 import { restSync } from "./rest-sync.mjs";
 import { OUTAGE, RATE_LIMIT_SPENT, givenUp, heldDuring, outageMet, outageOf, outageReason, serverDown, stopWaiting } from "./network.mjs";
@@ -1100,8 +1100,8 @@ export const stageProgressRun = (env = process.env) => (/^[A-Za-z0-9-]{1,60}$/.t
  * logic.mjs ledgerMarker: written only beside a spend line), rebase, decisions read, triage, plan-time asks and, on a
  * review stage, its findings record (logic.mjs findingsMarker, #546).
  */
-export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, read = null, triage = null, asked = null, decided = null, findings = null } = {}) =>
-  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
+export const progressTail = ({ harness = null, model = "", ran = null, spend = null, spendParts = null, ledger = null, faults = null, rebase = null, moves = [], read = null, triage = null, asked = null, decided = null, findings = null } = {}) =>
+  `${harness ? `\n${harnessMarker(harness, model, ran)}` : ""}${spend === null ? "" : `\n${spendMarker(spend, spendParts)}${ledger ? `\n${ledger}` : ""}${faults ? `\n${faults}` : ""}`}${rebase ? `\n${rebaseCostMarker(rebase)}` : ""}${moves.length ? `\n${movedLine(moves)}` : ""}${read ? `\n${decisionsReadMarker(read)}` : ""}${triage ? `\n${triageMarker(triage)}` : ""}${asked ? `\n${planAskedMarker(asked)}` : ""}${decided ? `\n${planDecidedMarker(decided)}` : ""}${findings ? `\n${findingsMarker(findings)}` : ""}`;
 /** The progress comment's line naming the hosts an Objective's host labels open (choice.mjs ranWith `hosts`), or "". */
 export const hostsLine = (hosts = []) => (Array.isArray(hosts) && hosts.length ? `Network: this Objective's sandboxes also reach ${hosts.map((h) => `\`${h}\``).join(", ")} (its \`pendulum:host:\` labels).` : "");
 /**
@@ -1257,6 +1257,8 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
   let asked = null;
   let decided = null;
   let rebase = null;
+  // The moves of the PR's branch onto the default branch this stage pushed (progress.moved, updates.mjs movedLine).
+  let moves = [];
   // The stage is a send-back's rebase (progress.rebaseStage), known before its rebase line: the card names it so.
   let rebasing = false;
   // A work stage that has a PR does not know whether it only rebases until its mirror says (progress.kindPending): its
@@ -1357,7 +1359,7 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
       return `Pendulum ${stage} ${where}: started ${clock(started)}, ${Math.round((now - started) / 60000)} min at the last line.\n${hosts ? `${hosts}\n` : ""}${kept.join("\n")}`;
     };
     // The marker lines after Run details, unchanged, then the carried decision-spend text.
-    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, read, triage, asked, decided, findings })}${carried}`;
+    const tailOf = (l) => `${moved && firstPosted ? `\n${recordLine("posted", { at: firstPosted })}` : ""}${progressTail({ harness, model, ran, ...interim, ledger: l, faults, rebase, moves, read, triage, asked, decided, findings })}${carried}`;
     const own = spend === null ? null : ledger;
     // The AI runs that ended: the ledger line's once the stage has written it, else this process's passes so far.
     const passes = (own && ledgerOfComment(own)?.ledger) || (passesOf ? passesOf() : []);
@@ -1670,6 +1672,14 @@ export function progressReporter(repo, issue, { token }, { stage, runId = progre
    */
   progress.kindPending = (open = true) => {
     kindPending = open === true;
+  };
+  /**
+   * A move of the PR's branch onto the default branch this stage pushed (updates.mjs moveRecorder): its record goes on this
+   * comment from the next write, which is asked now.
+   */
+  progress.moved = (m) => {
+    moves = [...moves, m];
+    ask();
   };
   /** Whether the rebase line is set (progress.rebase). */
   progress.rebased = () => rebase !== null;

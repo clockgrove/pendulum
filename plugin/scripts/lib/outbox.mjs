@@ -419,6 +419,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     errorCause: null,
     // The fence check (fence-check.mjs openFenceCheck), set by the stage once its decider exists; null: none asked.
     fenceCheck: null,
+    // Called after a push that moved the branch onto the default branch, with `{from, to, onto, how}` (box.push); set by
+    // the stage (updates.mjs moveRecorder). Null: none recorded.
+    onMoved: null,
     // The Git LFS refusal check (lfs.mjs openLfsCheck), set by the stage beside the fence check; null: none asked.
     lfsCheck: null,
     lfsRefused: false,
@@ -2363,6 +2366,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     box.conflict = null;
     box.synced = true;
     box.lfsWarning = "";
+    // GitHub's head before this push: what a move onto the default branch is read against (movedOnto).
+    const before = expected;
     let head;
     try {
       // `sha`: a commit Pendulum made in the mirror itself (its own rebase); else the agent's HEAD, as a bundle.
@@ -2533,7 +2538,28 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // made (`sha`, its rebase) leaves the checkout to the caller, which re-points it.
     if ((caught.merged || onto) && !sha) await sync(head, agentHead);
     else unsynced = null;
+    // A push that moved the branch onto the default branch (#1127): the stage records it (`box.onMoved`), whoever made the
+    // move: Pendulum's rebase in the mirror (`sha`), its catch-up merge, or the pass's own rebase or merge.
+    if (before && box.onMoved) {
+      const move = await movedOnto(before, head).catch(() => null);
+      if (move) await Promise.resolve(box.onMoved({ ...move, how: sha ? "rebase" : caught.merged ? "merge" : "pass" })).catch((e) => log(`the branch's move onto ${defaultBranch} was not recorded: ${String(e?.message || e).slice(0, 120)}`));
+    }
     return true;
+  };
+
+  /**
+   * Whether the push from `from` to `to` moved the branch onto the default branch: the newest default-branch commit each
+   * holds (its merge base with the default branch as fetched) is a later one after it. `{from, to, onto}` (`onto` that
+   * commit), or null for a push that left the branch where it forked.
+   */
+  const movedOnto = async (from, to) => {
+    const forkOf = async (rev) => {
+      const r = await git(["merge-base", rev, base]);
+      return r.code === 0 ? r.stdout.trim() : null;
+    };
+    const [was, now] = [await forkOf(from), await forkOf(to)];
+    if (!was || !now || was === now) return null;
+    return (await git(["merge-base", "--is-ancestor", was, now])).code === 0 ? { from, to, onto: now } : null;
   };
 
   /** Whether `sha` is a catch-up merge (catchUp) this outbox made and pushed: Pendulum's own commit, never the agent's. */

@@ -2882,6 +2882,30 @@ export function markerRecord(line, name) {
 /** The value of the last record line named `name` among `body`'s lines (markerRecord), or null. */
 export const lastRecord = (body, name) => String(body ?? "").split("\n").map((l) => markerRecord(l, name)).filter(Boolean).at(-1) ?? null;
 /**
+ * The moves of an Objective's PR's branch onto the default branch that Pendulum made (#1127, updates.mjs), oldest first:
+ * one record line, `moved`, on the comment Pendulum already keeps where each was made: a stage's progress comment for
+ * what that stage pushed (outbox.mjs box.onMoved), the issue's merge-order note (overlap.mjs recordMove) for GitHub's
+ * update-branch, which the dispatcher asks. Each `{at, pr, how, on, from, to, after}`: `how` (MOVE_HOW) GitHub's
+ * update-branch, Pendulum's rebase in its mirror, its merge of the default branch as it pushed, or a pass's own rebase
+ * or merge that Pendulum pushed; `on` (MOVE_ON) what the PR waited on that the move answered: the default branch it had
+ * fallen behind, a conflict with it, or the default branch's own red; `from`/`to` the heads before and after (`to` null
+ * for an update-branch, which GitHub makes); `after` the sibling the merge order held it for until then, or null.
+ */
+export const MOVE_HOW = Object.freeze(["update", "rebase", "merge", "pass"]);
+export const MOVE_ON = Object.freeze(["behind", "conflict", "base"]);
+/** How many moves one comment's record keeps, the newest: GitHub's comment size bounds it. */
+const MOVED_MAX = 60;
+/** The `moved` record line for `list` (its newest MOVED_MAX). */
+export const movedLine = (list) => recordLine("moved", { list: list.slice(-MOVED_MAX) });
+const shaOrNull = (x) => (typeof x === "string" && x ? x : null);
+/** The moves comment `body`'s `moved` record holds (movedLine), each checked; none when it has no readable one. */
+export function movedIn(body) {
+  const list = lastRecord(body, "moved")?.list;
+  return (Array.isArray(list) ? list : [])
+    .filter((m) => typeof m?.at === "string" && Number.isFinite(Date.parse(m.at)) && Number.isInteger(m.pr) && m.pr > 0 && MOVE_HOW.includes(m.how) && MOVE_ON.includes(m.on))
+    .map((m) => ({ at: m.at, pr: m.pr, how: m.how, on: m.on, from: shaOrNull(m.from), to: shaOrNull(m.to), after: Number.isInteger(m.after?.issue) ? { issue: m.after.issue, pr: Number.isInteger(m.after.pr) ? m.after.pr : null } : null }));
+}
+/**
  * When a progress comment was first posted: its `posted` record when the running card was posted again below a newer
  * comment of Pendulum's (#1018, session.mjs progressReporter), else its `created_at`. The stage's start for every reader.
  */

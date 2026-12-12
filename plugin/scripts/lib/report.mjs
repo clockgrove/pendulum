@@ -2189,7 +2189,7 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       blockedStages: { rankBy: "stages", items: rank(blockedItems, "stages"), unrecorded: issuesOf(exitUnrecorded) },
     },
     // What repeats across stages and Objectives (#1110), from the stages' faults records and the Objectives' exit records.
-    faults: faultsSection({ stages: faultStages, exits: faultExits, objectives, updates: faultUpdates, inPeriod: (at) => inWindow(at, scope) }),
+    faults: faultsSection({ stages: faultStages, exits: faultExits, updates: faultUpdates, inPeriod: (at) => inWindow(at, scope) }),
     comparison: scope.compare && read.arms ? comparisonOf(read.arms, objectives, armMeasures) : null,
     rates: rates ? rateRatios(mixes.rows(), rates, tables, { at: now }) : null,
     source: sourceOf(source, trust, missing, read, summariesUsed),
@@ -2807,7 +2807,6 @@ export function renderReport(r) {
   list("Validation reds in more than one Objective", fs.reds.items, (x) => `${redName(x)}: ${issues(x.objectives)} (${x.stages} stage(s), first ${x.first}, last ${x.last})`);
   list("Blocks whose recorded cause is Pendulum's", fs.pendulumBlocks.items, (x) => `#${x.issue} ${x.stage ?? "stage not recorded"} at ${x.at}${x.pr ? ` (PR #${x.pr})` : ""}`);
   if (fs.pendulumBlocks.uncaused) out[out.length - 1] += `; ${fs.pendulumBlocks.uncaused} Block(s) record no cause`;
-  list("Objectives rebased more than once", fs.rebases.items, (x) => `#${x.issue} ${x.rebases}`);
   list("PRs Pendulum updated again with no merge between", fs.updates.items, (x) => `#${x.issue} PR #${x.pr}: ${x.updates} updates, first ${x.first}, last ${x.last}, ${x.merged ? `merged ${x.merged}` : "not merged"}`);
   return `${[...out, ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
 }
