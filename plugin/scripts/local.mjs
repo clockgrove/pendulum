@@ -24,7 +24,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir, hostname, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -5474,6 +5474,45 @@ export const dropSessionHandover = (dir, issue, env = process.env) => {
   for (const f of [hd, `${hd}.json`, `${hd}.patch`]) rmSync(f, { recursive: true, force: true });
 };
 
+/** Why `pendulum deliver` posts a hand-over it did not run (hereValidates false). */
+export const HERE_UNSANDBOXED = "this route runs commands without a sandbox";
+
+/**
+ * Whether `pendulum deliver` may run its validation on a hand-over (#1105): only when the session's working tree holds
+ * exactly the hand-over's files already, so running them adds nothing the session's own unsandboxed commands did not.
+ * `kept` and `tree`: {path: {mode, id} | null (none there)}, git's blob ids, for the hand-over's files and the tree's.
+ */
+export const hereValidates = (kept, tree) =>
+  Object.entries(kept).every(([f, k]) => {
+    const t = tree[f] ?? null;
+    return k === null ? t === null : !!t && t.mode === k.mode && t.id === k.id;
+  });
+
+/** The hand-over's files (outbox.mjs checkHandover `kept`) as git's blob ids in clone `dir`: {path: {mode, id} | null}. */
+async function keptIds(dir, kept) {
+  const out = {};
+  for (const [f, e] of Object.entries(kept)) {
+    const r = e ? await cloneGit(dir)(["hash-object", "--no-filters", "--stdin"], { input: e.bytes }) : null;
+    out[f] = e ? { mode: e.mode, id: r.code === 0 ? r.stdout.trim() : null } : null;
+  }
+  return out;
+}
+
+/** What clone `dir`'s working tree holds at each of `paths`, as git's blob ids: {path: {mode, id} | null}; anything but a regular file is mode "other". */
+async function treeIds(dir, paths) {
+  const out = {};
+  for (const f of paths) {
+    const st = lstatSync(join(dir, f), { throwIfNoEntry: false });
+    if (!st) out[f] = null;
+    else if (!st.isFile()) out[f] = { mode: "other", id: null };
+    else {
+      const r = await cloneGit(dir)(["hash-object", "--no-filters", "--", f]);
+      out[f] = { mode: st.mode & 0o111 ? "100755" : "100644", id: r.code === 0 ? r.stdout.trim() : "" };
+    }
+  }
+  return out;
+}
+
 /**
  * `pendulum deliver <issue>`: Pendulum's half of an Objective worked in a session (/pendulum:pendulum-run --here). The session
  * committed on pendulum/<issue> in this clone and left its hand-off files in --out (default <git dir>/pendulum-out);
@@ -5593,7 +5632,11 @@ async function deliver(issue, flags) {
     const h = checker.held() ? await checker.toValidate() : null;
     if (h) {
       const commands = inputs.validationRun;
+      // This route runs commands without a sandbox: a hand-over is run only when this clone's working tree holds exactly
+      // its files already (the session's own commands ran on them); else it goes out unvalidated, for the next stage's.
+      const here = hereValidates(await keptIds(dir, h.kept), await treeIds(dir, Object.keys(h.kept)));
       if (!commands.length) checker.record(h.text, { skipped: "the repository declares no validation commands" }, h.patch);
+      else if (!here) checker.record(h.text, { skipped: HERE_UNSANDBOXED }, h.patch);
       else {
         log(`#${issue}: validating the hand-over (${h.files.join(", ")}) with ${commands.length} command(s), in a copy of this clone`);
         const v = await validateHandover(dir, commands, h, checker, { env: process.env, timeoutMs: remainingMs(stageDeadline(Date.now(), inputs.timeoutMinutes)) });

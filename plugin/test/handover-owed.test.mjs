@@ -16,6 +16,7 @@ import { handoverOrder, owedOf, standingObjects, standingQuery, standingRun } fr
 import { statusReads } from "../scripts/lib/status.mjs";
 import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
 import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
+import { hereValidates } from "../scripts/local.mjs";
 import { HANDOVER_RED, validationLoop } from "../scripts/lib/session.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
@@ -303,4 +304,13 @@ test("#1105: a hand-over held back unvalidated Blocks only a stage whose validat
   assert.deepEqual([heldRefusal(h, { validated: false }), heldRefusal(h, { validated: true })], ["", HANDOVER_HELD]);
   h.record(text, { head: "abc1234", passed: ["npm test"] }, text);
   assert.equal(heldRefusal(h, { validated: true }), "");
+});
+
+test("#1105: `pendulum deliver` runs a hand-over only when the session's working tree holds exactly its files; else it goes out unvalidated", () => {
+  const B2 = ".github/workflows/old.yml";
+  const kept = { [A]: { mode: "100644", id: "1".repeat(40) }, [B2]: null };
+  // The tree holds the same blob and mode, and not the removed file: the session's own commands ran on them.
+  assert.equal(hereValidates(kept, { [A]: { mode: "100644", id: "1".repeat(40) }, [B2]: null }), true);
+  // Anything else (HEAD's file, another mode, the removed file still there, a link) would run content new here.
+  for (const tree of [{ [A]: { mode: "100644", id: "2".repeat(40) }, [B2]: null }, { [A]: { mode: "100755", id: "1".repeat(40) }, [B2]: null }, { [A]: { mode: "100644", id: "1".repeat(40) }, [B2]: { mode: "100644", id: "3".repeat(40) } }, { [A]: { mode: "other", id: null }, [B2]: null }, { [B2]: null }]) assert.equal(hereValidates(kept, tree), false, JSON.stringify(tree));
 });
