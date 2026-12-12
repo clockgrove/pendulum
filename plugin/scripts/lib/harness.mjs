@@ -424,7 +424,7 @@ export function harnessCommand({ harness, model, prompt, maxUsd, resume, agent, 
   // The credentials kept from the model's commands: every one, less the worker secrets opted in to its shell.
   const hidden = hiddenFromShell(shellSecrets);
   // Fewer and smaller model calls (lib/context.mjs): the harness's rules, and the settings that go with them.
-  const context = contextSettings(harness, { model, compaction, cacheMs });
+  const context = contextSettings(harness, { model, compaction, cacheMs, agent });
   // Local mode (a developer's box): each harness runs its model's commands in its own sandbox, configured by
   // lib/local.mjs to one bar. On a runner and in a cloud sandbox VM (`runner`: the agent uid's checkout, home and temp
   // directory), every harness runs its commands in its own sandbox to the same bar (claudeRunnerSettings,
@@ -1562,7 +1562,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   // NODE_USE_ENV_PROXY).
   const proxied = harness === "claude" && relay?.proxy && (localSandbox || runner) ? relay : null;
   if (proxied) proxied.proxy.allow((localSandbox || runner).domains || []);
-  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null });
+  const built = harnessCommand({ harness, model, prompt: resume ? prompt : promptWithRules(harness, prompt, { agent }), maxUsd, resume, agent, usageFile, effort, compaction, cacheTtl, cacheMs: cacheLifetimeMs(harness, env), creditUsd, local: localSandbox, runner, shellSecrets, gateway: codexGatewayOf(harness, env), proxyPort: proxied?.proxyPort ?? null });
   const { stdin, env: extraEnv } = built;
   const [cmd, args] = [built.cmd, built.args];
   if (cleared?.submodules?.length) Object.assign(extraEnv, harnessGitEnv(cleared.submodules));

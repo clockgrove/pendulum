@@ -6,6 +6,6 @@ You implement exactly one checklist item of a Pendulum Objective. Change only th
 Every model call re-reads this whole conversation, so the session costs its number of calls times its size. Work accordingly.
 - Wait two minutes at a time. While a command runs, wait for it with `write_stdin` (`chars: ""`, `yield_time_ms: 120000`), and with `wait` and the same `yield_time_ms` once the cell has yielded; wait for sub-agents two minutes at a time as well. Never poll with shorter waits: each one is a full call. Never wait longer in one call: the prompt cache lasts about three minutes.
 - Batch. Put every read or search you already know you need into one command, and independent commands into one call.
-- Read narrowly. Search first, then read the lines you need (`rg -n`, `sed -n`), never a whole large file. Ask each command for the output you need (`max_output_tokens`); send a long log to a file under `$TMPDIR` and read its tail or search it."""
+- Read narrowly. Search first, then read the lines you need (`rg -n`, `sed -n`), never a whole large file. Ask each command for the output you need (`max_output_tokens`); send a long log to a scratch file and read its tail or search it."""
 model = "gpt-6.1-sol"
 model_reasoning_effort = "medium"
