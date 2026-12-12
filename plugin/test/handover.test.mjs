@@ -635,7 +635,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   // Actions runs worker.mjs and review.mjs; a cloud sandbox stage and local mode's loop run the same scripts (edit-after-plan.test.mjs).
   const src = (f) => readFileSync(join(PLUGIN_ROOT, "scripts", f), "utf8");
   const worker = src("worker.mjs");
-  assert.match(worker, /io\.tick\(\(plan\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
+  assert.match(worker, /io\.tick\(\(plan, planJson\) => \{\n\s+planHandover\(plan\);/, "the plan's Needs-Handover lines as the harness writes them");
   assert.match(worker, /const handover = handoverChecker\(io\.handover, outbox, io\.handoverKept, io\.handoverBuilt\);\n\s+const handoverNow = \(\) => handover\.now\(\{ hold: true \}\);/, "nothing unvalidated goes out (#1105)");
   assert.match(worker, /publishPr\(repo, \{[^\n]*handover: await handoverNow\(\), written: handover\.written\(\) \}, token\)/, "S moves when the comment is written (#875)");
   assert.match(worker, /handoverRefused: handover\.refused\(\) \|\| handoverRed \|\| heldRefusal\(handover, \{ validated: !!validation\?\.green \}\),\n\s+handoverOnly: !pr && !delta\.count && !!handoverLeft,/);

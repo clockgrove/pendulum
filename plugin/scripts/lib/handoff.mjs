@@ -1475,7 +1475,7 @@ export const exitFromOut = (files) => (typeof files?.["exit.json"] === "string" 
  * A stage's hand-off: its directories, the harness's env additions, and the reads and renders a stage makes.
  * `render()` hands the checkout the default branch and writes $PENDULUM_IN from GitHub as it stands (call it
  * before every harness pass); `collect()` reads $PENDULUM_OUT after one and keeps the plan comment current; `tick()` does
- * the plan part at most every two minutes while a harness runs, handing the plan.md it read to `onPlan`; `beforeFix()`
+ * the plan part at most every two minutes while a harness runs, handing the plan.md and plan.json it read to `onPlan`; `beforeFix()`
  * renders with a validation pass's failures. `record` (planTextMarker): the Objective text this stage works from, written
  * with the plan comment; a plan comment recorded from other text is not handed to the harness (the plan is made again).
  */
@@ -1570,7 +1570,10 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
     scope: () => ({ plan: plan || "", decisions }),
     // The output as Pendulum holds it in memory; never a file a command could have swapped.
     beforeFix: (failures, { diff = null } = {}) => render({ checks: failures.map((f) => ({ name: f.command, output: f.full || f.output })), diff }),
-    /** `onPlan` (optional): called with the plan.md this stage's harness has written, when it has written one. */
+    /**
+     * `onPlan` (optional): called with the plan.md this stage's harness has written, when it has written one, and the
+     * plan.json beside it (null for none).
+     */
     tick(onPlan = null) {
       if (ticking || Date.now() - lastTick < 120_000) return;
       lastTick = Date.now();
@@ -1578,7 +1581,7 @@ export async function openHandoff({ repo, issue, issueData, env, opts, outbox, b
         .then((r) => {
           if (typeof r.files["plan.md"] === "string") {
             planOut = r.files["plan.md"];
-            onPlan?.(planOut);
+            onPlan?.(planOut, typeof r.files[PLAN_FILE] === "string" ? r.files[PLAN_FILE] : null);
           }
           return syncPlan(r.files["plan.md"]);
         })

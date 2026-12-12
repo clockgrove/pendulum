@@ -1689,6 +1689,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // A stage that ended waiting for the default branch (base-wait.mjs, #727: every failing job failed the same way
         // there): its PR is left as it is (no merge pass, no update, no send-back) until those jobs pass on the default
         // branch's head, read conditionally each tick; then its red is refreshed and the review label goes back on.
+        // One for local validation commands (#1103) is over when the default branch's head has moved (`moved`).
         const baseWaiting = !reviewing && baseWait && pr ? await baseWaitState({ repo, pr, wait: baseWait, opts, reads: baseReads }) : null;
         if (baseWaiting?.resume) {
           if (dryRun) continue;
@@ -1698,7 +1699,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
               continue;
             }
-            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
+            log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
           } catch (e) {
             log(`  #${issue.number}: the review label could not be put back after the wait for ${baseWait.branch} (${String(e.message).slice(0, 120)}); the next tick tries again`);
             retry(`#${issue.number}'s review label`);

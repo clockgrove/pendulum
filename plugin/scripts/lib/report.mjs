@@ -35,6 +35,8 @@ import { EXPERIMENT_NAME, EXPERIMENT_PREFIX, isExperimentLabel } from "./choice.
 import { labelsVouched } from "./objective-trust.mjs";
 import { spread } from "./spread.mjs";
 import { timeRead } from "./stage-time.mjs";
+import { faultsSection } from "./faults.mjs";
+import { exitRecordsIn, exitsRetire } from "./reconcile.mjs";
 import { COST_KINDS, addCost, addTokens, isAnswer, isFix, ledgerPass, stagePassFigures, zeroCost as passCost, zeroTokens } from "./pass-figures.mjs";
 
 export { COST_KINDS, passLabel } from "./pass-figures.mjs";
@@ -1563,6 +1565,10 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
   const exitUnrecorded = new Set();
   const cacheByKind = new Map();
   const objectives = [];
+  // The faults section's records (#1110, faults.mjs faultsSection): the period's stage comments of Pendulum's own, read
+  // whole even for an Objective read from its summary, and each Objective's exit records.
+  const faultStages = [];
+  const faultExits = [];
   // Review findings (#546): by reviewer and by review stage, beside the review stages' dollars.
   const findingRows = new Map();
   const findingStages = [];
@@ -1687,7 +1693,12 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
         addCost(blockedHere.cost, c);
       } else if (exit === null) exitsUnknown += 1;
     };
-    const allStages = sorted(own.filter((c) => progress.test(c.body || "")));
+    const everyStage = sorted(ownAll.filter((c) => progress.test(c.body || "")));
+    // An Objective read from its summary has no stage comments of its own here (`own`): the summary stands for them.
+    const allStages = summary ? [] : everyStage;
+    for (const c of everyStage) if (inWindow(c.created_at, scope)) faultStages.push({ issue: n, at: firstPostedAt(c), body: c.body });
+    const exitHeads = exitsRetire(n);
+    faultExits.push({ issue: n, records: ownAll.filter((c) => exitHeads.includes(String(c.body || "").split("\n", 1)[0])).flatMap((c) => exitRecordsIn(c.body)) });
     const allVendors = sorted(own.filter((c) => vendorHead.test(c.body || "")));
     const stages = allStages.filter((c) => inWindow(c.created_at, scope));
     const stageKeys = new Set(stages.map((c) => keyOf(c.body, "progress")));
@@ -2174,6 +2185,8 @@ export function buildReport(read, { prices = loadPrices(), by = [], rates = null
       // recorded the exit, or a stage Pendulum cannot attribute.
       blockedStages: { rankBy: "stages", items: rank(blockedItems, "stages"), unrecorded: issuesOf(exitUnrecorded) },
     },
+    // What repeats across stages and Objectives (#1110), from the stages' faults records and the Objectives' exit records.
+    faults: faultsSection({ stages: faultStages, exits: faultExits, objectives, inPeriod: (at) => inWindow(at, scope) }),
     comparison: scope.compare && read.arms ? comparisonOf(read.arms, objectives, armMeasures) : null,
     rates: rates ? rateRatios(mixes.rows(), rates, tables, { at: now }) : null,
     source: sourceOf(source, trust, missing, read, summariesUsed),
@@ -2781,6 +2794,17 @@ export function renderReport(r) {
   list("Stages that ended Blocked", h.blockedStages.items, (x) => `#${x.issue} ${x.stages} stage(s): ${COST_KINDS.filter((k) => x.cost.usd[k]).map((k) => `${money(x.cost.usd[k])} ${k}`).join(", ") || "$0.00"}${x.cost.unknownRuns ? ` plus ${x.cost.unknownRuns} run(s) of unknown cost` : ""}`);
   if (h.blockedStages.unrecorded.length) out[out.length - 1] += `; not recorded (a stage whose records do not say how it ended): ${h.blockedStages.unrecorded.map((n) => `#${n}`).join(", ")}`;
   list("Spend in Objectives that ended Blocked or closed unmerged", h.blockedOrUnmergedSpend.items, (x) => `#${x.issue} ${x.outcome}, ${x.stages} stage(s): ${COST_KINDS.filter((k) => x.cost.usd[k]).map((k) => `${money(x.cost.usd[k])} ${k}`).join(", ") || "$0.00"}${x.cost.unknownRuns ? ` plus ${x.cost.unknownRuns} run(s) of unknown cost` : ""}`);
+  // What repeats across stages and Objectives (#1110), from the stages' faults records and the exit records.
+  const fs = r.faults;
+  const issues = (list) => list.map((n) => `#${n}`).join(", ");
+  out.push("", "## Faults", "", "From the stages' faults records and the Objectives' exit records; ranked by exact counts, nothing flagged against a threshold.");
+  list("Faults by kind", fs.repeated.items, (x) => `${x.kind}: ${x.stages} stage(s) of ${x.objectives.length} Objective(s) (${issues(x.objectives)})${x.first ? `, first ${x.first}, last ${x.last}` : ""}${x.unjudged ? `; ${x.unjudged} stage(s) not judged` : ""}`);
+  if (fs.repeated.unrecorded) out[out.length - 1] += `; ${fs.repeated.unrecorded} stage(s) with no faults record`;
+  const redName = (x) => (x.command ? `\`${x.command}\`` : [x.check, x.step, x.path, x.title].filter(Boolean).map((v) => `\`${v}\``).join(" / "));
+  list("Validation reds in more than one Objective", fs.reds.items, (x) => `${redName(x)}: ${issues(x.objectives)} (${x.stages} stage(s), first ${x.first}, last ${x.last})`);
+  list("Blocks whose recorded cause is Pendulum's", fs.pendulumBlocks.items, (x) => `#${x.issue} ${x.stage ?? "stage not recorded"} at ${x.at}${x.pr ? ` (PR #${x.pr})` : ""}`);
+  if (fs.pendulumBlocks.uncaused) out[out.length - 1] += `; ${fs.pendulumBlocks.uncaused} Block(s) record no cause`;
+  list("Objectives rebased more than once", fs.rebases.items, (x) => `#${x.issue} ${x.rebases}`);
   return `${[...out, ...renderRates(r.rates), ...renderSource(r.source)].join("\n")}\n`;
 }
 

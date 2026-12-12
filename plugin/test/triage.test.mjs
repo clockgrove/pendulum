@@ -5,14 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { scrubbedEnv } from "../scripts/lib/harness.mjs";
-import { SECRET_INPUTS, resolveInputs } from "../scripts/lib/inputs.mjs";
+import { SECRET_INPUTS, dropHeldSecrets, holdSecrets, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { localBaseEnv } from "../scripts/lib/local.mjs";
 import { parseDecision } from "../scripts/lib/adapters/decider-vercel-ai-gateway.mjs";
-import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
+import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunCause, triageGoal, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
-import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, queueDropBlock, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
+import { baseWaitBlock } from "../scripts/lib/base-wait.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/red-logs/${name}`, import.meta.url), "utf8");
@@ -967,7 +968,7 @@ test("#413: a red that may be the default branch's, whose same-failure judgement
   const limited = undecidedOnBase({ ...detail, jobs: [{ ...detail.jobs[0], baseUndecided: { cause: "outage", said: "x", limited: { kind: "usage" } } }] });
   assert.deepEqual([limited.cause, limited.limited], ["pendulum", { kind: "usage" }]);
   // validationLoop: the base's red and the unjudged one end the pass before its fix pass, on the red and on the rerun's.
-  assert.match(SESSION, /if \(allOnBase\(detail\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(detail\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};[\s\S]*?const ended = await fixPass\(lastFix\);/);
+  assert.match(SESSION, /if \(allOnBase\(based\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(based\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};[\s\S]*?const ended = await fixPass\(lastFix\);/);
   assert.match(SESSION, /if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(now\.detail\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};/);
 });
 
@@ -1002,9 +1003,10 @@ test("#727: red the same way on the base's probe, the stage ends waiting for the
   assert.equal(reason, "base failure: quality fails the same way on main@ccccccc (quality: same_failure 0.90, on its rerun there now); not this change");
   const wait = baseWaitOf(detail);
   assert.deepEqual(wait, { branch: "main", sha: "c".repeat(40), jobs: ["quality"] });
-  assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait, cause: "work" });
-  // validationLoop: the base's red ends the pass with its wait, before any fix pass.
-  assert.match(SESSION, /if \(allOnBase\(detail\)\) \{\s*const reason = baseFailureReason\(detail\);\s*const wait = baseWaitOf\(detail\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
+  assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait });
+  // validationLoop: the base's red ends the pass with its wait, before any fix pass; a red of the commands is read
+  // against the default branch's head for that same decision (#1103).
+  assert.match(SESSION, /const based = detail \?\? \(await commandsBase\(v\)\);[\s\S]{0,400}?if \(allOnBase\(based\)\) \{\s*const reason = baseFailureReason\(based\);\s*const wait = baseWaitOf\(based\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
 });
 
 test("#862: a red the default branch fails the same way ends waiting for it whatever triage reads, with no failure annotation (#964); triage only puts the probe after one fix pass, and a green probe is a fix pass", async () => {
@@ -1068,6 +1070,139 @@ test("#862: a red the default branch fails the same way ends waiting for it what
   // rerun, triage read it as the change's) reads the red as it stands with the probe, before the fresh pass or the Block.
   assert.match(SESSION, /const probeOf = \(v\) => \(\{ defer: \(r\) => probeDeferral\(\{ run: r, seen: \[handed, \.\.\.seen\], ask: [^\n]*?probed: probes,/);
   assert.match(SESSION, /if \(v\.unchanged\) \{[\s\S]{0,1200}?const standing = v\.unchanged\.fresh \? null : \(rerun \?\? \(last\?\.fromChecks && last\.failedRuns\?\.length \? last : null\)\);\s*const now = standing \? await redOf\(standing\) : null;[\s\S]{0,400}?if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,600}?baseFailure: reason, baseWait: wait \};[\s\S]*?freshPassDenied\(/);
+});
+
+// #1103: a red of the local validation commands, read against the same command's run on the default branch's head
+// (reds.mjs commandsDetail), each run a plain value as checkout.mjs runValidation gives it.
+const commandFailed = (text, code = 1) => ({ command: "npm test", ok: false, code, timedOut: false, output: text, full: text, lines: [] });
+const onMain = (run, sha = "c".repeat(40)) => ({ sha, runs: new Map([["npm test", commandRun(run)]]) });
+const viaTriage = (t) => async (a, b) => (await on(t.same(a, b), github())).value;
+
+test("#1103: a local command's red that the default branch's head fails the same way ends the stage waiting for that branch, with no fix pass and no Block", async () => {
+  // The red of 2026-12-12 as its stage recorded it: on the local route, beside a required check, one validation command
+  // exited 1 on the branch, not timed out, on a PR whose change did not touch the failing test; the same command exited
+  // 1 on the default branch's head. That stage spent a fix pass, which committed nothing, and Blocked as the work's.
+  const C = "c".repeat(40);
+  const output = fixture("node-test-assert.txt");
+  const decider = byQuestion({ same_failure: { verdict: "same_failure", confidence: 0.9 } });
+  const detail = await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(output), C), branch: "main", same: viaTriage(triage({ decider })) });
+  assert.equal(allOnBase(detail), true);
+  assert.equal(decider.asked.length, 1, "the same exit on both: the same-failure check judges, once");
+  const wait = baseWaitOf(detail);
+  assert.deepEqual(wait, { branch: "main", sha: C, jobs: ["npm test"], commands: true });
+  const exit = exitOf({ baseFailure: baseFailureReason(detail), baseWait: wait }, false);
+  assert.deepEqual([exit.exit, exit.baseWait], ["waiting", wait]);
+});
+
+test("#1103: a local command's red the default branch's head does not share is the change's, and goes to its fix pass", async () => {
+  const output = fixture("node-test-assert.txt");
+  const fixPass = (detail) => !allOnBase(detail) && undecidedOnBase(detail) === null;
+  const decider = byQuestion({ same_failure: { verdict: "different_failure", confidence: 0.9 } });
+  const same = viaTriage(triage({ decider }));
+  // The command passes on the default branch, or exits there with another code: structure tells, and no model is asked.
+  assert.equal(fixPass(await commandsDetail({ failures: [commandFailed(output)], base: onMain({ command: "npm test", ok: true, code: 0, timedOut: false, output: "" }), branch: "main", same })), true);
+  assert.equal(fixPass(await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(output, 2)), branch: "main", same })), true);
+  assert.equal(decider.asked.length, 0);
+  // Red there with the same exit, for another reason.
+  assert.equal(fixPass(await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(fixture("node-test-typeerror.txt"))), branch: "main", same })), true);
+  assert.equal(decider.asked.length, 1);
+});
+
+test("#1103: a same-failure check that gives no answer leaves a local command's red unjudged, Pendulum's and never the work's; with no such check it goes to the fix pass as before", async () => {
+  const output = fixture("node-test-assert.txt");
+  const red = { failures: [commandFailed(output)], base: onMain(commandFailed(output)), branch: "main" };
+  // The decision model gave no answer (its vendor erred): no fix pass, and the Block is not the work's.
+  const u = undecidedOnBase(await commandsDetail({ ...red, same: viaTriage(triage({ decider: byQuestion({}) })) }));
+  assert.equal(exitOf({ stalled: u.why, stalledCause: u.cause }).cause, "pendulum");
+  // No same-failure check at all (triage off): the same exit on both is not called the same failure.
+  const off = await commandsDetail(red);
+  assert.deepEqual([allOnBase(off), undecidedOnBase(off)], [false, null]);
+});
+
+test("#1103: a worker's own Question or Block stands over the default branch's red: the wait would mark its PR ready and hand it to review", () => {
+  const wait = { branch: "main", sha: "c".repeat(40), jobs: ["npm test"], commands: true };
+  const end = (record) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, record, validation: { passes: 1, green: false, baseFailure: "base failure", baseWait: wait } }).exit;
+  assert.deepEqual([end({ exit: "question", questions: ["Which format?"] }), end({ exit: "blocked", reason: "the host is denied" }), end({ exit: "delivered" })], ["question", "blocked", "waiting"]);
+});
+
+test("#1103: a command's red read as in a file the PR changes, or as one its Objective sets out to fix, is the change's own from then on, in every later stage of the pull request; one read only as caused by the change gets one fix pass first; any other runs the default branch", async () => {
+  // An Objective that is fixing the default branch's red still fails as the default branch does: read against it, the
+  // red would wait on the branch it is fixing, after a fix that was only partial as much as before any.
+  const red = { sha: "a".repeat(40), command: "npm test", window: fixture("node-test-assert.txt"), lines: [] };
+  const site = (verdict, confidence) => ({ verdict, confidence });
+  const files = github({ prFiles: ["test/sum.test.mjs"] });
+  const first = async (answers, seen = []) => {
+    const decider = byQuestion(answers);
+    const t = triage({ decider });
+    const why = await probeDeferral({ run: { name: red.command }, seen, ask: async () => (await on(t.commandBase(red), files)).value });
+    return [why === null ? "base" : "fix", decider.asked.map((a) => a.q), (await on(t.commandOwn([red.command]), files)).value];
+  };
+  // Neither the change's nor in it (the red of 2026-12-12): the default branch is run.
+  assert.deepEqual(await first({ red_cause: flaky(0.9), red_site: site("elsewhere", 0.9) }), ["base", ["red_cause", "red_site"], []]);
+  // In a file the PR changes, whatever its cause reads as (an edited test that fails on its timing): the change's own.
+  assert.deepEqual(await first({ red_cause: flaky(0.6), red_site: site("in_change", 0.99) }), ["fix", ["red_cause", "red_site"], [red.command]]);
+  // What the Objective sets out to fix, the failing test untouched (a fix in the source): the change's own.
+  assert.deepEqual(await first({ red_cause: flaky(0.6), red_site: site("in_goal", 0.9) }), ["fix", ["red_cause", "red_site"], [red.command]]);
+  // Caused by the change at the floor, in no such place (a red the default branch may share, on a change near it): the
+  // fix pass first, and the command is not the change's own.
+  assert.deepEqual(await first({ red_cause: change(0.8), red_site: site("elsewhere", 0.9) }), ["fix", ["red_cause", "red_site"], []]);
+  // Under the floor, or no answer: the default branch is run, and nothing is recorded.
+  assert.deepEqual(await first({ red_cause: change(0.5), red_site: site("in_goal", 0.3) }), ["base", ["red_cause", "red_site"], []]);
+  assert.equal((await first({}))[0], "base");
+  // A command not the change's own that the stage saw fail before: run on the default branch, nothing asked again.
+  assert.deepEqual(await first({ red_cause: change(0.9) }, [{ jobs: [{ name: red.command }] }]), ["base", [], []]);
+
+  // The record: written with the stage's progress comment, and read by the next stage's triage from the issue, for
+  // this pull request only. Nothing is asked again.
+  setSelf("pendulum-app[bot]");
+  try {
+    let kept = null;
+    const progress = Object.assign(async () => {}, { triage: (rec) => (kept = rec) });
+    await on(triage({ decider: byQuestion({ red_cause: flaky(0.6), red_site: site("in_change", 0.99) }), progress }).commandBase(red), files);
+    const issue = (s) => (s.read === "comments" ? [{ user: { login: "pendulum-app[bot]" }, body: `<!-- pendulum:1:progress:work:1 -->\n${triageMarker(kept)}` }] : files(s));
+    const later = byQuestion({});
+    assert.deepEqual((await on(triage({ decider: later }).commandOwn([red.command, "npm run lint"]), issue)).value, [red.command]);
+    assert.deepEqual((await on(triage({ decider: later, prNumber: 3 }).commandOwn([red.command]), issue)).value, [], "another pull request of the Objective (a restart's, a later part's) starts clean");
+    assert.equal(later.asked.length, 0);
+  } finally {
+    setSelf(null);
+  }
+});
+
+test("#1103: what a command's red is asked carries the Objective's goal, and no held secret from the command's output or the issue", async () => {
+  const secret = "sk-worker-secret-0123456789";
+  holdSecrets([secret]);
+  try {
+    const decider = byQuestion({ red_cause: flaky(0.9), red_site: { verdict: "elsewhere", confidence: 0.9 } });
+    const goal = triageGoal({ title: "The sum test passes", body: `## Acceptance\n- **A:** \`npm test\` is green with TOKEN=${secret}.\n- It prints the sum.\n` });
+    assert.deepEqual(goal, { title: "The sum test passes", entries: [`**A:** \`npm test\` is green with TOKEN=${secret}.`, "It prints the sum."] });
+    await on(triage({ decider, goal }).commandBase({ sha: "a".repeat(40), command: "npm test", window: `not ok 1 - calls the API\n  Authorization: Bearer ${secret}\n`, lines: [] }), github());
+    assert.deepEqual(decider.asked.map((a) => [a.q, a.input.includes(secret), a.input.includes(goal.title), a.input.includes(goal.entries[1])]), [["red_cause", false, true, true], ["red_site", false, true, true]]);
+  } finally {
+    dropHeldSecrets();
+  }
+});
+
+test("#1103: a red read as the default branch's, or as a flake, never Blocks as the work's: Pendulum's when it could not wait, the outage's when recording the wait met one", () => {
+  const wait = { branch: "main", sha: "c".repeat(40), jobs: ["npm test"], commands: true };
+  // Nothing to wait for on the default branch.
+  assert.equal(exitOf({ baseFailure: "base failure" }).cause, "pendulum");
+  // The wait could not be put in place (base-wait.mjs baseWaitEnd): Pendulum's; the step met an outage: the outage's,
+  // kept on the Block for the stage to end on (session.mjs outageFirst).
+  const waiting = () => exitOf({ baseFailure: "base failure", baseWait: wait }, false);
+  const mine = baseWaitBlock(waiting(), { ok: false, why: "not recorded", outage: null });
+  assert.deepEqual([mine.exit, mine.cause, mine.outage], ["blocked", "pendulum", undefined]);
+  const lost = new Error("down");
+  const theirs = baseWaitBlock(waiting(), { ok: false, why: "not recorded", outage: lost });
+  assert.deepEqual([theirs.exit, theirs.cause, theirs.outage], ["blocked", "outage", lost]);
+  // The merge queue's bound, on drops whose red was read as the default branch's or as a flake.
+  assert.deepEqual(["base", "flaky"].map((kind) => queueDropBlock({ drops: 3, codes: ["checks failed"], kinds: [kind] }).cause), ["pendulum", "pendulum"]);
+  // A red triage read as a flake, whose rerun GitHub refused and that its fix passes left red: the refusal's, as a red
+  // a fix pass left unchanged is (unchangedBlock): a rerun the token may not make is setup, any other failed rerun call
+  // an outage, also when the last fix pass made no progress; Pendulum's when no cause came with the refusal.
+  const refused = (r, more = {}) => exitOf({ passes: 2, triageRefused: refusedRerunText(r), triageRefusedCause: refusedRerunCause(r), ...more }).cause;
+  assert.deepEqual([refused({ status: 403, permission: true }), refused({ earlier: true }), refused({ status: 502 }), refused({ status: 404 }, { stalled: "no progress" })], ["setup", "setup", "outage", "setup"]);
+  assert.equal(exitOf({ passes: 2, triageRefused: "refused" }).cause, "pendulum");
 });
 
 test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {
