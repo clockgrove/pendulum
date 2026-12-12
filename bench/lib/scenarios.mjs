@@ -14,7 +14,6 @@ import { findFile, ghApi, ghGraphql } from "./gh.mjs";
 import { awaitUsage } from "./collect.mjs";
 import { parseUsageText, stageOf } from "../../plugin/scripts/lib/cost-join.mjs";
 import { finishMarker, readSummary } from "../../plugin/scripts/lib/finish-card.mjs";
-import { baseWaitRecord } from "../../plugin/scripts/lib/base-wait.mjs";
 import { findingClass, ledgerOfComment, marker } from "../../plugin/scripts/lib/logic.mjs";
 import { passKind } from "../../plugin/scripts/lib/usage.mjs";
 import { ledgerIn } from "../../plugin/scripts/lib/ledger.mjs";
@@ -1468,8 +1467,13 @@ export const SCENARIOS = [
           const pr = await c.waitFor(`the PR of #${n}`, () => c.prOf(n), { every: 15_000 });
           prs.push(pr);
           const wait = await c.waitFor(`a base-wait record on PR #${pr.number}`, async () => {
-            const rec = baseWaitRecord(await c.issueComments(pr.number), n);
-            if (rec) return rec;
+            // The record's own line (base-wait.mjs baseWaitBody), whoever the local loop writes as.
+            const mark = `<!-- pendulum:${n}:base-wait `;
+            const found = (await c.issueComments(pr.number)).find((x) => x.body.startsWith(mark));
+            if (found) {
+              const data = JSON.parse(found.body.slice(mark.length, found.body.indexOf(" -->")));
+              return { id: found.id, jobs: data.jobs || [], commands: data.commands === true };
+            }
             const v = await c.issue(n);
             return v.labels.includes(BLOCKED) ? { held: "blocked" } : v.labels.includes(QUESTION) ? { held: "question" } : v.state === "CLOSED" ? { held: "closed" } : null;
           }, { every: 20_000 });

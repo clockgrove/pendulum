@@ -410,9 +410,10 @@ const commandSide = (command, run, label) => ({ name: command, step: "", spots: 
  * values, `recorded` on one read from the machine's record: base-runs.mjs); `branch`: the default branch's name.
  * A command is the base's when its run there failed the same way. Structure says only that it did not: no run there, a
  * run that passed or timed out, or another exit code. What structure leaves open, `same` judges (triage.mjs openTriage
- * `same`, the check a required check's base failure gets; with none, sameByStructure: unjudged, never "another"): the
- * base's run is one independent red beside the head's (baseMatch, need 1). `there` on a command that is not the base's
- * says why. The commands after the first that is the change's are not judged: the red goes to its fix pass.
+ * `same`, the check a required check's base failure gets): the base's run is one independent red beside the head's
+ * (baseMatch, need 1). With no such check, a red there with the same exit is not called the same: the scratch clone the
+ * base runs in can fail a command for its own reasons (base-runs.mjs), and nothing else would tell that from the
+ * change's own red, so it goes to the fix pass as before. `there` on a command that is not the base's says why. The commands after the first that is the change's are not judged: the red goes to its fix pass.
  */
 export async function commandsDetail({ failures, base, branch, same = null }) {
   const at = `${branch}@${String(base.sha).slice(0, 7)}`;
@@ -428,8 +429,9 @@ export async function commandsDetail({ failures, base, branch, same = null }) {
     else if (there.ok) job.there = `passes on ${at}`;
     else if (head.timedOut || there.timedOut) job.there = `timed out ${there.timedOut ? `on ${at}` : "on the branch"}`;
     else if (there.code !== head.code) job.there = `exits ${there.code} on ${at}, ${head.code} on the branch`;
+    else if (!same) job.there = `fails on ${at} too, with no same-failure check to say whether the same way`;
     else {
-      const match = await baseMatch(commandSide(f.command, head, "on the branch's head"), [{ run: { conclusion: "failure" }, side: commandSide(f.command, there, `on ${at}`) }], same ?? sameByStructure, 1);
+      const match = await baseMatch(commandSide(f.command, head, "on the branch's head"), [{ run: { conclusion: "failure" }, side: commandSide(f.command, there, `on ${at}`) }], same, 1);
       if (match.base) job.base = { sha: base.sha, said: match.said, exact: match.exact, fresh: there.recorded ? "recorded" : "run" };
       else {
         job.baseUndecided = undecidedOf(match);

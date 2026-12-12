@@ -47,7 +47,8 @@ export function keepBaseRuns(file, sha, runs) {
  * record (`file`; `recorded` on those), else `run(missing)` now: the commands neither holds, run there once together
  * (resolving {results} as checkout.mjs runValidation gives them, or {skipped} with why it could not run them), said
  * first (`onRun(missing, sha)`). `ran`: the commands run now. A run that finished (passed, or failed with its exit) is
- * kept in both; one the stage's clock ended says nothing of the commit and is kept nowhere.
+ * kept in both. One its bound ended says nothing of the commit: the stage keeps it, so its next red does not run it
+ * again, and the machine's record does not. A default branch that could not be run (`skipped`) is kept by the stage too.
  */
 export async function baseRunsOf({ sha, commands, memo = new Map(), file = null, run, onRun = null }) {
   const key = (c) => `${sha}\n${c}`;
@@ -59,17 +60,21 @@ export async function baseRunsOf({ sha, commands, memo = new Map(), file = null,
   }
   const missing = commands.filter((c) => !runs.has(c));
   if (!missing.length) return { sha, runs, ran: [], skipped: null };
+  const unrun = `${sha}\n`;
+  if (memo.has(unrun)) return { sha, runs, ran: [], skipped: memo.get(unrun) };
   if (onRun) await onRun(missing, sha);
   const made = await run(missing);
-  if (made.skipped) return { sha, runs, ran: [], skipped: made.skipped };
+  if (made.skipped) {
+    memo.set(unrun, made.skipped);
+    return { sha, runs, ran: [], skipped: made.skipped };
+  }
   // What the file keeps of a failure is what a question would show of it: with the secrets Pendulum knows redacted.
   const finished = new Map();
   for (const r of made.results || []) {
     const kept = commandRun(r);
     runs.set(r.command, kept);
-    if (kept.timedOut) continue;
     memo.set(key(r.command), kept);
-    finished.set(r.command, redactSecrets(kept));
+    if (!kept.timedOut) finished.set(r.command, redactSecrets(kept));
   }
   if (file && finished.size) keepBaseRuns(file, sha, finished);
   return { sha, runs, ran: missing, skipped: null };

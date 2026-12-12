@@ -1107,13 +1107,21 @@ test("#1103: a local command's red the default branch's head does not share is t
   assert.equal(decider.asked.length, 1);
 });
 
-test("#1103: with no decision model, a local command red on the default branch's head with the same exit is unjudged: no fix pass, and never the work's Block", async () => {
+test("#1103: a same-failure check that gives no answer leaves a local command's red unjudged, Pendulum's and never the work's; with no such check it goes to the fix pass as before", async () => {
   const output = fixture("node-test-assert.txt");
-  const detail = await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(output)), branch: "main" });
-  assert.equal(allOnBase(detail), false);
-  const u = undecidedOnBase(detail);
-  assert.equal(u.cause, "pendulum");
+  const red = { failures: [commandFailed(output)], base: onMain(commandFailed(output)), branch: "main" };
+  // The decision model gave no answer (its vendor erred): no fix pass, and the Block is not the work's.
+  const u = undecidedOnBase(await commandsDetail({ ...red, same: viaTriage(triage({ decider: byQuestion({}) })) }));
   assert.equal(exitOf({ stalled: u.why, stalledCause: u.cause }).cause, "pendulum");
+  // No same-failure check at all (triage off): the same exit on both is not called the same failure.
+  const off = await commandsDetail(red);
+  assert.deepEqual([allOnBase(off), undecidedOnBase(off)], [false, null]);
+});
+
+test("#1103: a worker's own Question or Block stands over the default branch's red: the wait would mark its PR ready and hand it to review", () => {
+  const wait = { branch: "main", sha: "c".repeat(40), jobs: ["npm test"], commands: true };
+  const end = (record) => decideExit({ harness: { ok: true }, pr: { exists: true, draft: true, body: "" }, commits: 1, record, validation: { passes: 1, green: false, baseFailure: "base failure", baseWait: wait } }).exit;
+  assert.deepEqual([end({ exit: "question", questions: ["Which format?"] }), end({ exit: "blocked", reason: "the host is denied" }), end({ exit: "delivered" })], ["question", "blocked", "waiting"]);
 });
 
 test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {

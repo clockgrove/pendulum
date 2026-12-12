@@ -1359,8 +1359,14 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
     // Every failing job fails the same way on the default branch (reds.mjs): the base's, not this change's. The stage ends
     // waiting for those jobs to pass there (#727: a time-varying check fails the world, not a commit), not Blocked; the
     // caller records the wait (base-wait.mjs) and Blocks as before only when it cannot.
-    // Unproven entries hold first (#792): a wait would hand the PR to review once the base is green, past this record.
-    if (validation.baseFailure) return validation.baseWait ? unprovenBlocked(record, ciChecks) ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" } : { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+    // The worker's own Block or Question, and unproven entries (#792), hold first: a wait marks the PR ready and hands
+    // it to review once the base moves on, past that record (#1103: every stage that runs the commands can meet the
+    // default branch's red, so a worker that stopped to ask would never be answered).
+    if (validation.baseFailure) {
+      if (!validation.baseWait) return { exit: "blocked", reason: validation.baseFailure, cause: "work" };
+      const own = record?.exit === "blocked" ? workerBlocked(record) : (unprovenBlocked(record, ciChecks) ?? ((question !== undefined ? question : record?.exit === "question") ? openQuestion(record) : null));
+      return own ?? { exit: "waiting", reason: validation.baseFailure, baseWait: validation.baseWait, cause: "work" };
+    }
     // A required job GitHub never started (triage.mjs notStartedJobs): infrastructure, Blocked quoting GitHub's annotation.
     if (validation.notStarted) return { exit: "blocked", reason: validation.notStarted, cause: "outage" };
     // A wait that ended with no required check failed (triage.mjs checksNotStarted): no red at all, so never "validation red".

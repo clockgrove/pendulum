@@ -107,7 +107,7 @@ import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, fa
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
-import { allOnBase, baseFailureReason, baseWaitOf, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseWaitOf, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -2181,9 +2181,12 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // A red of the commands read against the default branch's head (#1103, reds.mjs commandsDetail): each failing
   // command's run there (`baseRuns`: this stage's own, the machine's record of that head, else run now, once), judged
   // by the required checks' same-failure check (triage's `same`). Null when nothing is read: no `baseRuns`, a red that
-  // is not the commands' (the regeneration check's), a command the stage's clock ended, less of the stage's time left
-  // than the commands took on the head (their run on the default branch takes as long: reds.mjs probeTarget's rule),
-  // or a default branch that could not be run. Such a red goes to its fix pass.
+  // is not the commands' (the regeneration check's), no same-failure check to ask (no triage, or triage off: a red
+  // there with the same exit could not be told from the change's own), a command the stage's clock ended, or a default
+  // branch that could not be run. Such a red goes to its fix pass. The run there is bounded as the required checks'
+  // probe is (reds.mjs BASE_PROBE_MS) and by half of what is left of the stage, so a red that proves the change's keeps
+  // at least as long for its fix pass; it is not started when that bound is under what the commands took on the head
+  // (reds.mjs probeTarget's rule). An outage it meets ends the stage as any does.
   const commandsBase = async (v) => {
     if (!baseRuns || !v.ofCommands || !v.failures?.length) return null;
     const names = v.failures.map((f) => f.command);
@@ -2191,18 +2194,20 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
       log(`${label} pass ${passes}: ${names.join(", ")} not read against ${baseRuns.branch}: ${why}`);
       return null;
     };
+    const same = triage?.off ? null : (triage?.same ?? null);
+    if (!same) return none("no same-failure check to ask (triage is off)");
     if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
-    const leftMs = remainingMs(deadlineAt);
-    if (leftMs < v.tookMs) return none(`${Math.round(leftMs / 60_000)} min of the stage is left, under the ${Math.round(v.tookMs / 60_000)} min the commands took on the branch`);
+    const boundMs = Math.min(BASE_PROBE_MS, remainingMs(deadlineAt) / 2);
+    if (boundMs < v.tookMs) return none(`${Math.round(boundMs / 60_000)} min is what its run there may take of the stage, under the ${Math.round(v.tookMs / 60_000)} min the commands took on the branch`);
     const onRun = async (missing, sha) => {
       const line = `${label} pass ${passes} red: running ${missing.join(", ")} on ${baseRuns.branch}@${sha.slice(0, 7)} to see whether ${missing.length > 1 ? "they fail" : "it fails"} the same way there`;
       log(line);
       if (onPhase) await onPhase(line, byChecks ? { step: "ci" } : { step: "commands", commands: commands.length });
     };
-    const base = await baseRuns.of({ commands: names, env, timeoutMs: Math.max(1000, leftMs), onRun }).catch((e) => ({ skipped: String(e?.message || e).slice(0, 160) }));
+    const base = await baseRuns.of({ commands: names, env, timeoutMs: Math.max(1000, boundMs), onRun });
     if (!base) return none("Pendulum's mirror names no commit of it");
     if (base.skipped) return none(base.skipped);
-    const read = await commandsDetail({ failures: v.failures, base, branch: baseRuns.branch, same: triage?.off ? null : (triage?.same ?? null) });
+    const read = await commandsDetail({ failures: v.failures, base, branch: baseRuns.branch, same });
     for (const j of read.jobs) if (j.there) log(`${label} pass ${passes}: ${j.name} ${j.there}`);
     return read;
   };
