@@ -23,7 +23,7 @@ import { CODEX_VERCEL_GATEWAY_ENV, PENDULUM_CONTROL_KEYS, PENDULUM_SECRET_KEYS, 
 import { SHELL_SECRETS_ENV, harnessShell } from "./worker-secrets.mjs";
 import { RELAYED_NAMES, RELAY_URL_ENV, STATE_DIR_ENV, activeRelay, addKeySpend, gatewayRefusalText } from "./gateway-relay.mjs";
 import { relayProbeCommand } from "./relay-shim.mjs";
-import { RELAY_PROXY_URL, bridged } from "./sandbox-proxy.mjs";
+import { BRIDGE_FAILED, RELAY_PROXY_URL, bridged } from "./sandbox-proxy.mjs";
 import { parked, stageStopSignal, stageStopped, stopping } from "./stop.mjs";
 import { harnessActivity } from "./logic.mjs";
 import { logTime, whenText } from "./clock.mjs";
@@ -1591,7 +1591,7 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   if (shimPath && !outer && !runner) childEnv.PATH = shimPath;
   // Behind the sandbox proxy, the harness starts after the bridge to it (sandbox-proxy.mjs PROXY_BRIDGE), in its own
   // namespace: inside srt locally, as the agent on a runner.
-  const [hCmd, hArgs] = proxied ? bridged({ socat: proxied.socat, port: proxied.proxyPort, socket: proxied.proxy.socketPath }, cmd, args) : [cmd, args];
+  const [hCmd, hArgs] = proxied ? bridged({ socat: proxied.socat, port: proxied.proxyPort, socket: proxied.proxy.socketPath, probe: proxied.probeId }, cmd, args) : [cmd, args];
   const [runCmd, runArgs] = outer ? ["srt", ["-s", outer, "--", "env", `TMPDIR=${outerTmp}`, ...(shimPath ? [`PATH=${shimPath}`] : []), hCmd, ...hArgs]] : runner && harness === "copilot" ? copilotLaunch(runner, cmd, args, childEnv.PATH) : runner ? runnerLaunch(runner, hCmd, hArgs, shimPath ?? childEnv.PATH) : [hCmd, hArgs];
   // Its stdout and stderr are files, never pipes (proc.mjs fileStdio): a pipe another process in the chain made
   // non-blocking (srt's Node does) crashed Codex on EAGAIN mid-pass (#2649).
@@ -1697,6 +1697,13 @@ async function runPass({ harness, model, prompt, maxUsd, resume, agent, cwd, env
   };
   // Local mode: the harness leads its own process group, named in the usage directory while it runs (proc.mjs exec `record`).
   const r = await launchOrEnd(metered, harness, model, label, execCmd, execArgs, { cwd, env: execEnv, input: stdin, timeoutMs, tee: eventsFile, echo: true, onLine: lines, idleMs, openItems: activity.open, answerStreams: !!HARNESS_DELTAS[harness], harnessHome: harnessHome(whichSync(cmd, childEnv) || cmd, childEnv), dropLine: HARNESS_DELTAS[harness] ? (l) => deltaLine(harness, l) : null, signal: subStop ? AbortSignal.any([signal, subStop.signal]) : signal, agentExtra, group: backend(env).name === "local", record: backend(env).name === "local" && eventsFile ? dirname(eventsFile) : null, fileStdio: true });
+  // The bridge to the sandbox proxy did not come up (PROXY_BRIDGE: socat gone, or the port answered as another relay):
+  // the harness never started, and the stage Blocks as on a forwarder that did not come up.
+  if (proxied && r.code === BRIDGE_FAILED && !String(r.stdout).trim()) {
+    await relay.endPass();
+    metered.end({ ...noRunUsage(harness, model), label, usd: 0, ok: false, noRun: true, error: "the sandbox proxy's bridge did not come up" });
+    throw new GitRefusal("relay", "the bridge to Pendulum's sandbox proxy did not come up in Claude Code's launch", { harness: "claude", local: !runner });
+  }
   // Stopped on a sub-agent's refusal: the refusal is the run's end, not a stop by Pendulum.
   if (subRefused && r.stopped && !signal.aborted) r.stopped = false;
   // Ended after its finished turn (SETTLE): the pass ended as that turn did, at the turn's end.

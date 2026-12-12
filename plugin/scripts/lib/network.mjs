@@ -626,17 +626,39 @@ export const pastKey = ({ origin, since }) => `${origin} ${since}`;
 /** Every ended outage of this machine's network this process keeps, as pastKey names them. */
 export const pastKeys = () => PAST.filter((p) => p.kind === "network").map(pastKey);
 
-// The addresses no probe of a set-up step connects to: loopback, private, link-local, carrier-grade NAT, unspecified and
-// unique-local ones (IPv4, IPv6, and IPv4 mapped into IPv6).
+// The addresses no probe of a set-up step, and no request through the sandbox proxy (sandbox-proxy.mjs), connects to:
+// loopback, private, link-local, carrier-grade NAT, unspecified, IETF protocol, benchmarking, multicast and reserved ones,
+// and unique-local and multicast IPv6. An IPv6 address that carries an IPv4 one (mapped, NAT64, 6to4) is checked as that.
 const PRIVATE = new BlockList();
-for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]]) PRIVATE.addSubnet(net, bits, "ipv4");
-for (const [net, bits] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10]]) PRIVATE.addSubnet(net, bits, "ipv6");
+for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]]) PRIVATE.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]]) PRIVATE.addSubnet(net, bits, "ipv6");
+// The IPv6 prefixes whose address carries an IPv4 one, and the bit offset it starts at: IPv4-mapped (::ffff:0:0/96),
+// NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+const CARRIERS = [["::ffff:0:0", 96, 96], ["64:ff9b::", 96, 96], ["2002::", 16, 16]].map(([net, bits, at]) => {
+  const list = new BlockList();
+  list.addSubnet(net, bits, "ipv6");
+  return { list, at };
+});
+/** An IPv6 address's sixteen bytes, a dotted IPv4 tail read as its two words. */
+const v6Bytes = (ip) => {
+  const dotted = /^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
+  const text = dotted ? `${dotted[1]}${((+dotted[2] << 8) | +dotted[3]).toString(16)}:${((+dotted[4] << 8) | +dotted[5]).toString(16)}` : ip;
+  const [head, tail] = text.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const words = tail === undefined ? h : [...h, ...Array(8 - h.length - t.length).fill("0"), ...t];
+  return words.flatMap((w) => [parseInt(w, 16) >> 8, parseInt(w, 16) & 255]);
+};
 /** Whether `address` (an IP) is one no probe connects to (PRIVATE). */
 export const privateAddress = (address) => {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
-  const ip = mapped || address;
-  const family = isIP(ip);
-  return family === 0 || PRIVATE.check(ip, family === 4 ? "ipv4" : "ipv6");
+  const family = isIP(address);
+  if (family === 0) return true;
+  if (family === 4) return PRIVATE.check(address, "ipv4");
+  if (PRIVATE.check(address, "ipv6")) return true;
+  const carrier = CARRIERS.find((c) => c.list.check(address, "ipv6"));
+  if (!carrier) return false;
+  const b = v6Bytes(address);
+  return PRIVATE.check(b.slice(carrier.at / 8, carrier.at / 8 + 4).join("."), "ipv4");
 };
 
 /**

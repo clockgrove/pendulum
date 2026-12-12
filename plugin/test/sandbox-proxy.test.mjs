@@ -7,7 +7,10 @@ import net from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RELAY_HOST, domainAllowed, openSandboxProxy } from "../scripts/lib/sandbox-proxy.mjs";
+import { spawn } from "node:child_process";
+import { BRIDGE_FAILED, RELAY_HOST, bridged, domainAllowed, openSandboxProxy } from "../scripts/lib/sandbox-proxy.mjs";
+import { RELAY_PING } from "../scripts/lib/gateway-relay.mjs";
+import { privateAddress } from "../scripts/lib/network.mjs";
 import { claudeLocalSettings } from "../scripts/lib/local.mjs";
 
 test("#1053 domainAllowed: exact names and `*.` subdomains, case and a trailing dot ignored", () => {
@@ -16,6 +19,11 @@ test("#1053 domainAllowed: exact names and `*.` subdomains, case and a trailing 
     ["example.com", "EXAMPLE.com.", "a.example.com", "ai-gateway.vercel.sh", "vercel.sh", "evil.com", "", RELAY_HOST].map((h) => domainAllowed(h, list)),
     [true, true, false, true, false, false, false, false],
   );
+});
+
+test("#1053 privateAddress: reserved ranges, and an IPv4 address an IPv6 one carries (mapped, NAT64, 6to4)", () => {
+  const cases = { "8.8.8.8": false, "198.19.0.1": true, "224.0.0.1": true, "240.0.0.1": true, "192.0.0.8": true, "2606:4700::1111": false, "::ffff:127.0.0.1": true, "::ffff:8.8.8.8": false, "64:ff9b::a00:1": true, "64:ff9b::8.8.8.8": false, "2002:7f00:1::": true, "2002:808:808::1": false, "ff02::1": true };
+  assert.deepEqual(Object.fromEntries(Object.keys(cases).map((a) => [a, privateAddress(a)])), cases);
 });
 
 test("#1053 Claude Code's settings name the proxy's port only when the stage relays a key", () => {
@@ -65,6 +73,60 @@ test("#1053 the proxy: the relay by its name, plain or tunnelled on port 80; not
   } finally {
     await proxy.close();
     relay.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A relay on `dir`/relay.sock that answers its ping with `id`, the proxy beside it, and their teardown. */
+async function stack(dir, id) {
+  const relay = http.createServer((req, res) => res.end(req.url === RELAY_PING ? `pendulum-relay ${id}\n` : "relay"));
+  await new Promise((r) => relay.listen(join(dir, "relay.sock"), r));
+  let counted = 0;
+  const proxy = await openSandboxProxy({ socketPath: join(dir, "proxy.sock"), relaySocket: join(dir, "relay.sock"), onRequest: () => (counted += 1) });
+  return { proxy, counted: () => counted, close: async () => (await proxy.close(), relay.close()) };
+}
+// Its exit, not its pipes' close: socat lives on in the group (a stage's own teardown kills the group), killed here.
+const runBridged = (wrap) =>
+  new Promise((done) => {
+    const p = spawn(wrap[0], wrap[1], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    let stdout = "";
+    p.stdout.on("data", (d) => (stdout += d));
+    p.on("exit", (code) => {
+      try {
+        process.kill(-p.pid);
+      } catch {}
+      done({ code, stdout });
+    });
+  });
+const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
+
+test("#1053 close() ends with a tunnel still open", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "proxy-"));
+  const s = await stack(dir, "x");
+  const c = net.connect({ path: s.proxy.socketPath }, () => c.write(`CONNECT ${RELAY_HOST}:80 HTTP/1.1\r\n\r\n`));
+  c.on("error", () => {});
+  await new Promise((r) => c.once("data", r));
+  await s.close();
+  assert.equal(c.destroyed || c.readableEnded || (await new Promise((r) => c.once("close", () => r(true)))), true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("#1053 the bridge runs the command only when its port answers as this stage's relay, its own check not counted", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "proxy-"));
+  const s = await stack(dir, "ours");
+  const port = await freePort();
+  try {
+    const ok = await runBridged(bridged({ socat: "socat", port, socket: s.proxy.socketPath, probe: "ours" }, "/bin/echo", ["ran"]));
+    // Another listener on the port: socat cannot bind it, and what answers is not this relay.
+    const other = net.createServer((c) => c.end("HTTP/1.0 200 OK\r\n\r\npendulum-relay theirs\n"));
+    await new Promise((r) => other.listen(port, "127.0.0.1", r));
+    const taken = await runBridged(bridged({ socat: "socat", port, socket: s.proxy.socketPath, probe: "ours" }, "/bin/echo", ["ran"]));
+    other.close();
+    const noSocat = await runBridged(bridged({ socat: "/nonexistent/socat", port, socket: s.proxy.socketPath, probe: "ours" }, "/bin/echo", ["ran"]));
+    assert.deepEqual([ok, taken, noSocat].map((r) => [r.code, r.stdout.trim()]), [[0, "ran"], [BRIDGE_FAILED, ""], [BRIDGE_FAILED, ""]]);
+    assert.equal(s.counted(), 0);
+  } finally {
+    await s.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
