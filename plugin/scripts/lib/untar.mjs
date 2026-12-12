@@ -100,15 +100,15 @@ process.stdin.on("end", () => { if (!ended || cur) fail("the archive is cut shor
 `;
 
 /**
- * Unpack `tar` (a Buffer of an archive Pendulum made) into `dest` as the agent: the command runs in the agent's
- * confinement through `wrap` (backend.mjs sandbox.git, as Pendulum's other git-side work does), else through proc.mjs
- * exec's own rule (a `cwd` in the agent's home). `keep`: leave a file already there. Returns exec's result: code 0 when
- * done; a run past `timeoutMs` is stopped.
+ * Unpack `tar` (a Buffer of an archive Pendulum made, or a stream of one) into `dest` as the agent: the command runs in
+ * the agent's confinement through `wrap` (backend.mjs sandbox.git, as Pendulum's other git-side work does), else through
+ * proc.mjs exec's own rule (a `cwd` in the agent's home). `keep`: leave a file already there. Returns exec's result: code
+ * 0 when done; a run past `timeoutMs`, or once `signal` aborts, is stopped.
  */
-export const untarAsAgent = (tar, dest, { cwd, env, keep = false, timeoutMs = 120_000, wrap = null } = {}) => {
+export const untarAsAgent = (tar, dest, { cwd, env, keep = false, timeoutMs = 120_000, wrap = null, signal = null } = {}) => {
   const inner = [process.execPath, "-e", UNTAR, dest, keep ? "1" : "0"];
   const [cmd, args] = wrap ? wrap(inner) : [inner[0], inner.slice(1)];
-  return exec(cmd, args, { cwd, env, input: tar, timeoutMs });
+  return exec(cmd, args, { cwd, env, input: tar, timeoutMs, signal });
 };
 
 /**

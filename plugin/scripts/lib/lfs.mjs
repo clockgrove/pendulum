@@ -34,6 +34,15 @@ export async function lfsVersion(env = process.env) {
 export const LFS_FETCH_WARN_BYTES = 200e6;
 
 /**
+ * What an agent's Git LFS requests (lfs-request.mjs, outbox.mjs lfsOnRequest) may bring into one stage, which `--large`
+ * does not lift: the matched files' size per request and per stage, and the number of requests per stage. Each request
+ * is made at the agent's word and lands on this machine's disk (the shared store, then the checkout) beside other
+ * stages'; media a task needs past these belongs in the repository's `.lfsconfig`, handed over at setup. Set here, on
+ * Pendulum's side: nothing the agent writes changes them.
+ */
+export const LFS_REQUEST_CEILING = Object.freeze({ requestBytes: 2e9, stageBytes: 4e9, requests: 64 });
+
+/**
  * What the `.lfsconfig` at commit `rev` declares for a default fetch (#1074): {include, exclude}, the values of
  * `lfs.fetchinclude` and `lfs.fetchexclude`, "" for one it does not set. Read by git from the commit (`git config
  * --blob`), never from a working tree, and only those two keys. `git(args)` runs git in the repository.

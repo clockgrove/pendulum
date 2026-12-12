@@ -435,18 +435,22 @@ if (op === "write") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
 } else if (op === "take" && isDir(dir)) {
   // The agent's Git LFS requests (lfs-request.mjs): each regular file named req-<16 hex>, under the cap, read without
-  // following a link and removed, at most eight at a time.
+  // following a link and removed, at most eight at a time. Any other req- name that is not a directory is removed
+  // unread; a directory is left alone. A name that cannot be removed fails no other request.
+  const drop = (file) => { try { fs.unlinkSync(file); } catch {} };
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (Object.keys(out).length >= 8 || !/^req-[0-9a-f]{16}$/.test(e.name)) continue;
+    if (Object.keys(out).length >= 8) break;
+    if (!e.name.startsWith("req-") || e.isDirectory()) continue;
     const file = path.join(dir, e.name);
+    if (!/^req-[0-9a-f]{16}$/.test(e.name)) { drop(file); continue; }
     let fd;
-    try { fd = fs.openSync(file, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); } catch { fs.rmSync(file, { force: true }); continue; }
+    try { fd = fs.openSync(file, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); } catch { drop(file); continue; }
     try {
       const st = fs.fstatSync(fd);
       if (st.isFile() && st.size <= 16384) out[e.name] = fs.readFileSync(fd, "utf8");
-    } finally {
+    } catch {} finally {
       fs.closeSync(fd);
-      fs.rmSync(file, { force: true });
+      drop(file);
     }
   }
 } else if (op === "clear") {

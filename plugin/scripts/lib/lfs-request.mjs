@@ -4,7 +4,7 @@
 // its trusted side, reads the request through the agent's sandbox (handoff.mjs lfsTake), downloads the matching objects
 // with its own token into the machine's store, hands them to the checkout as every Git LFS hand-over is (outbox.mjs
 // lfsOnRequest), and answers in a file the helper reads. The helper then checks the files out. No token, no new host.
-import { readdirSync } from "node:fs";
+import { lstat, opendir } from "node:fs/promises";
 import { LFS_FETCH_WARN_BYTES } from "./lfs.mjs";
 import { lfsPut, lfsTake } from "./handoff.mjs";
 import { log } from "./inputs.mjs";
@@ -13,7 +13,10 @@ import { log } from "./inputs.mjs";
  * The bounds on one request: patterns, a pattern's length, all patterns' length together (they reach git-lfs as one
  * argument, far below the kernel's argument limit), the request file's size.
  */
-export const LFS_REQUEST = Object.freeze({ patterns: 32, length: 512, total: 4096, bytes: 16384 });
+export const LFS_REQUEST = Object.freeze({ patterns: 32, length: 512, total: 4096, bytes: 16384, stars: 4 });
+
+/** A request file's name: the helper's random id. */
+const REQUEST_NAME = /^req-[0-9a-f]{16}$/;
 
 /** The helper's file name in $PENDULUM_LFS. */
 export const LFS_HELPER_NAME = "pendulum-lfs";
@@ -21,7 +24,8 @@ export const LFS_HELPER_NAME = "pendulum-lfs";
 /**
  * Why `p` is not a pattern a request may carry, or "" when it is: a git-lfs path pattern (as in .lfsconfig) inside the
  * repository, so no comma (git-lfs's list separator), no control character, no leading `-` (an option) or `/`, no `..`
- * segment, and at most LFS_REQUEST.length characters.
+ * segment, at most LFS_REQUEST.length characters, and at most LFS_REQUEST.stars runs of `*`: git-lfs's matcher takes
+ * exponential time on repeated wildcards (`*a` ten times then `b` against a long name ran past a minute, #1085).
  */
 export function patternFault(p) {
   if (typeof p !== "string" || !p.trim()) return "an empty pattern";
@@ -29,6 +33,7 @@ export function patternFault(p) {
   // The format's own characters: git-lfs's list separator, a control character, a leading option dash or root slash.
   if (/^[-/]|[\x00-\x1f\x7f,]/.test(p)) return "a comma, a control character, or a leading - or /";
   if (p.split(/[\\/]/).includes("..")) return "a .. segment";
+  if ((p.match(/\*+/g) || []).length > LFS_REQUEST.stars) return `more than ${LFS_REQUEST.stars} runs of *`;
   return "";
 }
 
@@ -53,8 +58,10 @@ export function parseLfsRequest(text, name = "") {
 /**
  * The helper, run by the agent as `sh "$PENDULUM_LFS/pendulum-lfs" [--large] <pattern>...`: one request file (a random
  * id, written whole then renamed: concurrent sub-agents each have their own), then one blocking wait for the answer,
- * with a progress line at most every 30 s; then `git lfs checkout` of the patterns. Exit 0 done, 2 not a request, 3
- * refused, 4 no answer. Where no stage listens ($PENDULUM_LFS unset: an in-session run), it names the plain command.
+ * with a progress line at most every 30 s; then `git lfs checkout` of the patterns. Its wait is bounded: 90 s for the
+ * first word, an hour in all. Exit 0 done, 2 not a request, 3 refused, 4 no answer. Where no stage listens
+ * ($PENDULUM_LFS unset: an in-session run), it names the plain command; inside a stage ($PENDULUM_ISSUE set) whose
+ * hand-off directory is gone, it says so.
  */
 export const LFS_HELPER = `#!/bin/sh
 # Pendulum: bring in Git LFS files this checkout's .lfsconfig leaves out (pointer files). No credential is needed here.
@@ -62,7 +69,10 @@ export const LFS_HELPER = `#!/bin/sh
 large=-
 [ "$1" = "--large" ] && { large=large; shift; }
 [ $# -gt 0 ] || { echo "usage: pendulum-lfs [--large] <pattern>..." >&2; exit 2; }
-[ -n "$PENDULUM_LFS" ] && [ -d "$PENDULUM_LFS" ] || { echo "pendulum-lfs: no Pendulum stage listens here; run: git lfs pull -I '<pattern>' -X ''" >&2; exit 2; }
+if [ -z "$PENDULUM_LFS" ] || [ ! -d "$PENDULUM_LFS" ]; then
+  [ -n "$PENDULUM_ISSUE" ] && { echo "pendulum-lfs: this stage's hand-off directory (\$PENDULUM_LFS) is gone, so no request reaches Pendulum; the files stay pointers" >&2; exit 4; }
+  echo "pendulum-lfs: no Pendulum stage listens here; run: git lfs pull -I '<pattern>' -X ''" >&2; exit 2
+fi
 for p in "$@"; do
   case "$p" in *,*|-*|/*|..|../*|*/..|*/../*) echo "pendulum-lfs: not a pattern inside the repository: $p" >&2; exit 2 ;; esac
 done
@@ -93,6 +103,7 @@ while :; do
     received) ;;
     *) [ "$waited" -ge 90 ] && { rm -f "$PENDULUM_LFS/req-$id"; echo "pendulum-lfs: Pendulum did not answer in 90 s; the files stay pointers" >&2; exit 4; } ;;
   esac
+  [ "$waited" -ge 3600 ] && { echo "pendulum-lfs: no answer within an hour; the files stay pointers" >&2; exit 4; }
   sleep 1; waited=$((waited + 1))
 done
 `;
@@ -111,16 +122,30 @@ export const LFS_LISTEN_MS = Object.freeze({ host: 1_000, sandbox: 10_000 });
  */
 export async function lfsListener({ dir, env, fetch, onDone = null, io = { take: lfsTake, put: lfsPut }, listMs = LFS_LISTEN_MS }) {
   const records = [];
+  // stop() ends a request in flight: its git-lfs runs and its download (outbox.mjs lfsOnRequest `signal`).
+  const ending = new AbortController();
   const answer = (id, line) => io.put(dir, { [`ans-${id}`]: { text: `${line}\n` } }, env).catch((e) => log(`Git LFS request ${id}: answer not written (${String(e?.message || e).slice(0, 120)})`));
   await io.put(dir, { [LFS_HELPER_NAME]: { text: LFS_HELPER, mode: 0o755 } }, env);
-  const hostSees = () => {
+  // Whether a request file is there, from Pendulum's side: the directory itself, never a link the agent put in its
+  // place (that would answer for a directory of Pendulum's choosing), listed without blocking and only up to the first
+  // request; null when Pendulum's user cannot list it (a runner: read through the sandbox instead).
+  const hostSees = async () => {
     try {
-      return readdirSync(dir).some((n) => n.startsWith("req-"));
+      const at = await lstat(dir);
+      if (!at.isDirectory()) return false;
+      let seen = false;
+      for await (const e of await opendir(dir)) {
+        if (!e.isFile() || !REQUEST_NAME.test(e.name)) continue;
+        seen = true;
+        break;
+      }
+      const now = await lstat(dir);
+      return seen && now.isDirectory() && now.ino === at.ino && now.dev === at.dev;
     } catch (e) {
       return e.code === "ENOENT" ? false : null;
     }
   };
-  let host = hostSees() !== null;
+  let host = (await hostSees()) !== null;
   let stopped = false;
   let timer = null;
   let busy = false;
@@ -139,7 +164,11 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io = { take:
       told = Date.now();
       say(`progress ${doneBytes} ${totalBytes}`);
     };
-    const got = await fetch(req.patterns, { large: req.large, onProgress }).catch((e) => ({ outcome: "refused", reason: `the download failed (${String(e?.message || e).slice(0, 200)})`, files: 0, bytes: 0, downloadBytes: 0 }));
+    // The error's own words (machine paths) stay in Pendulum's log; the agent and result.json get the plain fact.
+    const got = await fetch(req.patterns, { large: req.large, onProgress, signal: ending.signal }).catch((e) => {
+      log(`Git LFS request ${req.id}: ${String(e?.message || e).slice(0, 200)}`);
+      return { outcome: "refused", reason: "the download failed", files: 0, bytes: 0, downloadBytes: 0 };
+    });
     const record = { at: new Date(t0).toISOString(), patterns: req.patterns, large: req.large, outcome: got.outcome, reason: got.reason || "", files: got.files, bytes: got.bytes, downloadBytes: got.downloadBytes, ms: Date.now() - t0 };
     records.push(record);
     log(`Git LFS request ${req.patterns.join(" ")}: ${got.outcome}${got.reason ? ` (${got.reason})` : ""}; ${got.files} file(s), ${got.downloadBytes} bytes downloaded`);
@@ -155,7 +184,7 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io = { take:
     if (stopped || busy) return;
     busy = true;
     try {
-      const seen = host ? hostSees() : true;
+      const seen = host ? await hostSees() : true;
       if (seen === null) host = false;
       if (seen) for (const [name, text] of Object.entries(await io.take(dir, env))) if (!stopped) await serve(name, text);
     } catch (e) {
@@ -174,6 +203,7 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io = { take:
     records: () => records.slice(),
     stop: () => {
       stopped = true;
+      ending.abort();
       if (timer) clearTimeout(timer);
     },
     /** Look now (tests). */
@@ -185,7 +215,7 @@ export async function lfsListener({ dir, env, fetch, onDone = null, io = { take:
 export function lfsCardNote(left) {
   if (!left?.files) return "";
   const mb = Math.max(1, Math.round(left.bytes / 1048576));
-  return `\n\nThis repository's \`.lfsconfig\` leaves ${left.files} Git LFS file(s) (${mb} MB) out of your checkout: they are pointer files. When the task reads one, bring it in with one command and let it finish: \`sh "$PENDULUM_LFS/pendulum-lfs" '<pattern>'\`, patterns as in \`.lfsconfig\` (such as \`bench/images/**\`); past ${Math.round(LFS_FETCH_WARN_BYTES / 1e6)} MB it asks for \`--large\`. \`git lfs pull\` has no credential here.`;
+  return `\n\nThis repository's \`.lfsconfig\` leaves ${left.files} Git LFS file(s) (${mb} MB) out of your checkout: they are pointer files. When the task reads one, bring it in with Pendulum's helper, the supported way here, and let it finish: \`sh "$PENDULUM_LFS/pendulum-lfs" '<pattern>'\`, patterns as in \`.lfsconfig\` (such as \`bench/images/**\`); past ${Math.round(LFS_FETCH_WARN_BYTES / 1e6)} MB it asks for \`--large\`.`;
 }
 
 /**
@@ -202,7 +232,8 @@ export async function openLfsRequests({ io, env, outbox, progress = null, deadli
       fetch: (patterns, opts) => outbox.lfsOnRequest(patterns, { ...opts, timeoutMs: Number.isFinite(deadlineAt) ? Math.max(1, deadlineAt - Date.now()) : undefined }),
       onDone: (r) => {
         if (r.outcome !== "done" || !progress) return;
-        progress(`Git LFS files fetched on request: ${r.patterns.join(" ")}; ${r.files} file(s), ${r.downloadBytes} bytes downloaded`, { step, aside: true, pass: false, lfsAsked: r.files, lfsDone: r.downloadBytes, lfsTotal: r.downloadBytes })?.catch?.(() => {});
+        // Counts only: the agent's patterns never reach the GitHub comment this line is part of.
+        progress(`Git LFS files fetched on request: ${r.files} file(s), ${r.downloadBytes} bytes downloaded`, { step, aside: true, pass: false, lfsAsked: r.files, lfsDone: r.downloadBytes, lfsTotal: r.downloadBytes })?.catch?.(() => {});
       },
     });
   } catch (e) {

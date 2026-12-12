@@ -21,7 +21,7 @@ test("#1074 a Git LFS request is a list of patterns inside the repository, refus
   // A file whose name and id disagree, or whose first line is not a request's, has no id to answer.
   assert.equal(parseLfsRequest(req(["a/**"]), "req-ffffffffffffffff").id, null);
   assert.equal(parseLfsRequest("2 x -\na/**\n").id, null);
-  for (const lines of [[], ["a,b"], ["-X"], ["/etc/**"], ["a/../../x"], [".."], ["a\tb"], ["x".repeat(LFS_REQUEST.length + 1)], Array.from({ length: LFS_REQUEST.patterns + 1 }, (_, i) => `d${i}/**`)]) {
+  for (const lines of [[], ["a,b"], ["-X"], ["/etc/**"], ["a/../../x"], [".."], ["a\tb"], ["x".repeat(LFS_REQUEST.length + 1)], ["*a*a*a*a*ab"], Array.from({ length: LFS_REQUEST.patterns + 1 }, (_, i) => `d${i}/**`)]) {
     const r = parseLfsRequest(req(lines));
     assert.equal(r.id, ID, JSON.stringify(lines));
     assert.equal(typeof r.refused, "string", JSON.stringify(lines));
@@ -81,6 +81,10 @@ test("#1074 lfsOnRequest brings the left-out files a pattern names, through the 
   const big = await s.box.lfsOnRequest(["bench/two/**"], { limit: 1000 });
   assert.deepEqual({ outcome: big.outcome, downloadBytes: big.downloadBytes }, { outcome: "refused", downloadBytes: 4000 });
   assert.equal(existsSync(at(join(store, "objects"), files.z.oid)), false);
+  // Past the ceiling --large does not lift, and once the stage's listener stops: refused, nothing moves.
+  assert.equal((await s.box.lfsOnRequest(["bench/two/**"], { large: true, ceiling: { requestBytes: 1000, stageBytes: 1e9, requests: 64 } })).outcome, "refused");
+  assert.equal((await s.box.lfsOnRequest(["bench/two/**"], { large: true, signal: AbortSignal.abort() })).outcome, "refused");
+  assert.equal(existsSync(at(join(store, "objects"), files.z.oid)), false);
   assert.equal((await s.box.lfsOnRequest(["bench/two/**"], { limit: 1000, large: true })).outcome, "done");
   // A second stage asks for the same folder: the store has it, origin is not asked.
   const two = await stage("two");
@@ -113,6 +117,9 @@ test("#1074 the helper asks, waits for Pendulum's answer and checks the files ou
   try {
     assert.equal(readFileSync(join(dirs.lfs, LFS_HELPER_NAME), "utf8"), LFS_HELPER);
     const agent = { ...env, ...dirs.env };
+    // A directory and a stray file under request-like names fail no request; the stray file goes.
+    mkdirSync(join(dirs.lfs, "req-0123456789abcdef"));
+    writeFileSync(join(dirs.lfs, "req-stray"), "x");
     // Two sub-agents at once, one request each.
     const [one, two] = await Promise.all([helper(dirs.lfs, s.work, ["bench/one/**"], agent), helper(dirs.lfs, s.work, ["bench/two/**"], agent)]);
     assert.equal(one.code, 0, one.err);
@@ -123,8 +130,9 @@ test("#1074 the helper asks, waits for Pendulum's answer and checks the files ou
     assert.equal((await helper(dirs.lfs, s.work, ["nowhere/**"], agent)).code, 3);
     assert.equal((await helper(dirs.lfs, s.work, ["../x"], agent)).code, 2);
     assert.equal((await helper(dirs.lfs, s.work, ["a/**"], { ...env, PENDULUM_LFS: "" })).code, 2);
+    assert.equal((await helper(dirs.lfs, s.work, ["a/**"], { ...env, PENDULUM_LFS: join(dirs.lfs, "gone"), PENDULUM_ISSUE: "1" })).code, 4);
     assert.deepEqual(listener.records().map((x) => `${x.patterns.join(" ")} ${x.outcome}`).sort(), ["bench/one/** done", "bench/two/** done", "nowhere/** refused"]);
-    assert.deepEqual(readdirSync(dirs.lfs), [LFS_HELPER_NAME]);
+    assert.deepEqual(readdirSync(dirs.lfs).sort(), [LFS_HELPER_NAME, "req-0123456789abcdef"]);
   } finally {
     listener.stop();
   }

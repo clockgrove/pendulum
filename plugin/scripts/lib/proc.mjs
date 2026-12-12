@@ -675,7 +675,9 @@ function execOnce(cmd, args, { cwd, env, input, timeoutMs, tee, echo = false, en
     });
     // A child that exits before draining a large prompt raises EPIPE on stdin; that is its exit code's story, not ours.
     child.stdin.on("error", () => {});
-    if (input !== undefined) child.stdin.end(input);
+    // A stream (an archive being made) is piped as it comes; anything else is written whole.
+    if (typeof input?.pipe === "function") input.pipe(child.stdin);
+    else if (input !== undefined) child.stdin.end(input);
     else child.stdin.end();
   });
 }
