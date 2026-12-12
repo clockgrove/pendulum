@@ -162,6 +162,9 @@ test("no workflow Pendulum renders reads a secret by a computed name, so GitHub 
       assert.deepEqual(workflowSecretChecks(text).filter((c) => c.status !== "PASS"), [], at);
     }
   }
+  // A review job rendered before a reviewer on its own harness got an account (#1077): doctor names the re-render.
+  const before = rendered({ accounts: ACCOUNTS }).replace(/\n\s*reviewer_account: [^\n]*/, "");
+  assert.deepEqual(workflowSecretChecks(before).filter((c) => c.status !== "PASS").map((c) => [c.name, c.status]), [["review accounts", "WARN"]]);
 });
 
 test("with no accounts declared, the rendered workflow names exactly v0.9.32's secrets, each stage's credentials by their usual names (#351)", () => {

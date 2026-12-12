@@ -387,6 +387,12 @@ const PIN_FIX = "Apply one `pendulum:account:<name>` naming an account of this O
 /** A usage limit or quota that Blocked it with no reset reported (`limitRefused`) is a refusal too, never a served pass. */
 const servedPass = (r) => !r.usageLimit && !r.limitRefused && [r.tokens?.output, r.aiCredits, r.premiumRequests].some((v) => Number(v) > 0);
 /**
+ * servedPass for a stage's own account (`harness`, the work's): with a reviewer on its own harness (#1077, the record's
+ * `reviewer`), its served passes past the reviewer's, and no usage limit of the work's harness ended or Blocked it.
+ */
+const workServed = (r, harness) => (r.reviewer ? Number(r.servedPasses) - (Number(r.reviewer.servedPasses) || 0) > 0 && !harnessLimited(r, harness) : servedPass(r));
+const harnessLimited = (r, harness) => [r.usageLimit, r.limitRefused].some((x) => x && (x.harness ?? harness) === harness);
+/**
  * Whether a probe's record (harness.mjs runDecision) shows an answer its provider served: the harness exited clean
  * with a result of its own (Claude Code's `result` event, read as `subtype`: a stream with none takes its last line
  * for one), not ended by Pendulum, and with output or credits (servedPass: a synthetic result reports none).
@@ -1566,7 +1572,9 @@ export class Local {
     await (read.prime ?? primeWriters)(this.repo, this.opts, { maintainers: resolveInputs({ args, env }).maintainers });
     // The reviewer's account, read once for whichever reviewer harness the choice asks about (reviewerAccount).
     const seen = new Map();
-    const reviewerOn = (h) => (seen.has(h) ? seen.get(h) : seen.set(h, this.reviewerAccount(h)).get(h));
+    // `model`: the reviewer's resolved model once the choice is read (a label's or the harness's default); the default
+    // harness's readiness check, before it, weighs that harness's default reviewer model.
+    const reviewerOn = (h, model = null) => (seen.has(h) ? seen.get(h) : seen.set(h, this.reviewerAccount(h, model)).get(h));
     // Pendulum's default reviewer harness only on an account that is ready, not held and a subscription login (#1050).
     const chosen = await objectiveInputs({ repo: this.repo, issue, args, env, opts: this.opts, gh: read, ...(stage === "review" ? { ready: (h) => !!reviewerOn(h).account && !reviewerOn(h).held && reviewerOn(h).subscription } : {}) });
     if (!chosen.ok) return chosen;
@@ -1574,7 +1582,7 @@ export class Local {
     let reviewer = null;
     if (stage === "review" && chosen.inputs.reviewerHarness !== harness) {
       const h = chosen.inputs.reviewerHarness;
-      const r = reviewerOn(h);
+      const r = reviewerOn(h, chosen.inputs.reviewerModel || null);
       if (!r.account) {
         log(`#${issue}: ${h} cannot run here for the reviewer: ${r.problem}`);
         return { ok: false, reason: `local mode on this machine cannot run ${h}, which this Objective's reviewer harness asks for; the loop's log names what is missing`, fix: "Set that harness up on this machine (doctor.mjs --local with PENDULUM_HARNESS set to it names what is missing) and resume through Draft, or set the reviewer harness to one this machine runs." };
@@ -1629,11 +1637,11 @@ export class Local {
    * (`held`: its usage-limit hold's end, else null; `subscription`: its credential is a subscription login,
    * harness.mjs subscriptionCredential) or {problem}, a line for this machine's log alone.
    */
-  reviewerAccount(harness) {
+  reviewerAccount(harness, model = null) {
     try {
       let account = this.accountFor(harness);
       if (this.auto) {
-        const pick = this.autoAccount(harness, { models: [MODEL_DEFAULTS[harness]?.reviewer_model].filter(Boolean) });
+        const pick = this.autoAccount(harness, { models: [model || MODEL_DEFAULTS[harness]?.reviewer_model].filter(Boolean) });
         if (!pick.account) return { problem: `none of its accounts is ready (${pick.unready.map((u) => u.name).join(", ")})` };
         account = pick.account;
       }
@@ -2310,11 +2318,13 @@ export class Local {
     // The reviewer's account (#1050), when the reviewer runs on another harness: held by its usage limit, the stage pauses
     // on it as on the work's (a reviewer harness a label or setting names; Pendulum's default one gave way already).
     const reviewerHold = runs.reviewer ? this.holdOf(runs.reviewer.account) : null;
-    const reviewerUntil = reviewerHold ? this.limitUntil(reviewerHold) : null;
+    // Automatic choice picks the reviewer's account whenever it is on (reviewerAccount): a no-reset limit's guess holds it too.
+    const reviewerUntil = reviewerHold ? this.limitUntil(reviewerHold, { guess: !!this.auto }) : null;
     if (reviewerUntil !== null) {
       rmSync(usageDir, { recursive: true, force: true });
-      this.saidLimit(runs.reviewer.harness, runs.reviewer.account.name, reviewerHold, reviewerUntil, false);
-      return { code: null, exit: "paused", usd: null, usageDir: null, stage: name, account: runs.reviewer.account.name, hold: reviewerHold, pinned: false, pin: null, usageLimit: { harness: runs.reviewer.harness, reset: new Date(reviewerUntil).toISOString(), since: new Date((this.clock ?? Date.now)()).toISOString(), held: true } };
+      const guessed = reviewerUntil !== this.limitUntil(reviewerHold);
+      this.saidLimit(runs.reviewer.harness, runs.reviewer.account.name, reviewerHold, reviewerUntil, guessed);
+      return { code: null, exit: "paused", usd: null, usageDir: null, stage: name, account: runs.reviewer.account.name, hold: reviewerHold, pinned: false, pin: null, usageLimit: { harness: runs.reviewer.harness, reset: new Date(reviewerUntil).toISOString(), since: new Date((this.clock ?? Date.now)()).toISOString(), held: true, ...(guessed ? { guessed: true } : {}) } };
     }
     if (runs.auto) log(`#${issue}: the ${name} stage runs on ${limitName(runs.harness, account)}, chosen automatically`);
     if (runs.reviewer) log(`#${issue}: the ${name} stage's reviewer runs on ${limitName(runs.reviewer.harness, runs.reviewer.account.name)}`);
@@ -2443,7 +2453,7 @@ export class Local {
           dropStage();
           // A pass on its account completed (the provider served it, and no usage limit ended it): its back-off streak ends,
           // when the stage started after the newest limit met there (holds.mjs served).
-          if (runs.account && result && servedPass(result)) this.holdStore(hold).served({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), started });
+          if (runs.account && result && workServed(result, runs.harness)) this.holdStore(hold).served({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), started });
           // The provider's quota reading for the account (session.mjs writeUsage `quota`): kept with the machine's holds,
           // for every serve's automatic account choice (#391); only the stage's own harness's.
           if (runs.account && result?.quota?.windows && result.quota.harness === runs.harness) this.holdStore(hold).reading({ harness: runs.harness, account: hold.key, now: (this.clock ?? Date.now)(), windows: result.quota.windows });

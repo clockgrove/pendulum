@@ -2868,7 +2868,7 @@ export function cacheWarmUntil(records = []) {
  * output is no pass, and Pendulum reads no quota from one), no usage limit or refusal ending it, and no quota reading
  * reported: the account's harness or credential reports none (holds.mjs silent).
  */
-export const servedSilent = (r) => !!r && !r.quota && !r.usageLimit && !r.limitRefused && Number(r.servedPasses) - (Number(r.reviewer?.servedPasses) || 0) > 0;
+export const servedSilent = (r) => !!r && !r.quota && ![r.usageLimit, r.limitRefused].some((x) => x && (x.harness ?? r.harness) === r.harness) && Number(r.servedPasses) - (Number(r.reviewer?.servedPasses) || 0) > 0;
 
 /**
  * servedSilent for a review's reviewer on its own harness (#1077, the record's `reviewer`): its passes were served and
@@ -2904,7 +2904,10 @@ export function stageQuota(records = [], only = null) {
 export function reviewerRecord(r, records = []) {
   const own = (records || []).filter((x) => x && !x.decision && x.harness === r.harness);
   const quota = stageQuota(own, r.harness);
-  return { harness: r.harness, account: stageAccountName(r.account ?? null), harnessVersion: r.harnessVersion ?? null, billing: r.billing ?? null, ...(quota ? { quota } : {}), servedPasses: own.filter(served).length };
+  // Its dollars, within the stage's `usd` (null where a pass's are unknown).
+  const merged = mergeUsage(own);
+  const usd = !merged ? 0 : merged.usd === null ? null : Math.round(merged.usd * 1e6) / 1e6;
+  return { harness: r.harness, account: stageAccountName(r.account ?? null), harnessVersion: r.harnessVersion ?? null, billing: r.billing ?? null, usd, ...(quota ? { quota } : {}), servedPasses: own.filter(served).length };
 }
 
 /** Write usage/result.json and return the merged record. */

@@ -11,7 +11,7 @@ import { recordsOf, reviewerSilent, saveTranscript, servedSilent, stageThreads, 
 import { LIMIT, limitMoves } from "../scripts/lib/harness.mjs";
 import { harnessLimits } from "../scripts/lib/route-holds.mjs";
 import { REVIEWER_ACCOUNT_ENV, reviewerStageEnv } from "../scripts/lib/choice.mjs";
-import { routeInputs, routeStageAccount } from "../scripts/lib/accounts.mjs";
+import { reviewerAccountRefusal, routeInputs, routeStageAccount } from "../scripts/lib/accounts.mjs";
 import { stageAccount } from "../scripts/objective-account.mjs";
 import { accountHolds } from "../scripts/lib/holds.mjs";
 import { Local } from "../scripts/local.mjs";
@@ -58,6 +58,8 @@ test("#1077 a reviewer on its own harness: its session is saved from its own log
     readUsageDir(usageDir, "usage-review-1", {}, into, { stage: "review" });
     assert.deepEqual(into.sessions.map((s) => [s.harness, s.calls.length]).sort(), [["claude", 1], ["codex", 1]]);
     assert.equal(into.source.unreadable.length, 0);
+    // What Claude Code reported is the reviewer's dollars alone, not the Codex fix pass's in the stage's `usd`.
+    assert.deepEqual([into.source.reported.claudeUsd, into.source.reported.claudeRecords], [0.2, 1]);
   } finally {
     if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = saved.CODEX_HOME;
@@ -68,11 +70,14 @@ test("#1077 the usage record keeps each harness's quota reading apart and names 
   const dir = join(mkdtempSync(join(tmpdir(), "reviewer-usage-")), "u");
   const usage = writeUsage(dir, { harness: "codex", model: null, records: [fix, review], passes: 1, exit: "delivered", reason: null, credentialBasis: "test", reviewer: { harness: "claude", account: "claude-2", harnessVersion: "2.1.346 (Claude Code)", billing: "subscription" } });
   assert.deepEqual(usage.quota, codexQuota, "the work account's reading is the work harness's alone");
-  assert.deepEqual(usage.reviewer, { harness: "claude", account: "claude-2", harnessVersion: "2.1.346 (Claude Code)", billing: "subscription", quota: claudeQuota, servedPasses: 1 });
+  assert.deepEqual(usage.reviewer, { harness: "claude", account: "claude-2", harnessVersion: "2.1.346 (Claude Code)", billing: "subscription", usd: 0.2, quota: claudeQuota, servedPasses: 1 });
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).reviewer, usage.reviewer);
   // The reviewer's served passes are no reading of the work account's.
   const quiet = writeUsage(dir, { harness: "codex", model: null, records: [{ ...fix, quota: undefined, tokens: { input: 1, output: 0, cached: 0 } }, { ...review, quota: undefined }], passes: 1, exit: "delivered", reason: null, credentialBasis: "test", reviewer: { harness: "claude", account: "claude-2" } });
   assert.deepEqual([servedSilent(quiet), reviewerSilent(quiet)], [false, true]);
+  // A usage limit the reviewer met is no limit of the work account's: its served pass still reads as silent.
+  assert.equal(servedSilent({ ...quiet, servedPasses: 2, reviewer: { ...quiet.reviewer, servedPasses: 1 }, usageLimit: { harness: "claude" } }), true);
+  assert.equal(servedSilent({ ...quiet, servedPasses: 2, reviewer: { ...quiet.reviewer, servedPasses: 1 }, usageLimit: { harness: "codex" } }), false);
   // No reviewer of its own: one reading, as before.
   assert.equal(writeUsage(dir, { harness: "codex", model: null, records: [fix], passes: 1, exit: "delivered", reason: null, credentialBasis: "test" }).reviewer, undefined);
 });
@@ -150,4 +155,8 @@ test("#1077 GitHub Actions: the review job's account step picks the reviewer's a
   const reviewerEnv = reviewerStageEnv(env);
   assert.deepEqual([routeStageAccount(env), routeStageAccount(reviewerEnv), reviewerEnv[REVIEWER_ACCOUNT_ENV]], ["codex-2", "claude-2", undefined]);
   assert.equal(routeInputs({ claudeCodeOauthToken: "fake-default-claude" }, reviewerEnv).claudeCodeOauthToken, "fake-claude-2-plan");
+  // A workflow rendered before the reviewer got an account: the stage Blocks asking for a re-render, not for a secret.
+  assert.equal(reviewerAccountRefusal(env, "claude-2"), null);
+  assert.deepEqual(Object.keys(reviewerAccountRefusal(env, "")), ["reason", "fix"]);
+  assert.equal(reviewerAccountRefusal({ ...env, GITHUB_ACTIONS: "" }, ""), null, "local mode: its own accounts");
 });

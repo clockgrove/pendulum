@@ -285,7 +285,7 @@ Setup also takes `--add-account HARNESS:NAME`, `--remove-account NAME`, `--accou
 
 - `credential` applies to every Claude account, so plan tokens and API keys cannot be mixed.
 - A ChatGPT login for Codex is refused here; use it in local mode.
-- A reviewer on another harness (`reviewer_harness`) gets an account of that harness, picked likewise, never pinned; its limits hold that account.
+- On Actions, a reviewer on another harness (`reviewer_harness`) gets an account of that harness, picked likewise, unpinned; its limits hold it.
 - A stage gets only its account's secret. Doctor FAILs a workflow that reads secrets by computed name, because GitHub would then send every secret to the runner.
 
 **Pinning:** a `pendulum:account:<name>` label pins the Objective to that account. It counts only from someone who can push or a named maintainer; otherwise, or for an unknown account, the stage Blocks. Two account labels hold every stage until one is removed. With no `PENDULUM_ACCOUNTS`, the label does nothing.

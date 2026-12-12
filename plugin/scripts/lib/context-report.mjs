@@ -610,7 +610,8 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   if ([join(dir, SEALED_FILE), join(dir, "usage", SEALED_FILE)].some(isFile)) return void src.sealed.push(name);
   // A review's reviewer on its own harness (#1077, the record's `reviewer`): its sessions are saved beside the stage's.
   const harnesses = [rec?.harness, rec?.reviewer?.harness].filter((h) => h === "claude" || h === "codex");
-  if (!harnesses.length && rec?.harness === "copilot") return void src.notRead.push({ record: name, why: "copilot" });
+  if (rec?.harness === "copilot") src.notRead.push({ record: name, why: "copilot" });
+  if (!harnesses.length && rec?.harness === "copilot") return;
   const files = root ? sessionFiles(root) : [];
   if (!files.length) return void src.noTranscript.push(name);
   let found = 0;
@@ -633,9 +634,13 @@ export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   }
   src.sessions += found;
   src.read += found ? 1 : 0;
-  // What Claude Code itself reported for the records read, beside the report's dollars at the table's rates.
-  if (found && rec?.harness === "claude" && typeof rec.usd === "number") {
-    src.reported.claudeUsd = round((src.reported.claudeUsd ?? 0) + rec.usd);
+  // What Claude Code itself reported for the records read, beside the report's dollars at the table's rates: a review's
+  // reviewer on another harness is in the stage's `usd` and priced from its own sessions, so it is the reviewer's
+  // record's alone (#1077).
+  const reviewer = rec?.reviewer;
+  const claudeUsd = rec?.harness === "claude" ? (typeof rec.usd === "number" && (!reviewer || typeof reviewer.usd === "number") ? rec.usd - (Number(reviewer?.usd) || 0) : null) : reviewer?.harness === "claude" && typeof reviewer.usd === "number" ? reviewer.usd : null;
+  if (found && claudeUsd !== null) {
+    src.reported.claudeUsd = round((src.reported.claudeUsd ?? 0) + claudeUsd);
     src.reported.claudeRecords += 1;
   }
 }

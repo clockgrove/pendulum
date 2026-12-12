@@ -30,7 +30,7 @@ import { openStageHosts, stageReadsFile, protectedRebase, refusalExit, srtConfin
 import { OUTAGE, outageMet, stopWaiting, unreachable, waitOutages } from "./lib/network.mjs";
 import { openOutbox } from "./lib/outbox.mjs";
 import { allowAgentEnv } from "./lib/agent.mjs";
-import { routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
+import { reviewerAccountRefusal, routeInputs, routeStageAccount, stageMoves } from "./lib/accounts.mjs";
 import { harnessLimits, routeLimits } from "./lib/route-holds.mjs";
 import { accountGate, authorGate, choiceGate, planGate } from "./lib/objective-trust.mjs";
 import { stageStart } from "./lib/objective-cap.mjs";
@@ -1638,10 +1638,18 @@ async function main() {
       return subscriptionCredential(inputs.reviewerHarness, { ...scrubbedEnv(reviewerBaseEnv), ...c.env }) ? null : `its credential here is no subscription login (${c.basis}), and Pendulum's default reviewer never moves spend onto an API key`;
     };
     const giveWay = inputs.reviewerFrom !== "default" ? null : fails.length ? `it has no credential this stage can use (${doctorBlock(fails).reason})` : await notSubscription().catch((e) => String(e?.message || e));
+    // On an account, a reviewer a label or setting names needs its own, which a workflow rendered before #1077 never picks.
+    const unrendered = inputs.reviewerFrom === "default" ? null : reviewerAccountRefusal(process.env, process.env[REVIEWER_ACCOUNT_ENV]);
     if (giveWay) {
       log(`review: ${inputs.reviewerHarness}, Pendulum's default reviewer harness, does not run here: ${giveWay}; the reviewer runs on ${inputs.harness}, the work's harness`);
       const back = chosenInputs({ args, env: process.env, choice: chosen.choice, ready: () => false });
       if (back.ok) Object.assign(inputs, back.inputs);
+    } else if (unrendered) {
+      log(`review: ${unrendered.reason}`);
+      await dropLabel();
+      await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "blocked", ...unrendered, cause: "setup", stage: "doctor", notify: inputs.notify }, token);
+      await finish("blocked", unrendered.reason);
+      return;
     } else if (fails.length) {
       const block = doctorBlock(fails);
       log(`doctor (reviewer harness ${inputs.reviewerHarness}): ${block.reason}`);

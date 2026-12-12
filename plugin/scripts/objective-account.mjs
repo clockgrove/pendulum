@@ -56,7 +56,7 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
   const r = await routeAccount({ declared, harness: h, names: labels, vouch, kept });
   if (!r.account) return none(r.problem || routeTwoLine(r.two));
   // A review job's reviewer on another harness (#1077): its own account, for the credential inputs of its harness.
-  const reviewer = review ? await reviewerAccount({ repo, n, harness: h, label: c.choice.reviewer_harness, setting, declared, accounts, env, opts, now, read }) : null;
+  const reviewer = review ? await reviewerAccount({ repo, n, harness: h, label: c.choice.reviewer_harness, setting, reviewerModel: c.choice.reviewer_model, declared, accounts, env, opts, now, read }) : null;
   const withReviewer = (x) => (reviewer ? { ...x, reviewer } : x);
   // A pin (a label, or one a removal left standing) wins; with none, automatic choice when it is on for this harness.
   const names = r.label ? null : routeAutoAccounts({ ...env, PENDULUM_ACCOUNTS: accounts }, h);
@@ -76,7 +76,7 @@ export async function stageAccount({ repo, issue = null, branch = "", harness, a
  * subscription login is not a credential it may run on, so it gives way to the work harness. Null when the reviewer
  * runs on the work harness.
  */
-async function reviewerAccount({ repo, n, harness, label = "", setting = "", declared, accounts, env, opts, now, read }) {
+async function reviewerAccount({ repo, n, harness, label = "", setting = "", reviewerModel = "", declared, accounts, env, opts, now, read }) {
   const name = (v) => {
     const x = String(v ?? "").trim().toLowerCase();
     return ACCOUNT_HARNESSES.includes(x) ? x : "";
@@ -85,7 +85,10 @@ async function reviewerAccount({ repo, n, harness, label = "", setting = "", dec
   if (!h || h === harness) return null;
   const names = routeAutoAccounts({ ...env, PENDULUM_ACCOUNTS: accounts }, h);
   if (!names) return { account: declared.accounts[h]?.[0] ?? h, harness: h };
-  return { ...(await autoPick({ repo, n, harness: h, names, models: [MODEL_DEFAULTS[h]?.reviewer_model ?? null], opts, now, read })), harness: h };
+  // Its model: a `pendulum:reviewer-model:` label's, else its harness's default (choice.mjs reviewerOn: the repository's
+  // reviewer_model is the work harness's).
+  const model = reviewerModel || MODEL_DEFAULTS[h]?.reviewer_model || MODEL_DEFAULTS[h]?.model || null;
+  return { ...(await autoPick({ repo, n, harness: h, names, models: [model], opts, now, read })), harness: h };
 }
 
 /**
