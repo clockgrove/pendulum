@@ -30,7 +30,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { RELATION_READS, dispatch } from "./dispatch.mjs";
-import { objectiveOfPr } from "./lib/overlap.mjs";
+import { objectiveOfPr, tendedHere } from "./lib/overlap.mjs";
 import { laySeed, seedCaches } from "./lib/seed.mjs";
 import { cloneManager, fillManager, layManager } from "./lib/pm-cache.mjs";
 import { OUTAGE, causeCode, isGithubOrigin, lostText, minutesText, probe as probeHost, serverDown, serverWait, waitOutages } from "./lib/network.mjs";
@@ -272,7 +272,12 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
       }
       if (m.updated) log(`#${issue}: PR #${prNumber} was behind; branch updated by GitHub`);
       // A thread a person started holds the merge (#752): the follow waits for that person within the out-of-queue bound.
-      if (how === "person-threads") phase = { kind: "person", text: report.reason };
+      // The merge order holds it (overlap.mjs orderSteps): a sibling's PR ready first still moves. The follow keeps
+      // going while it does, with no bound of its own: the wait ends on the sibling's merge, Block, Question, Draft or
+      // close, and the next pass then merges it, updates it or sends it back.
+      const order = how === "order-wait" ? report.order : m.held;
+      if (order) phase = { kind: "order", key: `${order.on}:${order.why}`, desc: `#${order.on}`, text: how === "order-wait" ? report.reason : m.why };
+      else if (how === "person-threads") phase = { kind: "person", text: report.reason };
       else if (how === "queue-wait") phase = { kind: "wait", text: "out of the merge queue, waiting for the queue ahead of it to move" };
       else if (how === "queued" || how === "in-queue") phase = inQueue(how === "queued" ? "queued" : report.entry);
       else {
@@ -344,7 +349,7 @@ export function* followSteps({ issue, prNumber, pollMs = 60_000, inputs, now = D
         : ` after ${minutes(hungMs)} min with no person merging it${queue ? " or putting it in the merge queue" : ""} (auto_merge is off)`;
       break;
     }
-    if (still && now() - still.since >= stillMs[still.kind]) {
+    if (still && still.kind !== "order" && now() - still.since >= stillMs[still.kind]) {
       stop =
         still.kind === "queue"
           ? `: its merge queue entry (${still.desc}) made no progress in ${minutes(stillMs.queue)} min, past ${timeoutText} plus the bound for a hung required check (${minutes(hungMs)} min)`
@@ -403,8 +408,13 @@ const probeServed = (rec) => !!rec && rec.ok === true && !rec.noRun && !rec.time
 export const PIN_RETRY_MS = 10 * 60_000;
 /** The least time between two switches to a new pinned release (followPin), so a pin that keeps moving cannot hold the loop. */
 export const SWITCH_GAP_MS = 30 * 60_000;
+/**
+ * A stage in flight here (serve's slots: `{issue, stage, pr, kind, sendBack}`) by its kind: a send-back's work stage is
+ * a rebase, with which send-back of the rebase_limit window it is (dispatch.mjs `sendBacks`).
+ */
+export const flightName = (h) => (h.kind === "rebase" ? `rebase stage${h.sendBack ? ` (send-back ${h.sendBack.n} of ${h.sendBack.limit} in 24 h)` : ""}` : `${h.stage === "resume" ? "resumed" : h.stage} stage`);
 /** The stages in flight here on the release serve runs while a new pin is ready (followPin's `held`), named for the log. */
-const holdersText = (held) => held.map((h) => `#${h.issue}'s ${h.stage === "resume" ? "resumed" : h.stage} stage${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
+const holdersText = (held) => held.map((h) => `#${h.issue}'s ${flightName(h)}${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
 /** The env name a serve that started again on a new release (restartOn) learns when it last switched from. */
 const SWITCHED_ENV = "PENDULUM_SERVE_SWITCHED_AT";
 /** The env name that tells a serve started again on a new release where it came from, for a failure at its start (main). */
@@ -830,7 +840,7 @@ export const heldHere = ({ starts, pending, running }) => ({ ...starts, ...Objec
  * shell's value whatever the repository says. What a stage may receive (secrets, PENDULUM_LOCAL_ENV), spend, protect or
  * be set up with, and the harness, are taken only when serve starts.
  */
-export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_SIBLING_HOLD", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB"];
+export const HOT_SETTINGS = ["PENDULUM_MAX_CONCURRENT", "PENDULUM_LOCAL_MAX_CONCURRENT", "PENDULUM_MODEL", "PENDULUM_SUBAGENT_MODEL", "PENDULUM_REVIEWER_MODEL", "PENDULUM_EFFORT", "PENDULUM_REVIEWER_EFFORT", "PENDULUM_VALIDATION", "PENDULUM_LOCAL_VALIDATION", "PENDULUM_RESUME_POLICY", "PENDULUM_PROMPT_CACHE_TTL", "PENDULUM_REBASE_LIMIT", "PENDULUM_GUESS_HOURS", "PENDULUM_TIME_ZONE", "PENDULUM_LOCAL_DOMAINS", "PENDULUM_LOCAL_MEDIA_MAX_MB"];
 
 // The zone this shell set when serve started (inputs.mjs MACHINE_FALLBACK_SETTINGS), before takeZone wrote the repository's.
 const SHELL_ZONE = process.env.PENDULUM_TIME_ZONE;
@@ -1062,6 +1072,25 @@ export const reviewIssue = (pr) => (pr?.draft || !(pr?.labels || []).some((l) =>
  * activation of a draft that does not count (stop.mjs draftActivationHold).
  */
 export const reviewDue = ({ decision, routed, hold }) => routed && !hold && (decision.action === "start review" || (decision.action === "answer pass" && decision.stage === "review"));
+
+/**
+ * What comes next for an Objective a resume here runs no stage of (resumeOne), from its reconciled `decision` and its
+ * open `pr` (null for none): `{next, text}`, `next` one of "merge" (reviewed: the dispatcher's tick merges it),
+ * "update" (behind: the dispatcher's tick updates its branch), "wait" (a wait the decision names: the dispatcher's tick
+ * takes it on when that ends, to its review again when that is owed), "person" (auto_merge off: a person merges it),
+ * "dispatcher" (anything else, a PR gone included: the dispatcher's tick decides), and `text` saying it.
+ */
+export function resumeLeaves(decision, pr) {
+  const a = decision?.action;
+  const why = decision?.why ?? "unread";
+  if (!pr) return { next: "dispatcher", text: `it has no open PR (${decision?.state ?? "state unread"}: ${why}); the dispatcher's tick decides what is next` };
+  const on = `PR #${pr.number}`;
+  if (a === "merge") return { next: "merge", text: `${on} is reviewed; the dispatcher's next tick takes it to its merge, in the merge order` };
+  if (a === "update branch") return { next: "update", text: `${on} is behind its base; the dispatcher's next tick updates its branch, in the merge order` };
+  if (a === "wait") return { next: "wait", text: `${on} waits (${why}); the dispatcher's tick takes it on when that ends, to its review again when one is owed` };
+  if (a === "nothing") return { next: "person", text: `${on}: ${why}` };
+  return { next: "dispatcher", text: `${on} is ${decision?.state ?? "unread"} (${why}); the dispatcher's tick takes it on` };
+}
 
 /**
  * The stage an Objective's state calls for when a loop takes it up (serve's resume, `pendulum run`), from reconcile's
@@ -2002,7 +2031,7 @@ export class Local {
     // The Pendulum App's id alone (never its key), so a stage knows the notices its App posted (answer-check.mjs pendulumNotice).
     const appId = String(process.env.PENDULUM_LOCAL_APP_ID || "").trim();
     // Pendulum's App id as serve read it (keepAppId), so a stage knows the App's own records (app-id.mjs primePendulumApp).
-    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
+    return { ...env, ...(/^\d+$/.test(appId) ? { PENDULUM_NOTICE_APP_ID: appId } : {}), ...(pendulumAppId() ? { PENDULUM_APP_ID_READ: String(pendulumAppId()) } : {}), PENDULUM_HARNESS: this.harness, PENDULUM_LOCAL: "1", PENDULUM_LEASE_HOLDER: this.holder, PENDULUM_SERVE_STAGE: this.serving ? "1" : "", PENDULUM_LOCAL_ALL: process.env.PENDULUM_LOCAL_ALL || "" };
   }
 
   /**
@@ -3594,7 +3623,8 @@ export class Local {
     if (stopCause(data, this.objectiveLabel()) || await readDraftActivationHold(this.repo, issue, this.objectiveLabel(), draftOpts)) return { exit: "skipped" };
     // A PR still waiting for its review pass goes to review (as pendingReviews); Running work (a first run, or a
     // send-back rebase) runs again; anything else (reviewed, waiting in the merge queue) needs nothing here.
-    const next = stageFor(reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true })));
+    const decided = reconcile(await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { issue: data, openPr: pr, label: this.objectiveLabel(), holder: this.stageOf(issue), maxParts: this.maxParts(), resume: true }));
+    const next = stageFor(decided);
     // The one more try a 5xx got (serverVerdict) is only granted here: it is made when the stage's process starts
     // (tryStarted), so a resume skipped above, a lease that cannot be read or written, or a start that fails makes none.
     if (verdict?.once) off.server.tryGranted = true;
@@ -3605,7 +3635,7 @@ export class Local {
     if (next === "merge" && off?.stage === "review") return this.withLease(issue, "review", () => this.review(issue, pr.number, { wait }));
     // `run --wait` paused on its merge path (a send-back's rebase): following the merge goes on, as the run did.
     if (next === "merge" && wait) return this.withLease(issue, "merge", () => this.followToMerge(issue, pr.number));
-    log(`#${issue}: nothing left to run here (its PR is reviewed or gone); releasing the lease`);
+    log(`#${issue}: no stage of it runs here now: ${resumeLeaves(decided, pr).text}; releasing the lease`);
     const held = await this.readLease(issue, 1, this.opts).catch(() => null);
     if (held?.commentId && sameMachineHolder(held.holder)) await rest(`repos/${this.repo.full}/issues/comments/${held.commentId}`, { ...this.opts, method: "DELETE" }).catch(() => {});
     this.lapsed?.delete(issue);
@@ -4173,7 +4203,8 @@ export class Local {
     const seen = pr?.state === "open" ? await rebaseMarkers(this.repo, { issue, pr, objectiveLabel: inputs.objectiveLabel }, this.opts) : {};
     if (seen.unread) return { action: "wait" };
     const facts = await readFacts(this.repo, issue, { ...this.opts, cache: (this.timelines ??= new ReadCache()) }, { pr, label: inputs.objectiveLabel, holder: this.stageOf(issue), queue: s.queue, autoMerge: !!inputs.autoMerge, maxParts: inputs.maxParts, rebase: { rebases: seen.recent ?? 0, stuck: seen.stuck ?? null, limit: inputs.rebaseLimit } });
-    const merge = { queue: s.queue, siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
+    // Only a serve tends the queue: a one-shot `run --wait` trusts no note or label, so only a live lease holds it.
+    const merge = { queue: s.queue, tends: this.serving ? tendedHere : undefined, checkNames: inputs.ciChecks, hungMs: s.hungMs, queueTimeout: s.queueTimeout, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) };
     return act(this.repo, issue, facts, reconcile(facts), { prData: pr, notify: inputs.notify, stage: "merge", rebase: seen, rebaseLimit: inputs.rebaseLimit, merge }, this.opts);
   }
 
@@ -4659,13 +4690,14 @@ export class Local {
       }
       return got;
     };
-    const start = (n, stage, task, pr = null) => {
+    const start = (n, stage, task, pr = null, more = {}) => {
       // A start without a slot taken for it would be a bug in the counts above: it then holds none rather than fail.
       const slot = held.shift() ?? { assign() {}, release() {} };
       slot.assign({ issue: n, stage });
-      // What each stage in flight is and since when, for a switch it holds (followPin).
+      // What each stage in flight is (`more`: a send-back's rebase, flightName) and since when, for a switch it holds
+      // (followPin) and the tick line.
       const stages = (this.stagesHere ??= new Map());
-      const mine = { issue: n, stage, since: Date.now(), pr };
+      const mine = { issue: n, stage, since: Date.now(), pr, ...more };
       stages.set(n, mine);
       running.set(
         n,
@@ -5131,11 +5163,15 @@ export class Local {
       if (free.length > reviews.length && !holdAll) log(`${free.length - reviews.length} review(s) wait for a free slot on this machine`);
       // What holds new starts on this machine, said once: here, unless the dispatcher's reason (localFull) says it already.
       const hold = box.why && result.reason !== box.why ? `; holding new starts: ${box.why}` : "";
-      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
+      // Each stage in flight here by its kind (flightName): a rebase says so.
+      const flying = [...running.keys()].map((n) => `#${n} ${this.stagesHere?.has(n) ? flightName(this.stagesHere.get(n)) : "stage"}`).join(", ");
+      log(`tick: ${picks.length ? `starting ${picks.map((n) => `#${n}`).join(", ")}` : "nothing ready"}${holding.length ? `; holding ${holding.map((s) => `#${s.number} (${s.reason})`).join(", ")}` : ""}${reviews.length ? `; reviewing ${reviews.map((r) => `PR #${r.pr}`).join(", ")}` : ""}${result.reason ? ` (${result.reason})` : ""}${waitLine && result.reason !== waitLine ? `; ${waitLine}` : ""}${pinLine}${hold}; ${running.size} in flight here${flying ? ` (${flying})` : ""}, ${Number.isFinite(result.spentToday) ? spendText({ usd: result.spentToday, unknown: result.unknownToday ?? 0, byBilling: result.billingToday }) : "?"} spent today`);
       for (const n of picks) {
         if (probeWindow) this.probeStart(probeWindow, n);
         const run = () => this.runObjective(n).finally(() => probeWindow && this.probeStarts?.get(n) === probeWindow && this.probeStarts.delete(n));
-        slots.start(n, "work", () => track(n, run()).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)));
+        // A send-back's work stage is its rebase (dispatch.mjs sentBack), named so in flight.
+        const more = (result.sentBack || []).includes(n) ? { kind: "rebase", sendBack: result.sendBacks?.[n] ?? null } : {};
+        slots.start(n, "work", () => track(n, run()).catch((e) => log(`#${n} failed: ${e.message.slice(0, 200)}`)), null, more);
       }
       slots.spare();
       if (once) {

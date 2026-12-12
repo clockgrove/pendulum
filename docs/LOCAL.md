@@ -79,7 +79,7 @@ pendulum post-review <pr> <findings.json>         # post a /pendulum:pendulum-re
 pendulum handover <issue> [--push] [--app ID]     # apply a hand-over of protected paths (/pendulum:pendulum-handover)
 pendulum wait [<issue>...] [--since CURSOR] [--on KINDS] [--follow] [--interval 30] [--timeout S]   # one JSON line per queue event
 pendulum hold list | pendulum hold release <account>   # this machine's usage-limit holds
-pendulum status [<issue>] [--json] [--max-calls N]   # open issues; <issue>: its local stage, no GitHub call
+pendulum status [<issue>] [--json] [--max-calls N]   # open issues, rebase counts, PR age; <issue>: its local stage, no GitHub call
 pendulum report [--since DATE] [--issue N] [--context] [--json]    # cost and token use (/pendulum:pendulum-report, REPORT.md)
 pendulum file-plan <plan.json> [--release]      # file a plan of many Objectives as linked Drafts (Filing a plan)
 pendulum file-issue --title T --body FILE --type TYPE --priority P [--labels A,B]   # one issue, refused without both (/pendulum:pendulum-file)
@@ -91,10 +91,8 @@ pendulum token set                                # save the local token
 - `pendulum handover --push` commits the diff it showed, without a checkout, pushes it and opens the hand-over's PR once you have read it ([USAGE.md](USAGE.md#changes-to-protected-paths)).
 - `pendulum hold --repo OWNER/NAME` lists or releases the holds of GitHub Actions and the cloud sandbox instead (INSTALL.md, Several accounts).
 - Every command but `hold` and `zone` takes `--repo OWNER/NAME` and `--checkout CLONE` (alias `--dir`); `hold` takes `--repo` alone.
-- `--help` or `-h` prints the usage and exits 0.
-- A usage error exits 64 before anything starts.
-- `run` and `review` exit 0 when delivered (with `--wait`, merged), 75 when paused and resumable, and 1 otherwise.
-- A signal exits 128 plus its number.
+- `--help` or `-h` prints the usage and exits 0; a usage error exits 64 before anything starts.
+- `run` and `review` exit 0 when delivered (with `--wait`, merged), 75 when paused (resumable), and 1 otherwise; a signal exits 128 plus its number.
 
 ### Routing
 
@@ -105,10 +103,10 @@ Pendulum marks each label it adds with a comment, so the scorer counts it as Pen
 
 An Action runs when GitHub lists `.github/workflows/pendulum.yml` as active; a failed read changes nothing.
 A workflow that has run only from another branch also lists as active, so the loop leaves unlabelled Objectives to the Action.
-`serve` checks at start and every few minutes, and says how many queued Objectives it leaves to the Action.
+`serve` checks at start and every few minutes, and says how many queued Objectives it leaves the Action.
 
 `--all` (or `PENDULUM_LOCAL_ALL=1`) takes every Objective even with the Action active.
-Use it only where the Action runs no Objectives, because both routes would race for each unlabelled one.
+Use it only where the Action runs no Objectives, or both routes race for each unlabelled one.
 
 Objectives the loop takes run here even when the workflow sets a cloud sandbox (`PENDULUM_SANDBOX`).
 
@@ -120,7 +118,7 @@ Objectives the loop takes run here even when the workflow sets a cloud sandbox (
 - an In-review issue with a reviewed PR waits for its merge (with `--wait`);
 - anything else starts the work stage.
 
-`--wait` stops following a PR that stops making progress, by bounds taken from the merge queue's check timeout (60 minutes without a queue).
+`--wait` follows a PR while the merge order holds it, and stops on one stalled past bounds from the queue's check timeout (else 60 minutes).
 Its stop line names the bound and what is pending.
 For a `pendulum:local` Objective nothing tends the merge until `pendulum serve` runs, so start it.
 
@@ -352,7 +350,7 @@ Every Pendulum loop on a machine shares one stage budget; each stage doing work 
 
 Every three minutes `serve` rereads the default branch's workflow and the repository variables.
 These apply to stages started after the read:
-`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_SIBLING_HOLD`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (your shell's own hosts still added to it).
+`PENDULUM_MAX_CONCURRENT`, `PENDULUM_LOCAL_MAX_CONCURRENT`, `PENDULUM_MODEL`, `PENDULUM_SUBAGENT_MODEL`, `PENDULUM_REVIEWER_MODEL`, `PENDULUM_EFFORT`, `PENDULUM_REVIEWER_EFFORT`, `PENDULUM_VALIDATION`, `PENDULUM_LOCAL_VALIDATION`, `PENDULUM_RESUME_POLICY`, `PENDULUM_PROMPT_CACHE_TTL`, `PENDULUM_REBASE_LIMIT`, `PENDULUM_GUESS_HOURS`, `PENDULUM_TIME_ZONE`, `PENDULUM_LOCAL_MEDIA_MAX_MB` and `PENDULUM_LOCAL_DOMAINS` (your shell's own hosts still added to it).
 Every other setting, and your shell's variables, wait for a restart; `serve` logs each change.
 
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).

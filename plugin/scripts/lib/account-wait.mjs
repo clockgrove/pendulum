@@ -14,6 +14,7 @@
 import { project } from "./reconcile.mjs";
 import { addLabels, findPr, removeLabel, rest, upsertComment } from "./github.mjs";
 import { REVIEW_LABEL, isSelf, marker } from "./logic.mjs";
+import { endDrive } from "./overlap.mjs";
 import { accountPin, routeTwoLine } from "./accounts.mjs";
 
 /** The wait record's marker, the first line of Pendulum's own comment on the PR. */
@@ -34,6 +35,8 @@ export async function waitOnAccounts({ repo, issue, stage, pr = null, two = null
     const then = limit ? `The review goes on on another account: Pendulum puts \`${REVIEW_LABEL}\` back on this PR at its next tick.` : `The review waits; once one account label or none is left, Pendulum puts \`${REVIEW_LABEL}\` back on this PR and the review goes on.`;
     await upsertComment(repo, prNumber, accountWaitMark(issue), `Pendulum: ${line}. ${then}`, opts);
     await removeLabel(repo, prNumber, REVIEW_LABEL, opts);
+    // Two account labels: a wait on a person, so Pendulum no longer drives the PR in the merge order (overlap.mjs endDrive).
+    if (!limit) await endDrive(repo, issue, opts);
     return limit ? `${line}; the review goes on on another account` : `${line}; the review waits for one to be left`;
   }
   const open = typeof pr === "object" && pr ? pr : await findPr(repo, `pendulum/${issue}`, opts).catch(() => null);

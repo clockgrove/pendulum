@@ -1781,8 +1781,8 @@ async function main() {
     // Remove, then add: a label already present (a harness applied it early) fires no labeled event.
     if (decision.exit === "delivered") {
       if (!(rebaseMode && reviewed)) await removeLabel(repo, pr.number, REVIEW_LABEL, token).catch(() => {});
-      // Reviewed when it is ready, beside any sibling it conflicts with (#906): only its merge queue entry waits for one
-      // (session.mjs queueAheadSteps).
+      // Reviewed when it is ready, beside any sibling it conflicts with (#906): only its merge waits, in the merge order
+      // (overlap.mjs orderSteps).
       await exitStep(decision, "the review label could not be applied, so no review job would run", () => addLabels(repo, pr.number, [REVIEW_LABEL], token));
     }
   }
