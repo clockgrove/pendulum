@@ -71,7 +71,7 @@ The workflow's settings below are the repository's defaults; doctor lists them. 
 | `pendulum:harness:<name>`: `claude`, `codex` or `copilot` | `PENDULUM_HARNESS`. Models no label names become that harness's own defaults. |
 | `pendulum:model:<id>` | `PENDULUM_MODEL`: the worker and its fix and answer passes. |
 | `pendulum:subagent-model:<id>` | `PENDULUM_SUBAGENT_MODEL`: the implementer sub-agents. |
-| `pendulum:reviewer-model:<id>` | `PENDULUM_REVIEWER_MODEL`: the reviewer. |
+| `pendulum:reviewer-model:<id>` | `PENDULUM_REVIEWER_MODEL`: the reviewer, on the work harness unless one is named. |
 | `pendulum:reviewer-harness:<name>` | `PENDULUM_REVIEWER_HARNESS`: the reviewer, on that harness's models. Default: Codex on a ChatGPT login (never an API key), else the work's. |
 
 - **Apply them when you file,** beside `pendulum:draft`. Create a missing label with `gh label create <name>` first.
@@ -80,8 +80,8 @@ The workflow's settings below are the repository's defaults; doctor lists them. 
 - **GitHub caps a label at 50 characters,** leaving 35 for an id after `pendulum:model:` and 26 after the sub-agent and reviewer prefixes. Drop the date suffix, or make the model the repository default.
 - **Every route honours it.** A harness lacking its secret on Actions, or its CLI and sandbox locally, Blocks. `/pendulum:pendulum-run --here` uses your session's harness and model, whatever the labels say.
 - **A manual run's `harness` input** (`gh workflow run pendulum.yml -f issue=<number> -f harness=codex`) overrides the default; a harness label wins over it.
-- **After the plan,** adding, removing or changing one of these labels is an edit: the next stage Blocks ([Edit an Objective](#edit-an-objective)). Before the plan, removing one returns to the default.
-- **What ran** is named on the progress comment's harness line, the usage record's `ran` and the scorecard's Harness column.
+- **After the plan,** adding, removing or changing one is an edit: the next stage Blocks ([Edit an Objective](#edit-an-objective)). Before it, removing one restores the default.
+- **What ran:** the progress comment's harness line, the usage record's `ran` and the scorecard's Harness column.
 - **`pendulum:account:<name>`** moves an Objective to another account of its harness, one the machine ([LOCAL.md](LOCAL.md), Accounts) or the workflow ([INSTALL.md](INSTALL.md#several-accounts)) declares. It is trusted like the labels above but is not an edit.
 
 ## Ask for a foundation review

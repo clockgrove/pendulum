@@ -1112,7 +1112,7 @@ async function runLimited(opts) {
   for (;;) {
     const r = rec.refusal;
     // No reset to wait for: the stage ends here, and its route moves the Objective to a free account or Blocks (#332).
-    if (noResetLimit(r) && waitingOutages() && LIMIT.moves) throw new UsageLimitReached(r, { since: OUTAGE.now(), label: opts.label || "run" });
+    if (noResetLimit(r) && waitingOutages() && limitMoves(r)) throw new UsageLimitReached(r, { since: OUTAGE.now(), label: opts.label || "run" });
     if (!usageLimited(r) || !Number.isFinite(r.resetAt) || !waitingOutages()) break;
     const now = OUTAGE.now();
     const end = Math.max(r.resetAt, now) + LIMIT.slackMs;
@@ -1153,9 +1153,14 @@ async function runLimited(opts) {
  * or Block naming every account's hold (local.mjs spentPaused, route-holds.mjs routeLimits `limit`). `hold`: null, or,
  * set beside `elsewhere`, an async write of the stage's account's hold until a refusal's `resetAt` (route-holds.mjs
  * routeLimits `hold`), for a busy provider's time the stage waits out in place past `movePastMs` (runBusy), so no other
- * Objective starts on that account meanwhile.
+ * Objective starts on that account meanwhile. `only`: null, or the one harness whose refusals `moves` is for (a route
+ * account's own harness, where a review's reviewer may run on another, #1050): a no-reset limit of any other harness
+ * ends its pass as on a stage with no accounts declared, never the stage (limitMoves).
  */
-export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false };
+export const LIMIT = { slackMs: 60_000, waits: 2, minRunMs: 5 * 60_000, elsewhere: null, hold: null, movePastMs: 60 * 60_000, moves: false, only: null };
+
+/** Whether a no-reset usage limit (`r`, a refusal) ends the stage at once for its route to move the Objective (LIMIT.moves, LIMIT.only). */
+export const limitMoves = (r) => !!LIMIT.moves && (!LIMIT.only || !r?.harness || r.harness === LIMIT.only);
 
 /**
  * A stage's waits from the repository's settings (inputs.mjs resolveInputs), set once when the stage starts: LIMIT.waits

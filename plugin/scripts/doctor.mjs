@@ -173,19 +173,21 @@ export async function credentialChecks({ inputs: asked, env: given = process.env
 
 /**
  * The reviewer's harness's credential (#1050) when it is another than the work's, checked as the work harness's is
- * (credentialChecks). Pendulum's default reviewer harness with one missing is a WARN: its reviews run on the work
- * harness then. One the repository's reviewer_harness names keeps its FAIL: those reviews Block.
+ * (`checks`, credentialChecks; a test's own). One the repository's reviewer_harness names keeps its rows and its FAIL:
+ * those reviews Block. Pendulum's default reviewer harness runs only on a subscription login (harness.mjs
+ * subscriptionCredential): with none (no credential, or only an API or gateway key) that is no fault, one PASS row says
+ * reviews stay on the work harness, and its credential is neither checked nor probed (`probe` spends a call on it);
+ * with one, its rows, a failing check a WARN, since its reviews run on the work harness then.
  */
-export async function reviewerCredentialChecks({ inputs, probe = false, local, env = process.env }) {
+export async function reviewerCredentialChecks({ inputs, probe = false, local, env = process.env, checks = credentialChecks }) {
   const rh = inputs.reviewerHarness || REVIEWER_HARNESS_DEFAULT;
   if (rh === inputs.harness) return [];
-  const rows = (await credentialChecks({ inputs: { ...inputs, harness: rh }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
-  if (inputs.reviewerHarness) return rows;
-  // Pendulum's default reviewer harness runs only on a subscription login: none (no credential, or only an API or
-  // gateway key) is no fault, only where reviews run.
-  const subscription = rows.every((c) => c.status !== "FAIL") && (await credentialEnv({ harness: rh, credential: inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false));
-  if (subscription) return rows;
-  return [PASS("reviewer harness", `Pendulum's default reviewer harness (${rh}) runs only on a ${rh} subscription login, and none is here (an API key never carries the default review), so reviews stay on ${inputs.harness}; set PENDULUM_REVIEWER_HARNESS to ${rh} to review there on any credential`)];
+  const rows = async () => (await checks({ inputs: { ...inputs, harness: rh }, env, probe, ...(local === undefined ? {} : { local }) })).map((c) => ({ ...c, name: `reviewer ${c.name}` }));
+  if (inputs.reviewerHarness) return rows();
+  // A local stage runs on the machine's own login whatever the workflow's credential says (local.mjs stageEnv).
+  const subscription = await credentialEnv({ harness: rh, credential: (local ?? backend(env).name === "local") ? "login" : inputs.credential, inputs, env }).then((c) => subscriptionCredential(rh, { ...scrubbedEnv(env), ...c.env }), () => false);
+  if (!subscription) return [PASS("reviewer harness", `Pendulum's default reviewer harness (${rh}) runs only on a ${rh} subscription login, and none is here (an API key never carries the default review), so reviews stay on ${inputs.harness}; set PENDULUM_REVIEWER_HARNESS to ${rh} to review there on any credential`)];
+  return (await rows()).map((c) => (c.status === "FAIL" ? WARN(c.name, `${c.detail}: Pendulum's default reviewer harness (${rh}) cannot run, so reviews stay on ${inputs.harness}`, c.fix) : c));
 }
 
 /**

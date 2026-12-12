@@ -198,7 +198,11 @@ const FIELD = { model: "model", subagent_model: "subagentModel", reviewer_model:
  * The reviewer's harness (#1050, reviewerHarnessOf over `ready`, whether a harness can run on this route) goes in
  * `reviewerHarness`, with `reviewerFrom`; on another harness than the work's, the reviewer's model, effort and fallback
  * are that harness's (reviewerOn), its model checked against it, and `workReviewerModel` keeps the work harness's
- * reviewer model, which the stage's decision calls run on. `note`: the default reviewer harness gave way, for the log.
+ * reviewer model (never a reviewer-model label's, which is the other harness's then), which the stage's decision calls
+ * and its own reviewer agent file run on. `note`: why the reviewer runs on the work harness, for the log.
+ * A `pendulum:reviewer-model:` label with no reviewer harness named (no label, no setting) keeps the reviewer on the
+ * work harness, its model checked against that harness as before #1050: Pendulum's default reviewer harness is never
+ * what a model label is checked against, on any route or stage. To review on another harness's model, name the harness.
  * `reviewing` false (a stage that runs no reviewer: the work stage) checks the reviewer's choice the same, so a bad one
  * Blocks before any spend, but hands back the work harness's reviewer fields: that stage's agent files and record.
  */
@@ -215,8 +219,14 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
   const viaGateway = gateway ?? !!r.codexVercelGatewayKey;
   const setting = base.reviewerHarness;
   if (setting && !HARNESSES.includes(setting)) return { ok: false, reason: `reviewer_harness ${tick(setting)} names no harness Pendulum runs (${HARNESSES.join(", ")})`, fix: "Set PENDULUM_REVIEWER_HARNESS in .github/workflows/pendulum.yml (or the repository variable of that name) to claude, codex or copilot, or remove it; then resume through Draft." };
-  const rh = reviewerHarnessOf({ label: choice.reviewer_harness, setting, workHarness: r.harness, ready });
+  const modelOnly = !!choice.reviewer_model && !choice.reviewer_harness && !setting;
+  const rh = modelOnly
+    ? { harness: r.harness, from: "work", note: r.harness === REVIEWER_HARNESS_DEFAULT ? "" : `review: ${tick(`${CHOICE_PREFIXES.reviewer_model}${choice.reviewer_model}`)} names the reviewer's model and no reviewer harness, so the reviewer runs on ${r.harness}, the work's harness` }
+    : reviewerHarnessOf({ label: choice.reviewer_harness, setting, workHarness: r.harness, ready });
   const split = rh.harness !== r.harness;
+  // The work harness's own reviewer model: a reviewer-model label on a reviewer of another harness names that harness's
+  // model, so the work harness's is read without it (the repository's reviewer_model, else its harness's default).
+  const workReviewerModel = split && choice.reviewer_model ? resolveInputs({ args: { ...keep(args), ...Object.fromEntries(Object.entries(choice).filter(([k]) => k !== "reviewer_model")) }, env: keep(env) }).reviewerModel : r.reviewerModel;
   const reviewer = split ? reviewerOn(rh, { choice }) : { reviewerModel: r.reviewerModel, reviewerEffort: r.reviewerEffort, reviewerFallback: r.reviewerFallback };
   for (const kind of Object.keys(FIELD)) {
     // A reviewer on its own harness: its model label is checked against that harness, below.
@@ -233,7 +243,7 @@ export function chosenInputs({ args = {}, env = process.env, choice = {}, gatewa
     const who = label ? tick(label) : `The reviewer harness ${tick(rh.harness)} (${rh.from === "setting" ? "reviewer_harness" : "Pendulum's default"})`;
     if (p) return { ok: false, reason: `${who} asks ${rh.harness} for a reviewer model it cannot run here (${tick(reviewer.reviewerModel)}): ${p.reason}`, fix: `${p.fix} Then resume through Draft.` };
   }
-  const work = { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, r[k]])), workReviewerModel: r.reviewerModel };
+  const work = { ...Object.fromEntries(CHOSEN_FIELDS.map((k) => [k, r[k]])), reviewerModel: workReviewerModel, workReviewerModel };
   if (!reviewing) return { ok: true, inputs: { ...work, reviewerHarness: r.harness, reviewerFrom: "work" }, note: "" };
   return { ok: true, inputs: { ...work, ...reviewer, reviewerHarness: rh.harness, reviewerFrom: rh.from }, note: rh.note };
 }

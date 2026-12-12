@@ -1638,6 +1638,9 @@ async function main() {
   if (limits) LIMIT.hold = limits.hold;
   // Automatic choice picked the account: a limit with no reset ends the stage, to move the Objective or Block (#332).
   LIMIT.moves = stageMoves({ local, limits, pinned: acct.pinned });
+  // The route's account is the work harness's: a limit the reviewer meets on its own harness (#1050) neither holds nor
+  // moves it (routeLimits passes another harness's refusal over), and with no reset ends its pass, not the stage.
+  if (limits) LIMIT.only = inputs.harness;
   // An account label with no accounts declared for this route does nothing: the progress says so, once.
   if (acct.note) await progress(acct.note, { step: "setup", account: acct.note });
   // The chosen harness's credential (doctor.mjs credentialChecks), as the worker's job checks have it: a missing one Blocks

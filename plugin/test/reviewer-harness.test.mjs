@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { REVIEWER_HARNESS_DEFAULT, REVIEWER_STAGE_ENV, chosenInputs, choiceOf, preparedHarnesses, ranWith, reviewerHarnessOf, reviewerOverlay, reviewerStageEnv, routeProblem } from "../scripts/lib/choice.mjs";
 import { choiceGate } from "../scripts/lib/objective-trust.mjs";
 import { installReviewer } from "../scripts/objective-harness.mjs";
-import { meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
+import { LIMIT, limitMoves, meterPass, scrubbedEnv, setStageBilling, subscriptionCredential } from "../scripts/lib/harness.mjs";
+import { routeLimits } from "../scripts/lib/route-holds.mjs";
 import { reviewerCredentialChecks } from "../scripts/doctor.mjs";
 import { resolveInputs } from "../scripts/lib/inputs.mjs";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -45,10 +46,10 @@ test("#1050 chosenInputs: the reviewer's model, effort and fallback are its own 
   }
   // A stage that runs no reviewer: the work harness's reviewer, the reviewer's own choice still checked.
   assert.deepEqual(reviewer(chosenInputs({ env: ENV, reviewing: false }).inputs), { harness: "claude", reviewerHarness: "claude", reviewerFrom: "work", reviewerModel: "claude-fable-5-2", reviewerEffort: "", workReviewerModel: "claude-fable-5-2" });
-  assert.equal(chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2" }, reviewing: false }).ok, false);
-  // A reviewer model label is checked against the reviewer's harness, not the work's.
-  const claudeOnCodex = chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2" } });
-  assert.equal(claudeOnCodex.ok, false);
+  // A reviewer model label on a named reviewer harness is checked against that harness, not the work's.
+  const named = chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2", reviewer_harness: "codex" } });
+  assert.equal(named.ok, false);
+  assert.equal(chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2", reviewer_harness: "codex" }, reviewing: false }).ok, false, "the work stage Blocks on it too, before any spend");
   const onClaude = chosenInputs({ env: ENV, choice: { reviewer_model: "claude-fable-5-2", reviewer_harness: "claude" } });
   assert.deepEqual([onClaude.ok, onClaude.inputs.reviewerHarness, onClaude.inputs.reviewerModel], [true, "claude", "claude-fable-5-2"]);
   assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "gemini" } }).ok, false, "a setting naming no harness Pendulum runs");
@@ -158,8 +159,63 @@ test("#1050 Pendulum's default reviewer runs only on a subscription login, never
   assert.equal(installReviewer({ work: "claude", env: { ...actions, PENDULUM_REVIEWER_HARNESS: "codex" } }).harness, "codex");
   // Doctor: an API key alone for the default reviewer is no fault, only where reviews run.
   const env = { GITHUB_ACTIONS: "true", PENDULUM_HARNESS: "claude", CODEX_API_KEY: "sk-test", ANTHROPIC_API_KEY: "k" };
-  const rows = await reviewerCredentialChecks({ inputs: resolveInputs({ env }), env, local: false });
+  // Its credential is neither checked nor probed (a probe spends a call on the key) once it is no subscription login.
+  const never = async () => assert.fail("no check of a default reviewer's API key");
+  const rows = await reviewerCredentialChecks({ inputs: resolveInputs({ env }), env, local: false, probe: true, checks: never });
   assert.deepEqual(rows.map((r) => r.status), ["PASS"]);
+  // On a subscription login it is checked as asked, a failing check a WARN: reviews stay on the work harness then.
+  const asked = [];
+  const signedIn = { PENDULUM_HARNESS: "claude", CLAUDE_CODE_OAUTH_TOKEN: "t", PENDULUM_CREDENTIAL: "plan", CODEX_HOME: login("chatgpt") };
+  const onLogin = await reviewerCredentialChecks({ inputs: resolveInputs({ env: signedIn }), env: signedIn, local: true, probe: true, checks: async (a) => (asked.push([a.inputs.harness, a.probe]), [{ name: "credential", status: "FAIL", detail: "d", fix: "f" }]) });
+  assert.deepEqual([asked, onLogin.map((r) => [r.name, r.status])], [[["codex", true]], [["reviewer credential", "WARN"]]]);
   const named = await reviewerCredentialChecks({ inputs: resolveInputs({ env: { ...env, PENDULUM_REVIEWER_HARNESS: "codex" } }), env, local: false });
   assert.ok(named.length > 0 && named.every((r) => r.name.startsWith("reviewer ")), "a named reviewer harness gets its credential's own rows");
+});
+
+test("#1050 a reviewer model label with no reviewer harness named keeps the reviewer on the work harness, as before the split", () => {
+  // Every label a repository used before #1050 runs as it did, on every stage and whatever the route can run.
+  for (const [harness, model] of [["claude", "claude-sonnet-5-5"], ["claude", "claude-fable-5-2"], ["copilot", "gpt-6.1-sol"], ["codex", "gpt-6.3-astra"]]) {
+    for (const extra of [{}, { reviewing: false }, { ready: () => false }, { ready: () => true }]) {
+      const c = chosenInputs({ env: { ...ENV, PENDULUM_HARNESS: harness }, choice: { reviewer_model: model }, ...extra });
+      assert.deepEqual([c.ok, c.inputs?.harness, c.inputs?.reviewerHarness, c.inputs?.reviewerModel], [true, harness, harness, model], `${harness} ${model} ${Object.keys(extra)}`);
+    }
+  }
+  // The work harness checks it, as before: Codex refuses a model it has no price for.
+  assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_HARNESS: "codex" }, choice: { reviewer_model: "claude-sonnet-5-5" } }).ok, false);
+  // The repository's reviewer_harness, like a label, is a named harness: the model label is checked against it.
+  assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "codex" }, choice: { reviewer_model: "claude-sonnet-5-5" } }).ok, false);
+  assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_HARNESS: "codex" }, choice: { reviewer_model: "gpt-6.3-astra" } }).inputs.reviewerHarness, "codex");
+});
+
+test("#1050 the work harness's reviewer model is never a model label written for the reviewer's other harness", () => {
+  const choice = { reviewer_harness: "codex", reviewer_model: "gpt-6.3-astra" };
+  const review = chosenInputs({ env: ENV, choice }).inputs;
+  assert.deepEqual([review.reviewerHarness, review.reviewerModel, review.workReviewerModel], ["codex", "gpt-6.3-astra", "claude-fable-5-2"]);
+  // The repository's own reviewer_model is the work harness's.
+  assert.equal(chosenInputs({ env: { ...ENV, PENDULUM_REVIEWER_MODEL: "claude-opus-5-5" }, choice }).inputs.workReviewerModel, "claude-opus-5-5");
+  // The work stage's reviewer agent file and the review's decision calls: the work harness's model.
+  const work = chosenInputs({ env: ENV, choice, reviewing: false }).inputs;
+  assert.deepEqual([work.reviewerHarness, work.reviewerModel, work.workReviewerModel], ["claude", "claude-fable-5-2", "claude-fable-5-2"]);
+  // Local mode ranks the work account's quota on it, not on the other harness's id.
+  assert.deepEqual(stageModels(review, "review"), ["claude-fable-5-2", "claude-opus-5-5"]);
+});
+
+test("#1050 a usage limit the reviewer meets on its own harness neither holds nor moves the work harness's account", async () => {
+  const limits = routeLimits({ repo, issue: 8, stage: "review", pr: 9, harness: "claude", account: "claude", env: { PENDULUM_ACCOUNTS: JSON.stringify({ claude: ["claude", "claude-2"] }), PENDULUM_AUTO_ACCOUNT: "1" }, opts: {} });
+  const refusal = { harness: "codex", resetAt: Date.now() + 3_600_000, limitType: "primary" };
+  // Decided before any read or write of the holds issue (`opts` holds no token to make one with).
+  assert.equal(await limits.elsewhere(refusal), false);
+  assert.deepEqual(await limits.limit({ refusal, resetAt: refusal.resetAt }), {});
+  assert.equal(await limits.hold(refusal), undefined);
+  assert.equal(await limits.spent({ harness: "codex" }), undefined);
+  // A limit with no reset ends the stage at once only for the account's own harness.
+  const before = { moves: LIMIT.moves, only: LIMIT.only };
+  try {
+    Object.assign(LIMIT, { moves: true, only: "claude" });
+    assert.deepEqual([limitMoves({ harness: "codex" }), limitMoves({ harness: "claude" })], [false, true]);
+    Object.assign(LIMIT, { only: null });
+    assert.equal(limitMoves({ harness: "codex" }), true, "local mode: the reviewer's own account is held and the Objective moves");
+  } finally {
+    Object.assign(LIMIT, before);
+  }
 });
