@@ -60,7 +60,6 @@ export const DEFAULTS = {
   reviewer_effort: "", // empty: MODEL_DEFAULTS for the harness (the reviewer's effort, on every reviewer call)
   credential: "api", // api | plan (your own repository) | login (a developer's machine only)
   max_concurrent: "3",
-  sibling_hold: "on", // on | off: a reviewed PR waits to enter the merge queue for a sibling it conflicts with (session.mjs queueAheadSteps)
   rebase_limit: "5", // send-backs for a rebase one Objective gets in 24 h before it Blocks (logic.mjs staleDecision)
   guess_hours: "1, 4, 24", // how long automatic account choice passes over an account whose usage limit reported no reset, by how many in a row (holds.mjs spent)
   daily_usd: "100",
@@ -132,7 +131,6 @@ export const DEFAULTS = {
   usage_limit_waits: "2", // waits in place for a usage limit's reset one pass gets (harness.mjs LIMIT.waits)
   usage_limit_move_minutes: "60", // on Actions and the cloud sandbox, a longer wait moves to a free account (LIMIT.movePastMs)
   claim_pause_hours: "24", // a quiet local claim pauses its Objective this long, then the dispatcher Blocks it (dispatch.mjs)
-  sibling_wait_hours: "6", // the longest a rebase waits for a sibling ahead (overlap.mjs)
   max_parts: "6", // the most sequential PRs one Objective splits into (handoff.mjs nextPart)
   step_stall_factor: "3", // a queue check's step is hung past this many times its normal duration (logic.mjs stepStallMs)
   step_stall_floor_minutes: "15", // ... and never before its normal duration plus this
@@ -310,7 +308,6 @@ export const OWNER_LIMITS = {
   // At least two of the hourly beats a loop writes on a paused Objective's claim (local.mjs PAUSED_BEAT_MS), and twice
   // the most a local stage waits in place writing none (PENDULUM_LOCAL_WAIT_MINUTES).
   PENDULUM_CLAIM_PAUSE_HOURS: { from: 2, max: 30 * 24 },
-  PENDULUM_SIBLING_WAIT_HOURS: { from: 0, above: true, max: 7 * 24 },
   PENDULUM_MAX_PARTS: { whole: true, from: 1, max: 50 },
   PENDULUM_STEP_STALL_FACTOR: { from: 1, max: 100 },
   // At least a minute each: near 0, every queue commit is stalled the moment it is made (dequeued, requeued, Blocked, so
@@ -383,7 +380,6 @@ const VALUE_RULES = (() => {
     ...Object.fromEntries(Object.entries(LOCAL_BOUNDS).map(([k, b]) => [k, [(v) => localBound(k, v).problem === null, `a whole number from ${b.min} to ${b.max}`]])),
     PENDULUM_RESUME_POLICY: oneOf("fresh", "fix-passes"),
     PENDULUM_REVIEW_POLICY: oneOf("all", "safety-only"),
-    PENDULUM_SIBLING_HOLD: oneOf("on", "off"),
     PENDULUM_DECISION_ROUTE: oneOf("auto", "gateway", "off"),
     PENDULUM_PROMPT_CACHE_TTL: oneOf("off", "auto", "1h", "5m"),
     PENDULUM_IMAGE_REFRESH: oneOf("merge", "nightly"),
@@ -606,7 +602,7 @@ export const GITHUB_TOKEN_KEYS = ["GITHUB_TOKEN", "GH_TOKEN", "GH_ENTERPRISE_TOK
  * given to (from process.env), never by a child, so scrubbedEnv (harness.mjs) removes them from every child, and a local
  * stage's base env never takes one from PENDULUM_LOCAL_ENV (lib/local.mjs localBaseEnv).
  */
-export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_REVIEWER_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_BASE_RUNS", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV"];
+export const PENDULUM_CONTROL_KEYS = ["PENDULUM_STAGE", "PENDULUM_STAGE_ISSUE", "PENDULUM_STAGE_CLAIM", "PENDULUM_STAGE_CROSS_OS", "PENDULUM_STAGE_PR", "PENDULUM_STAGE_RECORD", "PENDULUM_STAGE_COMMAND_MS", "PENDULUM_STAGE_SESSION_END", "PENDULUM_STAGE_SESSION_CAP", "PENDULUM_STAGE_HARNESS", "PENDULUM_STAGE_VERSION_PROBLEM", "PENDULUM_STAGE_HOSTS", "PENDULUM_STAGE_ACCOUNT", "PENDULUM_STAGE_REVIEWER_ACCOUNT", "PENDULUM_STAGE_AUTO_ACCOUNT", "PENDULUM_ACCOUNTS", "PENDULUM_RENDERED_ACCOUNTS", "PENDULUM_AUTO_ACCOUNT", "PENDULUM_APP_SLUG", "PENDULUM_PROGRESS_RUN", "PENDULUM_READ_TOKEN", "PENDULUM_IMAGE_CHECKOUT", "PENDULUM_IMAGE_ENV_FILE", "PENDULUM_ADAPTER_INSTALL", "PENDULUM_SANDBOX_VCPUS", "PENDULUM_LOCAL_FIRST_SETUP_MS", "PENDULUM_LOCAL_SEED", "PENDULUM_LOCAL_BASE_RUNS", "PENDULUM_LOCAL_APP_ID", "PENDULUM_LOCAL_APP_KEY", "PENDULUM_NOTICE_APP_ID", "PENDULUM_LOCAL_AUTO_ACCOUNT", "PENDULUM_GATEWAY_URL", "PENDULUM_STATE_DIR", "PENDULUM_RELAY_SOCKET_DIR", "PENDULUM_SERVE_SWITCHED_AT", "PENDULUM_SERVE_SWITCHED_FROM", "PENDULUM_SEAL_KEY", "PENDULUM_ACTION_REF", "PENDULUM_STAGE_BUILD", "PENDULUM_REVIEWER_STAGE_ENV", "PENDULUM_SERVE_STAGE"];
 
 /** A name that carries one of Pendulum's own service keys: its workflow-level name, or the input's PENDULUM_INPUT_ one. */
 export const isPendulumSecret = (k) => PENDULUM_SECRET_KEYS.some((n) => k === n || k === n.replace(/^PENDULUM_/, "PENDULUM_INPUT_"));
@@ -740,7 +736,6 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     reviewerFallback: md.reviewer_fallback ? { model: md.reviewer_fallback, effort: md.reviewer_fallback_effort } : null,
     credential: get("credential").toLowerCase(),
     maxConcurrent: num(get("max_concurrent"), 3),
-    siblingHold: (get("sibling_hold") || "on").trim().toLowerCase() !== "off",
     rebaseLimit: Math.floor(above0(get("rebase_limit"), 5)) || 5,
     guessMs: guessHoursMs(get("guess_hours")) ?? guessHoursMs(DEFAULTS.guess_hours),
     // Who answers the decision calls (decider.mjs): any other value reads as the default, `auto`.
@@ -823,7 +818,6 @@ export function resolveInputs({ args = {}, env = process.env } = {}) {
     usageLimitWaits: limit("usage_limit_waits"),
     usageLimitMoveMs: limit("usage_limit_move_minutes") * 60_000,
     claimPauseMs: limit("claim_pause_hours") * 3600_000,
-    siblingWaitMs: limit("sibling_wait_hours") * 3600_000,
     maxParts: limit("max_parts"),
     stall: { factor: limit("step_stall_factor"), floorMs: limit("step_stall_floor_minutes") * 60_000, queueMs: limit("queue_stall_minutes") * 60_000 },
     project: get("project").trim(),

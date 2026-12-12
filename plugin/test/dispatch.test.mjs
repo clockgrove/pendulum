@@ -430,8 +430,11 @@ test("#1023: an event's tick reads only the Objective it names, a schedule's eve
       scope("workflow_run", { action: "completed", workflow_run: { head_branch: "pendulum/3", head_repository: repository } }),
       scope("workflow_run", { action: "completed", workflow_run: { head_branch: "pendulum/3", head_repository: { full_name: "fork/r" } } }),
     ],
-    [{ issues: [2] }, { issues: [2] }, full, { issues: [3] }, full, { issues: [3] }, { issues: [3] }, { issues: [3] }, full],
+    [{ issues: [2] }, { issues: [2] }, full, full, full, { issues: [3] }, { issues: [3] }, { issues: [3] }, full],
   );
+  // #1101: a stop of an Objective (a Block, a Question, Draft, a restart, its label off) or a dequeue may release PRs the
+  // merge order held behind it: the full pass reads them on that event.
+  assert.deepEqual([scope("issues", { action: "labeled", issue: { number: 3 }, label: { name: "pendulum:blocked" } }), scope("issues", { action: "unlabeled", issue: { number: 3 }, label: { name: "pendulum:objective" } })], [full, full]);
   // A close or a merge frees others, a wait for the default branch may be any Objective's, and a schedule, a manual
   // run, a wake and a job's last step are the full pass.
   assert.deepEqual(

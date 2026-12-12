@@ -44,7 +44,7 @@ const names = (issue) => (issue?.labels || []).map((l) => (typeof l === "string"
  * Whether a record comment is one Pendulum trusts: its own login's, or, since a local loop writes as its developer, a
  * person's whose push access is known (the writer list, a maintainer pinned by id). Never an author association alone.
  */
-const verified = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter(c?.user?.login) === true || pinnedMaintainer(c?.user)));
+export const recordAuthor = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter(c?.user?.login) === true || pinnedMaintainer(c?.user)));
 
 /**
  * The trusted comments among `comments` that start with `mark`, oldest first; `unread` when one is there whose author
@@ -52,7 +52,7 @@ const verified = (c) => ownRecord(c) || (c?.user?.type !== "Bot" && (knownWriter
  */
 function recordsOf(comments, mark, { writersKnown = true } = {}) {
   const marked = (comments || []).filter((c) => (c?.body || "").startsWith(mark));
-  const ours = marked.filter(verified);
+  const ours = marked.filter(recordAuthor);
   const unread = ours.length < marked.length && (!writersKnown || !selfLogin());
   return { ours, unread };
 }
@@ -712,8 +712,8 @@ const later = (a, b) => !!a && Date.parse(a) >= Date.parse(b);
 const mergeBlocks = { red: "work", edited: "work", threads: "work", dropped: null, refused: "pendulum" };
 /** The merge pass's answers that put the PR back to its review (mergeSteps re-applied the review label). */
 const MERGE_REVIEWS = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);
-/** The merge pass's answers that wait: on the PR's checks, the merge queue, or a person. */
-const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review", "not-open": "pr", queued: "queue", "in-queue": "queue", "queue-wait": "queue", held: "person", "person-threads": "person", stopped: "stop" };
+/** The merge pass's answers that wait: on the PR's checks, the merge queue, a sibling ahead in the merge order, or a person. */
+const MERGE_WAITS = { lease: "lease", pending: "checks", "not-recorded": "review", "not-open": "pr", queued: "queue", "in-queue": "queue", "queue-wait": "queue", "order-wait": "order", held: "person", "person-threads": "person", stopped: "stop" };
 
 /**
  * The Objective's state and next action from its facts (factsOf). Pure: no read, no write, no clock but `facts.now`.

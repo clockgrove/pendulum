@@ -135,7 +135,7 @@ import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPart
 import { baseWaitBlock, baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
 import { openBaseRuns } from "./lib/base-runs.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
-import { plannedFiles } from "./lib/overlap.mjs";
+import { plannedFiles, stageTends } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
 import { openEditCheck } from "./lib/edit-check.mjs";
 import { faultsMarker, openSandboxCheck, stageFaults, stageReds, stageStreams } from "./lib/faults.mjs";
@@ -3216,9 +3216,9 @@ async function main() {
           // reconciled, and the next action is done under the lease this stage still holds. That action is the merge
           // when the facts say so; what the merge call answers is reconciled too (a wait, a branch update, the review
           // again, a Block), so this stage and the dispatcher read one refusal one way. A conflict's send-back is the
-          // dispatcher's to order among its siblings.
+          // dispatcher's, in the merge order (overlap.mjs orderSteps).
           ended = await applyExit(repo, { maxParts: inputs.maxParts, issue, pr, exit: "delivered", reason: decision.reason, notify: inputs.notify, stage: "review" }, token);
-          const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
+          const end = await endStage(repo, issue, { prData: pr, notify: inputs.notify, stage: "review", deferSendBack: true, rebaseLimit: inputs.rebaseLimit, merge: { queue: await hasMergeQueue(repo, token).catch(() => true), tends: stageTends(), checkNames: inputs.ciChecks, actionsToken: inputs.githubToken || null, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, commentCheck: () => openCommentCheck({ inputs, stage: decisionStage }), reviewPolicy: inputs.reviewPolicy, thirdParty, editCheck } }, token, { read: { label: inputs.objectiveLabel, maxParts: inputs.maxParts, queue: await hasMergeQueue(repo, token).catch(() => true), autoMerge: true, rebase: { limit: inputs.rebaseLimit } } });
           log(`PR #${pr.number}: ${end.decision.action} -> ${end.action}${end.how ? ` (${end.how})` : ""}: ${end.why}`);
           // Stopped since the stage's last read: nothing merged, and the stage ends as a stop does.
           if (end.how === "stopped") stoppedAtMerge = stopCause(await getIssue(repo, issue, token).catch(() => null), inputs.objectiveLabel) || "unlabeled";

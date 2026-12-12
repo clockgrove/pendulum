@@ -102,7 +102,7 @@ function dayOf(body) {
   const today = new Date().toISOString();
   const day = daySpend(localSpendOf([{ id: 1, user: { login: "owner", type: "User" }, author_association: "OWNER", updated_at: today, body }], today.slice(0, 10)));
   const gate = selectReady({ issues: [{ number: 9, labels: [] }], maxConcurrent: 3, dailyUsd: 0.01, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday });
-  const none = Object.fromEntries(["ready", "reset", "done", "stopped", "restarted", "vanished", "relaunched", "relaunchesUsed", "paused", "sentBack", "rebaseHeld", "nextParts", "merged", "updated"].map((k) => [k, []]));
+  const none = Object.fromEntries(["ready", "reset", "done", "stopped", "restarted", "vanished", "relaunched", "relaunchesUsed", "paused", "sentBack", "orderHeld", "nextParts", "merged", "updated"].map((k) => [k, []]));
   const result = { ...none, running: 0, skipped: gate.skipped, spentToday: day.spentToday, unknownToday: day.unknownToday, billingToday: day.billingToday };
   const logged = [];
   const write = process.stdout.write;

@@ -3048,13 +3048,31 @@ export const isSelf = (item) => !!SELF && loginKey(item?.user?.login) === SELF;
 let APP = null;
 export const setPendulumApp = (id) => {
   APP = Number.isSafeInteger(id) && id > 0 ? id : null;
+  APP_BOT = null;
 };
 export const pendulumAppId = () => APP;
-/** Whether this comment came through Pendulum's own App: GitHub's `performed_via_github_app` is that id, its author the App's bot. */
+/**
+ * Whether this comment came through Pendulum's own App: GitHub's `performed_via_github_app` is that id, its author the
+ * App's bot. The first such comment also tells the App's bot login (isPendulumAppBot), which a review does not carry.
+ */
 export const isPendulumApp = (item) => {
   const app = item?.performed_via_github_app;
-  return APP !== null && !!app && app.id === APP && loginKey(item?.user?.login) === loginKey(`${app.slug}[bot]`);
+  const ok = APP !== null && !!app && app.id === APP && loginKey(item?.user?.login) === loginKey(`${app.slug}[bot]`);
+  if (ok) APP_BOT ??= loginKey(item.user.login);
+  return ok;
 };
+// Pendulum's App's bot login, once a comment through that App (isPendulumApp) has shown it.
+let APP_BOT = null;
+/**
+ * Whether a review (or any item) is by Pendulum's own App's bot: the login a comment through that App showed
+ * (isPendulumApp), of an App (type Bot), which no person can hold. A process writing as a person (local mode) reads the
+ * App's reviews by it; Pendulum's reviews carry no `performed_via_github_app`.
+ */
+/** Learn Pendulum's App's bot login from `items` (comments), if one came through that App (isPendulumApp). */
+export const learnPendulumApp = (items) => {
+  if (APP !== null && APP_BOT === null) for (const c of items || []) if (isPendulumApp(c)) break;
+};
+export const isPendulumAppBot = (item) => APP_BOT !== null && item?.user?.type === "Bot" && loginKey(item?.user?.login) === APP_BOT;
 /** Whether a record comment is Pendulum's own on any route: by this process's login, or through Pendulum's own App. */
 export const ownRecord = (item) => isSelf(item) || isPendulumApp(item);
 /**
@@ -4526,7 +4544,6 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  * - `daily-cap`: the next 00:00 UTC, when daily_usd held Queued work back;
  * - `retry`: a read this run could not make, read again soon; never armed by a run a retry wake started;
  * - `third-party`: a review stage's wait for a third-party reviewer reaching its bound (third-party-review.mjs);
- * - `sibling-wait`: a rebase waiting for a sibling on the same files reaching its bound (overlap.mjs);
  * - `job-grace`: the expiry of a work stint's lease on the runners (reconcile.mjs LEASE_MS) with no work job alive:
  *   a job that never started, or ended with no tick of its own, is judged then.
  * The rest are their owners' (an event's launch, a local loop's serve) and the cron's backstop; the run lists them so
@@ -4536,14 +4553,15 @@ export const quotaWaiting = (record, now = Date.now()) => Number.isFinite(Date.p
  *   the rest of a run that reached a cap), on every repository.
  * Every wake's tick is a `workflow_dispatch`, so it also ticks the dispatcher.
  */
-export const DISPATCH_WAKE_KINDS = Object.freeze(["lease", "quota", "start-retry", "daily-cap", "retry", "third-party", "sibling-wait", "job-grace"]);
+export const DISPATCH_WAKE_KINDS = Object.freeze(["lease", "quota", "start-retry", "daily-cap", "retry", "third-party", "job-grace"]);
 /** Every kind a wake job is named for and its tick carries (parseWake reads only these). */
 export const WAKE_KINDS = Object.freeze([...DISPATCH_WAKE_KINDS, "sweep"]);
 /**
  * The kinds a repository's dispatcher arms. A public repository's Actions minutes are free, so it sleeps to every kind. A private
  * one pays for each sleeper's minutes, so it sleeps only to the short ones (`quota`, `start-retry`, `retry`, `job-grace`); a stage's lease end,
- * the UTC day's turn, which can keep a sleeper up for hours, and a third-party or sibling wait's bound, whose sleeper would bill the
- * minutes the wait frees, wait for an event or GitHub's cron backstop there. An unknown visibility counts as private.
+ * the UTC day's turn, which can keep a sleeper up for hours, and a third-party reviewer's wait's bound, whose sleeper would bill
+ * the minutes the wait frees, wait for an event or GitHub's cron backstop there. A merge-order wait has no bound: it ends on an
+ * event (dispatch.mjs tickScope) or, when its holder stops within a tick, on that tick's `retry`. An unknown visibility counts as private.
  */
 export const wakeKinds = (isPublic) => (isPublic === true ? DISPATCH_WAKE_KINDS : Object.freeze(["quota", "start-retry", "retry", "job-grace"]));
 /** The kinds the sweep and the image job arm: `sweep` only, minutes each, so on every repository. */

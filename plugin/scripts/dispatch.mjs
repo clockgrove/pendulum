@@ -8,13 +8,13 @@
 // (Project card Status, falling back to the pendulum:* labels the worker also sets);
 // order P0, P1, P2, then number; cap at max_concurrent minus running; start
 // nothing when today's spend (usage artifacts uploaded today) has reached
-// daily_usd. Conflicting In-review PRs go back for their rebase in the release
-// order (lib/overlap.mjs).
+// daily_usd. In-review PRs merge, update and go back for their rebase in the
+// merge order (lib/overlap.mjs).
 // Prints the matrix JSON and writes it to $GITHUB_OUTPUT as `issues`.
 import { pathToFileURL } from "node:url";
 import { mintInstallationToken } from "./lib/app-token.mjs";
 import { imageOwedNow } from "./lib/image.mjs";
-import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, prComment, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
+import { CHECKS_APPEAR_MS, activePendulumJobs, addLabels, blockedByRelations, checksOn, closedPrsUpdatedSince, queueCheckTimeout, downloadArtifactResult, findPr, findProject, getIssue, getRepo, getPrSettled, hasMergeQueue, strictUpToDate, labelRemovedAt, labeledBy, listComments, listIssuesByLabel, localSpendToday, actionsRun, runJobs, transientError, objectiveLabeledAt, primeWriters, projectStatuses, recentlyClosedByLabel, removeLabel, repoOf, githubNow, requiredCheckSpecs, requiredChecks, rest, upsertComment } from "./lib/github.mjs";
 import { log, mask, parseArgs, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { clockText, whenText } from "./lib/clock.mjs";
 import { listLocks, lockBase, sweepLocks } from "./lib/lock.mjs";
@@ -25,17 +25,15 @@ import { LOCAL_LABEL, adoptLocal, hasLocalLabel } from "./lib/local.mjs";
 import { FINISH_RETRY_MS, lateThreadCard, lateThreadPrs, objectiveRecords, ownCard, pendulumOwn, postFinishCard } from "./lib/finish-card.mjs";
 import { drive } from "./lib/steps.mjs";
 import { waitOf, waitState } from "./lib/third-party-review.mjs";
-import { baseWaitState, resumeBaseWait } from "./lib/base-wait.mjs";
-import { applyExit, checkHungMs, hangsOn, hungChecks, mergeReadyOne, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers, rebaseNotice } from "./lib/session.mjs";
+import { baseWaitState, orderWaitOf, resumeBaseWait } from "./lib/base-wait.mjs";
+import { applyExit, checkHungMs, hangsOn, hungChecks, objectiveDecisions, queueBoundMs, queueEntryState, queueTimeoutMin, rebaseMarkers } from "./lib/session.mjs";
 import { backend } from "./lib/backend.mjs";
-import { WAIT_MAX_MS, announceStarts, clearRebaseWait, objectiveOfPr, orderSiblings, prFinder, rebaseWaitReason, sayRebaseWait, sendBackOrder, siblingTrials } from "./lib/overlap.mjs";
-import { accountPin, routeAccounts, routeAutoAccounts, routeTwoLine } from "./lib/accounts.mjs";
-import { choiceOf } from "./lib/choice.mjs";
-import { readHolds } from "./lib/route-holds.mjs";
+import { STOP_LABELS, announceStarts, endDrive, objectiveOfPr, orderGate, orderReleases, orderSiblings, prFinder, siblingTrials, tendedHere } from "./lib/overlap.mjs";
+import { accountPin, routeAccounts, routeTwoLine } from "./lib/accounts.mjs";
 import { accountWaitResume } from "./lib/account-wait.mjs";
 import { startsOf } from "./lib/objective-trust.mjs";
 import { latestDraftEvent, RESUME_OBJECTIVE } from "./lib/activation.mjs";
-import { act } from "./lib/act.mjs";
+import { act, ordered } from "./lib/act.mjs";
 import { LEASE_PAUSE_MS, PROJECTION, STATE_LABELS, checksWaitOf, checksWaitResume, exitsOf, holderRun, keptGiven, keptStamp, lazyLease, prFact, project as project_, readFacts, reconcile, releaseLease, self, stintOf, takeLease, withLease, writeExit } from "./lib/reconcile.mjs";
 import { DRAFT_LABEL, DRAFT_ACTIVATION_REFUSED, RESTART_LABEL, STOP_GRACE_MS, applyStop, draftActivationHold, goNoted, goTrust, labelTrust, refusedMarker, requeuedIn, restartObjective, stopCause } from "./lib/stop.mjs";
 import { RATE_LIMIT_SPENT, githubOrigin, quotaKey, spentUntil } from "./lib/network.mjs";
@@ -298,7 +296,7 @@ const twoAccounts = (issue) => twoAccountsHold(issue.labels, { accounts: process
  */
 export const prefetched = (pre, n, landed) => (landed.length ? null : (pre.get(n) ?? null));
 
-const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], rebaseHeld: [], thirdPartyResumed: [], accountResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
+const nothingDispatched = () => ({ ready: [], skipped: [], running: 0, spentToday: 0, unknownToday: 0, relaunch: [], relaunched: [], relaunchesUsed: [], reset: [], answered: [], released: [], done: [], finished: [], stopped: [], restarted: [], vanished: [], paused: [], unclaimed: [], sentBack: [], sendBacks: {}, orderHeld: [], thirdPartyResumed: [], accountResumed: [], nextParts: [], merged: [], updated: [], queueWatch: [], deadlines: [], unrouted: [], unmarked: [], relationSource: null, project: null, queue: null });
 
 /**
  * Whether a stale PR's send-back decision (logic.mjs staleDecision) is held this tick: "accounts" when it would go back
@@ -589,8 +587,6 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // How long a local loop's Objective may stay paused while the loop is away before it Blocks (claim_pause_hours).
   const claimPause = inputs.claimPauseMs ?? LEASE_PAUSE_MS;
   const pauseText = claimPause === 24 * 3600_000 ? "a day" : `${Number((claimPause / 3600_000).toFixed(2))} h`;
-  // The longest a rebase waits for a sibling ahead of it (sibling_wait_hours).
-  const siblingWait = inputs.siblingWaitMs ?? WAIT_MAX_MS;
   // notice: local mode's App for Blocked notices (session.mjs applyExit); null on Actions, where the App posts everything.
   // Conditional reads (rest's `cache`, #715): every read of this tick goes with its page's last ETag, and a local loop
   // keeps the Map across its ticks (serve's merge pass read ~17 unchanged pages a tick for each PR it waited on), so an
@@ -694,9 +690,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // (tickScope); a local loop's own tick reads every one. `readable`: the ones this tick may read on a later need (the
   // Running count for a start, widen below).
   // The sandbox route's vendor-outage hold reads every Running Objective's record before a start: full there (#1023).
-  const scope = event && !inputs.sandbox ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent }) : { full: true };
+  const scope = event && !inputs.sandbox ? tickScope(event.name, event.payload, { listed: open, routes, maxConcurrent: inputs.maxConcurrent, objectiveLabel: inputs.objectiveLabel }) : { full: true };
   // A local loop's Objectives an Actions tick still reads, from the listing alone: on a full tick, one In review (a
-  // sibling an Action PR's send-back waits behind, overlap.mjs); on a scheduled one, one Running or In review that has
+  // sibling a start's overlap note names, overlap.mjs); on a scheduled one, one Running or In review that has
   // not changed for the claim pause (its loop may never come back: the Action Blocks it, as before #1023).
   const quiet = (i) => event?.name === "schedule" && Date.parse(i.updated_at) < new Date(now).getTime() - claimPause && labelNames(i).some((l) => l === PROJECTION.Running.label || l === PROJECTION["In review"].label);
   const readsHere = (i) => routes(i) || (scope.full && labelNames(i).includes(PROJECTION["In review"].label)) || quiet(i);
@@ -1395,8 +1391,9 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   // conflicting; without one, a PR that fell behind or conflicts after other PRs merged, which strict required checks
   // refuse and nothing updates. The worker rebases, revalidates and pushes, and records the rebased head as the one to
   // merge. Each new base is a new send-back; it Blocks only when rebasing cannot progress or at the bound
-  // (logic.mjs staleDecision); when Pendulum merges, conflicting PRs go back in the release order, each once no sibling
-  // ahead of it would make it conflict again (overlap.mjs sendBackOrder). Every other In-review PR gets the merge pass.
+  // (logic.mjs staleDecision). Every other In-review PR gets the merge pass. The merge, the branch update and the
+  // send-back each go in the merge order (overlap.mjs orderSteps, act.mjs): a sibling ready first that still moves holds
+  // the one it conflicts with, and every one where the default branch requires up-to-date branches with no merge queue.
   const sentBack = [];
   const updated = [];
   const merged = [];
@@ -1522,48 +1519,27 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   const accountResumed = [];
   // The default branch's head and check runs a base wait reads (base-wait.mjs), once a tick per branch.
   const baseReads = new Map();
-  // The siblings the send-backs read this tick (overlap.mjs siblingState), and the PRs a person took out of the merge queue.
-  const siblingsRead = new Map();
-  const personHeld = new Set();
   // Each In-review Objective's open PR (null for none) as this pass read it.
   const prsSeen = {};
   const queue = await hasMergeQueue(repo, reads)
     .catch((e) => (reads === opts ? Promise.reject(e) : hasMergeQueue(repo, opts)))
     .catch(() => true);
-  // The open PRs of Objectives a send-back is compared with: one listing a tick, at most (overlap.mjs prFinder).
-  let prOfTick = null;
+  // Whether the default branch requires up-to-date branches (github.mjs strictUpToDate), read once a tick with no merge
+  // queue: the merge order's turns. Unread, each merge pass and branch update reads it again itself.
+  const strict = queue ? false : await strictUpToDate(repo, reads).catch(() => undefined);
+  // The merge order's reads of this tick (overlap.mjs orderIO `memo`): the one listing of open PRs, the issues as listed,
+  // and each Objective's comments as its facts read them; what the tick writes is laid over them.
+  const listedBy = new Map(listed.map((i) => [i.number, i]));
+  const memo = { openPrs: () => openPrOf.all(), issue: (n) => listedBy.get(n), comments: (n) => recon[n]?.facts.read?.comments };
+  // How many order notes the tick has ended so far (overlap.mjs orderReleases): one ended while a PR waited wakes it.
+  const releasedBefore = orderReleases();
   // The tick's trial merges of PR heads (overlap.mjs siblingTrials), in one scratch mirror made at the first one.
   let trialsTick = null;
   const trialsOf = () => (trialsTick ??= siblingTrials(repo, opts));
-  // The In-review PRs that conflict this tick are sent back in the release order once every PR is read (overlap.mjs
-  // sendBackOrder, #366).
-  // On GitHub Actions and the cloud sandbox with accounts declared (#267, #268): whether an Objective's stages wait on the
-  // usage-limit holds Pendulum keeps there (route-holds.mjs), its pinned account held, or, with no pin, every account
-  // automatic choice picks among. The holds are read once a tick, when a send-back first asks; a failed read holds none.
-  let routeStore;
-  const routeHeld = async (issue) => {
-    if (backend().name === "local" || !routeAccounts(process.env.PENDULUM_ACCOUNTS).declared) return false;
-    routeStore ??= readHolds(repo, opts).then(
-      (h) => h.store,
-      (e) => {
-        log(`  the account holds could not be read (${String(e?.message || e).slice(0, 120)}); send-backs take no sibling as held this tick`);
-        return null;
-      },
-    );
-    const store = await routeStore;
-    if (!store) return false;
-    const t = Date.now();
-    const pin = accountPin(issue.labels);
-    if (pin.name) return store.until(pin.name, t) !== null;
-    const c = choiceOf(issue.labels || []);
-    const names = routeAutoAccounts(process.env, (c.ok && c.choice.harness) || inputs.harness);
-    return !!names && names.every((name) => store.avoidUntil(name, t) !== null);
-  };
-  // Each In-review Objective's merge pass answer this tick (session.mjs mergeReadyOne): one that cannot merge soon (red
-  // checks, a person took it out of the queue) is no sibling a send-back waits for.
-  const mergeHow = {};
-  const dirty = [];
-  const rebaseHeld = [];
+  // The Objectives the merge order holds this tick (a merge, a branch update or a send-back's rebase).
+  const orderHeld = [];
+  // Each send-back's place in the rebase_limit window (act.mjs `sendBack`), by Objective: serve names its rebase by it.
+  const sendBacks = {};
   try {
     let liveJobs = null;
     // The fallback bound and the step history, read once for this tick's merge pass (as the queue watch reads them once
@@ -1618,7 +1594,10 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         // worker job never ran, or died), so it is no rebase toward the bound; the issue is sent again.
         // A human recovery (re-applying pendulum:objective) starts the count over (session.mjs rebaseMarkers).
         const marks = got?.marks ?? (await rebaseMarkers(repo, { issue: issue.number, pr, objectiveLabel: inputs.objectiveLabel }, opts));
-        const { recent, already, since, record, stuck, unread, wait, accountWait, rebaseWait, baseWait } = marks;
+        const { recent, already, since, record, stuck, unread, wait, accountWait, baseWait } = marks;
+        // This PR's trial merges, in the tick's mirror: its own bound (overlap.mjs TrialCap), never shared with the others.
+        let trialScope = null;
+        const trialsOfPr = () => (trialScope ??= trialsOf().scope());
         const reviewing = (pr?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
         // A review stage that ended only waiting for the required checks on its head (#908: a slot is held only by a stage
         // doing work): its PR is left as it is until those checks end, its head moves or the stage's deadline passes
@@ -1694,9 +1673,15 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         if (baseWaiting?.resume) {
           if (dryRun) continue;
           try {
-            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token });
+            // Its update-branch goes through the merge order, as every branch update does (act.mjs ordered).
+            const order = () => ordered(repo, issue.number, { pr: prFact(pr), autoMerge: !!inputs.autoMerge, queue }, { prData: pr, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, objectiveLabel: inputs.objectiveLabel } }, "merge", opts);
+            const back = await resumeBaseWait({ repo, pr, wait: baseWait, state: baseWaiting, opts, actionsToken: inputs.githubToken || token, ordered: order });
             if (!back.resumed) {
               log(`  #${issue.number}: PR #${open.number}: still waiting: ${back.why}`);
+              // Held by the merge order: a holder that stops later this tick wakes it (orderReleases); unread, a retry.
+              const why = orderWaitOf(back);
+              if (why === "held") orderHeld.push(issue.number);
+              if (why === "retry") retry(`#${issue.number}'s merge order`);
               continue;
             }
             log(`  #${issue.number}: PR #${open.number}: ${baseWaiting.resume === "head" ? `its head moved from ${baseWait.head.slice(0, 7)} during the wait for ${baseWait.branch}` : baseWaiting.resume === "moved" ? `${baseWait.branch}'s head moved from ${baseWait.sha.slice(0, 7)}, where ${baseWait.jobs.join(", ")} failed` : `${baseWait.jobs.join(", ")} pass on ${baseWait.branch}'s head again`}; the review goes on`);
@@ -1731,6 +1716,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           }
           if (how === "waiting") {
             log(`  #${issue.number}: PR #${open.number}: its review waits until one account label is left`);
+            // A wait on a person: Pendulum no longer drives the PR, so no sibling waits for it in the merge order.
+            await endDrive(repo, issue.number, opts, { memo, log });
             continue;
           }
           // Stale: removed, and the PR is handled as any In-review PR below.
@@ -1793,13 +1780,11 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         const facts = { ...recon[issue.number].facts, pr: prFact(pr), queue, autoMerge: !!inputs.autoMerge, rebase: { rebases: recent, stuck, reviewRunning, limit: inputs.rebaseLimit } };
         const d = reconcile(facts);
         const decision = d.action === "update branch" ? "update" : d.action === "send back" ? "rebase" : d.action === "block" ? (d.rebase ?? null) : null;
-        // A send-back that waited and now has nothing to rebase (it conflicts no more, a draft, or it Blocks below): its
-        // record ends as `over` and its issue's note goes; a later conflict starts a bound of its own (overlap.mjs waitStart).
-        if (!dryRun && rebaseWait && !rebaseWait.released && (pr?.draft || decision === "stuck" || decision === "limit" || (pr?.mergeable_state && !["dirty", "unknown"].includes(pr.mergeable_state))))
-          await clearRebaseWait(repo, { issue, prNumber: open.number, record: rebaseWait, how: "over" }, opts, { log }).catch((e) => log(`  #${issue.number}: its rebase wait could not be released (${String(e.message).slice(0, 120)})`));
         const sendHeld = sendBackStep({ decision, unread, twoAccounts: twoAccounts(issue) });
         if (sendHeld === "accounts") {
           log(`  #${issue.number}: PR #${open.number} needs a rebase, but ${routeTwoLine(accountPin(issue.labels).two)}`);
+          // Its rebase waits for a person: Pendulum no longer drives it, so no sibling waits for it in the merge order.
+          if (!dryRun) await endDrive(repo, issue.number, opts, { memo, log });
           continue;
         }
         if (sendHeld === "retry") {
@@ -1808,14 +1793,17 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         }
         const n = issue.number;
         if (dryRun) {
-          if (d.action === "update branch") updated.push(n);
-          else if (d.action === "send back") (inputs.autoMerge ? dirty : sentBack).push(inputs.autoMerge ? { issue, pr, open, recent, already, rebaseWait } : n);
+          // The merge order as the act would read it (act.mjs ordered), with no note written: a held PR is neither
+          // updated nor sent back.
+          const head = pr.head?.sha;
+          const held =
+            ["update branch", "send back"].includes(d.action) && inputs.autoMerge && head
+              ? await orderGate(repo, { issue: n, prNumber: pr.number, head, turns: d.action === "update branch" && strict === true, objectiveLabel: inputs.objectiveLabel, trials: trialsOfPr, memo, tends: tendedHere, write: false }, opts).catch(() => ({ why: "unread" }))
+              : null;
+          if (held) orderHeld.push(n);
+          else if (d.action === "update branch") updated.push(n);
+          else if (d.action === "send back") sentBack.push(n);
           else if (d.action === "block") statuses[n] = "Blocked";
-          continue;
-        }
-        // When Pendulum merges, the send-backs go in the release order once every PR is read (below); else each goes now.
-        if (d.action === "send back" && inputs.autoMerge) {
-          dirty.push({ issue, pr, open, recent, already, rebaseWait });
           continue;
         }
         if (!["update branch", "send back", "block", "merge"].includes(d.action)) continue;
@@ -1829,25 +1817,25 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
           queueTimeout = await queueTimeoutMin(repo, opts);
           hungMs = queueHungMs(queueTimeout);
         }
-        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", deferSendBack: !!inputs.autoMerge, rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, siblingHold: inputs.siblingHold, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
+        const ctx = { prData: pr, notify: inputs.notify, stage: "dispatch", rebase: { recent, already, stuck, record, since }, rebaseLimit: inputs.rebaseLimit, merge: { queue, strict, trials: trialsOfPr, memo, tends: tendedHere, checkNames: inputs.ciChecks, hungMs, queueTimeout, actionsToken: backend().name === "local" ? null : inputs.githubToken || null, cache, stall: inputs.stall, objectiveLabel: inputs.objectiveLabel, issueData: issue, issueEvents: timelines[n], thirdParty: inputs.thirdPartyReviewers, reviewPolicy: inputs.reviewPolicy, editCheck: () => openEditCheck({ inputs }), commentCheck: () => openCommentCheck({ inputs }) } };
         // The merge takes the lease only when its call comes to a write (reconcile.mjs lazyLease): a reviewed PR that
         // waits (its checks, the merge queue, a person) is read under none, so a waiting PR writes nothing a tick.
         const lazy = d.action === "merge" ? lazyLease(repo, n, { ...me, action: "merge" }, opts) : null;
         const done = lazy ? await act(repo, n, facts, d, { ...ctx, lease: lazy.take }, opts).finally(() => lazy.release()) : await under(n, d.action, () => act(repo, n, facts, d, ctx, opts));
         if (!done) continue;
         const how = done.how ?? null;
-        if (d.action === "merge") mergeHow[n] = how;
         if (how === "merged" || how === "queued") merged.push(n);
-        // Merged now (not only queued): no longer a sibling anything waits for this tick.
+        // Merged now (not only queued): the default branch moved, and what was read against it is read again.
         if (how === "merged") landed.push(n);
-        if (how === "held") personHeld.add(n);
         if (done.updated) updated.push(n);
         if (done.sentBack) sentBack.push(n);
-        if (done.dirty) dirty.push({ issue, pr, open, recent, already, rebaseWait });
+        if (done.sendBack) sendBacks[n] = done.sendBack;
+        if (done.held || how === "order-wait") orderHeld.push(n);
         if (done.retry) retry(`#${n}'s ${done.retry}`);
         if (done.report?.watch) queueWatch.push(open.number);
         if (done.report?.retry) retry(`#${n}'s hung queue step`);
-        if (how && !["lease", "not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "person-threads", "stopped"].includes(how)) log(`  #${n}: PR #${open.number} ${how}`);
+        if (how === "order-wait") log(`  #${n}: ${done.report?.reason ?? `PR #${open.number} waits in the merge order`}`);
+        else if (how && !["lease", "not-recorded", "pending", "queue-wait", "in-queue", "not-open", "held", "person-threads", "stopped"].includes(how)) log(`  #${n}: PR #${open.number} ${how}`);
         if (done.action === "next part") nextParts.push(n);
         if (done.action === "finish") issue.state = "closed";
         statuses[n] = done.state;
@@ -1856,37 +1844,14 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
         retry(`#${issue.number}`);
       }
     }
-    // The conflicting In-review PRs (#366): each goes back in the release order unless a sibling ahead of it, which
-    // merges first, conflicts with it too; that one waits (at most sibling_wait_hours, with a note and a wake), since its
-    // rebase now would be undone by that merge. With one conflicting PR and no sibling ahead, nothing is merged on trial.
-    const cannotMerge = new Set(["red", "queue-red", "held", "person-threads", "threads", "edited", "dropped", "refused", "stopped"]);
-    // A usage-limit hold slows a sibling only while it still needs a stage: Running, its review label on, or a merge-pass
-    // answer that sends it back to review. A reviewed one waiting on its checks or the merge queue merges with no model.
-    const backToReview = new Set(["re-review", "unread", "answer-threads", "queue-red", "text-edit"]);
-    const needsStage = async (s) => statuses[s.number] === "Running" || backToReview.has(mergeHow[s.number]) || ((await (prOfTick ??= prFinder(repo, opts, prsSeen))(s.number))?.labels || []).some((l) => (typeof l === "string" ? l : l.name) === REVIEW_LABEL);
-    const mergesLate = async (s) => twoAccounts(s) || personHeld.has(s.number) || cannotMerge.has(mergeHow[s.number]) || ((!!localHold?.(s) || (await routeHeld(s))) && (await needsStage(s)));
-    // A narrowed tick read no sibling's merge pass, which the release order waits on: its send-backs are a full pass's,
-    // the retry wake's.
-    if (dirty.length && narrowed) retry(`the send-backs of ${dirty.map((x) => `#${x.issue.number}`).join(", ")}, ordered on a full pass`);
-    const sendOrder = dirty.length && !narrowed ? await sendBackOrder(repo, { dirty, issues, statuses, landed, stuck: mergesLate, prOf: (prOfTick ??= prFinder(repo, opts, prsSeen)), memo: siblingsRead, trials: trialsOf(), waitMaxMs: siblingWait }, opts, { log }) : [];
-    for (const { issue, pr, open, recent, already, rebaseWait, wait, since, gaveUp } of sendOrder) {
-      if (wait) {
-        rebaseHeld.push(issue.number);
-        log(`  #${issue.number}: PR #${open.number} conflicts; ${rebaseWaitReason(wait)}`);
-        due(issue.number, "sibling-wait", since + siblingWait + WAKE_SLACK_MS);
-        if (!dryRun)
-          await sayRebaseWait(repo, { issue, prNumber: open.number, wait, record: rebaseWait }, opts, { log, waitMaxMs: siblingWait }).catch((e) => {
-            log(`  #${issue.number}: its rebase wait could not be recorded (${String(e.message).slice(0, 120)}); the next tick tries again`);
-            retry(`#${issue.number}'s rebase wait`);
-          });
-        continue;
-      }
-      sentBack.push(issue.number);
-      if (!dryRun && rebaseWait && !rebaseWait.released) await clearRebaseWait(repo, { issue, prNumber: open.number, record: rebaseWait, how: gaveUp ? "gaveUp" : "sent" }, opts, { log, waitMaxMs: siblingWait }).catch((e) => log(`  #${issue.number}: its rebase wait could not be released (${String(e.message).slice(0, 120)})`));
-      if (!dryRun && !already) await prComment(repo, open.number, rebaseNotice(issue.number, pr, recent, inputs.rebaseLimit), opts);
-    }
   } finally {
     trialsTick?.close();
+  }
+  // A PR the order held this tick whose holder stopped being driven later in the same tick (its note ended: overlap.mjs
+  // orderReleases) is read again at once, by a retry wake, not at the next cron.
+  if (orderHeld.length && orderReleases() > releasedBefore) {
+    if (!deadlines.some((d) => d.kind === "retry")) due(null, "retry", now.getTime() + RETRY_WAKE_MS);
+    log(`the merge order held ${orderHeld.map((n) => `#${n}`).join(", ")} while a PR it waited for stopped being driven; a retry is due`);
   }
 
   watch.mark("review");
@@ -1995,9 +1960,8 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   if (capWake) due(null, "daily-cap", capWake);
   // Siblings on the same files (#277, #340, lib/overlap.mjs): every pick starts, since each has work of its own to
   // write; one whose known files overlap an active sibling's gets a note saying so (announceStarts, below). What
-  // waits is a conflicting PR's merge queue entry and its rebase (session.mjs queueAheadSteps, sendBackOrder above).
-  // With sibling_hold off nothing is said of overlapping picks: they rebase when they conflict.
-  const order = !inputs.issue && picked.ready.length && inputs.siblingHold !== false ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
+  // waits is a conflicting PR's merge and its rebase, in the merge order (overlap.mjs orderSteps, the pass above).
+  const order = !inputs.issue && picked.ready.length ? await orderSiblings(repo, { issues: factsRead, statuses, ready: picked.ready, prs: prsSeen, autoMerge: !!inputs.autoMerge, landed }, opts, { log }) : null;
   // A PR sent back to rebase is nearest to merged: it takes a slot before new work.
   if (sentBack.length && !inputs.issue) {
     const slots = Math.max(0, inputs.maxConcurrent - running);
@@ -2270,7 +2234,7 @@ export async function dispatch(inputs, { token, known = null, decisionRole = "di
   watch.mark("stopped");
   // The Queued Objectives this route leaves to the other one: a local loop says how many once (#455).
   const unrouted = inputs.issue ? [] : issues.filter((i) => !wanted.includes(i) && statuses[i.number] === "Queued").map((i) => i.number);
-  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, rebaseHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
+  return { ...picked, unrouted, unmarked, skipped: [...draftSkips, ...picked.skipped], deadlines, relaunch: relaunch.filter((n) => !picked.ready.includes(n)), relaunched, relaunchesUsed, updated, nextParts, merged, running, ...spendFields(spendRead), relationSource, project: project?.title ?? null, reset, answered, released, done, finished, stopped, restarted, vanished, paused, sentBack, sendBacks, orderHeld, thirdPartyResumed, accountResumed, queue, queueWatch, narrowed, ms: watch.ms };
 }
 
 /**
@@ -2428,22 +2392,25 @@ export function closedIssueTicks(eventName, payload, { objectiveLabel }) {
 /**
  * The Objective numbers an event names (#1023), or null when it names none a tick may stop at:
  * - issues: the issue its label, its creation or its draft is on. Its close is null: the Objectives it blocked are
- *   other issues, and so are a closed Objective's dependents.
+ *   other issues, and so are a closed Objective's dependents. So is a stop (overlap.mjs STOP_LABELS on, or the
+ *   Objective label off): PRs the merge order held behind it go now (#1101).
  * - issue_comment: the Objective commented on (a PR's comment names no branch here: null).
- * - pull_request: a dequeued pendulum/<n> PR's Objective. A merge is null: it moves the default branch, so any other
- *   In-review PR may be behind or conflict now.
+ * - pull_request: none. A merge moves the default branch, so any other In-review PR may be behind or conflict now; a
+ *   dequeue may release PRs the merge order held behind it.
  * - pull_request_review: the pendulum/<n> PR's Objective.
  * - check_suite, workflow_run: the pendulum/<n> branch's Objective. The default branch's or a merge group's is null: a
  *   wait for the default branch may be any Objective's.
  * - schedule, workflow_dispatch (a plain run, a wake, a job's last step, a failed launch) and any other: null.
  * Only this repository's own branches count: a fork's pendulum/<n> is no Objective's.
  */
-function eventNames(eventName, payload) {
+function eventNames(eventName, payload, objectiveLabel) {
   const repoFull = payload.repository?.full_name ?? "";
   const one = (n) => (Number.isSafeInteger(n) && n > 0 ? [n] : null);
-  if (eventName === "issues") return payload.action === "closed" ? null : one(payload.issue?.number);
+  const label = payload.label?.name;
+  const stop = (payload.action === "labeled" && STOP_LABELS.has(label)) || (payload.action === "unlabeled" && label === objectiveLabel);
+  if (eventName === "issues") return payload.action === "closed" || stop ? null : one(payload.issue?.number);
   if (eventName === "issue_comment") return payload.issue?.pull_request ? null : one(payload.issue?.number);
-  if (eventName === "pull_request") return payload.action === "dequeued" ? one(objectiveOfPr(payload.pull_request, repoFull)) : null;
+  if (eventName === "pull_request") return null;
   if (eventName === "pull_request_review") return one(objectiveOfPr(payload.pull_request, repoFull));
   if (eventName === "check_suite") return one(branchIssue(payload.check_suite?.head_branch));
   if (eventName === "workflow_run") return payload.workflow_run?.head_repository?.full_name === repoFull ? one(branchIssue(payload.workflow_run.head_branch)) : null;
@@ -2462,8 +2429,8 @@ const labelNames = (issue) => (issue?.labels || []).map((l) => (typeof l === "st
  * listing (its state labels, GitHub's open blocker count), and only to choose what to read: every decision is still on
  * the facts read.
  */
-export function tickScope(eventName, payload, { listed = [], routes = () => true, maxConcurrent = Infinity } = {}) {
-  const named = eventNames(eventName, payload || {});
+export function tickScope(eventName, payload, { listed = [], routes = () => true, maxConcurrent = Infinity, objectiveLabel = "pendulum:objective" } = {}) {
+  const named = eventNames(eventName, payload || {}, objectiveLabel);
   if (!named) return { full: true };
   const running = listed.filter((i) => labelNames(i).includes(PROJECTION.Running.label)).length;
   const owed = listed.some((i) => !named.includes(i.number) && routes(i) && !labelNames(i).some((l) => STATE_LABELS.includes(l)) && !(i.issue_dependencies_summary?.blocked_by > 0));
@@ -2517,7 +2484,7 @@ export function reportDispatch(result, inputs, { json = false } = {}) {
     relaunches_used: result.relaunchesUsed,
     paused: result.paused,
     sent_back_to_rebase: result.sentBack,
-    rebase_waits: result.rebaseHeld,
+    order_waits: result.orderHeld,
     next_parts: result.nextParts,
     merged: result.merged,
     branches_updated: result.updated,

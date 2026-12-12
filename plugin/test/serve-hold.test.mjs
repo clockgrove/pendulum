@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
+import { Local, MACHINE_PROBE_EVERY_MS, PAUSED_EXIT, START_BACKOFF_MAX_MS, START_BACKOFF_MS, START_DISK_FLOOR, asksStatusPage, heldHere, holderId, holderUnknown, lapseJudged, lapseReason, lapseResumes, machineIdentity, mergeEnd, outageBlock, outageBlocks, outageDue, pausedRead, releaseStops, resumeLeaves, runExit, serverVerdictOf, startBackoffMs, startBlockReason, startCause, startCount, unstartStep } from "../scripts/local.mjs";
 import { stopHold } from "../scripts/lib/local.mjs";
 import { stopStep } from "../scripts/dispatch.mjs";
 import { statusOf } from "../scripts/lib/adapters/github-status.mjs";
@@ -336,10 +336,26 @@ test("serve: while the loop's harness's usage limit is spent, no new work or rev
   assert.match(source("dispatch.mjs"), /if \(localHold\) for \(const issue of wanted\) \{\n\s+const why = localHold\(issue\);\n\s+if \(why\) held\[issue\.number\] \?\?= why;/);
 });
 
-test("resume: a failed read of the issue or its PR keeps the lease and runs nothing; read fine with nothing left, the lease goes (#167)", () => {
+test("resume: a failed read of the issue or its PR keeps the lease and runs nothing; read fine with no stage to run, the lease goes (#167)", () => {
   const resume = source("local.mjs").slice(source("local.mjs").indexOf("  async resume(issue,"));
   assert.match(resume, /try \{\n\s+pr = await findPr\(this\.repo, `pendulum\/\$\{issue\}`, this\.opts\);\n\s+data = await getIssue\(this\.repo, issue, this\.opts\);\n\s+\} catch \(e\) \{\n\s+log\([^\n]*the lease stays and the next tick tries again`\);\n\s+return \{ exit: "skipped" \};/);
-  assert.ok(resume.indexOf("data = await getIssue(this.repo, issue, this.opts);") < resume.indexOf("nothing left to run here"));
+  assert.ok(resume.indexOf("data = await getIssue(this.repo, issue, this.opts);") < resume.indexOf("resumeLeaves(decided, pr)"));
+});
+
+test("#1109 resume: an Objective it runs no stage of is released naming what comes next, never as nothing left: a review that resumes after its wait is a wait", () => {
+  const pr = { number: 51 };
+  const next = (decision, p = pr) => resumeLeaves(decision, p).next;
+  assert.deepEqual(
+    [
+      next({ state: "In review", action: "wait", event: "checks", why: "PR #51: pending" }),
+      next({ state: "In review", action: "wait", event: "order", why: "PR #51: its merge waits for #40" }),
+      next({ state: "In review", action: "merge", why: "PR #51 is reviewed" }),
+      next({ state: "In review", action: "update branch", why: "PR #51 is behind its base" }),
+      next({ state: "In review", action: "nothing", why: "auto_merge is off: a person merges it" }),
+      next({ state: "Done", action: "wait", why: "PR #51 merged" }, null),
+    ],
+    ["wait", "wait", "merge", "update", "person", "dispatcher"],
+  );
 });
 
 test("#911 serve: dispatch takes this tick's reads of an Objective no stage of the loop touched while they were read or since", async () => {
