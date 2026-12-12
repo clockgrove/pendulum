@@ -48,6 +48,7 @@ import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit } from "./lib/ledger
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
+import { openLfsRequests } from "./lib/lfs-request.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
 import { GOALS, openDrift } from "./lib/drift.mjs";
@@ -322,6 +323,8 @@ async function main() {
   let shellSecretValues = [];
   // The gateway relay for an opted-in Vercel AI Gateway key (lib/worker-relay.mjs), closed and booked when the stage ends.
   let relay = null;
+  // The listener for the agent's Git LFS requests (lfs-request.mjs), stopped and recorded when the stage ends.
+  let lfsAsked = null;
   // The stage's progress comment (its key names the usage record), set once the App's token is read.
   let progress = null;
   let reentry = null;
@@ -406,6 +409,7 @@ async function main() {
     }
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
+    lfsAsked?.stop();
     const workerKey = relay ? relay.totals() : null;
     // The raw harness stream is uploaded for 90 days: every secret this job held is masked in it first.
     const masked = maskFile(eventsFile, [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
@@ -434,7 +438,7 @@ async function main() {
         // A stream it cannot split leaves the stage with no time record, never without its usage record.
         log(`stage time: ${String(e?.message || e).slice(0, 120)}`);
       }
-      usage = writeUsage(usageDir, { time, progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      usage = writeUsage(usageDir, { time, lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.model, records, passes, exit, reason, outage, usageLimit, credentialBasis, billing: credentialBilling, reentry, rerun: rerunRecord(), workerKey, harnessVersion: harnessVersion(inputs.harness), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ harness: inputs.harness, sessionId: records.map((r) => r?.sessionId).filter(Boolean).at(-1) ?? null, also: stageThreads(records), usageDir, checkout, secrets: [...Object.values(cred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1070,6 +1074,8 @@ async function main() {
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage, so no record from an earlier attempt speaks for this one.
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   handoff = io;
+  // Git LFS files the repository's .lfsconfig leaves out, on the agent's request (#1074): its helper in $PENDULUM_LFS.
+  if (lfs.used && lfs.ok) lfsAsked = await openLfsRequests({ io, env: childBase, outbox, progress, deadlineAt });
   // The secrets this repository opted in to the worker's shell (lib/worker-secrets.mjs): carried to the harness alone.
   // An opted-in Vercel AI Gateway key stays in this process behind the relay; the shell gets its token (lib/worker-relay.mjs).
   const opened = await openWorkerRelay({ inputs: { ...inputs, maxUsd: passCap() }, shell: openWorkerSecrets(inputs, { pendulumKey: () => triageKey({ inputs }) }), usageDir });
@@ -1126,6 +1132,7 @@ async function main() {
     protectedList,
     // What the setup command runs, so the worker leaves it alone (the push refuses a change to it).
     setupGuard: outbox?.setupFiles ? await outbox.setupFiles().catch(() => null) : null,
+    lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null,
   });
   writeOwn(join(usageDir, "task-card.md"), prompt.split("\n---\n")[0]);
   const session = { id: null, canResume: true };

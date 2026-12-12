@@ -2,6 +2,7 @@
 // protected-path commit guard, the PR, Pendulum's own validation passes with the
 // failure sent back to the same harness, the usage record, and the three exits
 // applied to GitHub (card, label, draft, comment, review request).
+import { lfsCardNote } from "./lfs-request.mjs";
 import { pendulumBuild } from "./release.mjs";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -808,12 +809,12 @@ export function fixClosingText({ commands = [], setupGuard = null } = {}) {
   return `Fix the cause in the code (never weaken, skip or delete a test unless the issue asks)${commands.length ? ", run the validation commands yourself" : ""} and commit on the same branch; Pendulum pushes it. Then update the Validation section of \`$PENDULUM_OUT/pr.md\`. A failing policy check (license allowlist, vulnerability or supply-chain policy, budget, required CI configuration) is fixed by meeting it, never by removing, overriding or pinning away a dependency the change needs or by editing the policy; if meeting it needs a policy change, change nothing for it, say so in pr.md, and your exit record asks that Question.${note ? ` ${note}` : ""} Ask no other questions.`;
 }
 
-export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined }) {
+export function buildPrompt({ templatePath, issue, issueTitle, issueBody, maxUsd, timeoutMinutes, validation, budgetCommand, protectedList, ciChecks = [], decisions = [], harness = null, services = [], shellSecrets = [], setupGuard = null, maxParts = undefined, lfsLeftOut = null }) {
   const template = readFileSync(templatePath, "utf8");
   const card = renderTaskCard(template, taskCardValues({ issue, maxUsd, timeoutMinutes, validation, budgetCommand, protectedPaths: protectedList, harness, ciChecks, setupGuard, maxParts, issueBody }));
   // What the backend's sandbox asks of the model (local: scratch files under TMPDIR, databases through pendulum-db).
   const recorded = decisionsSection(decisions);
-  return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;
+  return `${card.trimEnd()}${backend().sandbox.cardNotes(process.env, harness, services)}${shellSecretsNote(shellSecrets)}${lfsCardNote(lfsLeftOut)}\n\n---\n\nIssue #${issue}: ${issueTitle}\n\n${issueBody || "(no body)"}\n${recorded ? `\n${recorded}\n` : ""}`;
 }
 
 /**
@@ -2943,7 +2944,7 @@ export function gatewayDecisionFields(records) {
   return { gatewayDecisionUsd: priced.length ? Math.round(priced.reduce((s, r) => s + Math.max(0, r.usd), 0) * 1e6) / 1e6 : null, gatewayDecisionCalls: recs.reduce((s, r) => s + (Number(r.calls) || 0), 0) };
 }
 
-export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, reviewer = null, env = process.env }) {
+export function writeUsage(usageDir, { harness, model, records, passes, exit, reason, credentialBasis, billing = null, harnessVersion = null, session = null, reentry = null, spendInProgress: inProgress = false, workerKey = null, ran = null, outage = null, usageLimit = null, progressRun = null, account = null, standIn = false, rerun = null, judgeOnly = false, time = null, reviewer = null, lfsRequests = [], env = process.env }) {
   mkdirSync(usageDir, { recursive: true });
   // Each pass's dollars to the millionth, as its ledger entry has them: every figure below is summed from these (#617).
   records = passMillionths(records);
@@ -3009,6 +3010,8 @@ export function writeUsage(usageDir, { harness, model, records, passes, exit, re
     // Until when (ms) the stage's prompt cache stays warm (cacheWarmUntil): automatic account choice prefers this account
     // for the Objective's next stage until then.
     ...(warm !== null ? { cacheWarmUntil: warm } : {}),
+    // The Git LFS files the agent asked for (#1074, lfs-request.mjs): each request's patterns, outcome and bytes downloaded.
+    ...(lfsRequests?.length ? { lfsRequests } : {}),
     // The stage's progress comment's key (its run id), so a scorer given this record and the comment counts the stage once;
     // null when the stage had none (a stage the network ended before its comment, a local key only its reporter knows).
     progressRun: typeof progressRun === "string" && progressRun ? progressRun : null,

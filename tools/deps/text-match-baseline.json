@@ -41,6 +41,7 @@
   "plugin/scripts/lib/inputs.mjs": 19,
   "plugin/scripts/lib/kept.mjs": 8,
   "plugin/scripts/lib/ledger.mjs": 4,
+  "plugin/scripts/lib/lfs-request.mjs": 3,
   "plugin/scripts/lib/lfs.mjs": 5,
   "plugin/scripts/lib/local.mjs": 25,
   "plugin/scripts/lib/lock.mjs": 2,

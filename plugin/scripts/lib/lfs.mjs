@@ -27,6 +27,13 @@ export async function lfsVersion(env = process.env) {
 }
 
 /**
+ * The Git LFS download size past which doctor WARNs about the default fetch and a request for left-out files
+ * (lfs-request.mjs) asks for `--large`: about a minute of download at 25 Mbit/s, where a stage's start is visibly slow,
+ * and every stage on a machine that keeps nothing pays it again.
+ */
+export const LFS_FETCH_WARN_BYTES = 200e6;
+
+/**
  * What the `.lfsconfig` at commit `rev` declares for a default fetch (#1074): {include, exclude}, the values of
  * `lfs.fetchinclude` and `lfs.fetchexclude`, "" for one it does not set. Read by git from the commit (`git config
  * --blob`), never from a working tree, and only those two keys. `git(args)` runs git in the repository.

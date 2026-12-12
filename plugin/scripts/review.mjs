@@ -41,6 +41,7 @@ import { TRIAGE_MODEL, confidenceFloor, openTriage, triageKey } from "./lib/tria
 import { deciderKind, openDecider, settleDecisionCosts } from "./lib/decider.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
+import { lfsCardNote, openLfsRequests } from "./lib/lfs-request.mjs";
 import { closeWorkerRelay, openWorkerRelay } from "./lib/worker-relay.mjs";
 import { CALL_LOG, stageBlockCause, stageBlockReason } from "./lib/gateway-relay.mjs";
 import { GOALS, openDrift } from "./lib/drift.mjs";
@@ -190,7 +191,7 @@ export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
  * `decisions`: the stage's trusted decisions, each shown under its key (logic.mjs decisionsSection), which a judgment
  * names for an entry that decision assigns elsewhere (handoff.mjs reviewPost keeps only a key among them).
  */
-export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, policy = "all", generated = null }) {
+export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, policy = "all", generated = null, lfsLeftOut = null }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
   const brief = (t) => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
@@ -207,6 +208,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     ...(part ? [splitPartBrief(part)] : []),
     ...(since ? [sinceBrief(since)] : []),
     ...(policy === SAFETY_ONLY ? [CLASS_BRIEF] : []),
+    ...(lfsLeftOut?.files ? [lfsCardNote(lfsLeftOut).trim()] : []),
     "",
     "## Issue",
     issueBody || "(no body)",
@@ -1307,6 +1309,8 @@ async function main() {
   let shellSecretValues = [];
   // The gateway relay for the fix and answer passes (lib/worker-relay.mjs), closed and booked when the stage ends.
   let relay = null;
+  // The listener for the agent's Git LFS requests (lfs-request.mjs), stopped and recorded when the stage ends.
+  let lfsAsked = null;
   const progress = progressReporter(repo, issue, token, { stage: "review", harness: inputs.harness, model: inputs.reviewerModel });
   if (pr.html_url) progress.link(`PR #${pr.number}`, pr.html_url);
   // The work lineage's session (a restored worker session, a fix pass, the answer pass): what a later stage resumes.
@@ -1365,6 +1369,7 @@ async function main() {
     keeper.stop();
     // Totals once the relay has closed: every call in flight is priced by then.
     await closeWorkerRelay(relay);
+    lfsAsked?.stop();
     const workerKey = relay ? relay.totals() : null;
     const masked = maskFile(eventsFile, [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey]);
     if (masked) log(`masked ${masked} secret occurrence(s) in events.jsonl`);
@@ -1377,7 +1382,7 @@ async function main() {
     await flushDecisionSpend(repo, token, { role: "review" });
     let usage;
     try {
-      usage = writeUsage(usageDir, { progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
+      usage = writeUsage(usageDir, { lfsRequests: lfsAsked?.records() ?? [], progressRun: progress.runId, ran: ranWith(inputs, chosenLabels, process.env.PENDULUM_STAGE_ACCOUNT), spendInProgress: spendInProgress(), harness: inputs.harness, model: inputs.reviewerModel, records, passes, exit, reason, outage, usageLimit, reentry, rerun: rerunRecord(), judgeOnly, workerKey, credentialBasis: "see worker", billing: credentialBilling, harnessVersion: harnessVersion(inputs.harness), reviewer: reviewerUsage(), session: await (agentUser() ? saveAgentTranscript : saveTranscript)({ ...sessionsOf(records), usageDir, secrets: [...Object.values(cred.env), ...Object.values(reviewerCred.env), ...Object.values(decisionCred), ...shellSecretValues, ...keeper.issued, inputs.githubToken, inputs.appPrivateKey] }) });
     } finally {
       // Only now, and whatever happened: the transcript's archive above is made in Pendulum's temp directory (its TMPDIR).
       dropOwned(tmp.pendulum);
@@ -1881,6 +1886,8 @@ async function main() {
   // $PENDULUM_IN and $PENDULUM_OUT: fresh for this stage; the harness writes nothing to GitHub (lib/handoff.mjs).
   const io = await openHandoff({ repo, issue, issueData, env: childBase, opts: token, outbox, branch, record: planned.record });
   io.set({ decisions, prNumber: pr.number });
+  // Git LFS files the repository's .lfsconfig leaves out, on the agent's request (#1074): its helper in $PENDULUM_LFS.
+  if (lfs.used && lfs.ok) lfsAsked = await openLfsRequests({ io, env: childBase, outbox, progress, deadlineAt, step: "review" });
   const harnessEnv = { ...childBase, ...cred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl };
   // The reviewer's calls' env (#1050): the same, on the reviewer harness's own setup and credential where it is another.
   const reviewerEnv = split ? { ...scrubbedEnv(reviewerStageEnv(childBase, process.env)), ...reviewerCred.env, ...io.env, PENDULUM_ISSUE: String(issue), PENDULUM_BRANCH: branch, ...(inputs.compactionWindow ? { PENDULUM_COMPACTION_WINDOW: inputs.compactionWindow } : {}), PENDULUM_PROMPT_CACHE_TTL: inputs.promptCacheTtl } : harnessEnv;
@@ -1957,6 +1964,7 @@ async function main() {
     // What the setup command runs, so the worker leaves it alone (the push refuses a change to it).
     setupGuard: outbox?.setupFiles ? await outbox.setupFiles().catch(() => null) : null,
     shellSecrets: Object.keys(shellSecrets),
+    lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null,
   });
   // Resume policy: under fix-passes the worker's saved session carries this job's fix and answer
   // passes; the reviewer always runs in its own fresh session.
@@ -2269,7 +2277,7 @@ async function main() {
     harness: inputs.reviewerHarness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+    prompt: reviewerPrompt({ lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
     agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
     reviewer: true,
@@ -2332,7 +2340,7 @@ async function main() {
         harness: inputs.reviewerHarness,
         model: again.model,
         effort: again.effort,
-        prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
+        prompt: reviewerPrompt({ lfsLeftOut: lfsAsked ? outbox.lfsLeftOut : null, issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.reviewerHarness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
         agent: inputs.reviewerHarness === "codex" ? undefined : "reviewer",
         reviewer: true,

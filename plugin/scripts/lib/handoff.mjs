@@ -433,6 +433,22 @@ if (op === "write") {
   out.odd = odd;
 } else if (op === "mkdir") {
   if (!isDir(dir)) fs.mkdirSync(dir, { mode: 0o700 });
+} else if (op === "take" && isDir(dir)) {
+  // The agent's Git LFS requests (lfs-request.mjs): each regular file named req-<16 hex>, under the cap, read without
+  // following a link and removed, at most eight at a time.
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (Object.keys(out).length >= 8 || !/^req-[0-9a-f]{16}$/.test(e.name)) continue;
+    const file = path.join(dir, e.name);
+    let fd;
+    try { fd = fs.openSync(file, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK); } catch { fs.rmSync(file, { force: true }); continue; }
+    try {
+      const st = fs.fstatSync(fd);
+      if (st.isFile() && st.size <= 16384) out[e.name] = fs.readFileSync(fd, "utf8");
+    } finally {
+      fs.closeSync(fd);
+      fs.rmSync(file, { force: true });
+    }
+  }
 } else if (op === "clear") {
   for (const n of names) fs.rmSync(path.join(dir, n), { force: true });
 } else if (op === "tree" && isDir(dir)) {
@@ -508,11 +524,12 @@ async function agentIo(op, dir, names, env, input, profile = "command", maxBytes
 export async function handoffDirs(env, base = env.TMPDIR || tmpdir()) {
   // Made by the agent, in its own temp directory: on Actions only the agent uid can write there.
   const root = join(base, `pendulum-handoff-${randomBytes(8).toString("hex")}`);
-  const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover") };
+  const dirs = { in: join(root, "in"), out: join(root, "out"), handover: join(root, "handover"), lfs: join(root, "lfs") };
   await agentIo("mkdir", root, [], env);
   await agentIo("mkdir", dirs.out, [], env);
+  await agentIo("mkdir", dirs.lfs, [], env);
   await agentIo("write", dirs.in, [], env, "{}");
-  return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover } };
+  return { ...dirs, env: { PENDULUM_IN: dirs.in, PENDULUM_OUT: dirs.out, PENDULUM_HANDOVER: dirs.handover, PENDULUM_LFS: dirs.lfs } };
 }
 
 /**
@@ -644,6 +661,14 @@ export async function putFiles(root, files, env = process.env) {
   if (!Object.keys(files).length) return [];
   return (await agentIo("put", root, [], env, JSON.stringify(files), "git")).wrote || [];
 }
+
+/**
+ * $PENDULUM_LFS (lfs-request.mjs): `take` reads and removes the agent's requests, {name: text}; `put` writes files there
+ * whole ({name: {text, mode?}}, replacing what is there), both in the agent's own sandbox, as every hand-off file is.
+ * The directory is not $PENDULUM_IN, which each render writes afresh, so an answer outlives a render between passes.
+ */
+export const lfsTake = (dir, env) => agentIo("take", dir, [], env);
+export const lfsPut = (dir, files, env) => agentIo("put", dir, [], env, JSON.stringify(Object.fromEntries(Object.entries(files).map(([n, f]) => [n, { ...f, replace: true }]))));
 
 /** Remove hand-off files before a pass whose own record must not be mistaken for an earlier one's. */
 export const clearOut = (dirs, names, env) => agentIo("clear", dirs.out, names, env);

@@ -9,13 +9,13 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as C, createReadStream, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { backend } from "./backend.mjs";
 import { restoreCwd, restoreToHead } from "./local.mjs";
 import { holdIfStopped } from "./stop.mjs";
 import { stageChanges } from "./checkout.mjs";
 import { LOCK_STALL_MS, lfsStoreDir, openLfsStore } from "./lfs-store.mjs";
-import { LEGACY_POINTER_HEAD, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, fetchDeclaration, fetchListed, lfsBatch, lfsEndpoint, lfsPinArgs, lfsPinConfig, lfsRefusal, lfsVersion, localMediaCapMb, noReplace, noSmudge, plainLfsBlobs, POINTER_HEAD } from "./lfs.mjs";
 import { WORKFLOWS_DIR, WORKSPACE_FILES, fenceDecidable, fixScopeReason, fixScopeRefused, membershipOnly, protectedReason, protectedTouched, pushRefusal, guardCovers, guardLinks, scriptsChanged, settingsFile, setupGuard, setupGuardReason, workflowScopeReason, workflowScopeRefused, workspaceDeclarations, workspaceLockDirs } from "./logic.mjs";
 import { agentUser, exec, runnerCommand, sudoEnv } from "./proc.mjs";
 import { RETRY } from "./github.mjs";
@@ -422,6 +422,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // The Git LFS refusal check (lfs.mjs openLfsCheck), set by the stage beside the fence check; null: none asked.
     lfsCheck: null,
     lfsRefused: false,
+    // What the repository's .lfsconfig left out of the checkout at its last hand-over, {files, bytes}, or null (#1074).
+    lfsLeftOut: null,
     head: null,
     conflicts: [],
     git,
@@ -1401,6 +1403,8 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * branch's commits on GitHub beyond the default branch (a rebase replays each one). With all their objects in the
    * checkout's store, no git there ever needs an LFS download, Pendulum's own or the harness's (#76).
    */
+  /** The head the checkout's Git LFS media was last set up from (lfsSetup, lfsHandOver): what lfsOnRequest reads. */
+  let lfsHead = null;
   const workingSet = async (head) => {
     const own = expected ? (await git(["rev-list", expected, "--not", base])).stdout.split("\n") : [];
     return [...new Set([head, base, ...own].map((r) => String(r || "").trim()).filter((r) => SHA.test(r)))];
@@ -1420,6 +1424,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    */
   box.lfsSetup = async (head, { timeoutMs, onProgress = null } = {}) => {
     if (!(await routedAt(head)) && !(await routedAt(base))) return { used: false, ok: true, reason: "", warning: "" };
+    lfsHead = head;
     if (!(await lfsVersion())) return { used: true, ok: false, reason: "this repository's .gitattributes uses Git LFS and git-lfs is not installed here (install git-lfs on the runner or machine)", warning: "" };
     const endpoint = lfsEndpoint(remote);
     const setup = await box.agentGit(["lfs", "install", "--local", "--force"]);
@@ -1444,6 +1449,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
   box.lfsHandOver = async (head, { timeoutMs, onProgress = null } = {}) => {
     if (!(await routedAt(head)) && !(await routedAt(base))) return { used: false, warning: "" };
     const what = `${(head || base).slice(0, 7)} routes files through Git LFS`;
+    if (head) lfsHead = head;
     if (!(await lfsVersion())) return { used: true, warning: `${what} and git-lfs is not installed here; they stay pointer files` };
     const revs = await workingSet(head);
     if (await hasFilter()) return { used: true, warning: await handOver(revs, { timeoutMs, onProgress }) };
@@ -1480,7 +1486,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * the blobs of at most 1024 bytes, kept when their text is a pointer. A read cut at `readMaxBytes` is said in
    * `warning`: the pointers it would have named stay pointer files, never silently.
    */
-  const pointersOf = async (revs) => {
+  const pointersOf = async (revs, { declared = true } = {}) => {
     const cut = [];
     const blobs = new Set();
     const byRev = new Map();
@@ -1529,18 +1535,43 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       i = nl + 1 + n + 1;
     }
     // Each commit's own declaration decides for the pointers in its tree; one that any of them includes is kept.
+    if (!declared) return { found, left: { files: 0, bytes: 0 }, warning: said() };
     const kept = new Set();
     for (const [rev, own] of byRev) {
       const included = await includedAt(rev);
       for (const b of own) if (pointer.has(b) && (!included || included.has(pointer.get(b)))) kept.add(pointer.get(b));
     }
-    for (const [key, p] of [...found]) if (!kept.has(p.oid)) found.delete(key);
-    return { found, warning: said() };
+    const left = { files: 0, bytes: 0 };
+    for (const [key, p] of [...found]) {
+      if (kept.has(p.oid)) continue;
+      found.delete(key);
+      left.files += 1;
+      left.bytes += p.size;
+    }
+    return { found, left, warning: said() };
+  };
+
+  /**
+   * The checkout's Git LFS store, `<git dir>/lfs/objects`, as git named its git directory the first time it was asked
+   * (lfsSetup, before any harness runs), as the agent in its git sandbox. Asked once: while a harness runs in a bwrap
+   * sandbox (an agent's request for Git LFS files, lfsOnRequest), bwrap's mount points for the paths it keeps
+   * read-only that do not exist (`.git/commondir`) are empty files on the host, and git reads such a commondir as broken.
+   * null when git could not name it.
+   */
+  let checkoutObjects = null;
+  const objectsDir = async (timeoutMs) => {
+    if (checkoutObjects) return checkoutObjects;
+    const r = await exec(...backend(agentGitEnv).sandbox.git(["git", "-C", checkout, "rev-parse", "--absolute-git-dir"], agentGitEnv), { env: agentGitEnv, timeoutMs });
+    const d = String(r.stdout || "").trim();
+    if (r.code === 0 && isAbsolute(d)) checkoutObjects = join(d, "lfs", "objects");
+    return checkoutObjects;
   };
 
   /** The objects in the checkout's Git LFS store, oid to size in bytes (read in its sandbox; empty when none). */
   const checkoutStore = async (timeoutMs) => {
-    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", 'd="$(git -C "$1" rev-parse --absolute-git-dir)/lfs/objects" || exit 1; [ -d "$d" ] || exit 0; cd "$d" && find . -type f -exec wc -c {} +', "sh", checkout], agentGitEnv), { env: agentGitEnv, timeoutMs });
+    const d = await objectsDir(timeoutMs);
+    if (!d) return new Map();
+    const r = await exec(...backend(agentGitEnv).sandbox.git(["sh", "-c", '[ -d "$1" ] || exit 0; cd "$1" && find . -type f -exec wc -c {} +', "sh", d], agentGitEnv), { env: agentGitEnv, timeoutMs });
     const sizes = new Map();
     if (r.code !== 0) return sizes;
     for (const l of String(r.stdout).split("\n")) {
@@ -1628,8 +1659,9 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     // The checkout's store, made as the agent; the objects unpacked into it as the agent by Pendulum's own unpacker
     // (untar.mjs: GNU tar cannot make nested directories in the agent's unit on Ubuntu 26.04, #102).
     const wrap = (inner) => backend(agentGitEnv).sandbox.git(inner, agentGitEnv);
-    const dest = tar.code === 0 && !tar.timedOut && !over() ? await exec(...wrap(["sh", "-c", 'd="$(git -C "$1" rev-parse --absolute-git-dir)/lfs/objects" && mkdir -p "$d" && printf "%s" "$d"', "sh", checkout]), { env: agentGitEnv, timeoutMs: ms() }) : { code: 1 };
-    const d = String(dest.stdout || "");
+    const objects = tar.code === 0 && !tar.timedOut && !over() ? await objectsDir(ms()) : null;
+    const dest = objects ? await exec(...wrap(["mkdir", "-p", objects]), { env: agentGitEnv, timeoutMs: ms() }) : { code: 1 };
+    const d = dest.code === 0 ? objects : "";
     const put = dest.code === 0 && !dest.timedOut && d.startsWith("/") && !over() ? await untarAsAgent(tar.stdout, d, { env: agentGitEnv, wrap, timeoutMs: ms() ?? 0 }) : { code: 1 };
     return put.code === 0 && !put.timedOut;
   };
@@ -1655,17 +1687,37 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
    * known (the bytes this stage must download or wait for, after the declaration; 0 when nothing is missing), every
    * PROGRESS_MS while they arrive, counted object by object, and once at the end. A warning, or "".
    */
-  const handOver = async (revs, { timeoutMs, checkout: co = true, onProgress = null } = {}) => {
-    const until = Math.min(deadlineAt, Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity);
+  const handOver = (revs, { timeoutMs, checkout: co = true, onProgress = null } = {}) =>
+    oneAtATime(async () => {
+      const until = Math.min(deadlineAt, Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity);
+      const over = () => Number.isFinite(until) && until <= Date.now();
+      if (!revs.length) return "";
+      if (over()) return co ? `${NO_TIME}; ${NO_CHECKOUT}` : NO_TIME;
+      const wanted = await pointersOf(revs);
+      // What the repository's declaration left out of this checkout (#1074): the task card names the on-demand fetch.
+      box.lfsLeftOut = wanted.left.files ? wanted.left : null;
+      return (await bring([...wanted.found.values()], { until, checkout: co, onProgress, warnings: wanted.warning ? [wanted.warning] : [] })).warning;
+    });
+
+  /** Pendulum's Git LFS hand-overs and the agent's requests (lfsOnRequest), one at a time: each reads the checkout's store. */
+  let lfsChain = Promise.resolve();
+  const oneAtATime = (fn) => {
+    const run = lfsChain.then(fn, fn);
+    lfsChain = run.catch(() => {});
+    return run;
+  };
+
+  /**
+   * The pointers `list` for the checkout (handOver's body, and lfsOnRequest's): those its store lacks downloaded where
+   * nothing holds them, shipped in, then (`checkout`) `git lfs checkout`. `admit(bytes)`, when given, is asked once the
+   * bytes to download are known and before any is: false downloads and ships nothing. Within `until`.
+   * {warning, missing, downloadBytes, admitted}.
+   */
+  const bring = async (list, { until, checkout: co = true, onProgress = null, admit = null, warnings = [] } = {}) => {
     const ms = () => (Number.isFinite(until) ? Math.max(1, until - Date.now()) : undefined);
     const over = () => Number.isFinite(until) && until <= Date.now();
-    if (!revs.length) return "";
-    if (over()) return co ? `${NO_TIME}; ${NO_CHECKOUT}` : NO_TIME;
-    const warnings = [];
-    const wanted = await pointersOf(revs);
-    if (wanted.warning) warnings.push(wanted.warning);
     const have = await checkoutStore(ms());
-    const missing = [...wanted.found.values()].filter((p) => have.get(p.oid) !== p.size);
+    const missing = list.filter((p) => have.get(p.oid) !== p.size);
     const inMirror = (p) => mirrorSize(p.oid) === p.size;
     // This stage's checked copies of the store's objects (shared.take): only those cross to the checkout.
     const staged = join(scratch, "lfs-staged");
@@ -1692,6 +1744,7 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
     let absent = await lacking(missing);
     const all = absent;
     const totalBytes = all.reduce((n, p) => n + p.size, 0);
+    if (admit && !admit(totalBytes)) return { warning: "", missing: missing.length, downloadBytes: totalBytes, admitted: false };
     const tell = () => {
       if (!onProgress) return;
       const left = all.filter((p) => !inMirror(p) && !taken.has(pointerKey(p)) && !(shared && shared.size(p.oid) === p.size)).reduce((n, p) => n + p.size, 0);
@@ -1767,8 +1820,42 @@ async function outboxIn({ branch, defaultBranch, checkout, remote, token = () =>
       if (done.timedOut) warnings.push(NO_CHECKOUT);
       else if (done.code !== 0) warnings.push("git lfs checkout failed in the checkout; the run goes on with pointer files");
     }
-    return [...new Set(warnings)].join("; ");
+    return { warning: [...new Set(warnings)].join("; "), missing: missing.length, downloadBytes: totalBytes, admitted: true };
   };
+
+  /**
+   * The Git LFS files the agent asked for (#1074, lfs-request.mjs): the pointers of this stage's commits (workingSet of
+   * the head last set up) whose paths `patterns` match, by git-lfs's own matcher and whatever the repository's
+   * `.lfsconfig` leaves out, brought into the checkout's store as handOver brings media (the machine's store, its lock,
+   * the SHA-256 check, as the agent); the agent's helper checks them out. Over `limit` (LFS_FETCH_WARN_BYTES) to download
+   * only with `large`. Within `timeoutMs` and the stage's end. {outcome: "done"|"refused", reason, files, bytes (the matched
+   * files' size), downloadBytes, warning}.
+   */
+  box.lfsOnRequest = (patterns, { large = false, limit = LFS_FETCH_WARN_BYTES, timeoutMs, onProgress = null } = {}) =>
+    oneAtATime(async () => {
+      const refused = (reason, more = {}) => ({ outcome: "refused", reason, files: 0, bytes: 0, downloadBytes: 0, warning: "", ...more });
+      const revs = await workingSet(lfsHead);
+      if (!revs.length || !(await lfsVersion())) return refused("this stage's checkout has no Git LFS files to fetch");
+      const until = Math.min(deadlineAt, Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity);
+      const mirrored = (args) => git(args, { maxBytes: readMaxBytes }).catch(() => ({ code: 1, stdout: "" }));
+      const names = new Set();
+      const keys = new Set();
+      for (const rev of revs) {
+        const files = await fetchListed(mirrored, rev, { include: patterns.join(",") });
+        if (!files) return refused("git-lfs could not list the files those patterns match");
+        for (const f of files) {
+          names.add(f.name);
+          keys.add(pointerKey(f));
+        }
+      }
+      const every = await pointersOf(revs, { declared: false });
+      const list = [...every.found.values()].filter((p) => keys.has(pointerKey(p)));
+      if (!list.length) return refused("no Git LFS file of this stage's commits matches those patterns");
+      const bytes = list.reduce((n, p) => n + p.size, 0);
+      const got = await bring(list, { until, checkout: false, onProgress, admit: (n) => large || n <= limit });
+      if (!got.admitted) return refused(`${names.size} file(s) match, ${Math.round(got.downloadBytes / 1048576)} MB to download: run it again with --large to fetch that much`, { files: names.size, bytes, downloadBytes: got.downloadBytes });
+      return { outcome: got.warning ? "refused" : "done", reason: got.warning, files: names.size, bytes, downloadBytes: got.downloadBytes, warning: got.warning };
+    });
 
   /**
    * Put the checkout on Pendulum's own rebase `sha` (rebase mode, once pushed) with its media: pointer files first
