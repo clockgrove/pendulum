@@ -1945,12 +1945,20 @@ export class Local {
     mkdirSync(this.ws(issue), { recursive: true });
     const started = Date.now();
     const helper = "!f() { echo username=x-access-token; echo \"password=$PENDULUM_LOCAL_TOKEN\"; }; f";
+    let said = "";
     const code = await new Promise((done) => {
       // The token goes to https://github.com only (the empty entry clears every inherited helper, for any host).
-      const child = spawn("git", ["-c", "credential.helper=", "-c", `credential.https://github.com.helper=${helper}`, "clone", "-q", "--reference-if-able", this.dev, "--dissociate", `https://github.com/${this.repoFull}.git`, dir], { env: { ...localBaseEnv(process.env), PENDULUM_LOCAL_TOKEN: this.token, ...SKIP_SMUDGE_ENV }, stdio: ["ignore", "inherit", "inherit"] });
+      // No commit-graph: the developer's checkout's graph is read while it is still an alternate, and a tip it covers
+      // cannot be parsed once --dissociate has copied the objects ("unable to parse commit", git 2.53).
+      const child = spawn("git", ["-c", "core.commitGraph=false", "-c", "credential.helper=", "-c", `credential.https://github.com.helper=${helper}`, "clone", "-q", "--reference-if-able", this.dev, "--dissociate", `https://github.com/${this.repoFull}.git`, dir], { env: { ...localBaseEnv(process.env), PENDULUM_LOCAL_TOKEN: this.token, ...SKIP_SMUDGE_ENV }, stdio: ["ignore", "inherit", "pipe"] });
+      // git's own words, kept (the last 600 characters) for the Block and passed through to the log as before.
+      child.stderr.on("data", (b) => {
+        process.stderr.write(b);
+        said = (said + b.toString("utf8")).slice(-600);
+      });
       child.on("close", done);
     });
-    if (code !== 0) throw Object.assign(new Error(`git clone of ${this.repoFull} failed (exit ${code})`), { startStep: "clone", exitCode: code });
+    if (code !== 0) throw Object.assign(new Error(`git clone of ${this.repoFull} failed (exit ${code})${said.trim() ? `: ${said.trim().split("\n").slice(-3).join(" / ")}` : ""}`), { startStep: "clone", exitCode: code });
     pinGitDir(dir, pin);
     // Its package caches start as its own copy of this machine's seed store (seed.mjs), which its first install adds to.
     // One that fails (a full disk) leaves that cache empty, a cold start; the stage goes on.
