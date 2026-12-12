@@ -184,17 +184,17 @@ A comment counts only when its author has write access or is a maintainer the wo
 
 Code lands with no human read. The gate is your CI's checks on the reviewed head and the integrated commit, the comment-only reviewer pass, and the merge queue's re-run where you have one. Set `PENDULUM_AUTO_MERGE: false` to leave ready PRs for a person to merge.
 
-- **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is fixed by the answer pass; a later one gets a fix pass.
+- **The reviewer runs beside the first CI run;** the answer pass starts when the review is posted. A red found by then is the answer pass's; a later one gets a fix pass.
 - **A red merge-queue run caused by the PR** gets a fix pass before any Block, and more while each makes progress. So your CI can run the full suite only in the queue. Without a decider, a queue failure that is neither GitHub's side nor the default branch's gets the fix pass too.
 - **A flaky or unreadable queue red** is enqueued again once. The same failure after its fix pass Blocks, naming the job and its first failing line.
 
 ### Review policy
 
-`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds. The review stage runs each round itself while the last round's time and dollars remain. Settled means fixed, answered by an acceptance entry, rule, maintainer's decision or open later plan item (as the reviewer's re-check reads it), or resolved by a person.
+`PENDULUM_REVIEW_POLICY: all` (the default): every finding holds the merge until it is settled, within two more answer rounds, each run by the review stage itself while the last round's time and dollars remain. Settled means fixed, answered by an acceptance entry, rule, maintainer's decision or open later plan item (as the reviewer's re-check reads it), or resolved by a person. A decider then reads the answer's commits with each finding's re-check verdict; only files it doubts (beyond the findings, or under its confidence floor) get a second review.
 
 `PENDULUM_REVIEW_POLICY: safety-only` gives one review round and one answer round. Set it in the workflow's `env:` block or as `review_policy` under `with:`, never as a repository variable, because it gates a merge.
 
-- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`. The comment opens with `**Class: blocking.** <reason>` or `**Class: follow-up.** <reason>`; a follow-up asking only for a test adds `· asks: test`. Pendulum reads the class from a hidden record, not this line.
+- **Classes:** the reviewer classes each finding `blocking` (an authorization gap, data loss, a duplicate effect, a broken invariant on stored state) or `follow-up`, shown as the comment's opening `**Class: <class>.** <reason>` (a test-only follow-up adds `· asks: test`). Pendulum reads the class from a hidden record.
 - **A finding of Pendulum's reviewer with no class,** an unmet acceptance entry, a code scanning alert and your own line comment are `blocking`. A third-party reviewer's finding is `follow-up`.
 - **After the answer round,** an open `blocking` finding Blocks. Each open `follow-up` gets a reply, its thread is resolved, and the PR merges. One comment on the Objective lists them.
 - **The answer pass's commits get no second review** unless they touch a file a `blocking` finding was raised on.
@@ -210,9 +210,9 @@ When a run ends, Pendulum posts one text-only summary comment on the issue:
 
 On Actions and the cloud sandbox, the merged PR's body gets the card's headline; a local loop leaves it alone.
 
-**One card per Objective,** rewritten in place each time the run ends again. A merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
+**One card per Objective,** rewritten whenever the run ends again. A merged card is final. For a closed Objective, the Done pass writes the card on one route only: `pendulum serve` for a `pendulum:local` Objective, the Action otherwise. A closed Objective with no stage and no PR gets no card.
 
-**Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown". Anyone else's comments count for nothing.
+**Every figure comes from a record, never an estimate.** The card trusts markers only on Pendulum's own comments: its login on this route, or its App matched by id (`app_id`, or `PENDULUM_LOCAL_APP_ID`). A stage comment by anyone else who can push, or through another App, is a run of unknown cost, and the total says "+ unknown".
 
 - **Clock:** from the first activation (usually the removal of `pendulum:draft`) to the merge, Block, Question or close.
 - **Waits:** from a Blocked or Question notice to the next stage; a stage paused on a usage limit or outage, to the next stage; and another issue's blocked-by relation before the first stage, to its close or removal. No time counts in two waits; a gap with no record is never a wait.
@@ -222,7 +222,7 @@ On Actions and the cloud sandbox, the merged PR's body gets the card's headline;
 - **Where the money went:** shown for a split Objective, any overhead, or any answer or fix pass. One table is what the issue asked for (work, review, answering, fixing CI, AI judge calls); the other is overhead Pendulum caused (rebases after other merges, catch-up passes, reruns after a Block, review stages that only judged answers).
 - **The change:** commits, lines and files from the merged PRs. **CI checks:** each check's latest completed run on the commit that gated the merge.
 
-The card counts no human actions (the scorecard needs the whole history for that) and no tests added.
+The card counts no human actions and no tests added.
 
 ## Siblings that touch the same files
 

@@ -2761,17 +2761,19 @@ async function mirrorCommit(mgit, sha) {
 /**
  * The head Pendulum's review covers (#350): the later, by GitHub's times, of the head its last review read (the review's
  * `commit_id`; reviews from Pendulum or someone who can push, carrying the review marker) and Pendulum's own covered record
- * (recordCovered). `{sha, at, answer}`, or null with neither. `answer`: the record says the commits after it are an
- * answer pass's that the answer gate held for review (review.mjs answerGate): the pass that reads them is that answer's review.
+ * (recordCovered). `{sha, at, answer, doubted}`, or null with neither. `answer`: the record says the commits after it are
+ * an answer pass's that the answer gate held for review (review.mjs answerGate): the pass that reads them is that
+ * answer's review. `doubted`: the record's `{to, paths}` (#1120), the head the gate judged and the files it doubted, or
+ * null (a review, or a record that doubted all of it).
  */
 export function coveredHead({ reviews = [], comments = [], issue }) {
   const seen = [];
   for (const r of reviews || []) {
-    if (trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")) && /^[0-9a-f]{40,64}$/.test(r.commit_id || "")) seen.push({ sha: r.commit_id, at: r.submitted_at, answer: false });
+    if (trustedAuthor(r) && (r.body || "").includes(marker(issue, "review")) && /^[0-9a-f]{40,64}$/.test(r.commit_id || "")) seen.push({ sha: r.commit_id, at: r.submitted_at, answer: false, doubted: null });
   }
   for (const c of comments || []) {
     const m = isSelf(c) ? COVERED_RE.exec(c.body || "") : null;
-    if (m && Number(m[1]) === Number(issue)) seen.push({ sha: m[2], at: c.updated_at || c.created_at, answer: m[3] === ":answer" });
+    if (m && Number(m[1]) === Number(issue)) seen.push({ sha: m[2], at: c.updated_at || c.created_at, answer: m[3] === ":answer", doubted: m[3] === ":answer" ? doubtOf(m[4]) : null });
   }
   const time = (x) => (Number.isFinite(Date.parse(x.at)) ? Date.parse(x.at) : 0);
   return seen.sort((a, b) => time(a) - time(b)).at(-1) ?? null;
@@ -2947,13 +2949,17 @@ export function bodyChanges(mgit, read) {
  * (the head is the head Pendulum's review covers, or only a rebase of it: no second pass), or neither, when commits were
  * written after it (the work stage answering a Question, a maintainer's push, an answer pass that applied maintainers'
  * decisions or that the answer gate held): then `since` is the covered head and `diff` the changes since it
- * (sinceReview), or null for the whole PR. `head`: the head it was decided for; `answer`: coveredHead's.
+ * (sinceReview), or null for the whole PR. `head`: the head it was decided for; `answer`: coveredHead's. `doubted` (#1120):
+ * the files the answer gate doubted (coveredHead `doubted`), while `head` is the head it judged or a rebase of it, so
+ * nothing was written since that the gate did not judge (review.mjs reviewRead reads those files' changes alone); else null.
  */
 export async function reviewScope(mgit, { reviews, comments, issue, base, head, maxBytes }) {
   const at = coveredHead({ reviews, comments, issue });
   if (!at) return { head, first: true, covered: false, since: null, diff: null, answer: false };
   const s = await sinceReview(mgit, { base, covered: at.sha, head, maxBytes });
-  return s.rebase ? { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer } : { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, why: s.why ?? null };
+  if (s.rebase) return { head, first: false, covered: true, since: at.sha, diff: null, answer: at.answer };
+  const judged = at.doubted && typeof s.diff === "string" && (at.doubted.to === head || (await sinceReview(mgit, { base, covered: at.doubted.to, head, maxBytes })).rebase);
+  return { head, first: false, covered: false, since: at.sha, diff: s.diff, answer: at.answer, doubted: judged ? at.doubted.paths : null, why: s.why ?? null };
 }
 
 /**
@@ -3967,19 +3973,58 @@ export async function recordMergeable(repo, prNumber, issue, sha, opts) {
 }
 
 const COVERED = (issue) => `<!-- pendulum:${issue}:covered:`;
-const COVERED_RE = /^<!-- pendulum:(\d+):covered:([0-9a-f]{40,64})(:answer)? -->/;
+const COVERED_RE = /^<!-- pendulum:(\d+):covered:([0-9a-f]{40,64})(:answer)?(?: (\{.*\}))? -->/;
+
+/**
+ * The most characters of the covered record's doubt (coveredTail): GitHub takes a comment of up to 65,536, and the record
+ * says the rest beside it. A doubt naming more files than fit is recorded as a doubt of all of it.
+ */
+const DOUBT_MAX = 60_000;
+
+/** The gate's doubt (review.mjs coverAfter: `{to, paths}`) as JSON on one line with no `>`, so no path can end the comment's marker; "" over DOUBT_MAX. */
+const doubtJson = (doubted) => {
+  // JSON leaves U+2028 and U+2029 bare, which the record's pattern reads as line ends: escaped like `>`.
+  const json = JSON.stringify({ to: doubted.to, paths: doubted.paths }).replaceAll(">", "\\u003e").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  return json.length <= DOUBT_MAX ? json : "";
+};
+
+/**
+ * The covered record's first line after its mark (recordCovered, coveredHead): `sha`, `:answer` when the commits after it
+ * are an answer the gate held, and then the gate's doubt (`doubted`, doubtJson); with no doubt, or one over DOUBT_MAX, none.
+ */
+export function coveredTail(sha, { answer = false, doubted = null } = {}) {
+  const json = answer && doubted ? doubtJson(doubted) : "";
+  return `${sha}${answer ? ":answer" : ""}${json ? ` ${json}` : ""} -->`;
+}
+
+/** The covered record's doubt from its JSON (coveredTail): `{to, paths}`, or null for none or one that does not read. */
+function doubtOf(json) {
+  try {
+    const v = json ? JSON.parse(json) : null;
+    // `to` is checked as a commit id where it is read (mirrorCommit): one that is not reads as no rebase of it.
+    return typeof v?.to === "string" && Array.isArray(v.paths) && v.paths.length && v.paths.every((p) => typeof p === "string") ? { to: v.to, paths: v.paths } : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Record on the PR the head Pendulum's review covers (#350, coveredHead): the head its review stage leaves after its own
  * answer and fix passes, which answer the reviewer's findings and the red checks and get no review of their own. A
  * later commit beyond a rebase of it gets a review pass before the merge (reviewScope). `answer`: the commits after `sha`
- * are an answer pass's that the answer gate held for review (review.mjs answerGate), which the next pass reads. One comment, edited in place.
+ * are an answer pass's that the answer gate held for review (review.mjs answerGate), which the next pass reads;
+ * `doubted`, the gate's doubt (coveredTail): that pass reads only the files it names. One comment, edited in place.
+ * Returns the doubt it recorded: `doubted`, or null when there was none or it did not fit (DOUBT_MAX).
  */
-export async function recordCovered(repo, prNumber, issue, sha, opts, { answer = false } = {}) {
-  const said = answer
-    ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; the answer and fix passes' commits after it do more than the review's findings and the failing checks asked (or that could not be told), so they get a review pass before the merge.`
-    : `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review (its reviewed head with the answer and fix passes that followed); later commits beyond a rebase get a review pass before the merge.`;
-  await upsertComment(repo, prNumber, COVERED(issue), said, opts, { head: `${sha}${answer ? ":answer" : ""} -->` });
+export async function recordCovered(repo, prNumber, issue, sha, opts, { answer = false, doubted: asked = null } = {}) {
+  const doubted = answer && asked && doubtJson(asked) ? asked : null;
+  const said = !answer
+    ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review (its reviewed head with the answer and fix passes that followed); later commits beyond a rebase get a review pass before the merge.`
+    : doubted
+      ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; of the answer and fix passes' commits after it, the changes to ${doubted.paths.length === 1 ? "1 file" : `${doubted.paths.length} files`} could not be read as only what the review's findings and the failing checks asked, so they get a review pass before the merge.`
+      : `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; the answer and fix passes' commits after it do more than the review's findings and the failing checks asked (or that could not be told), so they get a review pass before the merge.`;
+  await upsertComment(repo, prNumber, COVERED(issue), said, opts, { head: coveredTail(sha, { answer, doubted }) });
+  return doubted;
 }
 
 /** The head recorded as mergeable on the PR, from Pendulum's own comment only, or null. */

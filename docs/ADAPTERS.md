@@ -49,7 +49,7 @@ Interface: `plugin/scripts/lib/decider.mjs`. Contract: `plugin/scripts/lib/adapt
 | --- | --- | --- | --- |
 | Red-check triage | `lib/triage.mjs` | per failing CI job: rerun or fix; per red validation command: the change's own (never run on the default branch), the fix pass first, or the default branch first | every red goes to the fix pass |
 | Drift advisory | `lib/drift.mjs` | every two minutes while a worker runs | no drift check |
-| Answer gate | `review.mjs` `answerGate` | per review stage whose answer or fix passes committed | every such commit gets a review pass |
+| Answer gate | `review.mjs` `answerGate` | per part of what a review stage's answer or fix passes committed, with each finding's re-check verdict; a part read as more than asked, or undecided (`only_asked` under the floor), sends its files alone to a review pass | every such commit gets a review pass |
 | Rebase check | `lib/kept.mjs` | per file, then hunk, a send-back's conflict pass changed | checked by matching commits |
 | Answer check | `lib/answer-check.mjs` | per version of the newest writer comment on a Question | the comment resumes it unjudged |
 | Fix-progress check | `lib/fix-progress.mjs` | per red after a fix pass the exact checks cannot judge | no progress, which Blocks; a red matched only by its folded failure lines gets the next fix pass |
@@ -71,7 +71,7 @@ Triage and drift have their own gateway model settings; every other call uses tr
 To add a decision call: define the question (`type: "choice"`, `name`, `instructions`, `choices`), open a decider with the stage's shared `stage` object (as worker.mjs builds it), call `decide`, and act only on a verdict at the confidence floor.
 
 - **The floor** is `triage_min_confidence` while the gateway's triage model answers, else 0.7 (`triage.mjs` `confidenceFloor`). The fence check never goes under 0.7.
-- **No answer equals no decider** for triage, drift, the answer gate and the answer, edit and comment checks. The rebase check reads it as a change not shown kept, so the send-back Blocks naming the file. The fix-progress check ends the fix loop as Pendulum's, not the work's.
+- **No answer equals no decider** for triage, drift and the answer, edit and comment checks. The answer gate reads it as undecided. The rebase check reads it as a change not shown kept, so the send-back Blocks naming the file. The fix-progress check ends the fix loop as Pendulum's, not the work's.
 - **Outside a stage** (dispatcher, launcher, `serve`) only the gateway answers. With no key the answer check waits for the work stage, and the lapse is resumed once (LOCAL.md, The lease and deadlines).
 - **One stage, one harness adapter:** deciders with the same `stage` share its concurrency cap, usage-limit stop and usage record.
 - **On `auto`, a gateway that refuses the key or credits** (`auth`, `billing`) hands the rest of the stage to the harness, logged once.
