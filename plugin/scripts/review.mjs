@@ -23,7 +23,7 @@ import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, h
 import { ReadCache, keepStageReads, mirrorComments, addLabels, checksOn, requiredChecks, closingIssues, getIssue, getRepo, hasMergeQueue, getPr, listComments, listReviews, markReady, postReview, prBodyHistory, prDiff, primeWriters, removeLabel, repoOf, resolvePendulumThreads, rest, transientError } from "./lib/github.mjs";
 import { commandFailed, eventAction, eventSender, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { refusalFields, unpricedCodex, usageLimited } from "./lib/usage.mjs";
-import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
+import { PLACEHOLDER_MARKER, REVIEW_LABEL, SAFETY_ONLY, acceptanceEntries, capReached, copilotCount, costByPhase, decideExit, decisionsRead, decisionsSection, decisionsShown, diffLines, diffPaths, findingClass, findingPath, marker, parseFindings, parseReview, promptDiff, protectedPaths, protectedTouched, refusalCause, refusalReason, sessionCapNote, setupPaths, snapComments, sumSpend, toolchainFile, trustedAuthor } from "./lib/logic.mjs";
 import { SRT_GONE, agentUser, inLane } from "./lib/proc.mjs";
 import { backend, spendInProgress } from "./lib/backend.mjs";
 import { openStageHosts, stageReadsFile, protectedRebase, refusalExit, srtConfined } from "./lib/local.mjs";
@@ -187,7 +187,7 @@ export const findingReads = ({ git, base, head, repo, prNumber, token }) => ({
  * `decisions`: the stage's trusted decisions, each shown under its key (logic.mjs decisionsSection), which a judgment
  * names for an entry that decision assigns elsewhere (handoff.mjs reviewPost keeps only a key among them).
  */
-export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, policy = "all" }) {
+export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, decisions = [], part = null, handover = null, since = null, policy = "all", generated = null }) {
   const agentFile = `${AGENT_DIRS[harness]}/reviewer${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   const entries = acceptanceEntries(issueBody);
   const brief = (t) => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
@@ -214,7 +214,7 @@ export function reviewerPrompt({ issue, issueTitle, issueBody, prBody, diff, har
     "",
     since ? `## Diff since ${since.slice(0, 7)}` : "## Diff",
     "```diff",
-    promptDiff(diff),
+    promptDiff(diff, { generated }),
     "```",
     // The change to protected paths the PR leaves for a person (handover.mjs), as Pendulum published it: part of the change.
     ...(handover ? ["", "## Hand-over", "Pendulum's comment on the issue hands this change to a person to apply after the merge; review it as part of the change (the pendulum-review-pr reference, \"Hand-over\").", "```diff", handover.trimEnd(), "```"] : []),
@@ -236,7 +236,7 @@ export async function reviewerCall(io, call, run = runHarness) {
  * and shared test fixtures against isolation (pendulum-review-pr reference.md, "Foundation review"). It returns comments
  * only: the first pass judges the acceptance entries.
  */
-export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, since = null, policy = "all" }) {
+export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, harness, since = null, policy = "all", generated = null }) {
   const agentFile = `${AGENT_DIRS[harness]}/${FOUNDATION_AGENT}${harness === "codex" ? ".toml" : harness === "copilot" ? ".agent.md" : ".md"}`;
   return [
     `You are the Pendulum reviewer's foundation pass for the pull request on issue #${issue}: ${issueTitle}. The Objective is labelled \`pendulum:foundation\`: later work builds on what it adds.${harness === "codex" ? ` Act as the reviewer agent defined in ${agentFile} and` : ""} Follow the $pendulum-review-pr skill (in .claude/skills/pendulum-review-pr and .agents/skills/pendulum-review-pr), its reference.md section "Foundation review", exactly. Another pass reviews the rest of the PR and judges the acceptance entries; this pass does neither.`,
@@ -256,7 +256,7 @@ export function foundationPrompt({ issue, issueTitle, issueBody, prBody, diff, h
     "",
     since ? `## Diff since ${since.slice(0, 7)}` : "## Diff",
     "```diff",
-    promptDiff(diff),
+    promptDiff(diff, { generated }),
     "```",
   ].join("\n");
 }
@@ -2062,6 +2062,8 @@ async function main() {
   });
   // Comments are fitted to the whole diff either way: they go on the PR's lines.
   const { diff, reviewDiff, since: sinceReviewed } = read;
+  // The files the default branch declares generated (`pendulum-generated`): listed in the reviewer's prompt, not shown.
+  const generated = await outbox.generated(diffPaths(reviewDiff)).catch(() => new Set());
   // The hand-over Pendulum published for this Objective (handoff.mjs handoverPosted), reviewed with the diff.
   const handoverPatch = (await handoverPosted(repo, issue, token).catch(() => null))?.patch ?? null;
   if (!alreadyReviewed) {
@@ -2132,7 +2134,7 @@ async function main() {
                       effort,
                       label,
                       timeoutMs,
-                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy }),
+                      prompt: foundationPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, policy: inputs.reviewPolicy, generated }),
                       maxUsd: lanes.foundation.cap,
                       cwd: checkout,
                       env: harnessEnv,
@@ -2181,7 +2183,7 @@ async function main() {
     harness: inputs.harness,
     model: inputs.reviewerModel,
     effort: inputs.reviewerEffort,
-    prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
+    prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
     maxUsd: firstCap,
     agent: inputs.harness === "codex" ? undefined : "reviewer",
     reviewer: true,
@@ -2244,7 +2246,7 @@ async function main() {
         harness: inputs.harness,
         model: again.model,
         effort: again.effort,
-        prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy }),
+        prompt: reviewerPrompt({ issue, issueTitle: issueData.title, issueBody: issueData.body, prBody: pr.body, diff: reviewDiff, since: sinceReviewed, harness: inputs.harness, decisions, part, handover: handoverPatch, policy: inputs.reviewPolicy, generated }),
         maxUsd: retryCap,
         agent: inputs.harness === "codex" ? undefined : "reviewer",
         reviewer: true,

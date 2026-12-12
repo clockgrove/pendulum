@@ -2139,19 +2139,48 @@ export const unpatchedFiles = (files) => (files || []).filter((f) => !(typeof f?
 export const REVIEW_DIFF_CAP = 200_000;
 
 /**
- * The diff as the reviewer's prompt shows it: whole up to `cap` characters; past that, cut before the first file that
- * does not fit (mid-file only when the first file alone is over), with a line saying how many files are left to read
- * in the checkout. Findings are still fitted to the whole diff.
+ * The diff as the reviewer's prompt shows it, within `cap` characters. The files the repository declares generated
+ * (`generated`, a Set of paths: the `pendulum-generated` attribute on the default branch, outbox.mjs generated) are not
+ * shown. Over the cap, the smallest files are shown first, whole, in the diff's order, until the next would not fit:
+ * hand-written changes are small next to data and snapshots, so they are the ones the prompt keeps. Every file not
+ * shown is listed by name with its size in lines of diff, to read in the checkout with `git diff`. A first
+ * file over the cap alone is cut mid-file. Findings are still fitted to the whole diff.
  */
-export function promptDiff(diff, cap = REVIEW_DIFF_CAP) {
+export function promptDiff(diff, { cap = REVIEW_DIFF_CAP, generated = null } = {}) {
   const s = String(diff ?? "");
-  if (s.length <= cap) return s;
-  const starts = [...s.matchAll(/^diff --git /gm)].map((m) => m.index);
-  let cut = starts.filter((i) => i > 0 && i <= cap).at(-1);
-  if (cut === undefined) cut = s.lastIndexOf("\n", cap - 1) + 1 || cap;
-  const left = starts.filter((i) => i >= cut).length + (starts.includes(cut) ? 0 : 1);
-  return `${s.slice(0, cut)}(the diff is cut here at ${cut} of ${s.length} characters; ${left} file(s) are not shown in full: read them in the checkout with \`git diff\` against the base branch)\n`;
+  const parts = s.split(/^(?=diff --git )/m).map((text, i) => ({ text, i, path: diffPath(text) }));
+  const gen = parts.filter((p) => p.path && generated?.has(p.path));
+  const rest = parts.filter((p) => !gen.includes(p));
+  const counts = (p) => `- \`${p.path ?? "(a deleted file)"}\`: ${p.text.split("\n").length} lines of diff`;
+  const listed = (title, ps) => (ps.length ? `(${title}; read them in the checkout with \`git diff\` against the base branch if the review needs them)\n${ps.map(counts).join("\n")}\n` : "");
+  const genList = listed(`${gen.length} generated file(s), declared \`pendulum-generated\`, are not shown`, gen);
+  const whole = rest.map((p) => p.text).join("");
+  if (whole.length + genList.length <= cap) return `${whole}${genList}`;
+  // Over the cap: the smallest first, until the next does not fit, with room kept for every file's line in the list.
+  const shown = new Set();
+  let used = genList.length + rest.reduce((n, p) => n + counts(p).length + 1, 200);
+  for (const p of [...rest].sort((x, y) => x.text.length - y.text.length)) {
+    if (used + p.text.length > cap) break;
+    shown.add(p);
+    used += p.text.length;
+  }
+  if (!shown.size && rest.length) {
+    // One file larger than the cap alone: its start, cut at a line.
+    const first = rest[0].text;
+    const room = Math.max(0, cap - genList.length - 200);
+    const cut = first.lastIndexOf("\n", room - 1) + 1 || room;
+    return `${first.slice(0, cut)}(the diff is cut here at ${cut} of ${s.length} characters; ${rest.length} file(s) are not shown in full: read them in the checkout with \`git diff\` against the base branch)\n${genList}`;
+  }
+  const left = rest.filter((p) => !shown.has(p));
+  const text = rest.filter((p) => shown.has(p)).map((p) => p.text).join("");
+  return `${text}${listed(`${left.length} file(s) are not shown, the largest of the change, to keep this prompt within ${cap} characters`, left)}${genList}`;
 }
+
+/** The new-side path of one file's part of a git diff (diffLines), or null for a deleted file. */
+const diffPath = (part) => Object.keys(diffLines(part))[0] ?? null;
+
+/** The paths a git diff touches, new side (diffPath of each file's part). */
+export const diffPaths = (diff) => String(diff ?? "").split(/^(?=diff --git )/m).map(diffPath).filter(Boolean);
 
 /** Find the reviewer's JSON findings in free text: a fenced ```json block or a bare {"comments": [...]}. */
 export function parseFindings(text) {

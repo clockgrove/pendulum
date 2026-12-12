@@ -639,7 +639,7 @@ test("hand-over: every route's work stage says the plan's need as it is written,
   assert.match(handoff, /return upsertComment\(repo, issue, handoverMarker\(issue\), text, opts\)\.then\(\(c\) => \{\n\s+onWritten\(\);/);
   assert.equal((handoff.match(/label, onWritten: wrote \}/g) || []).length, 3, "every hand-over write in publishPr reports");
   assert.match(review, /handoverRefused: handover\.refused\(\),/);
-  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy \}\)/g) || []).length, 2, "the reviewer gets the published patch");
+  assert.equal((review.match(/reviewerPrompt\(\{[^\n]*handover: handoverPatch, policy: inputs\.reviewPolicy, generated \}\)/g) || []).length, 2, "the reviewer gets the published patch");
   const local = src("local.mjs");
   const deliver = local.slice(local.indexOf("async function deliver("));
   assert.match(deliver, /const checker = handoverChecker\(\(\) => sessionHandover\(dir, issue, \{ protectedList, scratch: tmp\.pendulum \}\), outbox\);/);
