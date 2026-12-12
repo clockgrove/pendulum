@@ -1416,6 +1416,13 @@ export function checksNotStarted({ sha, names = [], checkRuns = [], workflowRuns
 }
 
 /**
+ * The Block cause (logic.mjs BLOCK_CAUSES) of a rerun GitHub refused (`refusal`, from red() or again()), on structure:
+ * one the token may not make (403, 404, or refused before on the Objective) is `setup`, any other failed rerun call
+ * `outage`. Never the work's: nothing showed the red to be the change's.
+ */
+export const refusedRerunCause = (refusal) => (refusal?.earlier || refusal?.status === 403 || refusal?.status === 404 ? "setup" : "outage");
+
+/**
  * The Block reason's part for a red whose triage read every failing job as a flake or infrastructure and whose rerun
  * GitHub refused (`refusal`, from red()): triage's verdicts, the refusal, and what a person does about it; `unchanged`, the rerun of a head a fix
  * pass left unchanged (again()), names no verdict; `earlier`, a refusal recorded before on the Objective. A 403 is the

@@ -103,7 +103,7 @@ import { COPILOT_RUNNER_SESSION_ROOT } from "./copilot-runner.mjs";
 import { codexRolloutFiles, plainThread } from "./codex-threads.mjs";
 import { ranModels, stageAccountName } from "./choice.mjs";
 import { cacheSummary, clampTotal, copilotSessionTotal, markUnknown, mergeUsage, noResetLimit, passLedger, passMillionths, refusalFields, runningTokens, transcriptTotal, unknownOf, usdByBilling, usdByPass, rerunRead, BILLING, addBilling, stageBilling, passKind, copilotRan } from "./usage.mjs";
-import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunText, triageMarker } from "./triage.mjs";
+import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunCause, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
 import { baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
@@ -2514,7 +2514,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     if (ended) return ended;
     if (returnAfterFix && (await moved(v.sha))) return { green: false, fixed: true, passes, lastOutput: "", command: failed.command, usage, handed };
   }
-  return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
+  return { green: false, passes, lastOutput: leadDetail(lastLead, last?.failed?.output || "", last?.failed?.lines), command: last?.failed?.command, usage, ...(stalled ? { stalled, stalledCause } : {}), ...(last?.refusal ? { triageRefused: refusedRerunText(last.refusal), triageRefusedCause: refusedRerunCause(last.refusal) } : {}), ...(freshHeads.size ? { freshPass: [...freshHeads.keys()].at(-1) } : {}) };
 }
 
 /**
@@ -2622,7 +2622,7 @@ export function unchangedBlock(u, lead = "") {
   const first = String(lead || "").split("\n")[0].replace(/^--- /, "");
   const who = u?.fresh ? "the fix pass and the fresh worker pass after it" : "the fix pass";
   const head = `${who} changed nothing, so the red on ${short} is unchanged${first ? ` (${first})` : ""}`;
-  if (u?.refused) return { reason: `${head}; ${refusedRerunText(u.refused)}`, cause: u.refused.earlier || u.refused.status === 403 || u.refused.status === 404 ? "setup" : "outage" };
+  if (u?.refused) return { reason: `${head}; ${refusedRerunText(u.refused)}`, cause: refusedRerunCause(u.refused) };
   const side = u?.infra ? ", again in their set-up or checkout (GitHub's side)" : "";
   const what = u?.red ? `its failed jobs were rerun once and failed again${side}` : u?.already ? `its failed jobs were already rerun once on this head${side}` : `its failed jobs were not rerun (${u?.skipped || "no rerun"})`;
   return { reason: `${head}; ${what}; read the failing job on GitHub, fix the cause on the branch or rerun the failed jobs there, then resume through Draft`, cause: (u?.red || u?.already) && u.infra ? "outage" : "work" };

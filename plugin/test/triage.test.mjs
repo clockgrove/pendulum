@@ -8,7 +8,7 @@ import { scrubbedEnv } from "../scripts/lib/harness.mjs";
 import { SECRET_INPUTS, resolveInputs } from "../scripts/lib/inputs.mjs";
 import { localBaseEnv } from "../scripts/lib/local.mjs";
 import { parseDecision } from "../scripts/lib/adapters/decider-vercel-ai-gateway.mjs";
-import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
+import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunCause, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
 import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
@@ -1163,6 +1163,12 @@ test("#1103: a red read as the default branch's, or as a flake, never Blocks as 
   assert.deepEqual([theirs.exit, theirs.cause, theirs.outage], ["blocked", "outage", lost]);
   // The merge queue's bound, on drops whose red was read as the default branch's or as a flake.
   assert.deepEqual(["base", "flaky"].map((kind) => queueDropBlock({ drops: 3, codes: ["checks failed"], kinds: [kind] }).cause), ["pendulum", "pendulum"]);
+  // A red triage read as a flake, whose rerun GitHub refused and that its fix passes left red: the refusal's, as a red
+  // a fix pass left unchanged is (unchangedBlock): a rerun the token may not make is setup, any other failed rerun call
+  // an outage, also when the last fix pass made no progress; Pendulum's when no cause came with the refusal.
+  const refused = (r, more = {}) => exitOf({ passes: 2, triageRefused: refusedRerunText(r), triageRefusedCause: refusedRerunCause(r), ...more }).cause;
+  assert.deepEqual([refused({ status: 403, permission: true }), refused({ earlier: true }), refused({ status: 502 }), refused({ status: 404 }, { stalled: "no progress" })], ["setup", "setup", "outage", "setup"]);
+  assert.equal(exitOf({ passes: 2, triageRefused: "refused" }).cause, "pendulum");
 });
 
 test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {
