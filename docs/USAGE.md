@@ -162,7 +162,7 @@ The first work stage plans from the title, body, and harness, model and host lab
 
 ## Blocked and Question
 
-When Pendulum needs you, it does what it can, then hands the Objective back in one of two states. Neither holds up the queue.
+When Pendulum needs you, it hands the Objective back in one of two states. Neither holds up the queue.
 
 - **Blocked:** the issue comment gives the reason, the fix, and whether to resume or restart. The card moves to Blocked and any PR becomes a draft.
 - **Question:** the work depends on a decision that would change or remove an existing public contract, contradict a recorded decision, or grant new access. The worker takes the simplest reading, finishes the rest, and asks in the draft PR's body. A plan-time Question comes on the issue ([Questions before any code](#questions-before-any-code)).
@@ -174,7 +174,7 @@ When Pendulum needs you, it does what it can, then hands the Objective back in o
 - **Red checks a fix pass could not change:** Pendulum tries one fresh worker session with the failing output, once per head, when `max_usd` and time allow. A Block naming both passes means that failed too: fix the cause on the branch, then resume.
 - **Lost to the network:** on Actions and the cloud sandbox, a stage whose runner lost its network, could not install the sandbox tools or vanished is relaunched, at most twice per start, then Blocks. Each relaunch spends within `max_usd`, so one start can spend three times `max_usd`. A stage cancelled on Actions Blocks without relaunch. A work job that failed before Pendulum's first step is relaunched once, then Blocks with cause `setup`. Local mode pauses and resumes instead ([LOCAL.md](LOCAL.md)).
 - **Question on the PR:** comment the decision on the issue or the PR, then mark the PR ready. The review job applies it. With no answer since the question, the PR goes back to a Question.
-- **Question on the issue:** a comment on the issue is enough. The next tick requeues the Objective with your answer.
+- **Question on the issue:** comment there. The next tick requeues the Objective with your answer.
 - **The answer check:** a decider reads whether your comments decide the Question. "I'll look tomorrow" leaves it open, and Pendulum says so once. With no decider, any comment resumes it. A trusted Draft removal resumes it unjudged.
 
 A comment counts only when its author has write access or is a maintainer the workflow names (`notify`, `maintainers`).
@@ -241,8 +241,10 @@ Set `sibling_hold: off` to enqueue such a PR anyway; the queue then takes it out
 
 ## Questions before any code
 
-- **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective per repository and resume through Draft; for the plan's need, you can instead comment how to do the work here alone.
+- **Another repository:** the plan needs a change there, or the issue has a `Pendulum-Repository:` line. Split the Objective per repository and resume through Draft; for the plan's need, instead comment how to work here alone.
 - **An entry no stage here can prove:** its proof, as the plan states it, runs only after the merge, needs a hand-over, or is a command or check not run here. Rewrite the entry and resume through Draft, or comment where its proof is accepted.
+
+An answer the [answer check](#blocked-and-question) accepts is recorded; Pendulum never asks it again.
 
 ## Changes to protected paths
 

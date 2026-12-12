@@ -23,7 +23,7 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue,
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, planDecidedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, checkoutStep, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -45,7 +45,7 @@ import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
 import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit, proofsIn } from "./lib/ledger.mjs";
-import { planQuestion, proofFacts } from "./lib/proofs.mjs";
+import { askKey, decidedEntries, proofFacts, proofQuestion, unprovable } from "./lib/proofs.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1105,10 +1105,15 @@ async function main() {
   // The plan-time Question (lib/one-repo.mjs): a repository other than this one that the plan needs, unless a maintainer
   // has answered about it since a run asked (Pendulum's own record of the ask, in its progress comments), as the
   // plan-answer check judges the comments since (lib/plan-answer.mjs). A rebase send-back changes no plan.
-  const askedAt = rebaseMode ? {} : planAskedOf(await listComments(repo, issue, token).catch(() => []), { issue, self: await progress.self() });
+  // The same check answers the Question about an acceptance entry no stage here can prove (lib/proofs.mjs); an answer
+  // found once is recorded with the decision that gave it (planDecidedOf) and never judged again.
+  const ownComments = rebaseMode ? [] : await listComments(repo, issue, token).catch(() => []);
+  const askedAt = rebaseMode ? {} : planAskedOf(ownComments, { issue, self: await progress.self() });
   const planCheck = openPlanAnswerCheck({ inputs, stage: decisionStage });
-  const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: planCheck });
-  if (answered.size) log(`plan-time Question answered since it was asked: ${[...answered].join(", ")}`);
+  const proofEntries = acceptanceEntries(issueData.body);
+  const answered = await judgedAnswers(askedAt, decisions, { source: repo, label: inputs.objectiveLabel, check: planCheck, entries: proofEntries, decided: planDecidedOf(ownComments, { issue, self: await progress.self() }) });
+  if (answered.size) log(`plan-time Question answered since it was asked: ${[...answered.keys()].join(", ")}`);
+  await progress.planDecided(answered);
   // The mid-run stop counts any maintainer decision since the ask: until the harness has re-planned with the answer, its
   // plan.md (a copy of the plan comment, a first draft) may still carry the line, and stopping there would ask again
   // what the owner just answered. The end of the run decides with `answered` alone. With the check off no reply can
@@ -1117,10 +1122,12 @@ async function main() {
   const needsOf = (plan, seen = answered) => (rebaseMode ? {} : planNeedsOf(plan, { source: repo, label: inputs.objectiveLabel, answered: seen, off: planCheck.off }));
   // The other plan-time Question (lib/proofs.mjs, #1107): an acceptance entry whose proof, as plan.json states it, no
   // stage of this repository can run (only after the merge, by hand-over, a command Pendulum does not run here, a check
-  // that is not required, a decision no maintainer made). A rebase send-back changes no plan.
-  const proofEntries = acceptanceEntries(issueData.body);
-  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decisions, protectedList });
-  const proofsOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? "" : planQuestion(proofsIn(planJson), proofEntries, facts));
+  // that is not required, a decision no maintainer made), unless a maintainer decision answered it. A rebase send-back
+  // changes no plan.
+  const decided = decidedEntries(answered, proofEntries);
+  const facts = proofFacts({ validation: inputs.validation, ciChecks: inputs.ciChecks, withChecks: backend().gate.commandsWithChecks, decisions, protectedList, decided, off: planCheck.off });
+  const unprovedOf = (planJson) => (rebaseMode || typeof planJson !== "string" ? [] : unprovable(proofsIn(planJson), proofEntries, facts));
+  const proofsOf = (planJson) => proofQuestion(unprovedOf(planJson), facts);
   const prompt = buildPrompt({
     templatePath: TASK_CARD_TEMPLATE(PLUGIN_ROOT),
     harness: inputs.harness,
@@ -1135,6 +1142,7 @@ async function main() {
     timeoutMinutes: inputs.timeoutMinutes,
     validation: inputs.validation,
     ciChecks: inputs.ciChecks,
+    decided,
     budgetCommand: inputs.budgetCommand,
     protectedList,
     // What the setup command runs, so the worker leaves it alone (the push refuses a change to it).
@@ -1246,7 +1254,7 @@ async function main() {
       io.tick((plan, planJson) => {
         planHandover(plan);
         if (planStop.signal.aborted) return;
-        const repoNeed = !!needsOf(plan, new Set([...answered, ...replied])).reason;
+        const repoNeed = !!needsOf(plan, new Set([...answered.keys(), ...replied])).reason;
         if (!repoNeed && !proofsOf(planJson)) return;
         log(`plan-time Question: ${repoNeed ? "the plan needs another repository" : "the plan states an acceptance entry's proof no stage here can run"}; stopping the harness`);
         stoppedPlan = plan;
@@ -1375,8 +1383,8 @@ async function main() {
   if (ignoredNeeds) log(`plan: ${ignoredNeeds} Needs-Repository line(s) name no OWNER/NAME (a placeholder): no need`);
   // A harness stopped at its plan is asked about that plan, even if it rewrote plan.md or plan.json as it was stopped.
   const needs = needsOf(io.plan()).reason || !stoppedPlan ? needsOf(io.plan()) : needsOf(stoppedPlan);
-  const unproved = proofsOf(io.files()[PLAN_FILE]) || proofsOf(stoppedProofs);
-  const planNeeds = [needs.reason, unproved].filter(Boolean).join("; ");
+  const unprovedList = unprovedOf(io.files()[PLAN_FILE]).length ? unprovedOf(io.files()[PLAN_FILE]) : unprovedOf(stoppedProofs);
+  const planNeeds = [needs.reason, proofQuestion(unprovedList, facts)].filter(Boolean).join("; ");
   if (planNeeds) log(`plan-time Question: ${planNeeds}`);
   // The conflict pass's generated files, before the push: the regeneration check on those paths, its red handed to fix
   // passes as a validation red is; still red, the pass is unresolved and nothing goes out.
@@ -1736,7 +1744,8 @@ async function main() {
   }
   const askedAtPlan = decision.exit === "question" && !!planNeeds;
   // Recorded with the ask, so the rerun knows which answer is to it (plan-answer.mjs judgedAnswers).
-  if (askedAtPlan && needs.repos?.length) await progress.planAsked(needs.repos);
+  const askedKeys = [...(needs.repos ?? []), ...unprovedList.map((u) => askKey(u.entry))];
+  if (askedAtPlan && askedKeys.length) await progress.planAsked(askedKeys);
   // Hosts the worker's sandbox denied: the backend names the operator's fix (local mode: PENDULUM_LOCAL_DOMAINS). Variables
   // its shell lacked: the opt-in (worker_secrets) and where the value goes on this route.
   const fixes = decision.exit === "blocked" ? [decision.deniedHosts ? backend().sandbox.deniedFix(decision.deniedHosts, process.env, inputs.harness) : null, decision.missingSecrets ? missingSecretsFix(decision.missingSecrets, inputs.workerSecrets, backend().name === "local" ? "local" : "runner") : null].filter(Boolean) : [];

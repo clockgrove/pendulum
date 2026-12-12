@@ -3234,8 +3234,8 @@ export function decisionsReadOf(comments, { issue, self }) {
   return mergeRead(...reads);
 }
 /**
- * The plan-time Questions a run asked (one-repo.mjs planNeeds): each repository asked about (lower-cased) and
- * when. Recorded as a hidden line in the run's progress comment on the issue, read back by planAskedOf.
+ * The plan-time Questions a run asked: each repository (one-repo.mjs planNeeds) and acceptance entry (proofs.mjs
+ * askKey) asked about, lower-cased, and when. Recorded as a hidden line in the run's progress comment on the issue, read back by planAskedOf.
  */
 export const planAskedMarker = (asked) => `<!-- pendulum:plan-asked ${JSON.stringify(asked || {}).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 const PLAN_ASKED = /^<!-- pendulum:plan-asked (\{[^\n]*\}) -->$/m;
@@ -3244,21 +3244,42 @@ const PLAN_ASKED = /^<!-- pendulum:plan-asked (\{[^\n]*\}) -->$/m;
  * progress comments, written by `self`, as decisionsReadOf. Anyone else's record counts for nothing. Without `self`, none.
  */
 export function planAskedOf(comments, { issue, self }) {
-  if (!self) return {};
+  const asked = ownRecords(comments, { issue, self }, PLAN_ASKED).map((r) => Object.fromEntries(Object.entries(r).filter(([k, t]) => typeof k === "string" && Number.isFinite(Date.parse(t))).map(([k, t]) => [k.toLowerCase(), t])));
+  return mergeRead(...asked);
+}
+/** The JSON objects a `marker` line holds in Pendulum's own progress comments on the issue (written by `self`), oldest first; none without `self`. */
+function ownRecords(comments, { issue, self }, marker) {
+  if (!self) return [];
   const progress = `<!-- pendulum:${issue}:progress:`;
-  const asked = [];
+  const out = [];
   for (const c of comments || []) {
     if (loginKey(c?.user?.login) !== loginKey(self) || !(c.body || "").startsWith(progress)) continue;
-    const m = PLAN_ASKED.exec(c.body || "");
+    const m = marker.exec(c.body || "");
     if (!m) continue;
     try {
       const r = JSON.parse(m[1]);
-      if (r && typeof r === "object" && !Array.isArray(r)) asked.push(Object.fromEntries(Object.entries(r).filter(([k, t]) => typeof k === "string" && Number.isFinite(Date.parse(t))).map(([k, t]) => [k.toLowerCase(), t])));
+      if (r && typeof r === "object" && !Array.isArray(r)) out.push(r);
     } catch {
-      // a malformed record: nothing asked
+      // a malformed record: nothing read
     }
   }
-  return mergeRead(...asked);
+  return out;
+}
+/**
+ * The plan-time Questions the plan-answer check found answered (plan-answer.mjs judgedAnswers): each asked key (as
+ * planAskedMarker's) and the key of the maintainer decision that answered it. Recorded as a hidden line in the run's
+ * progress comment, so a later run takes the answer as given and never judges it again; read back by planDecidedOf.
+ */
+export const planDecidedMarker = (decided) => `<!-- pendulum:plan-decided ${JSON.stringify(decided || {}).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
+const PLAN_DECIDED = /^<!-- pendulum:plan-decided (\{[^\n]*\}) -->$/m;
+/**
+ * Every answered plan-time Question record on the issue, merged (a later comment's over an earlier's): only from
+ * Pendulum's own progress comments, written by `self`, as planAskedOf. Anyone else's record counts for nothing.
+ */
+export function planDecidedOf(comments, { issue, self }) {
+  const out = {};
+  for (const r of ownRecords(comments, { issue, self }, PLAN_DECIDED)) for (const [k, d] of Object.entries(r)) if (typeof d === "string" && d) out[k.toLowerCase()] = d;
+  return out;
 }
 /**
  * The decisions no pass has read yet: never read, or edited after the version a pass read. These have not reached

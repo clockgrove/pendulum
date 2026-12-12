@@ -3,9 +3,10 @@
 import "./temp.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PENDULUM_PROTECTED, protectedPaths } from "../scripts/lib/logic.mjs";
+import { PENDULUM_PROTECTED, planDecidedMarker, planDecidedOf, protectedPaths } from "../scripts/lib/logic.mjs";
 import { proofsIn } from "../scripts/lib/ledger.mjs";
-import { planQuestion, proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
+import { judgedAnswers } from "../scripts/lib/plan-answer.mjs";
+import { askKey, decidedEntries, planQuestion, proofFacts, unprovable } from "../scripts/lib/proofs.mjs";
 
 const ENTRIES = [{ id: "1", text: "Each main run of the tier workflows uploads a JSON artifact of each test file's seconds." }, { id: "2", text: "A script compares two such artifacts." }, { id: "3", text: "The existing tests pass with the new name." }];
 // The Action route with a required check: Pendulum runs no validation command itself, whatever the list holds.
@@ -35,4 +36,22 @@ test("an entry a command Pendulum runs here, a required check, the diff or a rec
   assert.equal(planQuestion(proofsIn(plan(proofs)), ENTRIES, LOCAL_ROUTE), "");
   assert.deepEqual(asked([{ entry: "1", by: "diff" }, { entry: "2", by: "command", command: "pnpm check" }, { entry: "3", by: "check", check: "quality" }], LOCAL_ROUTE), []);
   assert.deepEqual(asked([{ entry: "1", by: "decision", decision: "comment:12" }, { entry: "3", by: "check", check: "tier2" }], LOCAL_ROUTE), [["1", "decision"], ["3", "check"]]);
+});
+
+test("an entry asked about as after-merge, once a maintainer decision answers the Question, is provable on the rerun whatever its plan still says; the answer is recorded and never judged again", async () => {
+  const facts = (decided) => proofFacts({ validation: ["pnpm test"], ciChecks: ["quality"], withChecks: true, protectedList: PENDULUM_PROTECTED, decided });
+  const again = [{ entry: "1", by: "after-merge" }];
+  assert.deepEqual(asked(again, facts([])), [["1", "after-merge"]], "control: unanswered, it is asked");
+  const askedAt = { [askKey("1")]: "2026-12-12T10:00:00Z" };
+  const reply = [{ author: "owner", at: "2026-12-12T10:05:00Z", body: "x", key: "comment:21" }];
+  const judged = (verdict, decided = {}) => judgedAnswers(askedAt, reply, { source: { full: "o/r" }, check: { judge: async () => verdict }, entries: ENTRIES, decided });
+  assert.deepEqual(decidedEntries(await judged(null), ENTRIES), [], "no verdict keeps it open");
+  const answered = await judged(true);
+  assert.deepEqual(decidedEntries(answered, ENTRIES), [{ entry: "1", decision: "comment:21" }]);
+  assert.deepEqual(asked(again, facts(decidedEntries(answered, ENTRIES))), []);
+  // Recorded on Pendulum's progress comment, the answer stands on a later run with no judgment, while its decision does.
+  const self = "pendulum[bot]";
+  const record = planDecidedOf([{ user: { login: self }, body: `<!-- pendulum:7:progress:work:1 -->\n${planDecidedMarker(Object.fromEntries(answered))}` }], { issue: 7, self });
+  assert.deepEqual(decidedEntries(await judged(false, record), ENTRIES), [{ entry: "1", decision: "comment:21" }]);
+  assert.deepEqual(decidedEntries(await judgedAnswers(askedAt, [], { check: { judge: async () => true }, entries: ENTRIES, decided: record }), ENTRIES), [], "its decision gone (a restart), the record answers nothing");
 });
