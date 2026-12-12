@@ -1100,15 +1100,57 @@ const openQuestion = (record) => ({ exit: "question", reason: record?.questions?
 const workerBlocked = (record) => ({ exit: "blocked", reason: `worker blocked: ${clip(record.reason || "no reason given")}`, cause: record.deniedHosts?.length || record.missingSecrets?.length ? "setup" : "work", ...(record.deniedHosts?.length ? { deniedHosts: record.deniedHosts } : {}), ...(record.missingSecrets?.length ? { missingSecrets: record.missingSecrets } : {}) });
 
 /**
- * A work pass's own Block with nothing done (#926, #1031): its exit record is `blocked`, the pass committed nothing
- * (`commits`, the commits since it began), claimed no plan item (`delivers`) and asked no Question, and it names no
- * setup cause a person must fix (a denied host, a missing secret, an entry unproven for the sandbox or a denied host).
- * Such a pass gets one more pass from the same base before the stage Blocks. Decided on the record's fields and the
- * branch alone, never on the pass's wording: a note or an `unproven` entry of `other` explaining that nothing was done
- * is still nothing done. A cap, a death or a refusal is the harness's, decided before (the attempt loop).
+ * A work pass's own Block that names no cause a person must act on (#926, #1031, #1047): its exit record is `blocked`,
+ * it asked no Question, and it names no setup cause (a denied host, a missing secret, an entry unproven for the sandbox
+ * or a denied host) and no split past max_parts. Decided on the record's fields alone, never on the pass's wording: a
+ * note or an `unproven` entry of `other` explaining why it stopped is still no cause.
  */
-export const causelessBlock = (record, { commits }) =>
-  record?.exit === "blocked" && commits === 0 && !record.questions?.length && !record.delivers?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.partsNeeded && !(record.unproven || []).some((u) => u.why !== "other" || u.hosts?.length);
+const selfStopped = (record) =>
+  record?.exit === "blocked" && !record.questions?.length && !record.deniedHosts?.length && !record.missingSecrets?.length && !record.partsNeeded && !(record.unproven || []).some((u) => u.why !== "other" || u.hosts?.length);
+
+/** The plan items a record claims that no earlier pass of this stage claimed (`carried`). */
+const newlyClaimed = (record, carried = []) => (record?.delivers || []).filter((d) => !carried.includes(d));
+
+/**
+ * A work pass's own Block with nothing done (#926, #1031): selfStopped, and the pass committed nothing (`commits`, the
+ * commits since it began) and claimed no plan item an earlier pass of the stage had not (`carried`). Such a pass gets
+ * one more pass from the same base before the stage Blocks. A cap, a death or a refusal is the harness's, decided before
+ * (the attempt loop).
+ */
+export const causelessBlock = (record, { commits, carried = [] }) => selfStopped(record) && commits === 0 && !newlyClaimed(record, carried).length;
+
+/**
+ * A work pass's own Block after progress (#1047): selfStopped, and the pass committed (`commits` > 0) or claimed a plan
+ * item no earlier pass of the stage had (`carried`). The stage runs another pass on the same branch, briefed on what is
+ * left (continueBrief), for as long as passes keep making progress and the stage's wall clock and budget last; a pass
+ * that then does nothing is causelessBlock's.
+ */
+export const unfinishedBlock = (record, { commits, carried = [] }) => selfStopped(record) && (commits > 0 || newlyClaimed(record, carried).length > 0);
+
+/**
+ * The note the pass after an unfinishedBlock gets below its task card: what the passes before it did and said, the plan
+ * items not yet delivered on the branch (`planText`, plan.json; ledger.mjs parsePlan), and that its `delivers` names every
+ * item the PR delivers, earlier passes' included. `carried`: the items earlier passes claimed; `commits`: theirs, in all.
+ * Returns {text, open}: the note, and the ids of the items it lists as left (none when plan.json cannot be read).
+ */
+export function continueBrief({ why, carried = [], commits = 0, planText = null, parse }) {
+  const plan = parse ? parse(planText) : null;
+  const dropped = new Set((plan?.drop || []).map((d) => d.id));
+  const open = (plan?.items || []).filter((i) => !i.done && !dropped.has(i.id) && !carried.includes(i.id));
+  const did = [commits > 0 ? `${commits} commit${commits === 1 ? "" : "s"} on this branch` : "", carried.length ? `plan item${carried.length === 1 ? "" : "s"} ${carried.join(", ")} delivered` : ""].filter(Boolean).join(" and ");
+  const text = [
+    "---",
+    "",
+    `An earlier work pass of this stage made progress (${did || "progress"}) and then stopped short of the acceptance, naming no cause a person must act on. Pendulum started this pass to continue it. It said: ${clip(why || "no reason given")}`,
+    "",
+    "Continue from where the branch and $PENDULUM_OUT/plan.md stand; do not redo or revert finished items.",
+    open.length ? `Plan items not yet delivered on this branch:\n${open.map((i) => `- ${i.id}: ${clip(i.text)}`).join("\n")}` : "Read $PENDULUM_OUT/plan.json for the plan items not yet delivered on this branch.",
+    carried.length ? `Your exit record's \`delivers\` names every item this PR delivers, ${carried.join(", ")} included.` : "",
+  ]
+    .filter((l, n, all) => l !== "" || all[n - 1] !== "")
+    .join("\n");
+  return { text, open: open.map((i) => i.id) };
+}
 
 /** The reason a second Block with nothing done adds (causelessBlock): the pass before it stopped the same way, and why. */
 /** The note a Block posts after a retried pass that did nothing (#1031): its own, then the first pass's when it differs. */

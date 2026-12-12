@@ -23,7 +23,7 @@ import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue,
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
 import { useObjectiveZone } from "./lib/clock.mjs";
 import { unknownRuns, unpricedCodex } from "./lib/usage.mjs";
-import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, withFirstNote } from "./lib/logic.mjs";
+import { REVIEW_LABEL, conflictFiles, ontoRecord, rebaseCost, copilotCount, costByPhase, stageSpendLine, usdText, acceptanceEntries, decideExit, decisionsRead, marker, planAskedOf, protectedPaths, protectedTouched, sessionCapNote, setupPaths, sumSpend, isSelf, restartedAt, causelessBlock, causelessAgain, continueBrief, unfinishedBlock, withFirstNote } from "./lib/logic.mjs";
 import { TASK_CARD_TEMPLATE, servedSilent, applyExit as applyExitNow, appliedExit, endStep, stateCard, buildPrompt, commitAuthor, openAccess, configureGit, crashed, deadline, doctorBlock, earlyOutageEnd, exitStep, runnerToolsEnd, outageExit, outageFirst, usageLimitExit, exitRecord, gitIdentity, harnessAsker, PLAN_LEDGER_FAILED, checkoutState, planCheckAtExit, planFixChanged, lastMessage, liveActivity, maskFile, objectiveDecisions, observe, postHandedOff, postValidated, progressReporter, rebaseExitLine, recordMergeable, remainingMs, reviewScope, restoreTranscript, saveAgentTranscript, saveTranscript, stageThreads, stopStage, stoppedRebase, unreadNow, validationLoop, workValidation, writeUsage, onCancel, cancelledEnd, stageProgressRun } from "./lib/session.mjs";
 import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { baseWaitEnd } from "./lib/base-wait.mjs";
@@ -44,7 +44,7 @@ import { beginStage, endLease, keepLease } from "./lib/act.mjs";
 import { primePendulumApp } from "./lib/app-id.mjs";
 import { EXIT_KINDS, closesWith, epochIn, exitsOf, ledgerOf, mergedPartsOf, settle as settleState, writeExit, setHolder, stageHolder, self, waitFields } from "./lib/reconcile.mjs";
 import { donePrs, exitFromOut, sanitize, handoverChecker, handoverOnIssue, handoverRebase, handoverUpFront, openHandoff, planOf, reviewsCover, postNote, publishPr, writeLedger } from "./lib/handoff.mjs";
-import { PLAN_FILE, claimOf, leftAfter, planExit } from "./lib/ledger.mjs";
+import { PLAN_FILE, claimOf, leftAfter, parsePlan, planExit } from "./lib/ledger.mjs";
 import { plannedHandovers } from "./lib/handover.mjs";
 import { openTriage, triageKey } from "./lib/triage.mjs";
 import { missingSecretsFix, openWorkerSecrets, packShellSecrets } from "./lib/worker-secrets.mjs";
@@ -1184,7 +1184,14 @@ async function main() {
   let stoppedTwice = false;
   let firstWhy = null;
   let firstNote = "";
-  for (let attempt = 1; attempt <= 2 + causeless && !(rebaseMode && !rebaseConflict); attempt += 1) {
+  // A pass that stopped blocked after progress (logic.mjs unfinishedBlock) gets another pass on the same branch, briefed
+  // on what is left (#1047), for as long as passes keep making progress. `granted`: the passes either rule added; `carried`: the plan items
+  // the passes before claimed; `doneCommits`: their commits; `brief`: the note below the next pass's task card.
+  let granted = 0;
+  let carried = [];
+  let doneCommits = 0;
+  let brief = "";
+  for (let attempt = 1; attempt <= 2 + granted && !(rebaseMode && !rebaseConflict); attempt += 1) {
     const startHead = (await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() || null;
     log(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""}, attempt ${attempt}, wall clock ${Math.round(remainingMs(deadlineAt) / 60000)} min, budget ${passCap()}`);
     await progress(`harness ${inputs.harness}${inputs.model ? ` (${inputs.model})` : ""} attempt ${attempt}`, { step: "work", harness: inputs.harness, model: inputs.model || null, attempt, rebase: rebaseMode });
@@ -1218,9 +1225,9 @@ async function main() {
       harness: inputs.harness,
       model: inputs.model,
       effort: inputs.effort,
-      prompt: attempt === 1 && restored?.id ? resumedPrompt : full ? (rebaseConflict ? conflictPrompt : workPrompt) : "Your previous process died. Continue the Objective from where the branch and $PENDULUM_OUT/plan.md stand; do not redo finished items.",
+      prompt: attempt === 1 && restored?.id ? resumedPrompt : full ? (rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt) : "Your previous process died. Continue the Objective from where the branch and $PENDULUM_OUT/plan.md stand; do not redo finished items.",
       // A resume the provider refuses for the session alone runs fresh with the whole card (harness.mjs runHarness).
-      freshPrompt: (attempt === 1 && restored?.id && !continued) || rebaseConflict ? conflictPrompt : workPrompt,
+      freshPrompt: (attempt === 1 && restored?.id && !continued) || rebaseConflict ? conflictPrompt : brief ? `${workPrompt}\n\n${brief}` : workPrompt,
       maxUsd: attempt === 1 ? passCap() : budgetLeft(),
       resume: (attempt > 1 || restored?.id) && session.canResume ? session.id : null,
       cwd: checkout,
@@ -1249,10 +1256,11 @@ async function main() {
       const count = startHead ? await outbox.agentGit(["rev-list", "--count", `${startHead}..HEAD`]).catch(() => null) : null;
       const commits = count?.code === 0 ? Number(count.stdout.trim()) : null;
       const record = exitFromOut(out);
-      const stoppedEarly = causelessBlock(record, { commits });
+      const stoppedEarly = causelessBlock(record, { commits, carried });
       if (stoppedEarly && causeless) stoppedTwice = true;
       if (stoppedEarly && !causeless && remainingMs(deadlineAt) > 0) {
         causeless = 1;
+        granted += 1;
         firstWhy = sanitize(record.reason || "", { max: 400 });
         log(`the work pass stopped blocked with nothing done (no commit, plan item or question): one more pass from the same base; it said: ${firstWhy || "no reason"}`);
         await progress(`work pass stopped blocked with nothing done; one more pass. It said: ${firstWhy || "no reason given"}`, { step: "work", freshAfterCauseless: true, pass: false });
@@ -1261,6 +1269,24 @@ async function main() {
         await io.clear(["exit.json", "note.md"]);
         session.id = null;
         if (restored?.id) restored = { ...restored, id: null, reason: "a fresh pass after a causeless Block" };
+        continue;
+      }
+      if (unfinishedBlock(record, { commits, carried }) && remainingMs(deadlineAt) > 0 && !(passCap() > 0 && budgetLeft() <= 0)) {
+        granted += 1;
+        // Progress resets the nothing-done allowance: a later pass that does nothing gets its one more pass (#1031).
+        causeless = 0;
+        stoppedTwice = false;
+        firstWhy = null;
+        firstNote = "";
+        carried = [...new Set([...carried, ...(record.delivers || [])])];
+        doneCommits += Math.max(0, commits || 0);
+        const why = sanitize(record.reason || "", { max: 400 });
+        brief = continueBrief({ why, carried, commits: doneCommits, planText: io.files()[PLAN_FILE], parse: parsePlan }).text;
+        log(`the work pass stopped blocked after progress (${commits || 0} commit(s)${carried.length ? `; items ${carried.join(", ")} claimed so far` : ""}): another pass on the same branch; it said: ${why || "no reason"}`);
+        await progress(`work pass stopped with plan items open after progress; another pass on the same branch. It said: ${why || "no reason given"}`, { step: "work", continuedAfterProgress: true, pass: false });
+        await io.clear(["exit.json", "note.md"]);
+        session.id = null;
+        if (restored?.id) restored = { ...restored, id: null, reason: "a further pass after progress" };
         continue;
       }
     }
@@ -1279,6 +1305,16 @@ async function main() {
   }
   // Every pass after the work pass (a conflict, a validation fix, the exit record's ask) starts fresh after a pause.
   pauseNow = null;
+  // The plan items the PR delivers include those a pass before a further one claimed (#1047), whatever the last pass's
+  // exit record names: the branch still holds their commits. Only those the plan still lists as open: a later pass may
+  // have dropped, renamed or split one (ledger.mjs claimFault would refuse the claim). `d` absent stays absent.
+  const claimWith = (d) => {
+    if (!carried.length || !Array.isArray(d)) return d;
+    const plan = parsePlan(io.files()[PLAN_FILE]);
+    const dropped = new Set((plan.drop || []).map((x) => x.id));
+    const live = plan.items ? carried.filter((id) => plan.items.some((i) => i.id === id && !i.done) && !dropped.has(id)) : carried;
+    return [...new Set([...live, ...d])];
+  };
 
   // 6. What the run left behind: the hand-off files, commits, protected paths, the PR. Pendulum pushes and opens the PR;
   // pushes carry no model secret. A stopped Objective's stage goes no further: its stop writes the end.
@@ -1379,7 +1415,7 @@ async function main() {
   // PR's records carry. With no ledger yet (the first stage writes it at its exit), or comments that could not be read,
   // it says Refs, which closes nothing; the exit reads them again, and its footer is the one that stands.
   const priorComments = await listComments(repo, issue, token).catch(() => null);
-  const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, exitFromOut(io.files())?.delivers ?? null);
+  const splitNow = () => !priorComments || !closesWith(ledgerOf(priorComments, issue), exitsOf(priorComments, issue).records ?? [], (pr || found)?.number, claimWith(exitFromOut(io.files())?.delivers) ?? null);
   // The worker's hand-over (handoff.mjs handoverChecker): one that cannot go out Blocks the stage.
   const handover = handoverChecker(io.handover, outbox, io.handoverKept);
   const handoverNow = handover.now;
@@ -1461,6 +1497,7 @@ async function main() {
   const asked = rebaseMode && !rebaseConflict ? { record: { exit: "delivered", reason: "", questions: [] }, usage: [] } : refusal ? { record: null, usage: [] } : planNeeds ? { record: exitFromOut(io.files()), usage: [] } : await exitRecord({ text: io.files()["exit.json"], harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });
   records.push(...asked.usage);
   if (asked.usage.length) log(`exit record asked from the harness: ${asked.record.exit}`);
+  if (carried.length && asked.record) asked.record = { ...asked.record, delivers: claimWith(asked.record.delivers || []) };
   // The question check may have turned QUESTION: items into assumptions: the PR body and plan comment follow pr.md and plan.md.
   if (asked.checked) {
     await io.collect();
@@ -1525,7 +1562,7 @@ async function main() {
       let changed = "";
       const check = async () => {
         const planText = io.files()[PLAN_FILE] ?? null;
-        const claim = reasked ? (exitFromOut(io.files())?.delivers ?? claimed) : claimed;
+        const claim = reasked ? (claimWith(exitFromOut(io.files())?.delivers) ?? claimed) : claimed;
         return planExit({ ledger, planText, entries, claim, exit: decision.exit, parts: mergedPartsOf(exits).length, claims: !rebaseMode, pr: pr.number, issue, merged: await donePrs(repo, planText, token), followed: mergedPartsOf(exits) });
       };
       const asker = refusal ? null : harnessAsker({ harness: inputs.harness, model: inputs.model, effort: inputs.effort, session, cwd: checkout, env: harnessEnv, eventsFile, deadlineAt, maxUsd: passCap(), spentUsd: sumSpend(records).usd });

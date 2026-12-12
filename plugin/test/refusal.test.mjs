@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { jsonLines, parseUsage, providerRefusal } from "../scripts/lib/usage.mjs";
-import { REASON_MAX, causelessAgain, causelessBlock, decideExit, parseExitRecord, withFirstNote } from "../scripts/lib/logic.mjs";
+import { REASON_MAX, causelessAgain, causelessBlock, continueBrief, decideExit, parseExitRecord, unfinishedBlock, withFirstNote } from "../scripts/lib/logic.mjs";
 import { crashed } from "../scripts/lib/session.mjs";
 
 const fixtures = join(import.meta.dirname, "fixtures");
@@ -149,4 +149,35 @@ test("#1031 causelessBlock: nothing done is read from the record and the branch,
   assert.equal(causelessAgain("This pass ended before i2."), "the pass before this one also stopped with nothing done (no commit, plan item or question): This pass ended before i2.");
   // The Block after the retry keeps the first pass's note.
   assert.deepEqual([withFirstNote("", "Ran out of room."), withFirstNote("Ran out of room.", "Ran out of room."), withFirstNote("Tests red.", "")], ["The pass before this one did nothing and wrote:\n\nRan out of room.", "Ran out of room.", "Tests red."]);
+});
+
+test("#1047 unfinishedBlock: a pass that stops blocked after progress, naming no cause a person must act on, gets another pass", () => {
+  const blocked = (fields) => parseExitRecord(JSON.stringify({ exit: "blocked", questions: [], reason: "The pending i3 correction remains unimplemented and unproven.", delivers: [], ...fields }));
+  // clockgrove#962's and #958's passes: commits on the branch, items left, no host, secret or Question.
+  assert.deepEqual(
+    [
+      unfinishedBlock(blocked({}), { commits: 2 }),
+      unfinishedBlock(blocked({ delivers: ["i1", "i2"] }), { commits: 0 }),
+      unfinishedBlock(blocked({ delivers: ["i1", "i2"] }), { commits: 0, carried: ["i1", "i2"] }),
+      unfinishedBlock(blocked({}), { commits: 0 }),
+      unfinishedBlock(blocked({}), { commits: null }),
+      unfinishedBlock(blocked({ questions: [{ question: "Which store?", options: ["a", "b"], recommended: "a" }] }), { commits: 3 }),
+      unfinishedBlock(blocked({ deniedHosts: ["registry.example.com"] }), { commits: 3 }),
+      unfinishedBlock(blocked({ missingSecrets: ["STRIPE_KEY"] }), { commits: 3 }),
+      unfinishedBlock(blocked({ unproven: [{ entry: "1", command: "x", why: "sandbox", hosts: [] }] }), { commits: 3 }),
+      unfinishedBlock(blocked({ unproven: [{ entry: "1", command: "x", why: "other", hosts: [] }] }), { commits: 3 }),
+      unfinishedBlock(blocked({ partsNeeded: 9 }), { commits: 3 }),
+      unfinishedBlock(parseExitRecord(JSON.stringify({ exit: "delivered", questions: [], reason: "" })), { commits: 3 }),
+    ],
+    [true, true, false, false, false, false, false, false, false, true, false, false],
+  );
+  // Claims an earlier pass made are not progress: a pass that only repeats them did nothing (#1031's rule then applies).
+  assert.equal(causelessBlock(blocked({ delivers: ["i1"] }), { commits: 0, carried: ["i1"] }), true);
+  assert.equal(causelessBlock(blocked({ delivers: ["i1", "i2"] }), { commits: 0, carried: ["i1"] }), false);
+});
+
+test("#1047 continueBrief: the further pass is listed the plan items left, not those delivered, dropped or done by a merged part", () => {
+  const plan = JSON.stringify({ items: [{ id: "i1", text: "Store", acceptance: [1] }, { id: "i2", text: "Guide sharing", acceptance: [2] }, { id: "i3", text: "Old path", acceptance: [] }, { id: "i4", text: "Docs", acceptance: [3], done: 41 }], drop: [{ id: "i3", reason: "superseded" }] });
+  assert.deepEqual(continueBrief({ why: "i2 remains unimplemented.", carried: ["i1"], commits: 3, planText: plan, parse: (t) => JSON.parse(t) }).open, ["i2"]);
+  assert.deepEqual(continueBrief({ why: "", carried: [], commits: 1, planText: "not json", parse: () => null }).open, []);
 });
