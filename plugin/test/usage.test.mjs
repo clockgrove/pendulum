@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { SHELL_SECRET_KEYS, finalText, harnessCommand, scrubbedEnv } from "../scripts/lib/harness.mjs";
 import { localSandbox } from "../scripts/lib/local.mjs";
 import { CODEX_PRICES, copilotSessionTotal, mergeUsage, parseClaude, parseCodex, parseCopilot, parseUsage, priceCodex, sinceSession } from "../scripts/lib/usage.mjs";
-import { copilotCount, harnessActivity, sumSpend } from "../scripts/lib/logic.mjs";
+import { copilotCount, decideExit, harnessActivity, sumSpend } from "../scripts/lib/logic.mjs";
 import { clampTotal } from "../scripts/lib/usage.mjs";
 
 const fixture = (f) => readFileSync(join(import.meta.dirname, "fixtures", f), "utf8");
@@ -39,6 +39,27 @@ test("codex: a stream error (a dropped stream it reconnected) is a run of unknow
   assert.equal(rec.usd, clean.usd, "the reported tokens are still priced");
   const failed = parseCodex([{ type: "thread.started", thread_id: "t1" }, { type: "turn.failed", error: { message: "boom" } }].map((e) => JSON.stringify(e)).join("\n"), "gpt-6.1-sol");
   assert.deepEqual([failed.usd, failed.usdUnknown, failed.usdUnknownWhy], [null, 1, ["failed-request", "unreported"]]);
+});
+
+test("#1108: a Codex run that reconnected its stream and completed its turn did not fail, so its stage delivers", () => {
+  // The recorded run's events, in its order: the `error` events Codex printed as it reconnected, its work going on after
+  // them, and the turn's own completion. The process exited 0.
+  const events = [
+    { type: "thread.started", thread_id: "00000000-0000-0000-0000-0000000000a1" },
+    { type: "turn.started" },
+    { type: "item.started", item: { id: "item_0", type: "command_execution", command: "npm test", aggregated_output: "", exit_code: null, status: "in_progress" } },
+    { type: "item.completed", item: { id: "item_0", type: "command_execution", command: "npm test", aggregated_output: "", exit_code: 0, status: "completed" } },
+    { type: "error", message: "Reconnecting... 2/5 (stream disconnected before completion: Request blocked.)" },
+    { type: "error", message: "Reconnecting... 3/5 (stream disconnected before completion: Request blocked.)" },
+    { type: "item.completed", item: { id: "item_1", type: "agent_message", text: "The change is committed.", phase: "final_answer" } },
+    { type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 100, reasoning_output_tokens: 0 } },
+  ];
+  const rec = parseUsage("codex", events.map((e) => JSON.stringify(e)).join("\n"), "gpt-6.1-sol", 0);
+  assert.deepEqual([rec.ok, rec.error, rec.turns], [true, null, 1]);
+  // Its stage's exit as the worker decides it when the PR conflicts with the default branch (no validation result is
+  // handed over): delivered, for the send-back's rebase.
+  const exit = decideExit({ harness: rec, pr: { exists: true, draft: false, body: "" }, commits: 3, record: { exit: "delivered", reason: "", questions: [] } });
+  assert.deepEqual(exit, { exit: "delivered", reason: "" });
 });
 
 test("codex: JSONL turn.completed usage, the thread's running total, read at its last event and priced from the table", () => {

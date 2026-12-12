@@ -563,9 +563,10 @@ export function noteBusy(origin, code, at = OUTAGE.now()) {
 /**
  * Whether a failed harness pass, run from `startedMs` to `endedMs`, was cut off by its provider or this machine's
  * network, `origin` being the provider's API: {origin, code, since, ongoing}, else null. `failure` is the provider or
- * network failure its harness reported as its own structured error (a record's `providerOutage`, usage.mjs outageError),
- * or null for a pass whose harness reported none (a harness that prints a 5xx or a lost connection as prose only, a
- * crash, a structured error with no status that names no outage). Such a pass is decided on exact facts instead: an
+ * network failure its harness reported (a record's `providerOutage`: its own structured error, usage.mjs outageError,
+ * or Codex giving up on a request it was retrying, codexGaveUp), or null for a pass whose harness reported none (a
+ * failure printed as prose only with no retry before it, a crash, a structured error with no status that names no
+ * outage). Such a pass is decided on exact facts instead: an
  * outage this process met between the pass's start and its end (one under way, or one that ended since the pass began),
  * of any kind on the provider's own host (lost, or a busy answer: noteBusy), or on any host a connect-level loss (this
  * machine's network down); a GitHub 5xx or any other host's answer is none. Else the provider's API not answering a

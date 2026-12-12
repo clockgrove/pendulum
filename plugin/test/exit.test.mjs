@@ -789,6 +789,16 @@ test("hostile member globs are decided in bounded time (pendulum#2618 review)", 
 });
 
 
+test("#1108: a pass still cut off by its provider after its reruns Blocks as an outage, its runs counted in the reason", () => {
+  const outage = { harness: "codex", status: null, type: "retries_exhausted", code: null, message: "m", reset: null, retryAt: null };
+  const stop = (more) => decideExit({ harness: { ok: false, error: "the provider's last word", providerOutage: outage, ...more }, pr: pr(), commits: 2, record: { exit: "delivered", reason: "", questions: [] } });
+  assert.deepEqual([stop({ lostToOutage: 2 }).exit, stop({ lostToOutage: 2 }).cause], ["blocked", "outage"]);
+  assert.notEqual(stop({ lostToOutage: 2 }).reason, stop({}).reason, "three runs read differently from one");
+  // Codex's failed turn counts as a death: two of them are the provider's stop too, as is a cut-off pass that left no commit.
+  assert.equal(stop({ died: 2 }).cause, "outage");
+  assert.equal(decideExit({ harness: { ok: false, error: "the provider's last word", providerOutage: outage }, pr: null, commits: 0 }).cause, "outage");
+});
+
 test("Block causes: each Block carries a code from the one closed list; refusals, the cap and GitHub's unstarted job are external, the rest not", async () => {
   const { BLOCK_CAUSES, blockCauseOf, blockMarker, refusalCause } = await import("../scripts/lib/logic.mjs");
   const { stageBlockCause } = await import("../scripts/lib/gateway-relay.mjs");

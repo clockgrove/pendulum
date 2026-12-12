@@ -1271,8 +1271,20 @@ export function deniedHostsFix(hosts, domains = [], route = "local") {
 }
 
 /**
+ * The Block of a failed pass whose harness reported its provider or the network cut it off (a record's `providerOutage`,
+ * usage.mjs), which stands after the pass's reruns (harness.mjs runCutOff; `lostToOutage` counts the earlier runs it cut
+ * off too): the provider's stop, cause `outage`, naming every run and the last one's error. Null for any other record.
+ */
+function cutOffStop(harness) {
+  if (!harness?.providerOutage) return null;
+  const runs = 1 + (Number.isInteger(harness.lostToOutage) ? harness.lostToOutage : 0);
+  return { exit: "blocked", reason: `the harness was cut off by its provider or the network in ${runs === 1 ? "its run" : `each of the pass's ${runs} runs`}: ${harness.error || "no error reported"}`, cause: "outage" };
+}
+
+/**
  * The worker's exit, from what the run left behind.
  *  harness:    {ok: boolean, error?: string, budgetExceeded?: boolean, timedOut?: boolean, died?: number, refusal?: object,
+ *              providerOutage?: object and lostToOutage?: number (a pass cut off by its provider or the network: cutOffStop),
  *              progressUnknown?: string (why the fix passes' progress was unknown, and the red: session.mjs validationLoop)}
  *  pr:        {exists, draft, body} | null
  *  commits:    number of commits on the branch beyond the base
@@ -1323,7 +1335,10 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   if (pushRejected) return { exit: "blocked", reason: /^push rejected/.test(pushRejected) ? pushRejected : `push refused: ${pushRejected}`, cause: Object.hasOwn(BLOCK_CAUSES, pushCause ?? "") ? pushCause : "work" };
   // A provider's refusal (usage.mjs providerRefusal) is never retried: it Blocks at once, naming the refusal.
   if (harness?.refusal) return { exit: "blocked", reason: refusalReason(harness.refusal), cause: refusalCause(harness.refusal) };
-  if (harness?.died >= 2) return { exit: "blocked", reason: "worker process died twice", cause: "pendulum" };
+  // A pass still cut off by its provider or the network after its reruns (cutOffStop) is the provider's stop, whether
+  // its end counted as a death (Codex's failed turn exits non-zero) or, below, as a harness error.
+  const cutOff = cutOffStop(harness);
+  if (harness?.died >= 2) return cutOff ? { ...cutOff, reason: `worker process died twice; ${cutOff.reason}` } : { exit: "blocked", reason: "worker process died twice", cause: "pendulum" };
   // In a sandbox whose vendor session cut the stage's wall clock (sessionCapNote), the reason names that cap.
   // A cap the fix passes reached while their progress was unknown (`progressUnknown`, session.mjs validationLoop: no
   // decider for a red back by its folded lines) says so, and which red.
@@ -1350,6 +1365,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
       const own = record && recordBasis !== "none";
       if (own && record.exit === "blocked" && record.reason) return workerBlocked(record);
       if (own && record.exit === "question") return openQuestion(record);
+      if (cutOff && !harness.ok) return { ...cutOff, reason: `worker ended without commits: ${cutOff.reason}` };
       const why = harness?.error ? `worker ended without commits: ${harness.error}` : "worker ended without commits or a PR";
       return { exit: "blocked", reason: record?.exit === "blocked" && !own && record.reason ? `${why}; ${clip(record.reason)}` : why, cause: "pendulum" };
     }
@@ -1392,7 +1408,7 @@ export function decideExit({ harness, pr, commits = 0, validation, protectedHits
   const unproven = unprovenBlocked(record, ciChecks);
   if (unproven) return unproven;
   if (open) return openQuestion(record);
-  if (harness && !harness.ok) return { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
+  if (harness && !harness.ok) return cutOff ?? { exit: "blocked", reason: harness.error || "harness reported an error", cause: "pendulum" };
   return { exit: "delivered", reason: "" };
 }
 

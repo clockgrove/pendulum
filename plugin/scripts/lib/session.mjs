@@ -955,9 +955,16 @@ const BODY_RESOLVED = /^<!-- pendulum:\d+:resolved:(r\d+-\d+) -->/;
  * Whether the review's answer pass, resumed and dead, runs once more fresh: not after runHarness already ran it fresh for
  * a refused resume (`resumeRefused`), so an answer pass runs at most twice.
  */
-export const answerFreshAfter = (resumed, rec) => !!resumed && !rec.resumeRefused && crashed(rec);
+export const answerFreshAfter = (resumed, rec) => !!resumed && !rec.resumeRefused && diedRetry(rec);
 
 export const crashed = (rec) => !rec.ok && !rec.timedOut && !rec.budgetExceeded && !rec.stopped && !rec.refusal && !rec.busy && (!!rec.signal || (rec.exitCode !== 0 && !rec.subtype && !rec.turns));
+
+/**
+ * Whether its stage runs a dead pass (crashed) once more itself. Not one its harness reported cut off by its provider or
+ * the network (`providerOutage`, usage.mjs): runHarness has run that pass again already (harness.mjs runCutOff), and its
+ * record keeps the field only when the last of those runs was cut off too. It stays a death, with no further run.
+ */
+export const diedRetry = (rec) => crashed(rec) && !rec.providerOutage;
 
 /**
  * The card's line on the worker secrets in the worker's shell (lib/worker-secrets.mjs), by name; "" when there are none.
