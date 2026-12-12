@@ -7,7 +7,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, deadHereHolder, holderId, inheritedHolder, machineIdentity, switchStep } from "../scripts/local.mjs";
+import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, localServeStatus, machineIdentity, switchStep } from "../scripts/local.mjs";
+import { processRecord } from "../scripts/lib/proc.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
@@ -371,8 +372,13 @@ test("inheritedHolder: the holder handed on by restartOn is kept only when it na
   assert.equal(inheritedHolder("", { id }), null);
 });
 
-test("restartOn with a stage in flight: the stage runs on, in its own process, on the release it began on; serve started again in the same process takes it up and collects its end once, whether it ended before the take-up or after (#1125)", { skip: typeof process.execve !== "function" && "this Node has no process.execve" }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), "takeup-"));
+/**
+ * A serve as it runs v0.9.30 in a test process, its stages from `plugin` under `dir`: `before.mjs <dev> <mode>` starts
+ * #8's work stage (worker.mjs, a stand-in that counts its runs in FAKE_RAN, waits for the file FAKE_GO and leaves a
+ * delivered result), then, as the stage runs in its own process, switches to the pinned v9.9.9 (mode "0", or "1": the
+ * stage ends first) or only says so (mode "die").
+ */
+function serveWithStage(dir) {
   // The stage serve starts: it counts its runs, waits for `go`, and leaves the result a delivered work stage leaves.
   const plugin = join(dir, "plugin");
   mkdirSync(join(plugin, "scripts"), { recursive: true });
@@ -384,8 +390,14 @@ test("restartOn with a stage in flight: the stage runs on, in its own process, o
   const before = join(dir, "before.mjs");
   writeFileSync(
     before,
-    `import { execFileSync } from "node:child_process";\nimport { mkdirSync, writeFileSync } from "node:fs";\nimport { join } from "node:path";\nconst { Local, holderId } = await import(${JSON.stringify(LOCAL_MJS)});\nconst { gitPinFile, pinGitDir } = await import(${JSON.stringify(fileURLToPath(new URL("../scripts/lib/local.mjs", import.meta.url)))});\nconst [dev, endsFirst] = process.argv.slice(2);\nconst loop = Object.assign(Object.create(Local.prototype), { dev, harness: "claude", repoFull: "o/r", wf: {}, token: "t", stopping: false, firstSetup: new Map(), children: new Set(), holder: holderId(), settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, repin: { ref: "v9.9.9", state: "fetching", since: Date.now() } });\nconst clone = join(loop.ws(8), "repo");\nmkdirSync(clone, { recursive: true });\nexecFileSync("git", ["init", "-q", clone]);\npinGitDir(clone, gitPinFile(loop.ws(8)));\nconst bin = join(dev, "bin");\nmkdirSync(bin, { recursive: true });\nwriteFileSync(join(bin, "srt"), "#!/bin/sh\\nshift 3\\nexec \\"$@\\"\\n", { mode: 0o755 });\nconst caches = [join(dev, "pnpm"), join(dev, "bun")];\nfor (const d of caches) mkdirSync(d, { recursive: true });\nloop.harnessFor = async () => ({ ok: true, harness: "claude" });\nloop.stageEnv = (issue, usageDir, c, stageTmp) => ({ PATH: \`\${bin}:\${process.env.PATH}\`, HOME: process.env.HOME, PENDULUM_LOCAL_SRT_GIT: join(dev, "none.json"), TMPDIR: stageTmp, pnpm_config_store_dir: caches[0], BUN_INSTALL_CACHE_DIR: caches[1], FAKE_RAN: process.env.FAKE_RAN, FAKE_GO: process.env.FAKE_GO });\nconsole.log(JSON.stringify({ before: process.pid, holder: loop.holder }));\n// v9.9.9 fetched once #8 runs, and the tick that finds it in its own process: serve starts again on it, as its own tick would.\nloop.switchWaits = true;\nloop.wake = () => {\n  Object.assign(loop.repin, { state: "ready", checkout: JSON.parse(process.env.FAKE_CHECKOUT) });\n  if (endsFirst === "1") writeFileSync(process.env.FAKE_GO, "");\n  void loop.followPin([8]).then(() => console.log(JSON.stringify({ replaced: false })));\n};\nvoid loop.stage(8, "work", "worker.mjs", ["--issue", "8"]);\n`,
+    `import { execFileSync } from "node:child_process";\nimport { mkdirSync, writeFileSync } from "node:fs";\nimport { join } from "node:path";\nconst { Local, holderId } = await import(${JSON.stringify(LOCAL_MJS)});\nconst { gitPinFile, pinGitDir } = await import(${JSON.stringify(fileURLToPath(new URL("../scripts/lib/local.mjs", import.meta.url)))});\nconst [dev, endsFirst] = process.argv.slice(2);\nconst loop = Object.assign(Object.create(Local.prototype), { dev, harness: "claude", repoFull: "o/r", wf: {}, token: "t", stopping: false, firstSetup: new Map(), children: new Set(), holder: holderId(), settingsBranch: "main", pins: ["v9.9.9"], pendulum: { version: "0.9.30", commit: null, root: "/f", release: true }, repin: { ref: "v9.9.9", state: "fetching", since: Date.now() } });\nconst clone = join(loop.ws(8), "repo");\nmkdirSync(clone, { recursive: true });\nexecFileSync("git", ["init", "-q", clone]);\npinGitDir(clone, gitPinFile(loop.ws(8)));\nconst bin = join(dev, "bin");\nmkdirSync(bin, { recursive: true });\nwriteFileSync(join(bin, "srt"), "#!/bin/sh\\nshift 3\\nexec \\"$@\\"\\n", { mode: 0o755 });\nconst caches = [join(dev, "pnpm"), join(dev, "bun")];\nfor (const d of caches) mkdirSync(d, { recursive: true });\nloop.harnessFor = async () => ({ ok: true, harness: "claude" });\nloop.stageEnv = (issue, usageDir, c, stageTmp) => ({ PATH: \`\${bin}:\${process.env.PATH}\`, HOME: process.env.HOME, PENDULUM_LOCAL_SRT_GIT: join(dev, "none.json"), TMPDIR: stageTmp, pnpm_config_store_dir: caches[0], BUN_INSTALL_CACHE_DIR: caches[1], FAKE_RAN: process.env.FAKE_RAN, FAKE_GO: process.env.FAKE_GO });\nconsole.log(JSON.stringify({ before: process.pid, holder: loop.holder }));\n// v9.9.9 fetched once #8 runs, and the tick that finds it in its own process: serve starts again on it, as its own tick would; or, in mode die, it only says #8 runs.\nloop.switchWaits = true;\nloop.wake = () => {\n  if (endsFirst === "die") return void console.log(JSON.stringify({ inFlight: true }));\n  Object.assign(loop.repin, { state: "ready", checkout: JSON.parse(process.env.FAKE_CHECKOUT) });\n  if (endsFirst === "1") writeFileSync(process.env.FAKE_GO, "");\n  void loop.followPin([8]).then(() => console.log(JSON.stringify({ replaced: false })));\n};\nvoid loop.stage(8, "work", "worker.mjs", ["--issue", "8"]);\n`,
   );
+  return { plugin, before };
+}
+
+test("restartOn with a stage in flight: the stage runs on, in its own process, on the release it began on; serve started again in the same process takes it up and collects its end once, whether it ended before the take-up or after (#1125)", { skip: typeof process.execve !== "function" && "this Node has no process.execve" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "takeup-"));
+  const { plugin, before } = serveWithStage(dir);
   // v9.9.9's serve: it takes up what this loop left running (leftHere) and collects it.
   const fx = pendulumRepo();
   fx.release("9.9.9", {
@@ -428,6 +440,58 @@ test("restartOn with a stage in flight: the stage runs on, in its own process, o
     assert.deepEqual(last, { end: { exit: "delivered", usd: 0.5, code: 0, stage: "work" }, again: 0 }, "its end collected, once");
     assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage ran once: never stopped or started again");
   }
+});
+
+test("a serve whose process is gone leaves its stage running: the next serve here collects its end once, when it ends, under no lease of its own (#1125)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orphan-"));
+  const { plugin, before } = serveWithStage(dir);
+  const dev = mkdtempSync(join(dir, "dev-"));
+  const go = join(dev, "go");
+  const ran = join(dev, "ran.txt");
+  writeFileSync(ran, "");
+  const p = spawn(process.execPath, [before, dev, "die"], { env: { ...process.env, PENDULUM_PLUGIN_ROOT: plugin, FAKE_GO: go, FAKE_RAN: ran }, stdio: ["ignore", "pipe", "inherit"] });
+  // Killed outright once #8's stage runs in its own process.
+  const said = [];
+  let rest = "";
+  p.stdout.on("data", (b) => {
+    const lines = `${rest}${b}`.split("\n");
+    rest = lines.pop();
+    for (const line of lines) {
+      let v = null;
+      try {
+        v = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      said.push(v);
+      if (v.inFlight) p.kill("SIGKILL");
+    }
+  });
+  const [, signal] = await once(p, "exit");
+  assert.equal(signal, "SIGKILL");
+  const dead = said.find((v) => v.before);
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder: holderId() });
+  const found = loop.leftHere(new Map());
+  assert.deepEqual(found.map((t) => [t.issue, t.rec.stage, t.rec.holder, t.collect]), [[8, "work", dead.holder, true]], "its stage, the dead loop's, to collect");
+  const ending = loop.collectEnd(found[0]);
+  writeFileSync(go, "");
+  const end = await ending;
+  assert.deepEqual({ exit: end.exit, usd: end.usd, code: end.code, stage: end.stage }, { exit: "delivered", usd: 0.5, code: 0, stage: "work" });
+  assert.equal(await loop.collectEnd(found[0]), null, "a second collection finds it collected");
+  assert.deepEqual(loop.leftHere(new Map()), [], "nothing left to collect");
+  assert.equal(existsSync(found[0].rec.stageTmp), false, "its temp directory went with it");
+  assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage ran once");
+});
+
+test("pendulum status names this clone's serve: its release while its process runs, else that it is not running (#1125)", () => {
+  const checkout = mkdtempSync(join(tmpdir(), "clone-"));
+  assert.equal(localServeStatus(checkout), null);
+  mkdirSync(join(checkout, ".pendulum"));
+  const file = join(checkout, ".pendulum", SERVE_RECORD);
+  writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), holder: "h", release: "v9.9.9", since: 1 }));
+  assert.deepEqual(localServeStatus(checkout), { running: true, pid: process.pid, holder: "h", release: "v9.9.9", since: 1 });
+  writeFileSync(file, JSON.stringify({ ...processRecord(process.pid), start: "1", holder: "h", release: "v9.9.9", since: 1 }));
+  assert.equal(localServeStatus(checkout).running, false, "its pid now names another process");
 });
 
 test("switchStep: serve's own process starts again on a ready release once every stage in flight here runs in its own process (#1125)", () => {

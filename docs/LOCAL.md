@@ -23,7 +23,7 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
 1. Install `git`, `gh`, Node 22.19 or newer, your harness CLI (logged in), and `srt` 0.0.83 or newer: `npm i -g @anthropic-ai/sandbox-runtime@latest`.
    Add the platform packages above, for example `sudo apt-get install -y bubblewrap socat ripgrep`.
 
-   On Ubuntu 24.04 and later, AppArmor stops srt's and Claude Code's sandboxes from starting; local mode names what it finds before it runs anything.
+   On Ubuntu 24.04 and later, AppArmor stops srt's and Claude Code's sandboxes from starting; local mode names what it finds first.
    WSL2 has no AppArmor.
    - Allow unprivileged user namespaces: `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, kept in `/etc/sysctl.d`.
    - Where the `bwrap-userns-restrict` profile is loaded (Ubuntu 26.04), unload it: `sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`, kept off with `sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/`.
@@ -53,9 +53,9 @@ Elsewhere, macOS included, local mode refuses `PENDULUM_HARNESS=copilot`.
    Move that folder, never copy it.
 3. **Copilot only:** create a fine-grained token with Copilot Requests (Read) from a user with a Copilot seat.
    Save it to `~/.config/pendulum/copilot-token`, export `COPILOT_GITHUB_TOKEN`, or declare it as an account ([Accounts](#accounts)).
-   Copilot's sandbox uses a home Pendulum owns, so your own `copilot login` is not used.
+   Copilot's sandbox uses a home Pendulum owns, not your `copilot login`.
 4. **Optional, Pendulum's Vercel AI Gateway key:** save it to `~/.config/pendulum/vercel-ai-gateway-key` (chmod 600).
-   It answers Pendulum's decision calls: red-check triage, the drift advisory, the answer gate, the lapse check and the other checks (ADAPTERS.md, Decision model).
+   It answers Pendulum's decision calls: red-check triage, the drift advisory, the answer gate, the lapse check and others (ADAPTERS.md, Decision model).
    - Without it, the stage's own harness answers them on the stage's account, and the lapse check is not asked.
    - Only Pendulum's own process reads the file, never through an environment variable.
      It must be a regular file with one link and no group or world bits.
@@ -140,6 +140,7 @@ Each stage kills its harness's process group and writes its spend so far.
 A picked Objective whose stage has not begun goes back to Queued.
 A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
+A `serve` killed outright leaves its stages running; the next `serve` collects their ends, then resumes them.
 
 The next `serve` on the same machine resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
 Running work restarts with a fresh work pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
@@ -354,11 +355,11 @@ These apply to stages started after the read:
 Every other setting, and your shell's variables, wait for a restart; `serve` logs each change.
 
 **Following a new pin.** A `serve` started from a clean checkout of a release tag follows a later pin (`uses: clockgrove/pendulum@<ref>`, a `vX.Y.Z` tag or full commit SHA).
-- It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three are kept).
+- It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three kept).
 - It hashes every file after the fetch and again before running; any difference stops the switch.
 - New stages start on it at once.
-- At the next tick no stage is starting or ending, `serve` restarts on it, same pid. Stages in flight run on in their own processes; it collects each once.
-- `pendulum status <issue>` names a running stage's release; the log, serve's.
+- At the next tick no stage is starting or ending, `serve` restarts on it, same pid. Stages in flight run on; it collects each once.
+- `pendulum status` names serve's release or that it is not running; with `<issue>`, the stage's too.
 - An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
 - A failed fetch is retried in ten minutes.
 - A `serve` from any other checkout, or `serve --once`, keeps its code and says the pin differs.
@@ -421,7 +422,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_APP_ID`, `PENDULUM_LOCAL_APP_KEY`:** the Pendulum App's id and private-key path.
   Blocked and Question notices then post as the App, so their @mention reaches `PENDULUM_NOTIFY` even when that is you.
   The key must be a real file under `~/.config/pendulum`, mode 600, one hard link, inside no harness home; move the `.pem` there rather than copy it.
-  Only the `run` or `serve` process reads it, and gives each stage an issues-only token over IPC.
+  Only `run` or `serve` and each stage's host hold it; a stage gets an issues-only token over IPC.
   The App must be installed on the repository.
   The key can mint whatever the App's installations grant; an App with only Issues read and write, installed only on the repositories you run locally, narrows it.
 - **`PENDULUM_LOCAL_AUTO_ACCOUNT=1`:** an unlabelled stage starts on a free account the machine picks ([Accounts](#accounts)).
@@ -436,8 +437,8 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_TOKEN_PROBE_MAX`:** the most other public repositories the token check probes; 1 to 1000, default 100.
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
-**Validation order.** Local mode runs validation commands.
-- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands.
+**Validation order.**
+- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks, not rerunning them.
 - Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
   Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
@@ -461,7 +462,7 @@ It must be a regular file of yours, with one link, writable by no one else.
   Its name is lowercase letters, digits and hyphens, starting with a letter or digit, at most 33 characters, unique, and not `claude`, `codex` or `copilot`.
   A harness's first account is its default.
 - **With none declared,** each harness has one account named after it, on the login `serve`'s shell names.
-- **Used in place:** a stage uses the folder or token file where it is and never copies it.
+- **Used in place:** a stage uses the folder or token file in place, never a copy.
   Every other login is hidden from the stage ([Logins and credential stores](#logins-and-credential-stores)).
 - **The pause notice:** a usage-limit pause posts one comment on the issue, updated in place.
   It names the account, its reset and window (Claude Code's `five_hour` or `seven_day`, Codex's `codex/primary`), and each free account with its label.

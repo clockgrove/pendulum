@@ -24,7 +24,7 @@
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, watch, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, watch, writeFileSync } from "node:fs";
 import { constants as osConstants, homedir, hostname, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1177,7 +1177,7 @@ const usageDirs = (ws) => {
  * A stage of this Objective still running on this machine (this loop's own, or one whose loop died), as {pid, file,
  * sure}, or null. A stage counts as running when its record's process is still that process (`sure`), or cannot be told
  * apart from it (its start time unread or unrecorded): two stages on one clone is worse than a refusal. A record is
- * removed only when its process is known gone and it left no end to collect.
+ * removed only when its process is known gone and names no loop to collect its end (leftHere).
  */
 export function liveStage(ws) {
   for (const dir of usageDirs(ws)) {
@@ -1190,8 +1190,8 @@ export function liveStage(ws) {
     }
     const same = sameProcess(rec);
     if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
-    // Ended, its end not collected yet (its host's exit record, STAGE_EXIT): the loop that started it collects it (leftHere).
-    if (existsSync(join(dir, STAGE_EXIT))) continue;
+    // Ended, its end not collected yet: serve collects it (leftHere), whichever loop started it.
+    if (rec?.holder) continue;
     rmSync(file, { force: true });
   }
   return null;
@@ -1249,6 +1249,32 @@ export function localStageStatus(checkout, issue, { now = Date.now() } = {}) {
   const snap = tracker.snapshot();
   const doing = !snap.events ? "starting" : snap.ended ? "its harness run ended" : snap.waiting ? `waiting on ${waitingText(snap)}` : snap.lastTool ? `last tool: ${snap.lastTool}` : "working";
   return { issue, stage: stage ?? null, running: !!live, pid: live?.pid ?? null, release: live?.release ?? null, started: Number.isFinite(started) ? started : null, now: doing, lastActivity: last, commit: latestCommit(join(ws, "repo"), Number.isFinite(started) ? started : 0) };
+}
+
+/** The file in a checkout's `.pendulum/` where its serve names its own process, loop and release (Local.serve). */
+export const SERVE_RECORD = "serve.json";
+
+/**
+ * The serve of `checkout` on this machine, from the record it writes at each start (SERVE_RECORD), with no GitHub call:
+ * {running (its process lives: sameProcess; null when that cannot be told), pid, holder, release, since (ms)}, or null
+ * when no serve ever ran there.
+ */
+export function localServeStatus(checkout) {
+  let rec = null;
+  try {
+    rec = JSON.parse(readFileSync(join(checkout, ".pendulum", SERVE_RECORD), "utf8"));
+  } catch {
+    return null;
+  }
+  const same = sameProcess(rec);
+  return { running: same === null ? null : same, pid: rec?.pid ?? null, holder: rec?.holder ?? null, release: rec?.release ?? null, since: Number.isFinite(rec?.since) ? rec.since : null };
+}
+
+/** localServeStatus's view as one line, times in this machine's zone. */
+export function localServeText(s, { now = Date.now() } = {}) {
+  if (!s) return "serve: none has run in this clone\n";
+  const at = s.since ? ` since ${clockText(s.since, { date: now - s.since >= 12 * 3600_000 })}` : "";
+  return s.running === false ? `serve: not running (it last ran ${s.release}, pid ${s.pid}${at})\n` : `serve: ${s.running ? "running" : "probably running"} ${s.release} (pid ${s.pid})${at}\n`;
 }
 
 /** localStageStatus's view as text, times in this machine's zone. */
@@ -2456,9 +2482,9 @@ export class Local {
     holdSecrets([...parseSecretValues(values).values()]);
     const root = this.stageRoot();
     const pr = args.includes("--pr") ? Number(args[args.indexOf("--pr") + 1]) : null;
-    // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, or this loop started
-    // again on a new pinned release (leftHere).
-    const card = { holder: this.holder, issue, stage: name, pr, release: this.releaseOf(root), started: (this.clock ?? Date.now)(), stageTmp, log: logFile, harness: runs.harness ?? null, account: runs.account ? account : null, hold, pinned: !!runs.pinned, pin: runs.pin ?? null, reviewer: runs.reviewer ? { harness: runs.reviewer.harness, account: { name: runs.reviewer.account.name } } : null, reviewerHold };
+    // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, this loop started
+    // again on a new pinned release, or a later serve here once this loop's process is gone (`loop`: leftHere).
+    const card = { holder: this.holder, loop: processRecord(process.pid), issue, stage: name, pr, release: this.releaseOf(root), started: (this.clock ?? Date.now)(), stageTmp, log: logFile, harness: runs.harness ?? null, account: runs.account ? account : null, hold, pinned: !!runs.pinned, pin: runs.pin ?? null, reviewer: runs.reviewer ? { harness: runs.reviewer.harness, account: { name: runs.reviewer.account.name } } : null, reviewerHold };
     let host;
     try {
       host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, secrets: heldSecrets() } });
@@ -2513,14 +2539,14 @@ export class Local {
 
   /**
    * Settles once the stage `rec` names has ended: its host's exit record is there, or its host is gone without one
-   * (killed). Watched in its usage directory; serve's tick checks it too (stageChecks), for a host killed outright.
+   * (killed), or its record is (collected). Watched in its usage directory; serve's tick checks it too (stageChecks), for a host killed outright.
    */
   watchStage(usageDir, rec) {
     return new Promise((done) => {
       let watcher = null;
       let over = false;
       const check = () => {
-        if (over || (!existsSync(join(usageDir, STAGE_EXIT)) && sameProcess(rec) !== false)) return;
+        if (over || (!existsSync(join(usageDir, STAGE_EXIT)) && existsSync(join(usageDir, STAGE_RECORD)) && sameProcess(rec) !== false)) return;
         over = true;
         watcher?.close();
         this.stageChecks.delete(check);
@@ -2614,9 +2640,14 @@ export class Local {
   }
 
   /**
-   * The stages this loop left running when it started again on a new pinned release in this process (restartOn): a
-   * record in an Objective's usage directory naming this loop (`holder`), not stopped by it, whose end no task here
-   * awaits (`running`). Each is taken up (takeUp) as the loop that started it would have ended it. [{issue, usageDir, rec}]
+   * The stages whose end this serve collects, from their records in the Objectives' usage directories, none whose end a
+   * task here awaits (`running`) [{issue, usageDir, rec, collect}]:
+   * - one this loop left running when it started again on a new pinned release in this process (restartOn): taken up
+   *   (takeUp) as the loop that started it would have ended it;
+   * - one this loop stopped meanwhile (`collect`): its end collected (collectEnd), its Objective resumed as paused;
+   * - one a loop of this machine started whose process is gone (deadLoop: serve or `run` crashed or was killed, the
+   *   machine restarted; `collect`): its end collected once it ends, its Objective resumed as today. Its lease stays
+   *   that loop's until then, as the stage still runs under it.
    */
   leftHere(running) {
     const root = join(this.dev, ".pendulum");
@@ -2637,12 +2668,51 @@ export class Local {
         } catch {
           continue;
         }
-        if (rec?.holder !== this.holder || rec.stopped || rec.issue !== issue) continue;
-        out.push({ issue, usageDir, rec });
+        if (rec?.issue !== issue) continue;
+        const mine = rec.holder === this.holder;
+        if (!mine && !this.deadLoop(rec)) continue;
+        out.push({ issue, usageDir, rec, collect: !mine || !!rec.stopped });
         break;
       }
     }
     return out;
+  }
+
+  /**
+   * Whether the loop that started the stage `rec` names was a loop of this machine whose process is gone: its process
+   * record (`loop`: pid, start time and boot) is no live process, or is this process under another holder (an image it
+   * ran before, restartOn).
+   */
+  deadLoop(rec) {
+    if (!rec?.holder || rec.holder === this.holder || !sameMachineHolder(rec.holder) || !rec.loop) return false;
+    return Number(rec.loop.pid) === process.pid || sameProcess(rec.loop) === false;
+  }
+
+  /**
+   * Collect the end of a stage no loop of this process runs under its lease (leftHere's `collect`), once it ends: its
+   * record is claimed first (renamed: a second collector finds none), then stageEnded, so its account's holds, temp and
+   * relay directories and records are dealt with once. While it runs it counts as in its own process (switchStep). Its
+   * Objective resumes as any paused one does. Returns the end, or null when another collector had it.
+   */
+  async collectEnd({ issue, usageDir, rec }) {
+    log(`#${issue}: its ${rec.stage} stage on ${rec.release}, started ${whenText(rec.started)} by ${rec.holder === this.holder ? "this loop, which stopped it" : "a loop whose process is gone"}: collecting its end ${existsSync(join(usageDir, STAGE_EXIT)) || sameProcess(rec) === false ? "now" : "once it ends"}`);
+    (this.inStage ??= new Map()).set(issue, rec);
+    if (this.switchWaits) this.wake?.();
+    try {
+      await this.watchStage(usageDir, rec);
+    } finally {
+      this.inStage.delete(issue);
+    }
+    const claim = join(usageDir, `${STAGE_RECORD}.collecting`);
+    try {
+      renameSync(join(usageDir, STAGE_RECORD), claim);
+    } catch {
+      return null;
+    }
+    const end = this.stageEnded(usageDir, rec);
+    rmSync(claim, { force: true });
+    log(`#${issue}: its ${rec.stage} stage's end, collected: ${stageEndText(end)}`);
+    return end;
   }
 
   /** Take up a stage this loop left running (leftHere) under its lease, which stays this loop's, and end it as the loop that started it would have. */
@@ -5086,6 +5156,15 @@ export class Local {
     log(`serve runs Pendulum ${runningName(this.pendulum)} from ${this.pendulum.root}`);
     // A release checkout serve fetched stays while this process runs from it: no serve on this machine prunes it.
     markInUse(this.pendulum.root, this.releaseOpts);
+    // Named for `pendulum status`: this process, its loop and the release it runs, written again at each start.
+    try {
+      mkdirSync(join(this.dev, ".pendulum"), { recursive: true });
+      const file = join(this.dev, ".pendulum", SERVE_RECORD);
+      writeFileSync(`${file}.part`, JSON.stringify({ ...processRecord(process.pid), holder: this.holder, release: runningName(this.pendulum), root: this.pendulum.root, since: Date.now() }), { mode: 0o600 });
+      renameSync(`${file}.part`, file);
+    } catch (e) {
+      log(`serve's own record for pendulum status could not be written (${String(e?.message || e).slice(0, 160)})`);
+    }
     // The machine's slots this process held before it started again on a new release (restartOn): its stages in flight
     // take theirs again as they are taken up (leftHere), so none counts twice.
     try {
@@ -5157,7 +5236,8 @@ export class Local {
         log(`pin: ${e.message.slice(0, 160)}`);
         return false;
       });
-      // The stages this loop left running when it started again on a new release, taken up below before anything else.
+      // The stages this loop left running when it started again on a new release, and the ends of stages whose loop is
+      // gone, taken up below before anything else.
       const left = this.leftHere(running);
       // Every 10 minutes, and at start: closed Objectives' directories go.
       if (Date.now() - cleaned > 10 * 60_000) {
@@ -5178,7 +5258,7 @@ export class Local {
       const slots = this.takeSlots(box, running);
       // Each on a slot whatever the machine's room: they run already (their slots were freed with the process before).
       slots.take(left.length, { force: true });
-      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr);
+      for (const t of left) slots.start(t.issue, t.rec.stage, () => track(t.issue, t.collect ? this.collectEnd(t) : this.takeUp(t)).catch((e) => log(`#${t.issue}: taking up its ${t.rec.stage} stage failed: ${e.message.slice(0, 200)}; the next tick tries again`)), t.rec.pr);
       // This machine's paused work resumes first, then reviews (they finish work in flight); new work gets the rest.
       // A fault of this machine that failed the starts of two Objectives or more (machineFault): no new stage starts here
       // until its probe passes, so none is charged for it.
@@ -6432,7 +6512,8 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   if (issues.length) {
     if (!checkout) throw new Error("pendulum status <issue> reads this machine's stages: run it in the clone, or name it with --checkout");
     const views = issues.map((n) => localStageStatus(checkout, n));
-    out(flags.json ? `${JSON.stringify(views.length === 1 ? views[0] : views, null, 2)}\n` : views.map((v) => localStageText(v)).join(""));
+    const serve = localServeStatus(checkout);
+    out(flags.json ? `${JSON.stringify({ serve, stages: views }, null, 2)}\n` : `${localServeText(serve)}${views.map((v) => localStageText(v)).join("")}`);
     return 0;
   }
   const repoFull = cloneRepo(checkout ?? here, flags.repo);
@@ -6441,7 +6522,9 @@ export async function statusCommand(flags, { out = (t) => process.stdout.write(t
   const envAppId = /^\d+$/.test(String(env.PENDULUM_LOCAL_APP_ID ?? "").trim()) ? Number(env.PENDULUM_LOCAL_APP_ID) : null;
   const appId = flags.app ?? envAppId ?? readLocalAppId(repoFull).id ?? null;
   const view = await readStatus(repoOf(repoFull), { token: token ?? sessionToken(repoFull), appId, objectiveLabel, maxCalls: flags["max-calls"] ?? STATUS_MAX_CALLS, log: (line) => err(`${line}\n`) });
-  out(flags.json ? `${JSON.stringify(view, null, 2)}\n` : renderStatus(view));
+  // This clone's serve on this machine, when run in one: its own record, no GitHub call.
+  const serve = checkout ? localServeStatus(checkout) : undefined;
+  out(flags.json ? `${JSON.stringify(checkout ? { ...view, serve } : view, null, 2)}\n` : `${renderStatus(view)}${checkout ? `\n${localServeText(serve)}` : ""}`);
   return view.stoppedAt === null ? 0 : STOPPED_EXIT;
 }
 
