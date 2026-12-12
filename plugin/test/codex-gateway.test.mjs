@@ -19,6 +19,8 @@ const fixture = (f) => readFileSync(join(fixtures, f), "utf8");
 // million tokens, then the long-context (>272K input tokens) rates where the model has them.
 const LISTED = {
   "gpt-6.3-astra": [8, 0.4, 10, 40, [16, 0.8, 20, 60]],
+  "gpt-6.2-astra": [8, 0.4, 10, 40, [16, 0.8, 20, 60]],
+  "gpt-6.2-sol": [2, 0.1, 2.5, 10, [4, 0.2, 5, 15]],
   "gpt-6-astra": [10, 1, 12.5, 50, [20, 2, 25, 75]],
   "gpt-6.1-sol": [2, 0.1, 2.5, 10, [4, 0.2, 5, 15]],
   "gpt-6.1-terra": [1, 0.05, 1.25, 5, [2, 0.1, 2.5, 7.5]],
