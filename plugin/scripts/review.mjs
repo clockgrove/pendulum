@@ -402,7 +402,7 @@ export const splitPartBrief = (part) => {
     ? ` Pendulum defers acceptance ${part.deferred.length === 1 ? "entry" : "entries"} ${part.deferred.join(", ")}: only plan items a later part delivers serve ${part.deferred.length === 1 ? "it" : "them"}. Judge each \`"met": false, "deferred": true\` with no comment, as the pendulum-review-pr reference says under "Split parts"; any other entry deferred counts as not met.`
     : "";
   // Not the last part while the ledger has an item open after it (#957), even when a claimed item serves every entry.
-  const open = (part.open || []).map((i) => `${i.id} (acceptance ${i.acceptance.join(", ")})`).join(", ");
+  const open = (part.open || []).map((i) => `${i.id} ("${i.text}", acceptance ${i.acceptance.join(", ")})`).join(", ");
   const later = part.last
     ? " Nothing is left after it: judge every entry, none deferred."
     : `${deferred} It is not the last part: plan ${(part.open || []).length === 1 ? "item" : "items"} ${open} ${(part.open || []).length === 1 ? "is" : "are"} left for a later part, and their work is not this part's to deliver. An entry a claimed item serves is judged on what the claimed items deliver of it.`;
@@ -2513,8 +2513,8 @@ async function main() {
   // the call's time; the checkout put back and the findings held if the session changed it),
   // its spend on the stage's meter. The repository's rules: AGENTS.md at the head, the protected paths and the validation
   // commands. The decisions: the maintainers' this stage read (objectiveDecisions, authors with write access), which can
-  // settle a finding (#474). The part: the split part the reviewer was told of (ledger.mjs partBrief), whose open plan
-  // items a reply may leave a finding to (finding-check.mjs laterItem, #1006).
+  // settle a finding (#474). The part: the split part the reviewer was told of (ledger.mjs partBrief), whose claimed and
+  // open plan items the re-check is shown, so it may defer a finding to an open one (finding-check.mjs splitItems, #1092).
   const findingCheck = openFindingCheck({
     stage: {
       harness: inputs.reviewerHarness,
