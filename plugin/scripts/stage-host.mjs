@@ -3,24 +3,39 @@
 // under, apart from the loop that started it, so a stage outlives that loop's process when serve starts again on a new
 // pinned release (#1125). The loop starts this script once ("launch"), which starts it again in a session of its own
 // ("host") and exits, so the host is no child of the loop's process, whatever image that process runs next. The host
-// takes what the loop hands it on fd 3 (the token, the Pendulum App's notice credentials, the secrets to redact), starts
-// the stage, gives it the token on its own fd 3, answers its notice-token requests over its IPC channel (app-token.mjs
+// takes what the loop hands it on fd 3 (the token, the Pendulum App's notice credentials, the secrets to redact, the
+// stage's card), writes the stage's record (STAGE_RECORD: its own process and the card) and its temp directory's owner
+// (its own pid, so no sweep takes the directory while it runs), then starts the stage, gives it the token on its own fd 3, answers its notice-token requests over its IPC channel (app-token.mjs
 // serveNotices), relays its output to its log file and the loop's terminal with every held secret redacted, passes a
 // stop signal on to it, and once it has ended writes its exit code and signal (STAGE_EXIT) in its usage directory,
 // where any loop of this checkout collects it. fd 3 stays open in the host until it exits: the loop that started it
 // hears the end there, and a loop that took the stage up after a switch watches for the exit record.
 //   node scripts/stage-host.mjs launch|host <usage-dir> <log prefix> <stage script> [stage args...]
 import { spawn } from "node:child_process";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { noticeMinter, serveNotices } from "./lib/app-token.mjs";
 import { appendOwn } from "./lib/fsafe.mjs";
 import { holdSecrets, redactSecrets } from "./lib/inputs.mjs";
+import { processRecord } from "./lib/proc.mjs";
 
 const HOST = fileURLToPath(import.meta.url);
 /** The file a stage's host writes in its usage directory once the stage's process has ended: {code, signal}. */
 export const STAGE_EXIT = "stage-exit.json";
+/** The file in a stage's usage directory that names its host's process while it runs (proc.mjs processRecord), with its card. */
+export const STAGE_RECORD = "stage-process.json";
+/**
+ * The form of STAGE_RECORD and STAGE_EXIT this release writes and reads (`format` in the record). A loop takes up or
+ * collects only a stage whose record has its own form; another release's stage is left to end, then resumed as paused.
+ */
+export const STAGE_FORMAT = 1;
+
+/** Write `file` whole or not at all: a reader meanwhile finds the old one, or none. */
+export function writeWhole(file, text) {
+  writeFileSync(`${file}.part`, text, { mode: 0o600 });
+  renameSync(`${file}.part`, file);
+}
 
 /**
  * A stage's output, relayed line by line to its log file and this terminal, with every held secret (inputs.mjs
@@ -60,14 +75,16 @@ export function stageExitOf(usageDir) {
 
 /**
  * The loop's side: start `script` (`args`, `env`) under its host, its output relayed under `prefix` into `usageDir`'s
- * stage.log and this process's stdout and stderr, `payload` ({token, notice, secrets}) handed to the host alone. Resolves
- * `{pid, gone}` once the host runs: `pid`, the host's (a signal to it reaches the stage); `gone`, a promise that settles
- * when the host has ended (its exit record written, or it was killed). Rejects when no host started.
+ * stage.log and this process's stdout and stderr, `payload` ({token, notice, secrets, card}) handed to the host alone.
+ * Resolves `{pid, gone}` once the host has written the stage's record (its process and `card`) and started the stage:
+ * `pid`, the host's (a signal to it reaches the stage); `gone`, a promise that settles when the host has ended (its exit
+ * record written, or it was killed). Rejects when no host started.
  */
 export function launchStage({ script, args = [], env, usageDir, prefix, payload }) {
   return new Promise((resolve, reject) => {
     // fd 4 of the launch is this process's stdout, the host's own stdout; fd 3 carries the payload and stays the host's.
-    const hop = spawn(process.execPath, [HOST, "launch", usageDir, prefix, script, ...args], { env, stdio: ["ignore", "pipe", "inherit", "pipe", 1] });
+    // In a session of its own: a Ctrl-C to this process's group never ends it before it has told this process its host.
+    const hop = spawn(process.execPath, [HOST, "launch", usageDir, prefix, script, ...args], { env, detached: true, stdio: ["ignore", "pipe", "inherit", "pipe", 1] });
     let out = "";
     let exited = null;
     let read = false;
@@ -99,16 +116,33 @@ export function launchStage({ script, args = [], env, usageDir, prefix, payload 
   });
 }
 
-/** The launch: the host in a session of its own, which outlives this process; its pid on stdout. */
+/**
+ * The launch: the host in a session of its own, which outlives this process; its pid on stdout once it has written the
+ * stage's record and started the stage. It runs in a session of its own (launchStage), and a stop signal meanwhile is
+ * the loop's to pass on, never this process's end: the loop never takes a host it has not heard of for one that did
+ * not start.
+ */
 function launch(rest) {
-  const child = spawn(process.execPath, [HOST, "host", ...rest], { detached: true, stdio: ["ignore", 4, 2, 3] });
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => {});
+  const child = spawn(process.execPath, [HOST, "host", ...rest], { detached: true, stdio: ["ignore", 4, 2, 3, "pipe"] });
   child.on("error", (e) => {
     process.stderr.write(`[pendulum] the stage's host could not start: ${e.message}\n`);
     process.exitCode = 1;
   });
   if (!child.pid) return;
   child.unref();
-  process.stdout.write(`${child.pid}\n`);
+  let said = "";
+  const ready = child.stdio[4];
+  ready.on("data", (b) => (said += b));
+  ready.on("error", () => {});
+  ready.on("close", () => {
+    if (said.trim() !== "started") {
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`${child.pid}\n`);
+    process.exit(0);
+  });
 }
 
 /** The host: the stage, run to its end. */
@@ -120,6 +154,11 @@ function host([usageDir, prefix, script, ...args]) {
     // none: the stage reads no token and asks for no notice token
   }
   holdSecrets([...(Array.isArray(payload.secrets) ? payload.secrets : []), payload.token]);
+  const card = payload.card ?? {};
+  // Named before the stage starts, so no start on this machine runs a second stage beside it (local.mjs liveStage) and
+  // a loop of this checkout collects its end; its temp directory is this process's while it runs (fsafe.mjs sweepOwned).
+  writeWhole(join(usageDir, STAGE_RECORD), JSON.stringify({ ...processRecord(process.pid), format: STAGE_FORMAT, ...card }));
+  if (card.stageTmp) writeWhole(`${card.stageTmp}.pid`, `${process.pid}\n`);
   // The loop's terminal or log may be gone (a closed terminal): the stage's log file still gets every line.
   for (const s of [process.stdout, process.stderr]) s.on("error", () => {});
   const write = (s) => {
@@ -151,13 +190,22 @@ function host([usageDir, prefix, script, ...args]) {
     if (over) return;
     over = true;
     for (const r of relays) r.end();
-    const file = join(usageDir, STAGE_EXIT);
     // Whole or not at all: a loop that reads it meanwhile finds none.
-    writeFileSync(`${file}.part`, JSON.stringify(rec), { mode: 0o600 });
-    renameSync(`${file}.part`, file);
+    writeWhole(join(usageDir, STAGE_EXIT), JSON.stringify(rec));
     process.exit(0);
   };
   child.on("error", (e) => end({ code: null, signal: null, error: String(e?.message || e).slice(0, 200) }));
+  // Started: the launch tells the loop (fd 4), and goes.
+  try {
+    writeFileSync(4, child.pid ? "started\n" : "failed\n");
+  } catch {
+    // the launch is gone: the loop finds the stage by its record
+  }
+  try {
+    closeSync(4);
+  } catch {
+    // never opened
+  }
   if (!child.pid) return;
   child.stdio[3].on("error", () => {});
   child.stdio[3].end(typeof payload.token === "string" ? payload.token : "");

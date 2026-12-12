@@ -3,12 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, localServeStatus, machineIdentity, switchStep } from "../scripts/local.mjs";
+import { Local, SERVE_RECORD, deadHereHolder, holderId, inheritedHolder, liveStage, localServeStatus, machineIdentity, switchStep } from "../scripts/local.mjs";
 import { processRecord } from "../scripts/lib/proc.mjs";
+import { STAGE_FORMAT, STAGE_RECORD, launchStage } from "../scripts/stage-host.mjs";
 import { committedWorkflowNow } from "../scripts/lib/local.mjs";
 import { DOWNGRADE_LINE, checkoutProblem, markInUse, pendulumBuild, pinDecision, pruneReleases, releaseCheckout, releasesDir, runningPendulum, startProblem } from "../scripts/lib/release.mjs";
 import { claudeLocalSettings, codexLocalConfig, copilotLocalSettings, harnessOuterSettings, srtSettings, versionSettings } from "../scripts/lib/local.mjs";
@@ -473,6 +474,7 @@ test("a serve whose process is gone leaves its stage running: the next serve her
   const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder: holderId() });
   const found = loop.leftHere(new Map());
   assert.deepEqual(found.map((t) => [t.issue, t.rec.stage, t.rec.holder, t.collect]), [[8, "work", dead.holder, true]], "its stage, the dead loop's, to collect");
+  assert.equal(readFileSync(`${found[0].rec.stageTmp}.pid`, "utf8"), `${found[0].rec.pid}\n`, "its temp directory stays its host's, never swept while it runs");
   const ending = loop.collectEnd(found[0]);
   writeFileSync(go, "");
   const end = await ending;
@@ -481,6 +483,56 @@ test("a serve whose process is gone leaves its stage running: the next serve her
   assert.deepEqual(loop.leftHere(new Map()), [], "nothing left to collect");
   assert.equal(existsSync(found[0].rec.stageTmp), false, "its temp directory went with it");
   assert.equal(readFileSync(ran, "utf8"), "ran\n", "the stage ran once");
+});
+
+test("takeUp: a stage this loop cannot take up again (another holder's lease) is stopped, its end collected once as a stopped stage's; its host named it and owned its temp directory before it started (#1125)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "refused-"));
+  const dev = join(dir, "dev");
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-2026-12-12T00-00-00-000Z");
+  mkdirSync(usageDir, { recursive: true });
+  const stageTmp = mkdtempSync(join(dir, "tmp-"));
+  writeFileSync(`${stageTmp}.pid`, `${process.pid}\n`);
+  // The stand-in stage: it notes whether its record was there when it started, then runs until it is stopped.
+  const script = join(dir, "stage.mjs");
+  writeFileSync(script, `import { existsSync, writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(join(dir, "seen.json"))}, JSON.stringify(existsSync(${JSON.stringify(join(usageDir, STAGE_RECORD))})));\nsetInterval(() => {}, 1 << 30);\n`);
+  const holder = holderId();
+  const card = { holder, loop: processRecord(process.pid), issue: 8, stage: "work", pr: null, release: "v9.9.9", started: Date.now(), stageTmp, log: join(usageDir, "stage.log"), harness: "claude", account: null, hold: null, pinned: false, pin: null, reviewer: null, reviewerHold: null };
+  const host = await launchStage({ script, env: { ...process.env }, usageDir, prefix: "[#8 work]", payload: { card } });
+  assert.equal(readFileSync(`${stageTmp}.pid`, "utf8"), `${host.pid}\n`, "its temp directory is its host's while it runs");
+  const seen = join(dir, "seen.json");
+  await new Promise((r) => {
+    const w = watch(dir, () => existsSync(seen) && (w.close(), r()));
+    if (existsSync(seen)) (w.close(), r());
+  });
+  assert.equal(readFileSync(seen, "utf8"), "true", "named before its process started");
+  // The loop started again on a new release: another holder's live lease refuses the take-up.
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder });
+  const during = [];
+  loop.withLease = async (issue) => (during.push([...loop.children].map((c) => c.issue).includes(issue)), { exit: "skipped" });
+  const [t] = loop.leftHere(new Map());
+  assert.deepEqual([t.issue, t.collect, t.rec.format], [8, false, STAGE_FORMAT]);
+  assert.deepEqual(await loop.takeUp(t), { exit: "skipped" });
+  assert.deepEqual(during, [true], "one of this loop's stages while its lease is taken, so a stop or a lost lease reaches it");
+  await host.gone;
+  const [again, ...more] = loop.leftHere(new Map());
+  assert.deepEqual([again.issue, again.collect, more.length], [8, true, 0], "stopped: its end is collected, never taken up");
+  const end = await loop.collectEnd(again);
+  assert.deepEqual({ code: end.code, signal: end.signal, stage: end.stage }, { code: null, signal: "SIGTERM", stage: "work" });
+  assert.deepEqual(loop.leftHere(new Map()), []);
+  assert.equal(existsSync(stageTmp), false);
+});
+
+test("leftHere: another release's stage (its record's form) is neither taken up nor collected; liveStage drops its record once its process is gone (#1125)", () => {
+  const dev = mkdtempSync(join(tmpdir(), "form-"));
+  const usageDir = join(dev, ".pendulum", "8", "usage-work-1");
+  mkdirSync(usageDir, { recursive: true });
+  const holder = holderId();
+  const gone = { ...processRecord(process.pid), start: "1" };
+  writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify({ ...gone, format: STAGE_FORMAT + 1, holder, loop: gone, issue: 8, stage: "work" }));
+  const loop = Object.assign(Object.create(Local.prototype), { dev, children: new Set(), holder });
+  assert.deepEqual(loop.leftHere(new Map()), []);
+  assert.equal(liveStage(join(dev, ".pendulum", "8")), null);
+  assert.equal(existsSync(join(usageDir, STAGE_RECORD)), false);
 });
 
 test("pendulum status names this clone's serve: its release while its process runs, else that it is not running (#1125)", () => {
@@ -499,6 +551,7 @@ test("switchStep: serve's own process starts again on a ready release once every
   assert.equal(switchStep({ ready: true, running: [] }), "switch", "nothing in flight");
   assert.equal(switchStep({ ready: true, running: [7, 8], inStage: new Set([7, 8]) }), "switch", "stages in flight run on and are taken up");
   assert.equal(switchStep({ ready: true, running: [7, 8], inStage: new Set([7]) }), "wait", "#8 is being set up or wound up");
+  assert.equal(switchStep({ ready: true, running: [], busy: true }), "wait", "serve's own probe runs");
 });
 
 test("followPin: once fetched, every stage starts on the new pin, and serve starts again on it at the first tick no stage here is being set up or wound up, holding new starts until then (#739, #1125)", async () => {

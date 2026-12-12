@@ -87,7 +87,7 @@ import { openEditCheck } from "./lib/edit-check.mjs";
 import { openCommentCheck } from "./lib/comment-check.mjs";
 import { DRAFT_LABEL, draftActivationHold, goTrust, isDraft, labelTrust, readDraftActivationHold, stopCause } from "./lib/stop.mjs";
 import { freeOwnSlots, loopCap, machineBudget, machineLimits, machineRoom, readPressure, slotHolders, slotsDir, takeSlot } from "./lib/machine.mjs";
-import { STAGE_EXIT, launchStage, stageExitOf } from "./stage-host.mjs";
+import { STAGE_EXIT, STAGE_FORMAT, STAGE_RECORD, launchStage, stageExitOf, writeWhole } from "./stage-host.mjs";
 import { lapseFacts, lapseInput, openLapseCheck } from "./lib/lapse-check.mjs";
 import { flushDecisionSpend } from "./lib/decision-spend.mjs";
 import { THIRD_PARTY_POLL_MS, waitOf, waitState } from "./lib/third-party-review.mjs";
@@ -416,11 +416,12 @@ export const flightName = (h) => (h.kind === "rebase" ? `rebase stage${h.sendBac
  * What serve's own process does at a tick about a new pinned release (followPin, #1125): "switch" (start again on it now)
  * once it is fetched (`ready`) and every stage in flight here (`running`, by Objective) runs in its own process
  * (`inStage`: its host started, its end not yet seen), which the next process takes up; "wait" while one is being set
- * up or wound up here (no new stage starts meanwhile); "none" with no release ready.
+ * up or wound up here, or while serve's own work runs (`busy`: a sandbox probe, an account probe), which no process
+ * after it would finish (no new stage starts meanwhile); "none" with no release ready.
  */
-export function switchStep({ ready, running = [], inStage = new Set() }) {
+export function switchStep({ ready, running = [], inStage = new Set(), busy = false }) {
   if (!ready) return "none";
-  return [...running].every((n) => inStage.has(n)) ? "switch" : "wait";
+  return !busy && [...running].every((n) => inStage.has(n)) ? "switch" : "wait";
 }
 /** The stages in flight here that hold serve's switch (switchStep's "wait"), named for the log: being set up or wound up. */
 const holdersText = (held) => held.map((h) => `#${h.issue}'s ${flightName(h)}${h.pr ? ` (PR #${h.pr})` : ""}, in flight since ${whenText(h.since)}`).join("; ");
@@ -1127,8 +1128,7 @@ export function reapLeftRuns(ws) {
   return n;
 }
 
-/** The file in a stage's usage directory that names its process while it runs (proc.mjs processRecord). */
-export const STAGE_RECORD = "stage-process.json";
+export { STAGE_RECORD };
 
 /** Whether a stage running `script` with this env relays the gateway key: the work and review stages that opt it in. */
 export const relaysGatewayKey = (script, env) => (script === "worker.mjs" || script === "review.mjs") && parseWorkerSecrets(input("worker_secrets", { env })).entries.some((e) => RELAYED_NAMES.includes(e.name));
@@ -1190,8 +1190,8 @@ export function liveStage(ws) {
     }
     const same = sameProcess(rec);
     if (same !== false) return { pid: rec?.pid, file, sure: same === true, release: rec?.release ?? null };
-    // Ended, its end not collected yet: serve collects it (leftHere), whichever loop started it.
-    if (rec?.holder) continue;
+    // Ended, its end not collected yet: serve collects it (leftHere), whichever loop of this release's started it.
+    if (rec?.holder && rec.format === STAGE_FORMAT) continue;
     rmSync(file, { force: true });
   }
   return null;
@@ -2318,7 +2318,10 @@ export class Local {
    */
   async stage(issue, name, script, args, { left = null } = {}) {
     // A stage this loop left running when it started again on a new release (leftHere): nothing is set up, its end is collected.
-    if (left) return this.awaitStage(left.usageDir, left.rec);
+    if (left) {
+      left.ran = true;
+      return this.awaitStage(left.usageDir, left.rec, null, left.handle);
+    }
     const slot = this.solo ? this.holdSlot({ issue, stage: name, cmd: this.solo }) : null;
     // A stage is set up with one set of settings: from its harness's choice to its env. A change the workflow brings
     // meanwhile waits for every set-up under way to end (refreshSettings).
@@ -2485,19 +2488,31 @@ export class Local {
     // What any loop of this checkout needs to collect the stage's end (stageEnded): this process, this loop started
     // again on a new pinned release, or a later serve here once this loop's process is gone (`loop`: leftHere).
     const card = { holder: this.holder, loop: processRecord(process.pid), issue, stage: name, pr, release: this.releaseOf(root), started: (this.clock ?? Date.now)(), stageTmp, log: logFile, harness: runs.harness ?? null, account: runs.account ? account : null, hold, pinned: !!runs.pinned, pin: runs.pin ?? null, reviewer: runs.reviewer ? { harness: runs.reviewer.harness, account: { name: runs.reviewer.account.name } } : null, reviewerHold };
+    // The stage's host names it (STAGE_RECORD, with `card`) before it starts it: from then on a later start on this
+    // machine never runs a second stage beside it (liveStage), and this loop collects its end once, in this process or
+    // the one it starts again as, or a later serve does once this process is gone.
+    const recorded = () => {
+      try {
+        return JSON.parse(readFileSync(join(usageDir, STAGE_RECORD), "utf8"));
+      } catch {
+        return null;
+      }
+    };
     let host;
     try {
-      host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, secrets: heldSecrets() } });
+      host = await launchStage({ script: join(root, "scripts", script), args: ["--repo", this.repoFull, ...args, "--checkout", clone, "--usage-dir", usageDir, "--token-fd", "3", ...notice], env: values ? { ...env, PENDULUM_INPUT_WORKER_SECRET_VALUES: values } : env, usageDir, prefix: `[#${issue} ${name}]`, payload: { token: this.token, notice: this.noticeApp ?? null, secrets: heldSecrets(), card } });
     } catch (e) {
-      dropStage();
-      throw e;
+      // A host that named its stage runs it, whatever became of its launch: its end is watched for, never its temp removed.
+      const named = recorded();
+      if (!named || sameProcess(named) === false) {
+        dropStage();
+        throw e;
+      }
+      host = { pid: named.pid, gone: null };
     }
     // Its process started: a failure from here on is no failure of its set-up (stage(): `stageStarted`).
-    const rec = { ...processRecord(host.pid), ...card };
+    const rec = recorded() ?? { ...processRecord(host.pid), format: STAGE_FORMAT, ...card };
     const ended = await (async () => {
-      // Named while it runs, so a later start on this machine never runs a second stage beside it (liveStage), and so
-      // this loop collects its end once, in this process or the one it starts again as.
-      writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify(rec), { mode: 0o600 });
       // The release it runs from stays on this machine while it runs, whatever serve runs by then (pruneReleases).
       markInUse(dirname(root), { ...this.releaseOpts, pid: host.pid });
       // The one more try resume granted a 5xx (serverVerdict) is made now, its stage's process started; never before.
@@ -2519,11 +2534,13 @@ export class Local {
    * Wait for the end of the stage `rec` names (STAGE_RECORD: its host's process and what stageEnded reads), then collect
    * it. `gone`: launchStage's, for a host this process started; else its exit record is watched for (watchStage). While
    * it runs it is one of this loop's stages (`children`: a stop or a lost lease ends it) and in its own process
-   * (`inStage`: serve's switch to a new release waits for nothing it does, switchStep).
+   * (`inStage`: serve's switch to a new release waits for nothing it does, switchStep). `handle`: its stageHandle, when
+   * the caller made it one of this loop's stages before (takeUp).
    */
-  async awaitStage(usageDir, rec, gone = null) {
-    const handle = { issue: rec.issue, stage: rec.stage, kill: (sig) => this.signalStage(usageDir, rec, sig) };
+  async awaitStage(usageDir, rec, gone = null, handle = this.stageHandle(usageDir, rec)) {
     this.children.add(handle);
+    // Told to stop before it was one of this loop's stages: stopped now, as stopOnSignals stops the others.
+    if (this.stopping) handle.kill("SIGTERM");
     (this.inStage ??= new Map()).set(rec.issue, rec);
     // A switch that waited for this stage's set-up goes on now (serve's tick).
     if (this.switchWaits) this.wake?.();
@@ -2535,6 +2552,11 @@ export class Local {
       this.children.delete(handle);
     }
     return this.stageEnded(usageDir, rec);
+  }
+
+  /** The stage `rec` names as one of this loop's stages (`children`): by its Objective, signalled through its host (signalStage). */
+  stageHandle(usageDir, rec) {
+    return { issue: rec.issue, stage: rec.stage, kill: (sig) => this.signalStage(usageDir, rec, sig) };
   }
 
   /**
@@ -2569,10 +2591,10 @@ export class Local {
    * switch (leftHere), and its Objective resumes as any paused one does.
    */
   signalStage(usageDir, rec, sig) {
-    if (sameProcess(rec) !== true) return;
+    if (sameProcess(rec) === false) return;
     rec.stopped = true;
     try {
-      writeFileSync(join(usageDir, STAGE_RECORD), JSON.stringify(rec), { mode: 0o600 });
+      writeWhole(join(usageDir, STAGE_RECORD), JSON.stringify(rec));
     } catch {
       // the signal still goes
     }
@@ -2668,7 +2690,8 @@ export class Local {
         } catch {
           continue;
         }
-        if (rec?.issue !== issue) continue;
+        // Another release's stage (its record's form): left to end, then resumed as paused (liveStage).
+        if (rec?.issue !== issue || rec.format !== STAGE_FORMAT) continue;
         const mine = rec.holder === this.holder;
         if (!mine && !this.deadLoop(rec)) continue;
         out.push({ issue, usageDir, rec, collect: !mine || !!rec.stopped });
@@ -2716,11 +2739,23 @@ export class Local {
   }
 
   /** Take up a stage this loop left running (leftHere) under its lease, which stays this loop's, and end it as the loop that started it would have. */
-  takeUp({ issue, usageDir, rec }) {
+  async takeUp({ issue, usageDir, rec }) {
     log(`#${issue}: taking up its ${rec.stage} stage, in flight on ${rec.release} since ${whenText(rec.started)}, which this loop started before it switched releases`);
-    const left = { usageDir, rec };
-    if (rec.stage === "review") return this.withLease(issue, "review", () => this.review(issue, rec.pr, { left }));
-    return this.withLease(issue, "work", () => this.work(issue, { left }));
+    // One of this loop's stages from now: a stop, or the lease lost while it is taken, ends it.
+    const left = { usageDir, rec, handle: this.stageHandle(usageDir, rec), ran: false };
+    this.children.add(left.handle);
+    try {
+      const out = rec.stage === "review" ? await this.withLease(issue, "review", () => this.review(issue, rec.pr, { left })) : await this.withLease(issue, "work", () => this.work(issue, { left }));
+      // Not taken (another holder's live lease, or this loop stopping): the stage runs under no lease of this loop's, so
+      // it is stopped, and its end is collected as a stopped stage's (leftHere, collectEnd).
+      if (!left.ran) {
+        log(`#${issue}: its ${rec.stage} stage was not taken up (${out?.exit ?? "no lease"}); stopping it, and its end is collected once it stops`);
+        this.signalStage(usageDir, rec, "SIGTERM");
+      }
+      return out;
+    } finally {
+      this.children.delete(left.handle);
+    }
   }
 
   /**
@@ -3435,7 +3470,11 @@ export class Local {
       store.probed({ harness, account: key, now });
       const p = this.probeHold(harness, found.account, found.hold, now)
         .catch((e) => log(`${who}: the probe of its usage limit failed (${String(e?.message || e).slice(0, 160)}); the hold stands`))
-        .finally(() => this.probing.delete(key));
+        .finally(() => {
+          this.probing.delete(key);
+          // A switch that waited for this probe goes on now (followPin).
+          if (this.switchWaits) this.wake?.();
+        });
       (this.probing ??= new Map()).set(key, p);
       started.push(p);
     }
@@ -4760,16 +4799,19 @@ export class Local {
     }
     const r = this.repin;
     if (r.state !== "fetching" && r.state !== "ready") return false;
-    const step = switchStep({ ready: r.state === "ready", running, inStage: this.inStage ?? new Set() });
+    const own = [...(this.probeRun ? ["the sandbox probe"] : []), ...(this.probing?.size ? [`${this.probing.size} account probe(s)`] : [])];
+    const step = switchStep({ ready: r.state === "ready", running, inStage: this.inStage ?? new Set(), busy: own.length > 0 });
     if (step === "switch") return this.stopping ? false : this.restartOn(r);
     const pinned = `clockgrove/pendulum@${ref} (pinned on ${where}, seen ${whenText(r.since)})`;
     if (step === "none") {
       this.pinWait = `serve fetches ${pinned}; stages start on ${name} meanwhile`;
       return false;
     }
-    // Ready, and a stage here is being set up or wound up: it holds serve's own process, never another stage's.
+    // Ready, and a stage here is being set up or wound up, or serve's own work runs: it holds serve's own process, and
+    // the picks, resumes and reviews that would start meanwhile.
     const held = running.filter((n) => !this.inStage?.has(n)).map((n) => this.stagesHere?.get(n) ?? { issue: n, stage: "work", since: Date.now() });
-    this.pinWait = `stages start on ${pinned}; serve's own process starts again on it once no stage here is being set up or wound up (now ${holdersText(held)}), and no new stage starts meanwhile`;
+    const now = [...(held.length ? [holdersText(held)] : []), ...own].join("; ");
+    this.pinWait = `stages start on ${pinned}; serve's own process starts again on it once no stage here is being set up or wound up and its own work has ended (now ${now}), and no new stage starts meanwhile`;
     this.switchWaits = true;
     return true;
   }
@@ -5085,6 +5127,7 @@ export class Local {
         .finally(() => {
           this.probeRun = null;
           if (this.probeWindow === window) this.probeWindow = null;
+          if (this.switchWaits) this.wake?.();
         });
     }
     if (d.line !== this.probeSaid) {

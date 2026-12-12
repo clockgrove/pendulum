@@ -120,17 +120,17 @@ Objectives the loop takes run here even when the workflow sets a cloud sandbox (
 
 `--wait` follows a PR while the merge order holds it, and stops on one stalled past bounds from the queue's check timeout (else 60 minutes).
 Its stop line names the bound and what is pending.
-For a `pendulum:local` Objective nothing tends the merge until `pendulum serve` runs, so start it.
+For a `pendulum:local` Objective nothing tends the merge until `pendulum serve` runs.
 
 ### Keeping `serve` running after the terminal closes
 
-`nohup` does not help, because Node resets an ignored SIGHUP.
+`nohup` does not help: Node resets an ignored SIGHUP.
 Start `serve` in its own session:
 - Linux: `setsid -f pendulum serve >serve.log 2>&1 </dev/null`;
 - macOS: `pendulum serve >serve.log 2>&1 </dev/null &!` in zsh (`&` then `disown` in bash);
 - anywhere: inside `tmux` or `screen`.
 
-On WSL2, Windows may shut the distribution down once no WSL terminal is attached: keep a WSL window open or raise `.wslconfig`'s idle timeout.
+On WSL2, Windows may shut the distribution down with no WSL terminal attached: keep a WSL window open or raise `.wslconfig`'s idle timeout.
 Nothing restarts `serve` after a reboot.
 
 ### Stopping and pausing
@@ -142,9 +142,9 @@ A second signal more than a second after the first exits at once.
 Machine sleep or shutdown pauses the same way.
 A `serve` killed outright leaves its stages running; the next `serve` collects their ends, then resumes them.
 
-The next `serve` on the same machine resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
-Running work restarts with a fresh work pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
-Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day by default).
+The next `serve` here resumes paused Objectives first; `pendulum run <issue>` resumes one the same way.
+Running work restarts with a fresh pass. An interrupted local Codex pass can recover its committed source ([Each Objective's clone](#each-objectives-clone)); validation runs again.
+Other machines and the Action leave a paused Objective alone until the dispatcher Blocks it after `claim_pause_hours` (a day).
 
 ### Stopping one Objective
 
@@ -358,7 +358,7 @@ Every other setting, and your shell's variables, wait for a restart; `serve` log
 - It fetches only from `github.com/clockgrove/pendulum`, without your git config, into `~/.cache/pendulum/releases` (the newest three kept).
 - It hashes every file after the fetch and again before running; any difference stops the switch.
 - New stages start on it at once.
-- At the next tick no stage is starting or ending, `serve` restarts on it, same pid. Stages in flight run on; it collects each once.
+- At the next tick no stage is starting or ending and no probe runs, `serve` restarts on it, same pid, holding picks, resumes and reviews until then. Stages in flight run on; it collects each once.
 - `pendulum status` names serve's release or that it is not running; with `<issue>`, the stage's too.
 - An older release, a branch, a short SHA or a moving tag (`v0.9`) is named once and not followed.
 - A failed fetch is retried in ten minutes.
@@ -391,7 +391,7 @@ Every pass that changes an Objective first takes its lease: one comment under `<
 
 Local mode reads the `env:` block of `.github/workflows/pendulum.yml` on the default branch, never the working tree.
 The repository's `PENDULUM_*` variables override it, as on the Action (INSTALL.md, Settings in layers).
-`serve` prints each setting that is set and its layer at start; `--verbose` also lists the defaults.
+`serve` prints each set setting and its layer at start; `--verbose` also lists the defaults.
 
 - A variable may lower a cap, so `serve` starts no stage until it has read them or GitHub answers 403 or 404 (the workflow's values stand).
 - A branch's workflow cannot widen what a stage may do on your machine.
@@ -438,7 +438,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - **`PENDULUM_LOCAL_MEDIA_MAX_MB`:** the most Git LFS media a branch may add; default 500.
 
 **Validation order.**
-- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks, not rerunning them.
+- With required checks, the work stage pushes first, runs the commands while CI runs on that head, and hands off once they pass; the review stage waits for the checks without rerunning the commands.
 - Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
   Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
