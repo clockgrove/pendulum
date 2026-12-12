@@ -13,7 +13,7 @@ import { holdIfStopped } from "./stop.mjs";
 import { AGENT_MODELS, validationGroups } from "./logic.mjs";
 import { noReplace, noSmudge, serverBase } from "./lfs.mjs";
 import { parseYaml } from "./yaml.mjs";
-import { log } from "./inputs.mjs";
+import { log, redactSecrets } from "./inputs.mjs";
 import { failureLines, withFailureLines } from "./failure-lines.mjs";
 import { NetworkDown, OUTAGE, downFor, githubOrigin, machineDown, machineKey, minutesText, networkBack, pastKeys, stepCutOff, stoppedWaiting, waitingOutages } from "./network.mjs";
 import { isSandboxHost } from "./local.mjs";
@@ -340,7 +340,8 @@ export function keepOutput(dir, command, output) {
   const cut = output.length - KEPT_OUTPUT_CHARS;
   try {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(file, cut > 0 ? `[pendulum] the first ${cut} characters are cut (KEPT_OUTPUT_CHARS)\n${output.slice(-KEPT_OUTPUT_CHARS)}` : output);
+    // Redacted as stage.log is: the usage directory is uploaded with the stage's records.
+    writeFileSync(file, redactSecrets(cut > 0 ? `[pendulum] the first ${cut} characters are cut (KEPT_OUTPUT_CHARS)\n${output.slice(-KEPT_OUTPUT_CHARS)}` : output));
     return file;
   } catch (e) {
     log(`validation output of ${command} not kept: ${String(e?.message || e).slice(0, 160)}`);
