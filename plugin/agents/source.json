@@ -59,5 +59,18 @@
         "copilot": null
       }
     }
-  ]
+  ],
+  "contextRules": {
+    "waitMs": {
+      "codex": 120000,
+      "claudeHour": 1500000,
+      "claudeCli": 600000,
+      "claudeSubagent": 240000
+    },
+    "text": {
+      "codex": "Every model call re-reads this whole conversation, so the session costs its number of calls times its size. Work accordingly.\n- Wait two minutes at a time. While a command runs, wait for it with `write_stdin` (`chars: \"\"`, `yield_time_ms: {{wait_ms}}`), and with `wait` and the same `yield_time_ms` once the cell has yielded; wait for sub-agents two minutes at a time as well. Never poll with shorter waits: each one is a full call. Never wait longer in one call: the prompt cache lasts about three minutes.\n- Batch. Put every read or search you already know you need into one command, and independent commands into one call.\n- Read narrowly. Search first, then read the lines you need (`rg -n`, `sed -n`), never a whole large file. Ask each command for the output you need (`max_output_tokens`); send a long log to a scratch file and read its tail or search it.",
+      "claude": "Every model call re-reads this whole conversation, so the session costs its number of calls times its size. Work accordingly.\n- Wait once. Give a slow command a Bash `timeout` that covers it (up to {{wait_ms}} ms here), so one call blocks until it ends; or start it with `run_in_background` and go on with other work until its notification arrives. Never poll its output and never `sleep`.\n- Batch. Independent tool calls go in one message: reads, searches and commands together.\n- Read narrowly. Grep first, then Read the lines you need with `offset` and `limit`, never a whole large file. Send a long log to a scratch file and read its tail or search it.",
+      "copilot": "Every model call re-reads this whole conversation, so the session costs its number of calls times its size. Work accordingly.\n- Wait once. Let a slow command run to its end in one call; never poll its output with short waits.\n- Batch. Put every read or search you already know you need into one command, and independent tool calls into one message.\n- Read narrowly. Search first, then read the lines you need, never a whole large file. Send a long log to a scratch file and read its tail or search it."
+    }
+  }
 }

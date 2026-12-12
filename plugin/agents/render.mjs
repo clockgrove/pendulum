@@ -10,7 +10,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const { agents } = JSON.parse(readFileSync(join(here, "source.json"), "utf8"));
+const { agents, contextRules } = JSON.parse(readFileSync(join(here, "source.json"), "utf8"));
+// The context rules a sub-agent gets with its instructions (scripts/lib/context.mjs gives the main conversation its own):
+// an agent file's instructions stand in for the session's, so each carries them. A Claude Code sub-agent's prompt cache
+// lasts five minutes, so its waits stay under that.
+const rules = (harness) => contextRules.text[harness].replaceAll("{{wait_ms}}", String(harness === "claude" ? contextRules.waitMs.claudeSubagent : contextRules.waitMs[harness] ?? ""));
+const withRules = (a, harness) => `${a.instructions}\n\n${rules(harness)}`;
 for (const a of agents) {
   if (!a.models?.claude || !a.models?.codex?.model || !a.models?.codex?.reasoning_effort) throw new Error(`${a.name}: models.claude and models.codex.{model,reasoning_effort} are required (copilot may be null for the Copilot default)`);
 }
@@ -28,7 +33,7 @@ function claude(a) {
     `model: ${a.models.claude}`,
     "---",
     "",
-    a.instructions,
+    withRules(a, "claude"),
     "",
   ].join("\n");
 }
@@ -38,7 +43,7 @@ function codex(a) {
   return [
     `name = ${tomlString(a.name)}`,
     `description = ${tomlString(a.description)}`,
-    `developer_instructions = ${tomlMultiline(a.instructions)}`,
+    `developer_instructions = ${tomlMultiline(withRules(a, "codex"))}`,
     `model = ${tomlString(m.model)}`,
     `model_reasoning_effort = ${tomlString(m.reasoning_effort)}`,
     "",
@@ -59,7 +64,7 @@ function copilot(a) {
   if (a.models.copilot) {
     lines.push(`model: ${a.models.copilot}`, "model-policy: required");
   }
-  lines.push("---", "", a.instructions, "");
+  lines.push("---", "", withRules(a, "copilot"), "");
   return lines.join("\n");
 }
 
