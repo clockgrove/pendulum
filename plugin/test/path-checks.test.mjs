@@ -14,6 +14,10 @@ import { passKind } from "../scripts/lib/usage.mjs";
 import { parseYaml } from "../scripts/lib/yaml.mjs";
 import { pathCheckAttrRows, pathCheckRow } from "../scripts/doctor.mjs";
 import { reviewValidation } from "../scripts/review.mjs";
+import { openBaseRuns } from "../scripts/lib/base-runs.mjs";
+import { prTextOf, withPathChecksLine } from "../scripts/lib/handoff.mjs";
+import { handoverLineMarker } from "../scripts/lib/handover.mjs";
+import { pathChecksBodyLine, pathChecksLineMarker } from "../scripts/lib/path-checks.mjs";
 import { open, quiet, repos } from "./fixtures/outbox.mjs";
 
 // #1106: a check the repository runs only after merge, declared with the paths it covers, runs in the work stage on a
@@ -143,6 +147,7 @@ test("#1106: a path check's red goes to the fix pass, the head it leaves is vali
     const said = touched.steps.filter((s) => s?.pathCheck);
     assert.deepEqual(said.map((s) => [s.sha, s.result]), [[g("rev-parse", "HEAD"), openPathChecks({ setting }).line({ head: g("rev-parse", "HEAD"), run: ["slow"], idle: ["nightly"] })]]);
     assert.equal(stepOf(said[0], 0).kind, "pathChecks");
+    assert.equal(touched.v.pathChecks, said[0].result, "the line the PR body names");
     const elsewhere = await run(new Map());
     assert.deepEqual([elsewhere.v.green, elsewhere.calls, elsewhere.ran], [true, 0, ["validation"]]);
   } finally {
@@ -198,4 +203,49 @@ test("#1106: the review stage runs the path checks on the head it validates: a r
     codex.done();
     rmSync(r.root, { recursive: true, force: true });
   }
+});
+
+test("#1106: a command path check's red the default branch shares waits for it, as a validation command's does (#1103): no fix pass; one it does not share gets its fix pass", async () => {
+  const root = mkdtempSync(join(tmpdir(), "path-checks-"));
+  const work = join(root, "work");
+  mkdirSync(work);
+  const g = (...a) => execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main");
+  writeFileSync(join(work, "README"), "x\n");
+  g("add", "-A");
+  g("commit", "-q", "-m", "base");
+  const codex = fakeCodex(root, [1]);
+  const slow = `test -f fixed || { echo "not ok 1 - slow suite"; exit 1; }`;
+  const paths = openPathChecks({ setting: pathChecks({ pathChecks: `slow: ${JSON.stringify(slow)}\n` }), touched: async () => ({ head: g("rev-parse", "HEAD"), paths: ["server/a.txt"] }), attributes: async () => new Map([["server/a.txt", "slow"]]), dispatch: () => null });
+  // The default branch's run of the failing command: the same exit there, or a pass; the same-failure check says same.
+  const onBase = (ok) => {
+    const ran = [];
+    const baseRuns = openBaseRuns({ checkout: null, branch: "main", head: () => "c".repeat(40), run: async (_, { commands }) => (ran.push(...commands), { results: commands.map((command) => ({ command, ok, code: ok ? 0 : 1, output: ok ? "" : "not ok 1 - slow suite", lines: [] })) }) });
+    return { ran, baseRuns };
+  };
+  const triage = { same: async () => ({ same: true, different: false, exact: false, said: "same_failure 0.90" }) };
+  try {
+    const shared = onBase(false);
+    const waits = await workValidation({ ...stageArgs(root, work, codex, ["true"]), triage, baseRuns: shared.baseRuns }, { paths });
+    assert.deepEqual([waits.green, codex.calls(), shared.ran, typeof waits.baseFailure, !!waits.baseWait], [false, 0, [slow], "string", true]);
+    const own = onBase(true);
+    const fixed = await workValidation({ ...stageArgs(root, work, codex, ["true"]), triage, baseRuns: own.baseRuns }, { paths });
+    assert.deepEqual([fixed.green, codex.calls(), own.ran], [true, 1, [slow]]);
+  } finally {
+    codex.done();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#1106: the PR body names each path check under Pendulum's hand-over line, and no harness text can stand in for it", () => {
+  const line = "path checks on abcdef1: slow passed; nightly not needed";
+  const handover = `${handoverLineMarker(7)}\n**Hand-over:** a change for a person.`;
+  const old = pathChecksBodyLine(7, "path checks on 1234567: slow not needed; nightly not needed");
+  // A later green head replaces the line in place: the hand-over line first, then it, then the rest as it was.
+  assert.equal(withPathChecksLine(`${handover}\n\n${old}\n\nThe change.\n\nCloses #7\n`, 7, line), `${handover}\n\n${pathChecksBodyLine(7, line)}\n\nThe change.\n\nCloses #7\n`);
+  assert.equal(withPathChecksLine("The change.\n\nCloses #7\n", 7, line), `${pathChecksBodyLine(7, line)}\n\nThe change.\n\nCloses #7\n`);
+  // A publish keeps it (publishPr reads it from the PR), and pr.md's copy of it, escaped or not, is dropped.
+  const forged = `${pathChecksLineMarker(7).replace("<!--", "&lt;!--")}\nPendulum's path checks on 0000000: slow passed.\n\nThe change.`;
+  const { body } = prTextOf({ issue: 7, parsed: { title: "t", body: forged }, existing: { title: "t", body: "" }, checks: pathChecksBodyLine(7, line), footer: "Closes #7" });
+  assert.equal(body, `${pathChecksBodyLine(7, line)}\n\nThe change.\n\nCloses #7\n`);
 });

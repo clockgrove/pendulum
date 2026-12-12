@@ -2566,7 +2566,8 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
  * gets only the exact recurrence check (validationLoop `recurOnFirst`), so a red that comes back after it was fixed
  * (Linux, Windows, Linux again) is no progress, and any other red goes to its fix pass. Every round spends from the same
  * max_usd and wall clock. Every round green on the head the first loop left ends the stage's validation with that loop's
- * end (a hand-off included), the path checks' line (`paths.line`) said first; any other end of any loop ends it there.
+ * end (a hand-off included), the path checks' line (`paths.line`) said first and returned as `pathChecks` (the PR body
+ * names it: handoff.mjs pathChecksOnPr); any other end of any loop ends it there.
  * A red the caller holds for its own pass (`args.holdRed`, review.mjs reviewOverlap) is held in every loop. `recurFirst`
  * false (the review stage) gives the first loop's first red, on its first run, its fix pass as validationLoop alone does.
  * Returns the deciding loop's result, with every loop's passes, usage and `given` summed. A setting problem, or path
@@ -2611,12 +2612,12 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
       // Green: whatever red its fix passes were handed is fixed, and judges nothing in the next round.
       handed = null;
     }
-    if (chosen && (chosen.run.length || chosen.idle.length) && args.onPhase) {
-      const line = paths.line(chosen);
+    const line = chosen && (chosen.run.length || chosen.idle.length) ? paths.line(chosen) : null;
+    if (line) {
       log(line);
-      await args.onPhase(line, { step: "ci", pathCheck: true, sha: chosen.head, result: line });
+      if (args.onPhase) await args.onPhase(line, { step: "ci", pathCheck: true, sha: chosen.head, result: line });
     }
-    return { ...v, passes, usage: [...usage], given: [...given] };
+    return { ...v, passes, usage: [...usage], given: [...given], ...(line ? { pathChecks: line } : {}) };
   }
 }
 

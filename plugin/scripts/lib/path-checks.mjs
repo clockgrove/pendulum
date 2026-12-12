@@ -8,6 +8,7 @@
 // the repository's. They run once the stage's other validation is green (session.mjs workValidation), and a red goes to
 // the fix pass like any validation red.
 import { CROSS_OS, crossOsWorkflows, workflowFile } from "./cross-os.mjs";
+import { marker } from "./logic.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 /** The gitattributes attribute that names the path checks a path needs, comma-separated (`pendulum-check=slow,nightly`). */
@@ -15,6 +16,15 @@ export const CHECK_ATTR = "pendulum-check";
 
 /** What a path check's dispatched run is in its lines and Blocks, and its steps' flag on the progress card (cross-os.mjs CROSS_OS). */
 export const PATH_CHECKS = Object.freeze({ ...CROSS_OS, title: "path checks", wait: "path checks", workflowSetting: "path_checks", checksSetting: "path_checks", what: "path checks", flag: "pathCheck" });
+
+/** The marker line above Pendulum's path-checks line in Objective `issue`'s PR body (handoff.mjs prTextOf). */
+export const pathChecksLineMarker = (issue) => marker(issue, "path-checks-line");
+
+/**
+ * Pendulum's path-checks line in the PR body (handoff.mjs pathChecksOnPr): its marker line, then the stage's
+ * line (openPathChecks `line`) naming each declared check and whether it ran and passed or was not needed.
+ */
+export const pathChecksBodyLine = (issue, line) => `${pathChecksLineMarker(issue)}\nPendulum's ${line}.`;
 
 /** The validation loop's label for the path checks (session.mjs workValidation), its fix passes' labels' stem (usage.mjs passKind). */
 export const PATH_CHECK_LABEL = "path-check-validation";

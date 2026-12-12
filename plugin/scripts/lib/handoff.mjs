@@ -17,6 +17,8 @@ import { exec } from "./proc.mjs";
 import { exitsOf, mergedPartsOf } from "./reconcile.mjs";
 import { ENTRIES_FILE, ITEM_ID, NO_LEDGER, PLAN_FILE, book, doneIn, entriesIn, ledgerAt, ledgerIn, ledgerLine, planHomeIn, planIn, planRefusal } from "./ledger.mjs";
 import { commandFailed, log } from "./inputs.mjs";
+import { handoverLineMarker, markedLine, withoutMarkedLine } from "./handover.mjs";
+import { pathChecksBodyLine, pathChecksLineMarker } from "./path-checks.mjs";
 
 /** The files the harness may leave in $PENDULUM_OUT. Anything else there is ignored. */
 export const OUT_FILES = ["plan.md", PLAN_FILE, "pr.md", "replies.json", "note.md", "exit.json"];
@@ -702,7 +704,7 @@ export function inFiles({ issue, issueTitle, issueBody, decisions = [], plan = n
   };
   if (plan !== null) files["plan.md"] = plan;
   if (ledger) files[PLAN_FILE] = planIn(ledger);
-  if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutHandoverLine(pr.body || "", issue)}\n`;
+  if (pr) files["pr.md"] = `${pr.title || ""}\n\n${withoutMarkedLine(withoutHandoverLine(pr.body || "", issue), pathChecksLineMarker(issue))}\n`;
   if (handover) files[HANDOVER_FILE] = handover;
   if (handover && handoverConflict) files[HANDOVER_CONFLICT_FILE] = handoverConflictText(handoverConflict);
   if (parts.length) files["parts.md"] = `Merged parts of this Objective, oldest first:\n\n${parts.map((p) => `- PR #${p.number}: ${p.title} (${p.html_url})`).join("\n")}\n`;
@@ -1020,7 +1022,9 @@ export async function publishPr(repo, { branch, base, issue, issueTitle, prText,
     line = handoverLine({ issue, url: comment?.html_url || `https://github.com/${repo.full}/issues/${issue}`, files: current.files, applied: label === null });
   }
   const footer = prFooter(issue, splitPart);
-  const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, footer });
+  // The path checks' line the PR carries (pathChecksOnPr), kept.
+  const checks = markedLine(existing?.body, pathChecksLineMarker(issue));
+  const { title, body, harnessBody, head } = prTextOf({ issue, issueTitle, fallbackBody, parsed, existing, line, checks, footer });
   let out;
   if (existing) out = title === existing.title && body === existing.body ? existing : await updatePr(repo, existing.number, { title, body }, opts);
   else out = await createPr(repo, { head: branch, base, title, body, draft: true }, opts);
@@ -1048,16 +1052,42 @@ export const carriedHandover = (handover, posted) => (handover === undefined ? (
 export const handoverLabel = ({ handover, current, applied, posted }) => (current?.patch ? (handover === undefined && applied ? null : true) : posted ? false : undefined);
 
 /**
- * A publish's PR title and body (publishPr): Pendulum's hand-over line (`line`, "" for none) first, then the harness's
- * text, held to closedHarnessText (pr.md's, `parsed`; else the PR's own, `existing`; else, for a new PR, `fallbackBody`
- * sanitised), then Pendulum's closing `footer`. A new PR without pr.md takes the issue's title.
+ * A publish's PR title and body (publishPr): Pendulum's hand-over line (`line`, "" for none) and path checks' line
+ * (`checks`, path-checks.mjs pathChecksBodyLine, "" for none) first, then the harness's text, held to closedHarnessText
+ * (pr.md's, `parsed`; else the PR's own, `existing`; else, for a new PR, `fallbackBody` sanitised), then Pendulum's
+ * closing `footer`. A new PR without pr.md takes the issue's title.
  */
-export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", footer }) {
-  const head = line ? `${line}\n\n` : "";
+export function prTextOf({ issue, issueTitle = "", fallbackBody = "", parsed = null, existing = null, line = "", checks = "", footer }) {
+  const head = [line, checks].filter(Boolean).map((l) => `${l}\n\n`).join("");
   const text = existing ? (parsed ? parsed.body : stripFooter(existing.body || "", issue)) : parsed?.body || sanitize(fallbackBody || "Opened by Pendulum; the harness left no pr.md.");
-  const harnessBody = closedHarnessText(withoutHandoverLine(text, issue));
+  const harnessBody = closedHarnessText(withoutMarkedLine(withoutHandoverLine(text, issue), pathChecksLineMarker(issue)));
   const title = parsed?.title || (existing ? existing.title : `#${issue}: ${sanitize(String(issueTitle || ""), { max: 100 }).replace(/\s+/g, " ")}`);
   return { title, body: withFooter(`${head}${harnessBody}`, footer), harnessBody, head };
+}
+
+/**
+ * A PR body with Pendulum's path-checks line set to `line` (openPathChecks line), in the place prTextOf gives it: after
+ * Pendulum's hand-over line, if any, before everything else, which stays as it was.
+ */
+export function withPathChecksLine(body, issue, line) {
+  const handover = markedLine(body, handoverLineMarker(issue));
+  const others = withoutMarkedLine(withoutMarkedLine(body, handoverLineMarker(issue)), pathChecksLineMarker(issue));
+  return `${[handover, pathChecksBodyLine(issue, line)].filter(Boolean).join("\n\n")}\n\n${others}`;
+}
+
+/**
+ * The PR (`pr`) with its body naming the path checks the stage's validation ended green with (`line`, session.mjs
+ * workValidation `pathChecks`): written only when it changes; every later publish keeps it (publishPr).
+ * A refused write is logged and leaves the PR as it was.
+ */
+export async function pathChecksOnPr(repo, pr, { issue, line }, opts) {
+  if (!pr || !line) return pr;
+  const body = withPathChecksLine(pr.body || "", issue, line);
+  if (body === pr.body) return pr;
+  return updatePr(repo, pr.number, { body }, opts).catch((e) => {
+    log(`path checks in PR #${pr.number}'s body: ${String(e?.message || e).slice(0, 160)}`);
+    return pr;
+  });
 }
 
 /**

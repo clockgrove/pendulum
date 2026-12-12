@@ -102,7 +102,7 @@ A check CI runs only after merge can run before delivery on a change to the path
     nightly: {workflow: nightly.yml, checks: [db tests]}
 ```
 
-Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment names each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which post-merge workflows often hold and PR CI does not. An undeclared name on a path, or an unreadable setting, Blocks; doctor flags both, and checks no path names.
+Once a head's other validation passes, the work and review stages run the checks its changed paths name, a command as a validation command and a workflow as [cross-OS legs](#cross-os-ci). A red goes to the fix pass; the progress comment and PR body name each check, passed or not needed. A path-check workflow runs the branch's code with that workflow's secrets, which post-merge workflows often hold and PR CI does not. An undeclared name on a path, or an unreadable setting, Blocks; doctor flags both, and checks no path names.
 
 ## Claude on your subscription
 

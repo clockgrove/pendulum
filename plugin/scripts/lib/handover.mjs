@@ -211,8 +211,14 @@ export const handoverLine = ({ issue, url, files, applied = false }) =>
  * `body` without Pendulum's line (its marker line and the line after it), wherever it is, in Pendulum's form or as
  * sanitize leaves a copy of it in harness text. Everything else stays, a person's text below it included.
  */
-export function withoutHandoverLine(body, issue) {
-  const marks = [handoverLineMarker(issue), handoverLineMarker(issue).replace("<!--", "&lt;!--")];
+export const withoutHandoverLine = (body, issue) => withoutMarkedLine(body, handoverLineMarker(issue));
+
+/**
+ * `body` without a line of Pendulum's (its marker line `mark` and the line after it), wherever it is, in Pendulum's form
+ * or as sanitize leaves a copy of it in harness text. Everything else stays.
+ */
+export function withoutMarkedLine(body, mark) {
+  const marks = [mark, mark.replace("<!--", "&lt;!--")];
   const lines = String(body ?? "").split("\n");
   const out = [];
   for (let i = 0; i < lines.length; i += 1) {
@@ -224,6 +230,13 @@ export function withoutHandoverLine(body, issue) {
     out.push(lines[i]);
   }
   return out.join("\n").replace(/^\n+/, "");
+}
+
+/** A line of Pendulum's in `body` as it wrote it (its marker line `mark` and the line after it), or "" for none. */
+export function markedLine(body, mark) {
+  const lines = String(body ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
+  const at = lines.indexOf(mark);
+  return at >= 0 && at + 1 < lines.length ? `${mark}\n${lines[at + 1]}` : "";
 }
 
 /** Whether a PR body carries Pendulum's hand-over line (the scorecard: a merged one leaves a person's step). */

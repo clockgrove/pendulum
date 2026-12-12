@@ -60,6 +60,7 @@ import { openLfsCheck } from "./lib/lfs.mjs";
 import { openProgressCheck } from "./lib/fix-progress.mjs";
 import { crossOs, crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
+import { pathChecksOnPr } from "./lib/handoff.mjs";
 import { openKeptCheck } from "./lib/kept.mjs";
 import { answerAtStart, openAnswerCheck, reopenQuestion } from "./lib/answer-check.mjs";
 import { declaredQuestion, planNeeds as planNeedsOf, plannedRepos, repliedRepos } from "./lib/one-repo.mjs";
@@ -1602,6 +1603,8 @@ async function main() {
     await io.collect();
     if (pr) pr = await publish(pr);
   }
+  // The path checks the validation ended green with, named in the PR body (#1106); a later publish keeps the line.
+  if (validation?.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
   // Green validation on an open PR outweighs a harness error code (max turns, a late tool failure, a pass its provider
   // cut off), as do its commands passed on the head a conflict then ended the checks of (logic.mjs validationOutweighs);
   // with no validation commands at all, the harness's own verdict stands. A validation fix run that died is a death

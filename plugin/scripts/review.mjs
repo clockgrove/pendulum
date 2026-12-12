@@ -143,6 +143,7 @@ import { openCommentCheck } from "./lib/comment-check.mjs";
 import { GATEWAY } from "./lib/adapters/decider.mjs";
 import { crossOsChecks } from "./lib/cross-os.mjs";
 import { CHECK_ATTR, openPathChecks, pathChecks } from "./lib/path-checks.mjs";
+import { pathChecksOnPr } from "./lib/handoff.mjs";
 
 /** The most of a PR's diff Pendulum reads from its mirror for the review (comments are fitted to it). */
 const REVIEW_DIFF_BYTES = 256 * 1024 * 1024;
@@ -2124,6 +2125,8 @@ async function main() {
       await finish("delivered", v.moved);
       return false;
     }
+    // The path checks the head was validated with, named in the PR body (#1106).
+    pr = await pathChecksOnPr(repo, pr, { issue, line: pre.pathChecks }, token);
     return true;
   };
 
@@ -2991,6 +2994,8 @@ async function main() {
     // A validation fix pass that put back toolchain files and asked a Question (holdScope): its exit record is the answer's.
     if (validation.question) answerRecord = exitFromOut(io.files()) || answerRecord;
     await postNote(repo, issue, io.files()["note.md"], token).catch((e) => log(`note: ${e.message.slice(0, 120)}`));
+    // The path checks the answer pass's head was validated with, named in the PR body (#1106).
+    if (validating && validation.green && !outbox.failed) pr = await pathChecksOnPr(repo, pr, { issue, line: validation.pathChecks }, token);
 
     // The finding check (#368): each finding the answer pass replied to is checked before another answer round is spent
     // on it: the test a "fixed" reply names, failing without the fix and passing with it (#516), else the reviewer's
