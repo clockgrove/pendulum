@@ -5,7 +5,7 @@
 // with its own token into the machine's store, hands them to the checkout as every Git LFS hand-over is (outbox.mjs
 // lfsOnRequest), and answers in a file the helper reads. The helper then checks the files out. No token, no new host.
 import { lstat, opendir } from "node:fs/promises";
-import { LFS_FETCH_WARN_BYTES } from "./lfs.mjs";
+import { LEGACY_POINTER_HEAD, LFS_FETCH_WARN_BYTES, POINTER_HEAD } from "./lfs.mjs";
 import { lfsPut, lfsTake } from "./handoff.mjs";
 import { log } from "./inputs.mjs";
 
@@ -58,7 +58,8 @@ export function parseLfsRequest(text, name = "") {
 /**
  * The helper, run by the agent as `sh "$PENDULUM_LFS/pendulum-lfs" [--large] <pattern>...`: one request file (a random
  * id, written whole then renamed: concurrent sub-agents each have their own), then one blocking wait for the answer,
- * with a progress line at most every 30 s; then `git lfs checkout` of the patterns. Its wait is bounded: 90 s for the
+ * with a progress line at most every 30 s; then `git lfs checkout` of the patterns, from the work tree's top, and the
+ * files it wrote added to git's index again (git lfs checkout does not fail when its own index update does). Its wait is bounded: 90 s for the
  * first word, an hour in all. Exit 0 done, 2 not a request, 3 refused, 4 no answer. Where no stage listens
  * ($PENDULUM_LFS unset: an in-session run), it names the plain command; inside a stage ($PENDULUM_ISSUE set) whose
  * hand-off directory is gone, it says so.
@@ -92,7 +93,24 @@ while :; do
       lock="$PENDULUM_LFS/.checkout"; n=0
       while ! mkdir "$lock" 2>/dev/null; do [ $n -ge 120 ] && { lock=""; break; }; sleep 1; n=$((n + 1)); done
       [ -n "$lock" ] && trap 'rmdir "$lock" 2>/dev/null' EXIT
+      # From the top of the work tree: the patterns are the repository's paths, as Pendulum matched them.
+      cd "$(git rev-parse --show-toplevel)" || exit 1
+      # The files the checkout writes: those the patterns match, by git-lfs's own matcher, that are still pointer files.
+      todo=$(git lfs ls-files -n -I "$(IFS=,; printf '%s' "$*")" 2>/dev/null | while IFS= read -r f; do
+        case "$(head -c 64 -- "$f" 2>/dev/null)" in "${POINTER_HEAD}"*|"${LEGACY_POINTER_HEAD}"*) printf '%s\\n' "$f" ;; esac
+      done)
       said=$(git lfs checkout -- "$@" 2>&1) || { echo "pendulum-lfs: the files arrived but git lfs checkout failed: $(printf '%s' "$said" | tail -n 2)" >&2; exit 1; }
+      # git lfs checkout exits 0 when its own index update fails, as it does while any other git in the checkout holds
+      # .git/index.lock: the files' index entries keep the pointers' size and git status shows them modified (#1095).
+      # They are added again here, where a failure shows: their bytes clean to the pointer the index holds, so only their
+      # stat changes. Another git that holds the index is waited for: tried again each second, a minute at most.
+      if [ -n "$todo" ]; then
+        n=0
+        until said=$(printf '%s\\n' "$todo" | git update-index --stdin 2>&1); do
+          [ $n -lt 60 ] || { echo "pendulum-lfs: the files arrived but git's index could not be updated: $(printf '%s' "$said" | tail -n 1)" >&2; exit 1; }
+          sleep 1; n=$((n + 1))
+        done
+      fi
       echo "pendulum-lfs: $files file(s), $((bytes / 1048576)) MB, checked out"; exit 0 ;;
     refused\\ *) rm -f "$answer"; echo "pendulum-lfs: \${line#refused }" >&2; exit 3 ;;
     progress\\ *)

@@ -2,7 +2,7 @@ import "./temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -120,8 +120,14 @@ test("#1074 the helper asks, waits for Pendulum's answer and checks the files ou
     // A directory and a stray file under request-like names fail no request; the stray file goes.
     mkdirSync(join(dirs.lfs, "req-0123456789abcdef"));
     writeFileSync(join(dirs.lfs, "req-stray"), "x");
-    // Two sub-agents at once, one request each.
+    // Two sub-agents at once, one request each, while another git holds the checkout's index as the first files arrive
+    // (#1095): git lfs checkout's own index update fails then, and the helper's waits for the index.
+    const held = join(s.work, ".git", "index.lock");
+    writeFileSync(held, "");
+    const release = setTimeout(() => rmSync(held, { force: true }), 1500);
     const [one, two] = await Promise.all([helper(dirs.lfs, s.work, ["bench/one/**"], agent), helper(dirs.lfs, s.work, ["bench/two/**"], agent)]);
+    clearTimeout(release);
+    rmSync(held, { force: true });
     assert.equal(one.code, 0, one.err);
     assert.equal(two.code, 0, two.err);
     assert.deepEqual(readFileSync(join(s.work, "bench/one/x.bin")), files.x.bytes);
