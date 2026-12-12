@@ -15,7 +15,7 @@
       "models": {
         "claude": "claude-sonnet-5-5",
         "codex": {
-          "model": "gpt-6.3-astra",
+          "model": "gpt-6.1-sol",
           "reasoning_effort": "medium"
         },
         "copilot": null
