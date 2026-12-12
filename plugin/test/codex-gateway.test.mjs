@@ -15,9 +15,10 @@ import { harnessActivity } from "../scripts/lib/logic.mjs";
 const fixtures = join(import.meta.dirname, "fixtures");
 const fixture = (f) => readFileSync(join(fixtures, f), "utf8");
 
-// The table as OpenAI listed it on 2026-11-16 (its pricing page and model pages): [input, cached, write, output] per
+// The table as OpenAI listed it (its pricing page and model pages): GPT-6.3 Astra on 2026-12-11, the rest on 2026-11-16: [input, cached, write, output] per
 // million tokens, then the long-context (>272K input tokens) rates where the model has them.
 const LISTED = {
+  "gpt-6.3-astra": [8, 0.4, 10, 40, [16, 0.8, 20, 60]],
   "gpt-6-astra": [10, 1, 12.5, 50, [20, 2, 25, 75]],
   "gpt-6.1-sol": [2, 0.1, 2.5, 10, [4, 0.2, 5, 15]],
   "gpt-6.1-terra": [1, 0.05, 1.25, 5, [2, 0.1, 2.5, 7.5]],
@@ -44,8 +45,8 @@ const LISTED = {
 };
 const rates = ([input, cached, write, output]) => ({ input, cached, ...(write === null ? {} : { write }), output });
 
-test("the Codex price table is OpenAI's list price of 2026-11-16, dated, with its sources; the worker and the bench read one file", () => {
-  assert.equal(CODEX_PRICES.date, "2026-11-16");
+test("the Codex price table is OpenAI's list price of 2026-12-11, dated, with its sources; the worker and the bench read one file", () => {
+  assert.equal(CODEX_PRICES.date, "2026-12-11");
   assert.equal(CODEX_PRICES.status, "verified");
   assert.deepEqual(CODEX_PRICES.sources, ["https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/models", "https://developers.openai.com/api/docs/guides/prompt-caching"]);
   assert.equal(CODEX_PRICES.longContextAbove, 272000);
