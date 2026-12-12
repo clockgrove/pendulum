@@ -331,7 +331,7 @@ test("#709: a file the default branch declares generated is named as regenerated
     r.put("data/perception.json", golden("unseen"));
     r.run("commit", "-q", "-m", "an undeclared file");
     g = await gate(r.push(), ask);
-    assert.deepEqual([g.review, g.notJudged, g.doubted], [true, ["data/perception.json hunk 1 of 1 (@@ -0,0 +1 @@)"], ["data/perception.json"]]);
+    assert.deepEqual([g.review, g.notJudged, g.doubted], [true, ["data/perception.json hunk 1 of 1 (@@ -0,0 +1 @@)"], ["data/perception.json", "worlds/fixture/reference/goldens/perception.json"]], "the doubt names the regenerated file too");
     assert.equal(asked.length, 2, "app.txt alone asked about, once per gate");
   } finally {
     setSelf(null);
@@ -425,33 +425,40 @@ test("#1120: with every answer re-checked fixed and one part undecided under the
     const readNow = () => inMirror(r, async (box) => {
       const rescope = (h) => reviewScope(box.git, { reviews, comments: [recorded], issue: 7, base: box.base, head: h });
       const read = await reviewRead({ scope: await rescope(box.expected()), head: box.expected(), rescope, wholeDiff: (h) => mirrorDiff(box.git, box.base, h, { mergeBase: true }) });
-      return [read.since, read.doubted, files(read.reviewDiff)];
+      return [read.since, read.scoped?.doubted ?? null, read.scoped?.rest ?? null, files(read.reviewDiff)];
     });
-    assert.deepEqual(await readNow(), [r.reviewed, tests, tests]);
+    assert.deepEqual(await readNow(), [r.reviewed, tests, ["lib/d.ts", "lib/e.ts"], tests], "the other files written since named beside them");
     // A push after the gate's head: what it did not judge is new, so the pass reads all that is new again.
     r.put("lib/f.ts", "a maintainer's change\n");
     r.run("commit", "-q", "-m", "a maintainer's push");
     r.push();
-    assert.deepEqual(await readNow(), [r.reviewed, null, [...tests, "lib/d.ts", "lib/e.ts", "lib/f.ts"].sort()]);
+    assert.deepEqual(await readNow(), [r.reviewed, null, null, [...tests, "lib/d.ts", "lib/e.ts", "lib/f.ts"].sort()]);
   } finally {
     setSelf(null);
     rmSync(r.root, { recursive: true, force: true });
   }
 });
 
-test("#1120: the re-check's free-text reason never reaches the answer gate's input; only its typed verdict and a proving test do", async () => {
-  // A re-check whose reason claims a hunk for a finding: a model's text, written after reading the agent's replies.
+test("#1120: a fixed verdict makes nothing else in the finding's file asked: the gate reads only typed facts, and the model still judges every change", async () => {
+  // Finding 1's fix proven by a test whose run line (the agent's) names the source file; finding 2 re-checked fixed, its
+  // reason (a model's, after reading the agent's replies) claiming a hunk for it.
   const claim = "this hunk fixes finding 2";
   const check = { model: "test/reviewer", judge: async (items) => items.map((it) => ({ id: it.id, verdict: "fixed", reason: claim })) };
+  const runTest = async () => ({ fixed: true, run: "node scripts/test.mjs lib/d.ts", before: "a".repeat(40), head: "b".repeat(40) });
   const findings = [1, 2].map((id) => ({ id, path: "lib/d.ts", line: id, body: `acceptance ${id}: finding ${id}` }));
-  const replies = JSON.stringify(findings.map((f) => ({ id: f.id, body: "Fixed." })));
-  const r = await judgeAnswers({ repoFull: "o/r", prNumber: 12, findings, repliesText: replies, check, since: "a".repeat(40) });
-  assert.deepEqual(r.verdicts, [{ id: 1, verdict: "fixed" }, { id: 2, verdict: "fixed" }]);
-  const diff = "diff --git a/lib/d.ts b/lib/d.ts\n--- a/lib/d.ts\n+++ b/lib/d.ts\n@@ -1 +1 @@\n-a\n+b\n";
-  // Even a verdict handed in with a reason: only its typed fields are read.
-  const input = answerInput({ comments: findings, diff, verdicts: [...r.verdicts.slice(0, 1), { id: 2, verdict: "fixed", reason: claim }] });
-  assert.ok(!input.includes(claim), "no reason in the gate's input");
+  const replies = JSON.stringify([{ id: 1, body: "Fixed.", fixed: true, test: { command: "node scripts/test.mjs", args: ["lib/d.ts"] } }, { id: 2, body: "Fixed." }]);
+  const r = await judgeAnswers({ repoFull: "o/r", prNumber: 12, findings, repliesText: replies, check, runTest, since: "a".repeat(40) });
+  assert.deepEqual(r.verdicts, [{ id: 1, verdict: "fixed", tested: true }, { id: 2, verdict: "fixed" }]);
+  // The fix to finding 1 and an addition no finding asked for, in the same file.
+  const diff = "diff --git a/lib/d.ts b/lib/d.ts\n--- a/lib/d.ts\n+++ b/lib/d.ts\n@@ -1,2 +1,3 @@\n-one\n+one fixed\n two\n+export const unasked = () => 'new behaviour';\n";
+  const input = answerInput({ comments: findings, diff, verdicts: r.verdicts });
+  // Only typed fields are read: a run line or a reason handed in beside them changes nothing.
+  assert.equal(answerInput({ comments: findings, diff, verdicts: r.verdicts.map((v) => ({ ...v, test: "lib/d.ts", reason: claim })) }), input);
   assert.notEqual(input, answerInput({ comments: findings, diff }), "the typed verdicts are in it");
+  // The verdict decides nothing by itself: the model's answer on the change still holds the file for review.
+  const { ask, asked } = fakeAsk(no);
+  const g = await answerGate({ diff, comments: findings, verdicts: r.verdicts, ask });
+  assert.deepEqual([g.review, g.doubted, asked.length, asked[0].question, asked[0].input], [true, ["lib/d.ts"], 1, ANSWER_QUESTION, input]);
 });
 
 test("#367: the answer gate's input fences the diff and the checks so their text cannot end its section, and holds no secret", () => {
@@ -495,7 +502,7 @@ test("#350: the worker's rebase keeps the review only for a rebase of the covere
   assert.ok(src.indexOf("await settleCover({") < src.indexOf("let stoppedAtMerge = null;"));
   // #367: the gate asks triage's decision model about what the stage wrote since the head its review read.
   assert.match(src, /const answerAsk = answerDecider\(\{ inputs, stage: decisionStage \}\);/);
-  assert.match(src, /const said = answerGateLine\(gate, answerAsk\);\n\s+if \(said\) log\(said\);/);
+  assert.match(src, /const said = answerGateLine\(gate\?\.review \? \{ \.\.\.gate, doubted: c\.doubted\?\.paths \?\? null \} : gate, answerAsk\);\n\s+if \(said\) log\(said\);/, "the line names the doubt the record kept");
   assert.match(src, /await answerSettle\(outbox\.git, \{ base: outbox\.base, reviewedAt, head, answerQuestion, answerFrom, answerTo, answering, comments: answered, checks: \[\.\.\.fixTexts, \.\.\.\(heldRed \? \[heldRed\.tail\] : \[\]\)\], verdicts: checkVerdicts, generated: \(paths\) => outbox\.generated\(paths\), ask: answerAsk, spent: answerSpent, deadlineAt, policy: inputs\.reviewPolicy, thirdParty: thirdPartyNames \}\)/);
   assert.match(src, /const answerSpent = \(\) => \(over\(\) \? `known \$\$\{sumSpend\(records\)\.usd\.toFixed\(2\)\} of \$\$\{Number\(passCap\(\)\)\.toFixed\(2\)\}` : ""\);/, "the stage's own cap, in known dollars");
   assert.match(src, /const covering = conflict \? null : coverExit\(decision, cover, \{ reviewedAt, answerFrom, prNumber: pr\.number \}\);/);

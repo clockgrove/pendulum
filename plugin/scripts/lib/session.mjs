@@ -3944,6 +3944,7 @@ function doubtOf(json) {
  * later commit beyond a rebase of it gets a review pass before the merge (reviewScope). `answer`: the commits after `sha`
  * are an answer pass's that the answer gate held for review (review.mjs answerGate), which the next pass reads;
  * `doubted`, the gate's doubt (coveredTail): that pass reads only the files it names. One comment, edited in place.
+ * Returns the doubt it recorded: `doubted`, or null when there was none or it did not fit (DOUBT_MAX).
  */
 export async function recordCovered(repo, prNumber, issue, sha, opts, { answer = false, doubted: asked = null } = {}) {
   const doubted = answer && asked && doubtJson(asked) ? asked : null;
@@ -3953,6 +3954,7 @@ export async function recordCovered(repo, prNumber, issue, sha, opts, { answer =
       ? `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; of the answer and fix passes' commits after it, the changes to ${doubted.paths.length === 1 ? "1 file" : `${doubted.paths.length} files`} could not be read as only what the review's findings and the failing checks asked, so they get a review pass before the merge.`
       : `Pendulum: ${sha.slice(0, 7)} is covered by Pendulum's review; the answer and fix passes' commits after it do more than the review's findings and the failing checks asked (or that could not be told), so they get a review pass before the merge.`;
   await upsertComment(repo, prNumber, COVERED(issue), said, opts, { head: coveredTail(sha, { answer, doubted }) });
+  return doubted;
 }
 
 /** The head recorded as mergeable on the PR, from Pendulum's own comment only, or null. */

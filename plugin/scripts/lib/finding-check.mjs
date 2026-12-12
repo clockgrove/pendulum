@@ -780,9 +780,10 @@ export const FOUND = Object.freeze({ testFailed: "test-failed", notFixed: "not-f
  * threads settled and left open); `unjudged`, the ones the re-check held (no verdict), each {id, error}; `found`, what the check found on each finding it left open, each {id, kind (FOUND), note}, and
  * on a `test-failed` one `test` ({run, code, output}: the output's tail, failedTail), which the next answer pass reads
  * (session.mjs openFindingsExit, #677); `verdicts`, the check's typed verdict on each answer it judged (#1120), each
- * {id, verdict (RECHECK_VERDICTS), test?}: `test`, the named test's run when it failed without the fix and passed with
- * it (verdict `fixed`). No reason rides along: the re-check's text is a model's, written after reading the agent's
- * replies, and the answer gate that reads these (review.mjs answerInput) judges that agent's work; `outcomes`, how
+ * {id, verdict (RECHECK_VERDICTS), tested?}: `tested` true when the named test failed without the fix and passed with
+ * it (verdict `fixed`). No text rides along: the re-check's reason is a model's, written after reading the agent's
+ * replies, and the test's run line is the agent's, while the answer gate that reads these (review.mjs answerInput)
+ * judges that agent's work; `outcomes`, how
  * each answered finding ended (#546), each {id, outcome} (logic.mjs FINDING_OUTCOMES), from the branch the check took
  * and whether it ended settled (its evidence posted and its thread resolved, or judged for a person's thread, or a
  * thread already resolved, which gets no evidence post), never from a note. The stage's progress reporter, when it keeps a findings record
@@ -842,7 +843,7 @@ export async function judgeAnswers({ repoFull, prNumber, findings = [], repliesT
     const r = runTest ? await Promise.resolve(runTest(test, { before: f.raisedOn || since, asks: findingAsks(f) })).catch((e) => ({ unchecked: `the test could not be run (${String(e?.message || e).slice(0, 120)})` })) : { unchecked: "no test can be run where this check runs" };
     const id = String(f.id);
     if (r.fixed) how.set(id, "fixed-test");
-    if (r.fixed) judgedAs.push({ id: f.id, verdict: "fixed", test: r.run });
+    if (r.fixed) judgedAs.push({ id: f.id, verdict: "fixed", tested: true });
     if (r.fixed) yes.set(id, `the test this answer names fails without the fix and passes with it: \`${r.run}\`, by the repository's validation command \`${test.command}\`, failed on the tree of ${short(r.before)} (where the finding was raised, the test's own files as the head has them) and passed on ${short(r.head)}.`);
     else if (r.failed) found.push({ id: f.id, kind: FOUND.testFailed, note: `test failed: \`${r.run}\` exited ${r.code} on ${short(r.head)}`, test: { run: r.run, code: r.code, output: failedTail(r.output) } });
     else pre.set(id, r.passes ? `not evidence: \`${r.run}\` passes without the fix too, on the tree of ${short(r.before)}` : `not checkable: ${r.unchecked}`);

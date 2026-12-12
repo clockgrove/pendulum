@@ -771,7 +771,7 @@ test("#516: a named test that fails without the fix and passes with it resolves 
     const progress = [];
     const runTest = namedTestRunner({ checkout: repo.dir, commands: repo.commands, env: repo.env, head: repo.head, knownGreen: greenAt(repo.before) });
     const r = await checked(w, { findings: toAnswer, repliesText: replies, check: fake.check, runTest, diffOf, since: RAISED, progress: async (l) => progress.push(l) });
-    assert.deepEqual(r.result, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "fixed-test" }], verdicts: [{ id: 100, verdict: "fixed", test: "node scripts/test.mjs 'test/guard.test.mjs'" }] });
+    assert.deepEqual(r.result, { resolved: [100], open: [], unjudged: [], found: [], outcomes: [{ id: 100, outcome: "fixed-test" }], verdicts: [{ id: 100, verdict: "fixed", tested: true }] });
     assert.equal(fake.prompts.length, 0, "no re-check");
     assert.deepEqual(r.names, ["threads", "reply", "resolve"], "the evidence goes up before the thread is resolved");
     assert.deepEqual(resolvedBy(r.steps), ["T100"]);
