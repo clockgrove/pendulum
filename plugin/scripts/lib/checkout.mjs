@@ -2,7 +2,8 @@
 // written in (git-excluded, never committed), the repository's validation and
 // setup commands, and the commit guard for protected paths.
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants as FS, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import { putFiles, readAgentTree } from "./handoff.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -416,15 +417,16 @@ const SCRATCH_WHO = ["GIT_AUTHOR_NAME=Pendulum", "GIT_AUTHOR_EMAIL=pendulum@user
  *   hand-over always make one commit. Each command is named withHandover.
  * The commit is checked out into the clone's empty work tree with its Git LFS files as pointers; when `sha` routes files
  * through Git LFS, each object they need is copied in from the checkout's own store (scratchMedia: verified, never
- * linked, the store only read) and laid by `git lfs checkout`, which reads only the clone's own store and never
- * downloads. The commands run as runValidation
+ * linked, the store only read), or, with `media` (openScratchMedia), taken from the stage's one verified copy, which
+ * the clone's store links to and no sandbox may write; then laid by `git lfs checkout`, which reads only the clone's
+ * store and never downloads. The commands run as runValidation
  * runs them (`quiet`: their output not echoed as they run; `keepDir`: where it is kept). `timeoutMs` bounds all of it
  * but the removal, which ends when rm does. Resolves runValidation's result with `base` (`sha`) and `head` (the commit
  * the commands ran on); or {skipped} with why none ran: no clone, a hand-over git refused, an install that failed, or
  * Git LFS media that could not be laid (`media`: the paths whose object the checkout's store lacks, if that is why; the
  * tree would hold pointers where the checkout holds the media).
  */
-export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
+export async function scratchRun(checkout, { sha = null, commands, handover = null, install = null, tools = [], media = null, env = process.env, timeoutMs, keepDir = null, quiet = true } = {}) {
   const started = Date.now();
   const left = () => (timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs);
   const gitEnv = scrubbedEnv(env);
@@ -458,11 +460,11 @@ export async function scratchRun(checkout, { sha = null, commands, handover = nu
       head = laid.commit;
     }
     const routed = (await inTree(lfsRoutedGrep(sha))).code === 0;
-    const media = routed ? await scratchMedia(inTree, (inner, o) => run(sandbox.command, inner, o), { head, gitDir, into: join(tree, ".git") }) : {};
-    if (media.problem) return { skipped: media.problem, media: media.lacking ?? [] };
+    const laidMedia = routed ? await scratchMedia(inTree, (inner, o) => run(sandbox.command, inner, o), { head, gitDir, into: join(tree, ".git"), media }) : {};
+    if (laidMedia.problem) return { skipped: laidMedia.problem, media: laidMedia.lacking ?? [] };
     const out = await inTree(["checkout", "-q", "--detach", head], { vars: ["GIT_LFS_SKIP_SMUDGE=1"] });
     if (out.code !== 0) return { skipped: `no checkout of ${head.slice(0, 7)} in the scratch clone (git: ${said(out)})` };
-    if (media.files) {
+    if (laidMedia.files) {
       const laid = await inTree(["lfs", "checkout"]);
       if (laid.code !== 0) return { skipped: `the Git LFS files of ${head.slice(0, 7)} could not be laid in the scratch clone (git lfs: ${said(laid)})` };
     }
@@ -487,13 +489,14 @@ const HEX = new Set("0123456789abcdef");
  * The scratch clone (its git directory `into`) set up for commit `head`'s Git LFS files: git-lfs's filter in its own
  * config (`git lfs install --local --skip-repo`: no hook; `git lfs checkout` needs it, and the commands' git then reads
  * the files as a clone with Git LFS installed does), and the objects those files need copied from the checkout's store
- * (`gitDir`'s `lfs/objects`) into the scratch clone's own, in the commands' sandbox (`run`): each a regular file there,
+ * (`gitDir`'s `lfs/objects`) into the scratch clone's own, in the commands' sandbox (`run`), or, with `media`, into the
+ * stage's copy (openScratchMedia `ensure`), which the clone's store then links to: each a regular file there,
  * never a link, copied (never linked: git-lfs itself would hard-link an alternate's object, and a write to the scratch
  * tree's copy would then change the checkout's), and kept only when its SHA-256 is its name. The store is only read.
  * {files: how many}, or {problem} naming the files whose object the store lacks (or holds damaged: `lacking`, their
  * paths), or what git-lfs said.
  */
-async function scratchMedia(inTree, run, { head, gitDir, into }) {
+async function scratchMedia(inTree, run, { head, gitDir, into, media = null }) {
   const said = (r) => `${r.stderr || ""}\n${r.stdout || ""}`.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 160) || `exited ${r.code}`;
   // git-lfs reads a repository's alternates, not those of its alternates (as outbox.mjs sharedGit says): the ones the
   // checkout itself borrows are named in the scratch clone's too.
@@ -508,13 +511,90 @@ async function scratchMedia(inTree, run, { head, gitDir, into }) {
   if (files.some((f) => f.oid.length !== 64 || [...f.oid].some((c) => !HEX.has(c)))) return { problem: `git lfs listed what is no object id for ${head.slice(0, 7)}` };
   const oids = [...new Set(files.map((f) => f.oid))];
   if (!oids.length) return { files: 0 };
+  if (media) {
+    // The stage's one verified copy (openScratchMedia), read-only to the sandbox: each object in the scratch clone's
+    // store is a link to it, the store itself the clone's own (a command's `git add` writes a new object there).
+    const lacking = new Set(await media.ensure(join(gitDir, "lfs", "objects"), oids));
+    if (!lacking.size) {
+      const link = 'while IFS= read -r r; do d="$1/lfs/objects/$r"; [ -d "${d%/*}" ] || mkdir -p -- "${d%/*}" || exit 1; ln -s -- "$2/$r" "$d" || exit 1; done';
+      const linked = await run(["sh", "-c", link, "sh", into, media.objects], { input: oids.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
+      if (linked.code !== 0) return { problem: `the scratch clone could not take the stage's copy of the Git LFS objects (${said(linked)})` };
+      return { files: files.length };
+    }
+    return lackingOf(files, lacking, head);
+  }
   const copy = 'while IFS= read -r r; do o=${r##*/}; s="$1/$r"; d="$2/$r"; if [ -f "$s" ] && [ ! -L "$s" ]; then mkdir -p "${d%/*}" && cp -- "$s" "$d.part" && h=$( (sha256sum || shasum -a 256) < "$d.part" 2>/dev/null) && [ "${h%% *}" = "$o" ] && mv -- "$d.part" "$d" && continue; rm -f -- "$d.part"; fi; printf "%s\\n" "$o"; done';
   const r = await run(["sh", "-c", copy, "sh", join(gitDir, "lfs", "objects"), join(into, "lfs", "objects")], { input: oids.map((o) => `${o.slice(0, 2)}/${o.slice(2, 4)}/${o}\n`).join("") });
   if (r.code !== 0) return { problem: `the Git LFS objects of ${head.slice(0, 7)} could not be copied from the checkout's store (${said(r)})` };
   const lacking = new Set(r.stdout.split("\n").filter(Boolean));
-  if (!lacking.size) return { files: files.length };
-  const named = files.filter((f) => lacking.has(f.oid)).map((f) => `${f.path} (${f.oid.slice(0, 12)})`);
-  return { lacking: files.filter((f) => lacking.has(f.oid)).map((f) => f.path), problem: `the checkout's Git LFS store lacks the media of ${named.length} file(s) of ${head.slice(0, 7)}: ${named.slice(0, 5).join(", ")}${named.length > 5 ? `, and ${named.length - 5} more` : ""}` };
+  return lacking.size ? lackingOf(files, lacking, head) : { files: files.length };
+}
+
+/** scratchMedia's {lacking, problem} for the files whose object (`lacking`, oids) the checkout's store lacks. */
+function lackingOf(files, lacking, head) {
+  const missed = files.filter((f) => lacking.has(f.oid));
+  const named = missed.map((f) => `${f.path} (${f.oid.slice(0, 12)})`);
+  return { lacking: missed.map((f) => f.path), problem: `the checkout's Git LFS store lacks the media of ${named.length} file(s) of ${head.slice(0, 7)}: ${named.slice(0, 5).join(", ")}${named.length > 5 ? `, and ${named.length - 5} more` : ""}` };
+}
+
+/**
+ * A stage's one verified copy of the Git LFS objects its scratch runs need (scratchRun `media`), in `dir`, a directory
+ * of Pendulum's own that no sandbox may write but the commands' sandbox may read (local mode: under the stage's private
+ * temp directory, which srt opens to no write). `ensure(store, oids)` copies each object not yet here from the
+ * checkout's store (`store`, its `lfs/objects`), read on the host without following a link and kept, read-only, only
+ * when its SHA-256 is its name; it returns the oids the store lacks (or holds damaged). Each object is copied and hashed
+ * once per stage: every scratch tree after the first links its store to `objects`.
+ */
+export function openScratchMedia(dir) {
+  const objects = join(dir, "objects");
+  const kept = new Set();
+  const copyOne = async (src, oid) => {
+    const at = join(objects, oid.slice(0, 2), oid.slice(2, 4));
+    const part = join(at, `${oid}.part`);
+    let from;
+    try {
+      from = await fsp.open(join(src, oid.slice(0, 2), oid.slice(2, 4), oid), FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
+    } catch {
+      return false;
+    }
+    try {
+      if (!(await from.stat()).isFile()) return false;
+      await fsp.mkdir(at, { recursive: true, mode: 0o755 });
+      const hash = createHash("sha256");
+      const to = await fsp.open(part, "w", 0o644);
+      try {
+        const buf = Buffer.alloc(1 << 20);
+        for (let n; (n = (await from.read(buf, 0, buf.length, null)).bytesRead) > 0; ) {
+          hash.update(buf.subarray(0, n));
+          await to.write(buf, 0, n);
+        }
+      } finally {
+        await to.close();
+      }
+      if (hash.digest("hex") !== oid) {
+        await fsp.rm(part, { force: true });
+        return false;
+      }
+      await fsp.chmod(part, 0o444);
+      await fsp.rename(part, join(at, oid));
+      return true;
+    } finally {
+      await from.close();
+    }
+  };
+  return {
+    objects,
+    async ensure(store, oids) {
+      await fsp.mkdir(objects, { recursive: true, mode: 0o755 });
+      const lacking = [];
+      for (const oid of oids) {
+        if (kept.has(oid)) continue;
+        if (await copyOne(store, oid).catch(() => false)) kept.add(oid);
+        else lacking.push(oid);
+      }
+      return lacking;
+    },
+  };
 }
 
 /**

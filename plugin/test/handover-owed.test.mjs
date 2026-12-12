@@ -17,7 +17,7 @@ import { statusReads } from "../scripts/lib/status.mjs";
 import { handoverLine as waitLine, waitSteps } from "../scripts/lib/wait.mjs";
 import { HANDOVER_HELD, handoverChecker, heldRefusal } from "../scripts/lib/handoff.mjs";
 import { hereValidates } from "../scripts/local.mjs";
-import { HANDOVER_RED, validationLoop } from "../scripts/lib/session.mjs";
+import { HANDOVER_RED, validationLoop, workValidation } from "../scripts/lib/session.mjs";
 import { setSelf } from "../scripts/lib/logic.mjs";
 import { driveWith } from "./fixtures/report-read.mjs";
 import { stepsOf } from "./fixtures/steps.mjs";
@@ -295,6 +295,31 @@ console.log(JSON.stringify({ type: "result", sessionId: "s1", exitCode: 0, usage
   assert.deepEqual(recorded, [["one two\n", { head, passed: [budget] }]]);
   // The checkout as it was: its HEAD, its files, nothing staged or changed, no protected path touched.
   assert.deepEqual([sh(work, "rev-parse", "HEAD"), readFileSync(join(work, skill), "utf8"), sh(work, "status", "--porcelain"), readdirSync(stageEnv.TMPDIR).filter((n) => n !== "pendulum-state")], [head, "one two three\n", "", []]);
+});
+
+test("#1105: beside a harness no hand-over's command runs: its validation is an owed round, run once nothing runs beside it, and no other round runs it again", async () => {
+  const root = mkdtempSync(join(tmpdir(), "handover-beside-"));
+  const work = join(root, "work");
+  const skill = ".agents/skills/tutor/SKILL.md";
+  execFileSync("git", ["init", "-q", "-b", "main", work], { env });
+  writeFileSync(join(work, "README"), "x\n");
+  sh(work, "add", "-A");
+  sh(work, "commit", "-q", "-m", "base");
+  const head = sh(work, "rev-parse", "HEAD");
+  const ran = join(root, "ran");
+  const recorded = [];
+  const leg = {
+    toValidate: async () => ({ text: "t", patch: "t", files: [skill], kept: { [skill]: { mode: "100644", bytes: Buffer.from("one\n") } } }),
+    record: (text, fields) => recorded.push(fields),
+  };
+  // A path check's round of commands beside the hand-over's: each validates what it names, the hand-over only once.
+  const paths = { rounds: async () => ({ head, run: ["slow"], idle: [], rounds: [{ label: "path-check-validation", commands: [`echo slow >> ${ran}`] }] }), line: () => "path checks" };
+  const args = { checkout: work, commands: [`test -f ${skill} && echo handover >> ${ran} || echo validation >> ${ran}`], harness: "copilot", model: "claude-sonnet-5", maxUsd: 25, session: { id: null, canResume: false }, taskCard: "card", env: { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: mkdtempSync(join(root, "tmp-")), ...quiet }, deadlineAt: Date.now() + 120_000, eventsFile: join(root, "events.jsonl"), handoverLeg: leg };
+  const beside = await workValidation(args, { paths, beside: true });
+  const lines = () => readFileSync(ran, "utf8").split("\n").filter(Boolean);
+  assert.deepEqual([beside.green, beside.owed?.head, beside.owed?.rounds.map((r) => r.label), recorded, lines()], [true, head, ["hand-over-validation", "path-check-validation"], [], ["validation"]]);
+  const after = await workValidation(args, { paths, owed: beside.owed });
+  assert.deepEqual([after.green, recorded, lines()], [true, [{ head, passed: args.commands }], ["validation", "handover", "slow"]]);
 });
 
 test("#1105: a hand-over held back unvalidated Blocks only a stage whose validation ran and passed; one that ran none leaves the posted one standing", async () => {

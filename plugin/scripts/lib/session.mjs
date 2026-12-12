@@ -1872,7 +1872,7 @@ export async function validationLoop(args) {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, handoverLeg = null, handoverOnly = false, scratch = null }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null, handoverLeg = null, handoverOnly = false, handoverAlone = false, scratch = null }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -1937,8 +1937,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   // parallel. The commands stay the harness's own tool (the task card names them).
   const byChecks = !!(checks && checks.names?.length && checks.prNumber);
   // A hand-over (#1105, handoff.mjs handoverChecker `toValidate`, `record`) is validated with its change applied, in a
-  // scratch clone of the checkout's head (checkout.mjs scratchRun, with the stage's install: `scratch`, {install,
-  // tools}), once the branch's own validation is green on the pass; with no commands to run, its record says so.
+  // scratch clone of the checkout's head (checkout.mjs scratchRun, with the stage's install and Git LFS copy: `scratch`,
+  // {install, tools, media}), once the branch's own validation is green on the pass; with no commands to run, its
+  // record says so.
   const noCommands = async (why) => {
     const h = handoverLeg ? await handoverLeg.toValidate().catch(() => null) : null;
     if (h) handoverLeg.record(h.text, { skipped: why }, h.patch);
@@ -1979,7 +1980,7 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const said = `${label} pass ${passes}: ${commands.length} command(s) with the hand-over applied (${h.files.join(", ")}), in a scratch clone of the head`;
     log(said);
     if (onPhase) await onPhase(said, { step: "commands", commands: commands.length });
-    const r = await validateHandover(checkout, commands, h, handoverLeg, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir, install: scratch?.install ?? null, tools: scratch?.tools ?? [], label: `${label} pass ${passes}` });
+    const r = await validateHandover(checkout, commands, h, handoverLeg, { env, timeoutMs: Math.max(1000, remainingMs(deadlineAt)), keepDir: usageDir, install: scratch?.install ?? null, tools: scratch?.tools ?? [], media: scratch?.media ?? null, label: `${label} pass ${passes}` });
     if (r.problem) return { green: false, stuck: { reason: `the hand-over could not be validated with it applied: ${r.problem}`, cause: "pendulum", step: "commands" }, command: "hand-over validation", sha: null };
     return r.red ?? null;
   };
@@ -1993,8 +1994,9 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
   const validate = async () => {
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
     let waitStep = null;
-    // A hand-over with nothing else to validate (worker.mjs: no commit, no PR): its own run alone.
-    if (handoverOnly) {
+    // A hand-over with nothing else to validate (worker.mjs: no commit, no PR), or its round owed from beside a harness
+    // (workValidation `beside`, `handoverAlone`): its own run alone.
+    if (handoverOnly || handoverAlone) {
       await begin();
       return (await handoverRun()) ?? { green: true, results: [], failed: null, failures: [], head: null };
     }
@@ -2601,15 +2603,16 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
 
 /**
  * One run of hand-over `h`'s validation (handoff.mjs handoverChecker `toValidate`) with `commands`, in a scratch clone
- * of `checkout`'s head with it laid over (checkout.mjs scratchRun, `install` and `tools` the stage's install), its
+ * of `checkout`'s head with it laid over (checkout.mjs scratchRun, `install` and `tools` the stage's install, `media`
+ * its Git LFS copy), its
  * outcome recorded on `leg` (`record`): {} when it passed, when its red is not its own (the commands that failed fail
  * the same in a scratch clone of the head without it), or when the head's Git LFS media could not be laid (the record
  * says why); {red} (runValidation's shape, `handover: true`) for a red of its own; {problem} when the scratch clone
  * could not be made ready otherwise (no command ran). `timeoutMs` bounds both runs.
  */
-export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], label = "hand-over validation" }) {
+export async function validateHandover(checkout, commands, h, leg, { env, timeoutMs, keepDir = null, install = null, tools = [], media = null, label = "hand-over validation" }) {
   const started = Date.now();
-  const r = await scratchRun(checkout, { commands, handover: h, install, tools, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
+  const r = await scratchRun(checkout, { commands, handover: h, install, tools, media, env, timeoutMs, keepDir: keepDir ? join(keepDir, "with-handover") : null, quiet: false });
   if (r.media) {
     leg.record(h.text, { skipped: r.skipped }, h.patch);
     return {};
@@ -2620,7 +2623,7 @@ export async function validateHandover(checkout, commands, h, leg, { env, timeou
     return {};
   }
   const left = timeoutMs ? Math.max(1000, timeoutMs - (Date.now() - started)) : timeoutMs;
-  const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install, tools, env, timeoutMs: left });
+  const plain = await scratchRun(checkout, { sha: r.base, commands: r.failures.map((f) => f.plain), install, tools, media, env, timeoutMs: left });
   if (plain.skipped) return { problem: plain.skipped };
   const redThere = new Set(plain.failures.map((f) => f.command));
   const failures = r.failures.filter((f) => !redThere.has(f.plain));
@@ -2656,8 +2659,10 @@ export const HANDOVER_RED = "These commands passed on the branch and failed only
  * pathChecksOnPr); any other end of any loop ends it there.
  * `beside` (review.mjs reviewOverlap: a harness may run beside this validation, and a red is held for the caller's own
  * pass, `args.holdRed`): a round of commands is never started, since a command and a harness beside it share the
- * checkout and, on a runner, the lane whose reaps end either; the rounds of commands the head needs are returned as
- * `owed` ({head, sha, chosen, rounds}) once every other round is green, with no `pathChecks` line. `owed` given (that
+ * checkout and, on a runner, the lane whose reaps end either; the hand-over's validation (`args.handoverLeg`, #1105) is
+ * then a round of its own, not part of the first loop; the rounds of commands the head needs are returned as `owed`
+ * ({head, sha, chosen, rounds}) once every other round is green, with no `pathChecks` line. No other round validates
+ * the hand-over: the first loop's commands do. `owed` given (that
  * result's, once nothing runs beside): those rounds run on that head first, its first loop already green, then as
  * above. `recurFirst` false (the review stage) gives the first loop's first red, on its first run, its fix pass as
  * validationLoop alone does. Returns the deciding loop's result, with every loop's passes, usage and `given` summed. A
@@ -2678,6 +2683,10 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
   };
   const spent = () => (args.spentUsd || 0) + sumSpend(usage).usd;
   const after = !!(cross || paths);
+  // Beside a harness the hand-over's validation (#1105) is no part of the first loop: its commands are a round of their
+  // own (validationPasses `handoverAlone`), owed like the path checks' commands. Every other round validates no
+  // hand-over: the first loop's commands did, and a round's own commands or checks never run on one.
+  const handoverLater = beside && !!args.handoverLeg;
   const stuck = async (label, reason, cause, step) => {
     log(`${label}: ${reason}`);
     if (args.onPhase) await args.onPhase(`${label}: ${reason}`, { step: "ci", ...step, red: cause === "setup" ? "setting" : "stuck", clause: reason });
@@ -2685,7 +2694,7 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
   };
   // One list of the stage's reds for every loop (the recurrence check reads it): the caller's progress check's, else,
   // with a round after the first loop, the exact checks' own.
-  if (after && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [], probes: new Map() } };
+  if ((after || handoverLater) && !args.progressCheck) args = { ...args, progressCheck: { judge: exactJudge, seen: [], probes: new Map() } };
   // The rounds owed on a head whose first loop is green: run first, with that loop's end standing for it.
   let resume = owed;
   next: for (;;) {
@@ -2697,28 +2706,30 @@ export async function workValidation(args, { cross = null, paths = null, recurFi
       v = { green: true, sha: resume.sha ?? null, passes, usage: [...usage], given: [...given] };
       resume = null;
     } else {
-      v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: after && recurFirst }));
-      if (!after || v.aborted || !(v.green || v.handedOff)) return v;
+      v = add(await validationLoop({ ...args, spentUsd: spent(), handed, recurOnFirst: after && recurFirst, ...(handoverLater ? { handoverLeg: null } : {}) }));
+      if (!(after || handoverLater) || v.aborted || !(v.green || v.handedOff)) return v;
       // Green, or handed off: the red its fix passes were handed is fixed, and judges nothing after it.
       handed = null;
       if (cross?.problem) return stuck("cross-os-validation", cross.problem, "setup", { crossOs: true });
       chosen = paths && !v.handedOff ? await paths.rounds() : null;
       if (chosen?.stuck) return stuck("path-check-validation", chosen.stuck.reason, chosen.stuck.cause, { pathCheck: true });
-      rounds = [...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
+      const handover = handoverLater && (await args.handoverLeg.toValidate().catch(() => null)) ? [{ label: "hand-over-validation", handover: true }] : [];
+      rounds = [...handover, ...(chosen?.rounds ?? []), ...(cross ? [{ label: "cross-os-validation", checks: cross.checks }] : [])];
     }
-    // Beside a harness, the rounds of commands wait for it to end (`owed`). No round validates the hand-over: the first
-    // loop's commands do.
-    const later = beside ? rounds.filter((r) => r.commands?.length) : [];
+    // Beside a harness, the rounds of commands wait for it to end (`owed`).
+    const later = beside ? rounds.filter((r) => r.commands?.length || r.handover) : [];
     for (const r of rounds.filter((x) => !later.includes(x))) {
-      const c = add(await validationLoop({ ...args, spentUsd: spent(), commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
+      const own = r.handover ? { checks: null, handoverAlone: true } : { commands: r.commands ?? [], checks: r.checks ?? null, handoverLeg: null };
+      const c = add(await validationLoop({ ...args, spentUsd: spent(), ...own, label: r.label, handOff: false, checksOnlyFirst: false, handed, returnAfterFix: true, recurOnFirst: true }));
       if (c.fixed) continue next;
       if (!c.green) return c;
       // Green: whatever red its fix passes were handed is fixed, and judges nothing in the next round.
       handed = null;
     }
     if (later.length) {
-      log(`path-check-validation: ${later.length} round(s) of commands on ${String(chosen.head).slice(0, 7)} wait until nothing runs beside them`);
-      return { ...v, passes, usage: [...usage], given: [...given], owed: { head: chosen.head, sha: v.sha ?? null, chosen, rounds: later } };
+      const head = chosen?.head ?? v.sha ?? null;
+      log(`${[...new Set(later.map((r) => r.label))].join(", ")}: ${later.length} round(s) of commands on ${String(head).slice(0, 7)} wait until nothing runs beside them`);
+      return { ...v, passes, usage: [...usage], given: [...given], owed: { head, sha: v.sha ?? null, chosen, rounds: later } };
     }
     const line = chosen && (chosen.run.length || chosen.idle.length) ? paths.line(chosen) : null;
     if (line) {

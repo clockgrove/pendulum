@@ -17,7 +17,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dropOwned, privateTmp, writeOwn } from "./lib/fsafe.mjs";
 import { join, resolve } from "node:path";
-import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, runnerFileEnv, openRegeneration, regenerationPaths, runSetup, worktreeTree } from "./lib/checkout.mjs";
+import { PLUGIN_ROOT, branchIdentity, installChoice, installCommand, installDeps, installPlugin, installTools, openScratchMedia, runnerFileEnv, openRegeneration, regenerationPaths, runSetup, worktreeTree } from "./lib/checkout.mjs";
 import { LIMIT, USAGE_LIMIT, UsageLimitReached, credentialEnv, gatewaySession, harnessVersion, runHarness, carveDriftReserve, passMaxUsd, scrubbedEnv, srtBack, stageLimits } from "./lib/harness.mjs";
 import { ReadCache, keepStageReads, mirrorComments, addLabels, findPr, getIssue, getRepo, listComments, listReviews, listTimeline, prComment, primeWriters, markReady, removeLabel, repoOf, rest } from "./lib/github.mjs";
 import { commandFailed, log, mask, parseArgs, postedError, redactSecrets, resolveInputs, setOutput } from "./lib/inputs.mjs";
@@ -1045,6 +1045,10 @@ async function main() {
   // Which install runs is read from Pendulum's own checkout when the agent has a clone of its own.
   const installTree = access.agent ? pendulumTree : checkout;
   const install = installCommand(installTree, inputs.install);
+  // What a scratch tree of the checkout gets (checkout.mjs scratchRun: a hand-over's validation, a run on the default
+  // branch's head): the stage's install and, in local mode, one verified copy of the Git LFS objects it needs, in the
+  // stage's private temp directory, which srt opens to no write (on a runner the agent uid could not read it there).
+  const scratch = { install, tools: installTools(installTree, inputs.install), media: backend().name === "local" ? openScratchMedia(join(tmp.pendulum, "scratch-media")) : null };
   // A continued stage's install that failed on its kept checkout: the pass is told, and finishes it (continue.mjs installEnd).
   let installNote = "";
   if (install) {
@@ -1575,14 +1579,14 @@ async function main() {
       progressCheck: openProgressCheck({ inputs, stage: decisionStage }),
       // A red of the commands read against the default branch's head before any fix pass (#1103, lib/base-runs.mjs): one
       // that head shares is the default branch's, and its wait is recorded on the PR, so only with a PR.
-      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: installTools(installTree, inputs.install), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
+      baseRuns: pr ? openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: scratch.tools, media: scratch.media, file: process.env.PENDULUM_LOCAL_BASE_RUNS || null }) : null,
       // A work pass that ended well hands its pushed head to the review stage without waiting for the required checks:
       // the review waits for them beside its reviewer, and its answer pass fixes a red with the review's comments. A
       // send-back's rebase waits here as before (a reviewed head merges on it), as does a pass whose harness erred
       // (green checks are what outweigh its error).
       handOff: !!rec.ok && !rebaseMode && !!pr,
       // The hand-over, validated with its change applied (#1105): a red of its own goes to a fix pass like any other.
-      handoverLeg: handover, scratch: { install, tools: installTools(installTree, inputs.install) },
+      handoverLeg: handover, scratch,
     }, { cross, paths });
     records.push(...validation.usage);
     passes += validation.passes;
@@ -1603,7 +1607,7 @@ async function main() {
     // The checkout's HEAD and tracked files (committed or not): a fix pass may change neither, since nothing else goes out.
     const headOf = async () => `${(await outbox.agentGit(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null))?.stdout?.trim() ?? ""} ${await worktreeTree(checkout, harnessEnv, { tracked: true })}`;
     const before = await headOf();
-    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch: { install, tools: installTools(installTree, inputs.install) }, handoverOnly: true });
+    const v = await validationLoop({ usageDir, onPhase: progress, progress, outbox, checkout, commands: inputs.validationRun, checks: null, harness: inputs.harness, effort: inputs.effort, model: inputs.model, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard: prompt, env: harnessEnv, deadlineAt, eventsFile, io, drift, progressCheck: openProgressCheck({ inputs, stage: decisionStage }), label: "hand-over validation", handoverLeg: handover, scratch, handoverOnly: true });
     records.push(...v.usage);
     passes += v.passes;
     if (v.died) death(v.harness);

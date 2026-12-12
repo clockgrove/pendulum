@@ -216,7 +216,7 @@ Package caches start as a copy of `.pendulum/seed/`, which each fetch-only first
 Installed dependencies carry over between stages.
 Unpushed work that carries over:
 - a work pass paused on a usage limit ([A harness's usage limit](#a-harnesss-usage-limit));
-- committed source from a cancelled or abruptly interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle and restores it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. A checkpoint holding committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents automatic recovery; uncommitted generated output is discarded. A second interrupted setup keeps that checkpoint. A send-back rebases the published branch; the source stays bundled. Recovery is no validation result; the normal push checks still run;
+- committed source from a cancelled or interrupted ordinary Codex work pass. The next local Codex work stage keeps it in a private Git bundle, restoring it only when the Objective branch, remote head, default-branch head, restart, run and issue text all match. Committed generated changes, uncommitted source, a branch switch, a Git operation in progress, or a protected or setup-file change prevents recovery; uncommitted generated output is discarded. A second interrupted setup keeps it. A send-back rebases the published branch, the source bundled. Recovery validates nothing; the normal push checks still run;
 - a conflict pass the rebase check stopped, kept on branch `pendulum/<issue>-conflict-pass`; its Block gives the sha and the push that delivers it.
 
 Otherwise each stage starts on the branch as GitHub has it, without leftovers or stale git locks.
@@ -582,23 +582,24 @@ One Objective's stages also reach the hosts its approved `pendulum:host:` labels
 
 ### The sandbox probe
 
-`pendulum doctor --probe` runs the local setup, install and validation commands once, on a fresh copy of the default branch, as a work stage would.
+`pendulum doctor --probe` runs the local setup, install and validation commands once on a fresh default-branch copy, like a work stage.
 Each gap is a FAIL row with its fix, and doctor exits 1:
 - a refused host: the exact `PENDULUM_LOCAL_DOMAINS` entry (an address or `localhost` belongs in CI);
 - a refused socket or process start (macOS): move the command to CI under `PENDULUM_CI_CHECKS`;
 - a worker secret whose source this shell does not export;
 - any other failed command, with its exit and output tail.
 
-On Linux srt refuses a Unix socket silently, so that shows only as a failed command.
+On Linux srt refuses a Unix socket silently: it shows only as a failed command.
 A first setup runs the probe once at its end.
 `serve` reruns it in the background when its inputs (lockfiles, commands, hosts, secrets) change.
-Work starts meanwhile; on a sandbox gap, that work is stopped and Blocked naming it, and new work waits until the inputs change.
+Work starts meanwhile; a sandbox gap stops it, Blocked naming the gap, and new work waits for the inputs to change.
 Reviews never wait; resumed work meets a found gap too.
 
 ### Pendulum moves Git LFS media
 
 - **Download:** what the commit's `.lfsconfig` includes (`lfs.fetchinclude`, `lfs.fetchexclude`); others stay pointers, fetched on request (`$PENDULUM_LFS/pendulum-lfs`). `~/.cache/pendulum/lfs` keeps them for every stage; deleting it is safe.
-- **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's own LFS endpoint, whatever `.lfsconfig` says.
+- **Upload:** the harness only commits; Pendulum's push checks each new object against its pointer and uploads it to the repository's LFS endpoint, whatever `.lfsconfig` says.
+- **Scratch clones** (hand-over validation, base runs) link to one checked copy per stage that no sandbox writes.
 
 ### No harness loads code-running configuration from the clone
 

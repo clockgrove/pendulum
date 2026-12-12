@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { baseRunsOf, openBaseRuns } from "../scripts/lib/base-runs.mjs";
 import { commandsWaitState } from "../scripts/lib/base-wait.mjs";
-import { scratchRun } from "../scripts/lib/checkout.mjs";
+import { openScratchMedia, scratchRun } from "../scripts/lib/checkout.mjs";
 import { POINTER_HEAD, lfsVersion } from "../scripts/lib/lfs.mjs";
 
 // #1103: a local validation command's run on the default branch's head is made once per head and kept where every
@@ -45,7 +45,7 @@ test("#1103: a new default-branch head has no record, so the command runs there,
 });
 
 
-test("#1130: a scratch run of a commit that routes files through Git LFS has their media from the checkout's store; a file whose object the store lacks is named and nothing runs", async (t) => {
+test("#1130: a scratch run of a commit that routes files through Git LFS has their media from the checkout's store, read once per stage; a file whose object the store lacks is named and nothing runs", async (t) => {
   if (!(await lfsVersion())) return t.skip("git-lfs is not installed");
   const root = mkdtempSync(join(tmpdir(), "scratch-lfs-"));
   const work = join(root, "work");
@@ -67,7 +67,13 @@ test("#1130: a scratch run of a commit that routes files through Git LFS has the
   const media = `test "$(sha256sum < assets/a.png | cut -d' ' -f1)" = ${oid}`;
   const ran = await scratchRun(work, { sha, commands: [media, "git diff --quiet"], env, timeoutMs: 60_000 });
   assert.deepEqual([ran.skipped, ran.results.map((r) => r.ok)], [undefined, [true, true]]);
+  // With the stage's one copy (openScratchMedia), an object is read from the store once: a later tree takes it from
+  // that copy, the store's own gone by then.
+  const copy = openScratchMedia(join(root, "media"));
+  const first = await scratchRun(work, { sha, commands: [media], env, timeoutMs: 60_000, media: copy });
   rmSync(object);
+  const again = await scratchRun(work, { sha, commands: [media, "git diff --quiet"], env, timeoutMs: 60_000, media: copy });
+  assert.deepEqual([first.green, again.green], [true, true]);
   const lacking = await scratchRun(work, { sha, commands: ["true"], env, timeoutMs: 60_000 });
   assert.deepEqual([lacking.media, lacking.results], [["assets/a.png"], undefined]);
   // The store only read; the scratch trees gone.
