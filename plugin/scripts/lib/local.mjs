@@ -19,13 +19,14 @@ import { exec } from "./proc.mjs";
 import { parseYaml } from "./yaml.mjs";
 import { releasesDir } from "./release.mjs";
 import { sdkCacheDir } from "./adapters/vercel-sdk.mjs";
+import { lfsStoreRoot } from "./lfs-store.mjs";
 import { declaredLogins } from "./accounts.mjs";
 import { holdsDir } from "./holds.mjs";
 
 /**
  * Pendulum's own code on this machine that a serve may run (lib/release.mjs releasesDir), and the adapters' SDKs a
- * Pendulum process imports with a vendor's credentials (lib/adapters/vercel-sdk.mjs): no sandbox may write either. Every
- * sandbox only writes where it is told to, so this is already out of reach; it is named in each one's write denials too,
+ * Pendulum process imports with a vendor's credentials (lib/adapters/vercel-sdk.mjs): no sandbox may write either. (The
+ * machine's Git LFS store is denied outright, reads too: credentialPaths.) Every sandbox only writes where it is told to, so this is already out of reach; it is named in each one's write denials too,
  * so a later widening of what a sandbox may write cannot take it in. Named only when it is there: a sandbox cannot bind
  * a path that does not exist, and none can create it (none may write ~/.cache/pendulum).
  */
@@ -835,9 +836,11 @@ export const LOCAL_DOMAINS = ["github.com", "api.github.com", "codeload.github.c
 
 /**
  * Credential stores under the home directory that no sandboxed command and no file tool may read.
- * The harness CLI itself runs outside the sandbox, so its own login keeps working.
+ * The harness CLI itself runs outside the sandbox, so its own login keeps working. Last, not a credential but denied the
+ * same way: the machine's Git LFS store (lib/lfs-store.mjs lfsStoreRoot), every repository's media, which no sandboxed
+ * command needs (Pendulum hands a stage its objects).
  */
-export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".config/pendulum"];
+export const CREDENTIAL_PATHS = [".ssh", ".aws", ".azure", ".config/gcloud", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".git-credentials", ".config/gh", ".config/hub", ".claude/.credentials.json", ".claude.json", ".codex", ".copilot", ".config/github-copilot", ".vercel", ".local/share/com.vercel.cli", ".config/com.vercel.cli", ".config/pendulum", relative(homedir(), lfsStoreRoot())];
 
 /** Claude Code's `.claude.json`: in CLAUDE_CONFIG_DIR when that is set, else in the home directory. */
 export const claudeJson = (env = {}, home = homedir()) => join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");

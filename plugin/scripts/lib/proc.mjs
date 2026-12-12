@@ -1143,6 +1143,12 @@ export const STOP_SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"];
 function trackGroup(pid, tag, recordDir) {
   const record = recordDir ? join(recordDir, groupRecordName(pid)) : null;
   GROUPS.set(pid, { tag, record });
+  // However this process ends (a stop's exit, a failure, its last line), its live group runs end with it, before any
+  // other exit work of the process (a stage's private directory is removed on exit, fsafe.mjs privateTmp).
+  if (!exitHooked) {
+    exitHooked = true;
+    process.prependListener("exit", killGroups);
+  }
   // A record names the run for the next start, should this process die without stopping it (SIGKILL, a crash).
   if (record) {
     try {
@@ -1164,6 +1170,51 @@ export function trapStops() {
   for (const s of STOP_SIGNALS) process.on(s, () => stopGroups(s));
 }
 
+/** The most a process waits, at its stop or exit, for the group runs it killed to be gone (killGroups). */
+export const GROUPS_GONE_MS = 1_000;
+let exitHooked = false;
+
+/** The pids in process group `pgid` now (Linux /proc; elsewhere `ps`); [] when that cannot be read. */
+function groupPids(pgid) {
+  try {
+    if (process.platform === "linux") return readdirSync("/proc").map(Number).filter((p) => Number.isInteger(p) && p > 0 && procStat(p)?.[2] === String(pgid));
+    return groupMembers(ps(["-A", "-o", "pid=,pgid="]), pgid);
+  } catch {
+    return [];
+  }
+}
+
+/** /proc/<pid>/stat's state field for a process that is gone (no file) or only waits to be reaped (a zombie). */
+const ENDED_STATES = new Set([undefined, "Z"]);
+/** Whether process `pid` has ended: no such process, or (Linux) one that only waits to be reaped. */
+const ended = (pid) => (process.platform === "linux" ? ENDED_STATES.has(procStat(pid)?.[0]) : !probe(pid));
+
+/**
+ * Kill every live group run of this process (its process group and its tagged processes), then wait, at most
+ * GROUPS_GONE_MS and without yielding, until the processes that were in those groups have ended: what the process
+ * removes next (a stage's mirror) is then not written again by a download that outlived it (#1073). Runs at a stop
+ * signal (stopGroups) and at the process's exit, whatever ended it.
+ */
+function killGroups() {
+  const pids = [];
+  const leaders = new Set(GROUPS.keys());
+  for (const [pid, g] of [...GROUPS]) {
+    pids.push(...groupPids(pid));
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // gone
+    }
+    killTagged(g.tag);
+    untrackGroup(pid);
+  }
+  // A run of this process's own waits to be reaped (Linux tells that apart); elsewhere it is not waited for.
+  const watched = process.platform === "linux" ? pids : pids.filter((p) => !leaders.has(p));
+  const until = Date.now() + GROUPS_GONE_MS;
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  while (watched.some((p) => !ended(p)) && Date.now() < until) Atomics.wait(nap, 0, 0, 10);
+}
+
 function untrackGroup(pid) {
   const g = GROUPS.get(pid);
   GROUPS.delete(pid);
@@ -1178,15 +1229,7 @@ function untrackGroup(pid) {
  * not carried over anyway.
  */
 function stopGroups(sig) {
-  for (const [pid, g] of [...GROUPS]) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // gone
-    }
-    killTagged(g.tag);
-    untrackGroup(pid);
-  }
+  killGroups();
   for (const fn of [...AT_STOP]) {
     AT_STOP.delete(fn);
     try {
