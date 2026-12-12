@@ -55,8 +55,8 @@ test("context report: a Codex thread's calls, each priced at its model's rates a
   assert.deepEqual([h.toolOutputs.count, h.toolOutputs.median, h.toolOutputs.shareOver[1000], h.toolOutputs.shareOver[2000]], [1, 2000, 1, 0]);
   const m = r.models[0];
   assert.deepEqual([m.model, m.sessions, m.calls, m.avgContext, m.firstCall.median, m.callsPerSession.max, m.longContext], ["gpt-6.1-sol", 1, 3, 121_000, 30_000, 3, { above: 272_000, sessions: 1, calls: 1 }]);
-  // The Markdown holds the same rows.
-  assert.equal(renderContext(r).split("\n").filter((l) => l.includes("gpt-6.1-sol")).length, 1);
+  // The Markdown holds the model's row, and its row by stage and thread.
+  assert.equal(renderContext(r).split("\n").filter((l) => l.includes("gpt-6.1-sol")).length, 2);
 });
 
 test("context report: a Claude Code message's lines are one call, a sub-agent's a session of its own, counted in tokens with no dollars", () => {
@@ -67,6 +67,39 @@ test("context report: a Claude Code message's lines are one call, a sub-agent's 
   assert.deepEqual(bill(r, "tokens"), { cached: 29_000, fresh: 0, first: 5010, miss: 0, output: 160, reasoning: 50, long: 0 });
   const h = r.harnesses[0];
   assert.deepEqual([h.sessions, h.subAgentSessions, h.toolOutputs.median, h.usd, h.unpricedCalls, bill(r, "usd").cached, h.kinds.find((x) => x.kind === "run").usd, r.models[0].usd], [2, 1, 1000, null, 2, null, null, null]);
+});
+
+const CHILD = "01a26847-6bf7-72d1-a4a3-f0ed8cd824b0";
+/** A work stage's two Codex threads: its own, which starts a sub-agent, and that sub-agent's, which copied its context. */
+const family = () => {
+  const parent = [
+    line({ timestamp: "2026-12-11T10:00:00Z", type: "session_meta", payload: { id: THREAD, source: "exec" } }),
+    line({ timestamp: "2026-12-11T10:00:00Z", type: "turn_context", payload: { model: "gpt-6.1-sol" } }),
+    item("2026-12-11T10:00:01Z", { type: "function_call", name: "spawn_agent", arguments: '{"task_name":"implementer"}' }),
+    counted("2026-12-11T10:00:02Z", { input: 20_000, cached: 0, output: 0 }, [20_000, 0]),
+  ];
+  const child = [
+    line({ timestamp: "2026-12-11T10:00:03Z", type: "session_meta", payload: { id: CHILD, source: { subagent: { thread_spawn: { parent_thread_id: THREAD, agent_role: "implementer" } } }, forked_from_id: THREAD, subagent_history_start_ordinal: 5 } }),
+    // Its parent's history, copied: the spawn and the request are the parent's, not its own.
+    line({ ...JSON.parse(parent[2]), ordinal: 2 }),
+    line({ ...JSON.parse(parent[3]), ordinal: 3 }),
+    line({ timestamp: "2026-12-11T10:00:04Z", ordinal: 5, type: "turn_context", payload: { model: "gpt-6.1-sol" } }),
+    line({ ...JSON.parse(counted("2026-12-11T10:00:05Z", { input: 40_000, cached: 30_000, output: 10 }, [60_000, 10])), ordinal: 6 }),
+  ];
+  return [parent, child].map((lines) => ({ ...codexSession(lines.join("\n")), stage: "work", record: "#7 usage-work-a" }));
+};
+
+test("context report: by stage, thread and model; a spawn counts in its parent alone, a child by its role and its copied context", () => {
+  const [parent, child] = family();
+  assert.deepEqual([parent.spawns.length, child.spawns.length, child.calls.length, child.role, child.forked, parent.forked], [1, 0, 1, "implementer", true, null]);
+  const r = contextReport([parent, child]);
+  // The parent's one call reads 20k uncached ($0.04); the child's reads 40k, 30k of it from the cache ($0.0231).
+  assert.deepEqual(r.threads.map((t) => [t.stage, t.thread, t.model, t.sessions, t.calls, t.firstCall.median, t.usd, t.usdShare, t.kinds.map((x) => [x.kind, x.callShare, x.usd])]), [
+    ["work", "main", "gpt-6.1-sol", 1, 1, 20_000, 0.04, 0.634, [["subagent", 1, 0.04]]],
+    ["work", "sub-agent", "gpt-6.1-sol", 1, 1, 40_000, 0.0231, 0.366, [["none", 1, 0.0231]]],
+  ]);
+  assert.deepEqual(r.subAgents, [{ harness: "codex", spawns: 1, children: 1, named: 1, roles: [{ role: "implementer", children: 1 }], copied: { children: 1, firstCall: { n: 1, median: 40_000 }, cachedShare: 0.75 }, fresh: { children: 0, firstCall: { n: 0, median: null }, cachedShare: null }, models: [{ model: "gpt-6.1-sol", children: 1 }] }]);
+  assert.deepEqual(r.stages, [{ stage: "work", harness: "codex", stages: 1, withSubAgents: 1, subAgentsPerStage: { median: 1 }, usd: 0.0631, subAgentUsd: 0.0231, subAgentShare: 0.366, inputTokens: 60_000, subAgentInputTokens: 40_000, subAgentTokenShare: 0.667 }]);
 });
 
 test("context report: a call counts once, in the period its own time falls in; a model no table lists is counted with no dollars", () => {
@@ -100,6 +133,10 @@ test("context report: a sealed session is counted and never opened; a record wit
   readUsageDir(dir("read", { harness: "codex", ended: "2026-12-11T10:10:00Z" }, { "transcript/2026/rollout-a.jsonl": rollout() }), "read", scope, into);
   readUsageDir(dir("sealed", { harness: "codex", ended: "2026-12-11T10:10:00Z" }, { "transcript.sealed": "not a session", "transcript/2026/rollout-a.jsonl": rollout() }), "sealed", scope, into);
   readUsageDir(dir("none", { harness: "claude", ended: "2026-12-11T10:10:00Z" }), "none", scope, into);
+  // A Claude Code sub-agent's agent type is in the meta file beside its transcript; each session carries its record's stage.
+  const claude = { sessions: [], source: emptySource() };
+  readUsageDir(dir("claude", { harness: "claude", ended: "2026-12-11T10:10:00Z" }, { "transcript/2026/agent-a1.jsonl": transcript(), "transcript/2026/agent-a1.meta.json": JSON.stringify({ agentType: "implementer" }) }), "claude", scope, claude, { stage: "review" });
+  assert.deepEqual(claude.sessions.map((x) => [x.sub, x.role, x.stage, x.record]), [[false, null, "review", "claude"], [true, "implementer", "review", "claude"]]);
   readUsageDir(dir("copilot", { harness: "copilot", ended: "2026-12-11T10:10:00Z" }, { "transcript/2026/events.jsonl": "{}" }), "copilot", scope, into);
   // Ended before the period: not in scope at all.
   readUsageDir(dir("before", { harness: "codex", ended: "2026-12-10T10:10:00Z" }, { "transcript/2026/rollout-a.jsonl": rollout() }), "before", scope, into);
@@ -134,8 +171,8 @@ test("context report: the Action's artifacts read are this repository's own usag
 
 test("context report: --context takes a period or --issue, none of the cost report's other views; the skill's reference names its fields", () => {
   assert.deepEqual([reportCheck({ context: true, since: "2026-12-01" }), reportCheck({ context: true, issue: ["7"], artifacts: true }), typeof reportCheck({ context: true, label: "x" }), typeof reportCheck({ artifacts: true })], [null, null, "string", "string"]);
-  const r = contextReport([codexSession(rollout())], { source: emptySource() });
+  const r = contextReport([codexSession(rollout()), ...family()], { source: emptySource() });
   const doc = readFileSync(join(import.meta.dirname, "..", "skills", "pendulum-report", "context.md"), "utf8");
   const h = r.harnesses[0];
-  for (const k of [...Object.keys(r), ...Object.keys(r.models[0]), ...Object.keys(h), ...Object.keys(h.misses), ...Object.keys(h.kinds[0]), ...Object.keys(h.toolOutputs), ...Object.keys(r.source), ...h.bill.map((b) => b.part), ...h.kinds.map((x) => x.kind)]) assert.ok(doc.includes(`\`${k}\``), `the skill's context.md names ${k}`);
+  for (const k of [...Object.keys(r), ...Object.keys(r.models[0]), ...Object.keys(h), ...Object.keys(h.misses), ...Object.keys(h.kinds[0]), ...Object.keys(h.toolOutputs), ...Object.keys(r.source), ...h.bill.map((b) => b.part), ...h.kinds.map((x) => x.kind), ...Object.keys(r.threads[0]), ...Object.keys(r.threads[0].kinds[0]), ...Object.keys(r.subAgents[0]), ...Object.keys(r.subAgents[0].copied), ...Object.keys(r.stages[0])]) assert.ok(doc.includes(`\`${k}\``), `the skill's context.md names ${k}`);
 });

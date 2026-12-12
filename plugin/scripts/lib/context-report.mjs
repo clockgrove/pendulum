@@ -81,6 +81,9 @@ const TOOL_KINDS = Object.freeze({
   TaskOutput: "wait",
 });
 
+/** The tools that start a sub-agent: Codex's, then Claude Code's. */
+const SPAWN_TOOLS = new Set(["spawn_agent", "Agent", "Task"]);
+
 /** The tools whose input is a command line or a script (Code Mode's `exec`): sorted by COMMAND_KINDS. */
 const COMMAND_TOOLS = new Set(["exec", "exec_command", "write_stdin", "shell", "local_shell_call", "Bash"]);
 
@@ -139,8 +142,11 @@ const CODEX_CALLS = new Set(["function_call", "custom_tool_call", "local_shell_c
 const CODEX_RESULTS = new Set(["function_call_output", "custom_tool_call_output"]);
 
 /**
- * One Codex rollout as a session: `{harness, id, sub, calls, outputs}`, or null when its first line is no
- * `session_meta`. Each call: `{key, at, model, ctx, cached, written, out, reasoning, tools}`: `ctx` its whole
+ * One Codex rollout as a session: `{harness, id, sub, role, forked, spawns, calls, outputs}`, or null when its first
+ * line is no `session_meta`. `sub`: a sub-agent's thread, with the `role` it was spawned under (its
+ * `thread_spawn.agent_role`, null for none) and whether it copied its parent's context (`forked`: it names the thread
+ * it was forked from; null for a thread that is no sub-agent). `spawns`: the time of each sub-agent this thread
+ * started, counted in a thread that is no sub-agent only (a forked child's rollout repeats its parent's history). Each call: `{key, at, model, ctx, cached, written, out, reasoning, tools}`: `ctx` its whole
  * input (cached and written parts included), `out` its output (reasoning included), `tools` the kind of each tool call
  * it made. `outputs`: each tool result as `{at, tokens}`. `sub`: a sub-agent's thread.
  */
@@ -153,6 +159,7 @@ export function codexSession(text) {
   let pending = [];
   const calls = [];
   const outputs = [];
+  const spawns = [];
   for (const line of String(text || "").split("\n")) {
     if (!line) continue;
     const o = parsed(line);
@@ -168,7 +175,10 @@ export function codexSession(text) {
     if (start !== null && typeof o.ordinal === "number" && o.ordinal < start) continue;
     if (o.type === "turn_context" && typeof p.model === "string") turn = p.model;
     else if (p.type === "thread_settings_applied" && p.thread_id === meta.id && typeof p.thread_settings?.model === "string") settings = p.thread_settings.model;
-    else if (o.type === "response_item" && CODEX_CALLS.has(p.type)) pending.push(toolKind(String(p.name ?? p.type), textOf(p.arguments ?? p.input ?? p.action)));
+    else if (o.type === "response_item" && CODEX_CALLS.has(p.type)) {
+      pending.push(toolKind(String(p.name ?? p.type), textOf(p.arguments ?? p.input ?? p.action)));
+      if (SPAWN_TOOLS.has(p.name) && !meta.source?.subagent) spawns.push(when(o.timestamp));
+    }
     else if (o.type === "response_item" && CODEX_RESULTS.has(p.type)) outputs.push({ at: when(o.timestamp), tokens: Math.round(textOf(p.output).length / CHARS_PER_TOKEN) });
     else if (p.type === "token_count" && p.info?.total_token_usage) {
       const total = `${count(p.info.total_token_usage.input_tokens)}:${count(p.info.total_token_usage.output_tokens)}`;
@@ -182,13 +192,16 @@ export function codexSession(text) {
     }
   }
   if (!meta) return null;
-  return { harness: "codex", id: meta.id, sub: !!meta.source?.subagent, calls, outputs };
+  const sub = !!meta.source?.subagent;
+  const role = meta.source?.subagent?.thread_spawn?.agent_role;
+  return { harness: "codex", id: meta.id, sub, role: typeof role === "string" && role ? role : null, forked: sub ? !!meta.forked_from_id : null, spawns, calls, outputs };
 }
 
 /**
  * One Claude Code session file as sessions (codexSession's shape): its own thread, and each sub-agent thread it holds
  * (`isSidechain` lines, by `agentId`). A message's lines are one call, its usage the last line's; a message with no
- * input (Claude Code's own synthetic replies) is no call.
+ * input (Claude Code's own synthetic replies) is no call. A sub-agent's `role` is its agent type, which the file beside
+ * its transcript names (readUsageDir); Claude Code records no copy of a parent's context (`forked` null).
  */
 export function claudeSessions(text) {
   const threads = new Map();
@@ -198,7 +211,7 @@ export function claudeSessions(text) {
     const m = o?.message;
     if (!m || typeof m !== "object") continue;
     const id = `${o.sessionId ?? ""}${o.isSidechain ? `:${o.agentId ?? "sub-agent"}` : ""}`;
-    if (!threads.has(id)) threads.set(id, { harness: "claude", id, sub: !!o.isSidechain, byMessage: new Map(), outputs: [] });
+    if (!threads.has(id)) threads.set(id, { harness: "claude", id, sub: !!o.isSidechain, role: null, forked: null, spawns: [], byMessage: new Map(), outputs: [] });
     const t = threads.get(id);
     if (o.type === "assistant" && m.usage && typeof m.usage === "object") {
       const key = m.id ?? o.requestId ?? o.uuid;
@@ -212,6 +225,7 @@ export function claudeSessions(text) {
         if (b?.type !== "tool_use" || c.blocks.has(b.id)) continue;
         c.blocks.add(b.id);
         c.tools.push(toolKind(String(b.name), textOf(b.input?.command)));
+        if (SPAWN_TOOLS.has(b.name) && !t.sub) t.spawns.push(when(o.timestamp));
       }
     } else if (o.type === "user" && Array.isArray(m.content)) {
       for (const b of m.content) if (b?.type === "tool_result") t.outputs.push({ at: when(o.timestamp), tokens: Math.round(textOf(b.content).length / CHARS_PER_TOKEN) });
@@ -283,10 +297,29 @@ export function contextReport(sessions, { prices = loadPrices(), scope = { since
     if (!models.has(key)) models.set(key, { harness, model: name, sessions: 0, subAgentSessions: 0, calls: 0, inputTokens: 0, maxContext: 0, firsts: [], perSession: [], above: null, longSessions: 0, longCalls: 0, usd: 0, unpricedCalls: 0 });
     return models.get(key);
   };
+  // By stage, thread (the stage's own session, or a sub-agent's) and model: the same counts, and each row's kinds.
+  const threads = new Map();
+  const threadOf = (s, model) => {
+    const row = { stage: s.stage ?? "not recorded", thread: s.sub ? "sub-agent" : "main", harness: s.harness, model: model.model };
+    const key = Object.values(row).join(" ");
+    if (!threads.has(key)) threads.set(key, { ...row, sessions: 0, calls: 0, inputTokens: 0, firsts: [], perSession: [], usd: 0, unpricedCalls: 0, kinds: Object.fromEntries(Object.keys(CALL_KINDS).map((k) => [k, { calls: 0, usd: 0 }])) });
+    return threads.get(key);
+  };
+  // Sub-agents per harness: the spawns their parents made, and the children by role, by copied context and by model.
+  const subs = new Map();
+  const subsOf = (h) => {
+    if (!subs.has(h)) subs.set(h, { harness: h, spawns: 0, children: 0, named: 0, roles: new Map(), models: new Map(), copied: { children: 0, firsts: [], ctx: 0, cached: 0 }, fresh: { children: 0, firsts: [], ctx: 0, cached: 0 } });
+    return subs.get(h);
+  };
+  // Each stage (a usage record) and harness: its sessions and their dollars and input tokens, its sub-agents' apart.
+  const stages = new Map();
   for (const s of sessions) {
     const h = harnessOf(s.harness);
     let prev = null;
     let counted = false;
+    let first = null;
+    const spent = { usd: 0, tokens: 0, priced: false };
+    const ownThreads = new Map();
     // The session's calls on each model (a thread's model can change between passes), and the models it went long on.
     const own = new Map();
     const longSeen = new Set();
@@ -296,12 +329,22 @@ export function contextReport(sessions, { prices = loadPrices(), scope = { since
       if (seen.has(c.key) || !inPeriod(c.at)) continue;
       seen.add(c.key);
       const model = modelOf(s.harness, c.model);
+      const thread = threadOf(s, model);
       if (!counted) {
         counted = true;
         h.sessions += 1;
         h.subAgentSessions += s.sub ? 1 : 0;
-        if (i === 0) model.firsts.push(c.ctx);
+        if (i === 0) {
+          model.firsts.push(c.ctx);
+          thread.firsts.push(c.ctx);
+          first = c;
+        }
       }
+      if (!ownThreads.has(thread)) thread.sessions += 1;
+      ownThreads.set(thread, (ownThreads.get(thread) ?? 0) + 1);
+      thread.calls += 1;
+      thread.inputTokens += c.ctx;
+      spent.tokens += c.ctx;
       if (!own.has(model)) {
         model.sessions += 1;
         model.subAgentSessions += s.sub ? 1 : 0;
@@ -338,6 +381,7 @@ export function contextReport(sessions, { prices = loadPrices(), scope = { since
       if (!r) {
         h.unpricedCalls += 1;
         model.unpricedCalls += 1;
+        thread.unpricedCalls += 1;
       } else {
         const d = dollars(c, r.base);
         const full = long ? dollars(c, r.long) : d;
@@ -351,8 +395,8 @@ export function contextReport(sessions, { prices = loadPrices(), scope = { since
         h.bill.reasoning += reasoning;
         h.bill.long += premium;
         usd = d.cached + d.uncached + d.output + premium;
-        h.usd += usd;
-        model.usd += usd;
+        for (const g of [h, model, thread, spent]) g.usd += usd;
+        spent.priced = true;
       }
       // What the call was for: each of its tool calls an equal part of it.
       const kinds = c.tools.length ? c.tools : ["none"];
@@ -361,13 +405,59 @@ export function contextReport(sessions, { prices = loadPrices(), scope = { since
         row.calls += 1 / kinds.length;
         row.ctx += c.ctx / kinds.length;
         row.toolCalls += c.tools.length ? 1 : 0;
-        if (usd !== null) row.usd += usd / kinds.length;
+        thread.kinds[k].calls += 1 / kinds.length;
+        for (const g of usd === null ? [] : [row, thread.kinds[k]]) g.usd += usd / kinds.length;
       }
     }
     for (const [model, n] of own) model.perSession.push(n);
+    for (const [thread, n] of ownThreads) thread.perSession.push(n);
+    const sub = subsOf(s.harness);
+    sub.spawns += s.sub ? 0 : (s.spawns ?? []).filter(inPeriod).length;
+    if (!counted) continue;
+    if (s.sub) {
+      sub.children += 1;
+      sub.named += s.role ? 1 : 0;
+      sub.roles.set(s.role ?? null, (sub.roles.get(s.role ?? null) ?? 0) + 1);
+      const name = [...own.keys()][0].model;
+      sub.models.set(name, (sub.models.get(name) ?? 0) + 1);
+      // A child that copied its parent's context against one that started fresh: its first call, and how much of it the cache served.
+      const group = s.forked === true ? sub.copied : s.forked === false ? sub.fresh : null;
+      if (group) {
+        group.children += 1;
+        if (first) {
+          group.firsts.push(first.ctx);
+          group.ctx += first.ctx;
+          group.cached += first.cached;
+        }
+      }
+    }
+    const key = `${s.record ?? s.id} ${s.harness}`;
+    if (!stages.has(key)) stages.set(key, { stage: s.stage ?? "not recorded", harness: s.harness, subAgents: 0, usd: 0, subUsd: 0, tokens: 0, subTokens: 0, priced: false });
+    const st = stages.get(key);
+    st.subAgents += s.sub ? 1 : 0;
+    st.usd += spent.usd;
+    st.tokens += spent.tokens;
+    st.subUsd += s.sub ? spent.usd : 0;
+    st.subTokens += s.sub ? spent.tokens : 0;
+    st.priced ||= spent.priced;
     for (const o of s.outputs) if (inPeriod(o.at)) h.outputs.push(o.tokens);
   }
   const usdOf = (g) => (g.calls > g.unpricedCalls ? round(g.usd) : null);
+  const allUsd = [...harnesses.values()].reduce((n, h) => n + h.usd, 0);
+  const firstOf = (g) => ({ children: g.children, firstCall: { n: g.firsts.length, median: at(sorted(g.firsts), 0.5) }, cachedShare: share(g.cached, g.ctx) });
+  const tally = (map, name) => [...map].sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ [name]: k, children: n }));
+  // The stages of one kind on one harness, together.
+  const stageKinds = new Map();
+  for (const st of stages.values()) {
+    const key = `${st.stage} ${st.harness}`;
+    if (!stageKinds.has(key)) stageKinds.set(key, { stage: st.stage, harness: st.harness, stages: 0, withSubAgents: 0, per: [], usd: 0, subUsd: 0, tokens: 0, subTokens: 0, priced: false });
+    const g = stageKinds.get(key);
+    g.stages += 1;
+    g.withSubAgents += st.subAgents ? 1 : 0;
+    if (st.subAgents) g.per.push(st.subAgents);
+    for (const k of ["usd", "subUsd", "tokens", "subTokens"]) g[k] += st[k];
+    g.priced ||= st.priced;
+  }
   return {
     schema: CONTEXT_SCHEMA,
     repository,
@@ -387,6 +477,12 @@ export function contextReport(sessions, { prices = loadPrices(), scope = { since
       const firsts = sorted(m.firsts);
       return { harness: m.harness, model: m.model, sessions: m.sessions, subAgentSessions: m.subAgentSessions, calls: m.calls, inputTokens: m.inputTokens, avgContext: Math.round(m.inputTokens / m.calls), maxContext: m.maxContext, firstCall: { n: firsts.length, median: at(firsts, 0.5), p90: at(firsts, 0.9) }, callsPerSession: { median: at(per, 0.5), p90: at(per, 0.9), max: per.at(-1) ?? null }, longContext: { above: m.above, sessions: m.longSessions, calls: m.longCalls }, usd: usdOf(m), unpricedCalls: m.unpricedCalls };
     }),
+    threads: [...threads.values()].sort((a, b) => b.usd - a.usd || b.inputTokens - a.inputTokens).map((t) => {
+      const usd = usdOf(t);
+      return { stage: t.stage, thread: t.thread, harness: t.harness, model: t.model, sessions: t.sessions, calls: t.calls, inputTokens: t.inputTokens, avgContext: Math.round(t.inputTokens / t.calls), firstCall: { n: t.firsts.length, median: at(sorted(t.firsts), 0.5) }, callsPerSession: { median: at(sorted(t.perSession), 0.5) }, usd, usdShare: usd === null ? null : share(t.usd, allUsd), unpricedCalls: t.unpricedCalls, kinds: Object.entries(t.kinds).filter(([, x]) => x.calls > 0).sort((a, b) => b[1].calls - a[1].calls).map(([kind, x]) => ({ kind, calls: round(x.calls, 1), callShare: share(x.calls, t.calls), usd: usd === null ? null : round(x.usd) })) };
+    }),
+    subAgents: [...subs.values()].filter((x) => x.spawns || x.children).map((x) => ({ harness: x.harness, spawns: x.spawns, children: x.children, named: x.named, roles: tally(x.roles, "role"), copied: firstOf(x.copied), fresh: firstOf(x.fresh), models: tally(x.models, "model") })),
+    stages: [...stageKinds.values()].sort((a, b) => b.tokens - a.tokens).map((g) => ({ stage: g.stage, harness: g.harness, stages: g.stages, withSubAgents: g.withSubAgents, subAgentsPerStage: { median: at(sorted(g.per), 0.5) }, usd: g.priced ? round(g.usd) : null, subAgentUsd: g.priced ? round(g.subUsd) : null, subAgentShare: g.priced ? share(g.subUsd, g.usd) : null, inputTokens: g.tokens, subAgentInputTokens: g.subTokens, subAgentTokenShare: share(g.subTokens, g.tokens) })),
     harnesses: [...harnesses.values()].filter((h) => h.calls > 0).sort((a, b) => b.inputTokens - a.inputTokens).map((h) => {
       const outs = sorted(h.outputs);
       const tokens = outs.reduce((n, x) => n + x, 0);
@@ -458,6 +554,16 @@ const isDir = (path) => {
   }
 };
 
+/** The agent type a Claude Code sub-agent's meta file names (`agentType`), or null. */
+function agentType(file) {
+  try {
+    const type = JSON.parse(readFileSync(file, "utf8"))?.agentType;
+    return typeof type === "string" && type ? type : null;
+  } catch {
+    return null;
+  }
+}
+
 /** An empty `source`: the usage records in scope, and what became of each one's saved session. */
 export const emptySource = () => ({ records: 0, noRun: 0, read: 0, files: 0, sessions: 0, noTranscript: [], sealed: [], notRead: [], unreadable: [], reported: { claudeUsd: null, claudeRecords: 0 }, actions: null });
 
@@ -466,10 +572,11 @@ export const emptySource = () => ({ records: 0, noRun: 0, read: 0, files: 0, ses
  * (`{sessions, source}`): its record (result.json, or usage/result.json), then its saved session. A record of a stage
  * that ran no harness (`runs` 0: a skipped stage, a rebase, a stage refused before its first pass) has no session and is
  * counted apart (`noRun`). A directory with a sealed session (seal.mjs) is counted and named, never opened; one with no
- * `transcript/` is named too; a Copilot record is counted under `notRead`. `scope`: a record that ended before the
- * period, or started at or after its end, is left out.
+ * `transcript/` is named too; a Copilot record is counted under `notRead`. Each session read carries the record's
+ * `stage` and its `name` (`record`). `scope`: a record that ended before the period, or started at or after its end,
+ * is left out.
  */
-export function readUsageDir(dir, name, scope, into) {
+export function readUsageDir(dir, name, scope, into, { stage = null } = {}) {
   const file = [join(dir, "result.json"), join(dir, "usage", "result.json")].find(isFile);
   let rec = null;
   try {
@@ -497,6 +604,9 @@ export function readUsageDir(dir, name, scope, into) {
       text = null;
     }
     const sessions = text === null ? [] : rec?.harness === "claude" ? claudeSessions(text) : [codexSession(text)].filter(Boolean);
+    // A Claude Code sub-agent's agent type: in the `.meta.json` beside its transcript.
+    const type = rec?.harness === "claude" ? agentType(join(root, `${rel.slice(0, -extname(rel).length)}.meta.json`)) : null;
+    for (const x of sessions) Object.assign(x, { stage, record: name }, type && x.sub ? { role: type } : {});
     if (text === null) src.unreadable.push(`${name}/${rel}`);
     src.files += text === null ? 0 : 1;
     found += sessions.length;
@@ -532,18 +642,18 @@ export function readLocalContext(checkout, scope, into) {
     } catch {
       continue;
     }
-    for (const d of names) dirs.push({ n, d, stamp: d.slice(d.indexOf("-", USAGE_PREFIX.length) + 1) });
+    for (const d of names) dirs.push({ n, d, stage: d.slice(USAGE_PREFIX.length, d.indexOf("-", USAGE_PREFIX.length)), stamp: d.slice(d.indexOf("-", USAGE_PREFIX.length) + 1) });
   }
   // Oldest first, so a session saved again by a later stage counts under the stage that made each call first.
-  for (const { n, d } of dirs.sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n))) readUsageDir(join(base, String(n), d), `#${n} ${d}`, scope, into);
+  for (const { n, d, stage } of dirs.sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n))) readUsageDir(join(base, String(n), d), `#${n} ${d}`, scope, into, { stage });
   return into;
 }
 
-/** A usage artifact's name: the work stage's (`pendulum-usage-<n>`) or the review stage's (`-review`), as `{issue}`. */
+/** A usage artifact's name: the work stage's (`pendulum-usage-<n>`) or the review stage's (`-review`), as `{issue, stage}`. */
 export function usageArtifact(name) {
   const [a, b, n, stage, ...rest] = String(name ?? "").split("-");
   const issue = Number(n);
-  return a === "pendulum" && b === "usage" && Number.isSafeInteger(issue) && issue > 0 && String(issue) === n && rest.length === 0 && (stage === undefined || stage === "review") ? { issue } : null;
+  return a === "pendulum" && b === "usage" && Number.isSafeInteger(issue) && issue > 0 && String(issue) === n && rest.length === 0 && (stage === undefined || stage === "review") ? { issue, stage: stage ?? "work" } : null;
 }
 
 /**
@@ -571,7 +681,7 @@ function addSource(a, b) {
 export const downloadArtifactContext = (repo, artifact, token) =>
   downloadArtifact(repo, artifact, token, (dir) => {
     const part = { sessions: [], source: emptySource() };
-    readUsageDir(dir, `${artifact.name} (run ${artifact.workflow_run.id})`, { since: null, until: null }, part);
+    readUsageDir(dir, `${artifact.name} (run ${artifact.workflow_run.id})`, { since: null, until: null }, part, { stage: usageArtifact(artifact.name)?.stage ?? null });
     return part;
   }, { timeoutMs: 300_000 });
 
@@ -692,6 +802,17 @@ export function renderContext(r) {
   const unpriced = (g) => (g.unpricedCalls && g.usd !== null ? ` (${g.unpricedCalls} call(s) not priced)` : "");
   if (r.models.length) {
     out.push("", "## Sessions and calls", "", table(["Harness", "Model", "Sessions (sub-agents)", "Calls", "Input tokens", "Avg context", "First call: median, p90", "Calls per session: median, p90, max", "Largest context", "Over the long-context line", "Dollars"], r.models.map((m) => [m.harness, m.model, `${m.sessions} (${m.subAgentSessions})`, m.calls, millions(m.inputTokens), k(m.avgContext), `${k(m.firstCall.median)}, ${k(m.firstCall.p90)}`, `${m.callsPerSession.median}, ${m.callsPerSession.p90}, ${m.callsPerSession.max}`, k(m.maxContext), m.longContext.above === null ? "no such rate" : `${m.longContext.sessions} session(s), ${m.longContext.calls} call(s) over ${k(m.longContext.above)}`, `${money(m.usd)}${unpriced(m)}`])));
+  }
+  if (r.threads.length) {
+    const kinds = (t) => t.kinds.map((x) => `${r.words.kinds[x.kind].split(" (")[0]} ${pct(x.callShare)}${x.usd === null ? "" : ` ${money(x.usd)}`}`).join("; ");
+    out.push("", "## By stage, thread and model", "", table(["Stage", "Thread", "Harness", "Model", "Sessions", "Calls", "Avg context", "First call (median)", "Calls per session (median)", "Dollars", "Share", "What its calls were for (share of calls, dollars)"], r.threads.map((t) => [t.stage, t.thread, t.harness, t.model, t.sessions, t.calls, k(t.avgContext), k(t.firstCall.median), t.callsPerSession.median, money(t.usd), pct(t.usdShare), kinds(t)])));
+  }
+  if (r.stages.length) {
+    out.push("", "## Stages and their sub-agents", "", table(["Stage", "Harness", "Stages", "With sub-agents", "Sub-agents per stage that used them (median)", "Dollars", "Sub-agents' dollars", "Sub-agents' share of dollars", "Sub-agents' share of input tokens"], r.stages.map((g) => [g.stage, g.harness, g.stages, g.withSubAgents, g.subAgentsPerStage.median ?? "—", money(g.usd), money(g.subAgentUsd), pct(g.subAgentShare), pct(g.subAgentTokenShare)])));
+    for (const x of r.subAgents) {
+      const group = (name, g) => (g.children ? `; ${g.children} ${name}: first call median ${k(g.firstCall.median)}, ${pct(g.cachedShare)} of it from the cache` : "");
+      out.push("", `- ${x.harness} sub-agents: ${x.spawns} spawned by sessions that are no sub-agent, ${x.children} read; ${x.named} under a named agent type${x.named ? ` (${x.roles.filter((y) => y.role).map((y) => `${y.role} ${y.children}`).join(", ")})` : ""}${group("copied their parent's context", x.copied)}${group("started fresh", x.fresh)}; by model: ${x.models.map((y) => `${y.model} ${y.children}`).join(", ") || "none"}.`);
+    }
   }
   for (const h of r.harnesses) {
     // Dollars only where the harness has a priced call; tokens always.
