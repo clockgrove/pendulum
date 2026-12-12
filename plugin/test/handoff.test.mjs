@@ -51,7 +51,7 @@ test("hand-off files: read only as regular files under the cap, never through a 
   const root = mkdtempSync(join(tmpdir(), "pendulum-handoff-test-"));
   const env = { PATH: process.env.PATH };
   const dirs = await handoffDirs(env, root);
-  assert.deepEqual(Object.keys(dirs.env), ["PENDULUM_IN", "PENDULUM_OUT", "PENDULUM_HANDOVER"]);
+  assert.deepEqual(Object.keys(dirs.env), ["PENDULUM_IN", "PENDULUM_OUT", "PENDULUM_HANDOVER", "PENDULUM_LFS"]);
   const secret = join(root, "secret");
   writeFileSync(secret, "a token");
   writeFileSync(join(dirs.out, "plan.md"), "## Goal\nplan text");

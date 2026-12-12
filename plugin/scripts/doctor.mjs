@@ -30,7 +30,7 @@ import { RELAYED_LABEL, RELAYED_NAMES } from "./lib/gateway-relay.mjs";
 import { crossOs, workflowProblem } from "./lib/cross-os.mjs";
 import { unrelayedGatewayKeys } from "./lib/worker-relay.mjs";
 import { backend } from "./lib/backend.mjs";
-import { defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
+import { LFS_FETCH_WARN_BYTES, defaultFetch, lfsVersion, usesLfs } from "./lib/lfs.mjs";
 import { ROUTE_CREDENTIAL_INPUTS, ROUTE_SECRETS, accountEnv, accountSecretText, accountToken, chatgptLogin, defaultAccount, jobLevelCredentials, loadAccounts, routeAccounts, routeAccountsText, routeAutoSetting, routeCredentialEnv, routeCredentialSecrets, routeInputs, routeSecretSuffix, routeStageAccount, sandboxRoots } from "./lib/accounts.mjs";
 import { LOCAL_DOMAINS, PREVIOUS_NAME, SRT_FIX, SRT_FLOOR, TOKEN_LINK_FIX, pendulumKeyDir, previousKeyDirProblem, cloneRepo, codexLocalConfig, tokenLinkDetail, codexWrapper, credentialPaths, committedWorkflowEnv, droppedDomains, gitGuardScript, harnessInstall, harnessLogins, harnessOuterSettings, localBaseEnv, localToken, loginsExposedBy, ownLogin, ownLoginProblems, outerProbe, sandboxDroppedHosts, readWorkflowEnv, srtAtFloor, srtVersion, stageTemp, stageTmpBase, workflowEnv } from "./lib/local.mjs";
 import { parseYaml, workflowEvents, writeGrants } from "./lib/yaml.mjs";
@@ -1958,11 +1958,7 @@ export async function repositoryChecks({ inputs, checkout, env = process.env, ru
   return out;
 }
 
-/**
- * The size past which the default Git LFS fetch is a WARN: about a minute of download at 25 Mbit/s, where a stage's
- * start is visibly slow, and every stage on a machine that keeps nothing pays it again.
- */
-export const LFS_FETCH_WARN_BYTES = 200e6;
+export { LFS_FETCH_WARN_BYTES };
 
 const count = (n) => n.toLocaleString("en-US");
 const megabytes = (bytes) => (bytes < 5e5 ? "under 1 MB" : `${count(Math.round(bytes / 1e6))} MB`);

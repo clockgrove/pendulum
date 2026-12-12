@@ -102,6 +102,8 @@ export function stepOf(step, t, line = "") {
   // `aside`: a line the stage wrote beside a step that runs (a drift advisory mid-pass, a CI result while the reviewer
   // runs), never the Now row itself.
   const e = { kind, t, start: time(s.start) ?? t, end: time(s.end), sha: sha7(s.sha), pass: s.pass !== false, aside: s.aside === true };
+  // Git LFS files the agent asked for during the step (#1074, lfs-request.mjs): files, and bytes downloaded of the total.
+  if (count(s.lfsAsked) > 0) Object.assign(e, { lfsAsked: count(s.lfsAsked), lfsDone: bytes(s.lfsDone), lfsTotal: bytes(s.lfsTotal) });
   switch (s.step) {
     case "setup":
       Object.assign(e, { first: s.first === true, installFailed: s.installFailed === true, session: text(s.session, 400), resumed: s.resumed === true, unpriced: text(s.unpriced, 600), account: text(s.account, 600) });
@@ -449,6 +451,13 @@ function rowDetail(r, { at, max, data }) {
       break;
     default:
       break;
+  }
+  // The Git LFS files the agent asked for in this row's steps (#1074): their count, and their download in lfsWords' terms.
+  const asked = ev.filter((e) => e.lfsAsked > 0);
+  if (asked.length) {
+    const sum = (k) => asked.reduce((n, e) => n + (e[k] ?? 0), 0);
+    const size = lfsWords({ lfsDone: sum("lfsDone"), lfsTotal: sum("lfsTotal") });
+    w.push(`${sum("lfsAsked")} Git LFS file(s) fetched on request${size ? `, ${size} downloaded` : ""}`);
   }
   return clip(w.filter(Boolean).join("; "), max);
 }
