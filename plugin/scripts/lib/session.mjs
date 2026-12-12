@@ -106,8 +106,8 @@ import { cacheSummary, clampTotal, copilotSessionTotal, markUnknown, mergeUsage,
 import { CANCELLED, ENDED_EARLY, checkCancel, checkSources, checksNotStarted, failureSignature, mergeTriage, notStartedJobs, notStartedReason, redCancels, unplacedCancelReason, refusedRerunText, triageMarker } from "./triage.mjs";
 import { GOALS } from "./drift.mjs";
 import { exactJudge, redNames, sameRed, signed } from "./fix-progress.mjs";
-import { baseWaitRecord } from "./base-wait.mjs";
-import { allOnBase, baseFailureReason, baseWaitOf, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
+import { baseWaitFor, baseWaitRecord } from "./base-wait.mjs";
+import { allOnBase, baseFailureReason, baseWaitOf, commandsDetail, evidenceText, lastGreenHead, leadJobs, redDetail, sameKeptOut, undecidedOnBase } from "./reds.mjs";
 import { HUNG_CODE, THREADS_CODE, hungOutcome, QUEUE_CLEARED_MAX, queueDeadline, REVIEW_LABEL, STALL_CODE, STALL_DEFAULTS, freshPassDenied, ACTIONS_APP_ID, jobPosition, jobStall, needsBaseline, queueHangs, queueTargets, stepBaselineMs, stepKey, QUEUE_HUNG_MS, queueHungMs, queueRetry, queueSince, queueStall, fixScopeReason, REBASE_LIMIT, REBASE_WINDOW_MS, parseOnto, rebaseBlockReason, rebaseCost, rebaseCostMarker, rebaseLine, rebaseTally, harnessMarker, findingsMarker, mergeFindings, isSelf, ledgerCut, ledgerOfComment, planAskedMarker, questionForm, questionMarker, selfLogin, setSelf, spendMarker, sumSpend, trustedAuthor, updateBranchHead, usdText } from "./logic.mjs";
 
 export const TASK_CARD_TEMPLATE = (pluginRoot) => join(pluginRoot, "templates", "task-card.md");
@@ -1828,6 +1828,11 @@ export function liveActivity(progress, { harness, model, tick = null, drift = nu
  *   ends the checks' wait: the loop returns `{aborted: true}` at once, nothing more read (the stage ended without it).
  * `regeneration` (checkout.mjs openRegeneration, with a `regenerate` command): the regeneration check, first on every
  *   pass, before the commands and before any push for the checks: its red is the pass's red, like a failed command's.
+ * `baseRuns` (base-runs.mjs openBaseRuns): the stage's reading of the default branch for a red of the commands (#1103).
+ *   Each failing command is run on the default branch's head before any fix pass, once per head (the stage's own
+ *   results, and the machine's record of that head in local mode); a red every failing command shares there, the same
+ *   failure as the required checks' base failure is judged, ends the loop as a base failure does (`baseFailure`,
+ *   `baseWait` with `commands`): no fix pass. Without it a command's red goes to its fix pass.
  */
 export async function validationLoop(args) {
   const kept = { paths: [] };
@@ -1836,7 +1841,7 @@ export async function validationLoop(args) {
 }
 
 /** validationLoop's passes; `kept.paths` is set at each red to its failed commands' kept output files. */
-async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null }) {
+async function validationPasses({ kept, usageDir = null, checkout, commands, harness, model, effort = null, maxUsd, spentUsd = 0, session, taskCard, env, deadlineAt, eventsFile, label = "validation", progressCheck = null, onPhase = null, checks = null, outbox = null, progress = null, io = null, triage = null, drift = null, handOff = false, holdRed = null, checksOnlyFirst = false, onRead = null, signal = null, handed: handedIn = null, returnAfterFix = false, recurOnFirst = false, regeneration = null, baseRuns = null }) {
   // The decision calls' spend during this loop (triage and the rest: decisionSpend) is taken off what is left too; the
   // drift advisory's is not, since its reserve is no part of `maxUsd` here (harness.mjs passMaxUsd).
   const passDecisions = () => decisionSpend() - reservedSpend();
@@ -1910,6 +1915,13 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     log(`${label} pass ${passes}: ${byChecks ? `${checks.what || "required checks"} ${checks.names.join(checks.request ? "; " : ", ")}` : `${commands.length} command(s)`}`);
     if (onPhase) await onPhase(`${label} pass ${passes} (${byChecks ? checks.what || "required checks" : `${commands.length} commands`})`, byChecks ? { step: "ci", begin: true, crossOs: !!checks.request } : { step: "commands", commands: commands.length });
   };
+  // The commands' run on the checkout's head, marked as theirs (`ofCommands`: the regeneration check's red has the same
+  // shape) and timed (`tookMs`: what their run on the default branch's head needs of the stage's time, commandsBase).
+  const runCommands = async () => {
+    const from = Date.now();
+    const r = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
+    return { ...r, ofCommands: true, tookMs: Date.now() - from };
+  };
   const validate = async () => {
     // The CI wait's step (progress-card.mjs): its end and its outcome are set on it as the wait returns.
     let waitStep = null;
@@ -1941,14 +1953,14 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
         return g;
       }
     }
-    if (!byChecks) return runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
+    if (!byChecks) return runCommands();
     // The checks run on the head Pendulum pushed (outbox.mjs); a refused push ends the loop, and the stage Blocks. The
     // push comes before the commands (#907), so CI runs on the head while they do: a pass takes the longer of the two,
     // not both. A red from the commands goes to the fix pass at once; the checks are read once they are green.
     if (outbox && !(await outbox.push())) return { green: false, pushRefused: outbox.error };
     const sha = outbox ? outbox.expected() : (await git(checkout, ["rev-parse", "HEAD"])).stdout.trim();
     if (commandsNow) {
-      const local = await runValidation(checkout, commands, { timeoutMs: Math.max(1000, remainingMs(deadlineAt)), env, keepDir: usageDir });
+      const local = await runCommands();
       if (!local.green) return local;
     }
     // Handed off: the checks on this head are the review stage's to wait for, beside its reviewer.
@@ -2166,6 +2178,34 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     }) : null;
     return { detail, ...redOfDetail(detail, { failures: v.failures, failed, refusal: v.refusal }) };
   };
+  // A red of the commands read against the default branch's head (#1103, reds.mjs commandsDetail): each failing
+  // command's run there (`baseRuns`: this stage's own, the machine's record of that head, else run now, once), judged
+  // by the required checks' same-failure check (triage's `same`). Null when nothing is read: no `baseRuns`, a red that
+  // is not the commands' (the regeneration check's), a command the stage's clock ended, less of the stage's time left
+  // than the commands took on the head (their run on the default branch takes as long: reds.mjs probeTarget's rule),
+  // or a default branch that could not be run. Such a red goes to its fix pass.
+  const commandsBase = async (v) => {
+    if (!baseRuns || !v.ofCommands || !v.failures?.length) return null;
+    const names = v.failures.map((f) => f.command);
+    const none = (why) => {
+      log(`${label} pass ${passes}: ${names.join(", ")} not read against ${baseRuns.branch}: ${why}`);
+      return null;
+    };
+    if (v.failures.some((f) => f.timedOut)) return none("the stage's time ran out on the command");
+    const leftMs = remainingMs(deadlineAt);
+    if (leftMs < v.tookMs) return none(`${Math.round(leftMs / 60_000)} min of the stage is left, under the ${Math.round(v.tookMs / 60_000)} min the commands took on the branch`);
+    const onRun = async (missing, sha) => {
+      const line = `${label} pass ${passes} red: running ${missing.join(", ")} on ${baseRuns.branch}@${sha.slice(0, 7)} to see whether ${missing.length > 1 ? "they fail" : "it fails"} the same way there`;
+      log(line);
+      if (onPhase) await onPhase(line, byChecks ? { step: "ci" } : { step: "commands", commands: commands.length });
+    };
+    const base = await baseRuns.of({ commands: names, env, timeoutMs: Math.max(1000, leftMs), onRun }).catch((e) => ({ skipped: String(e?.message || e).slice(0, 160) }));
+    if (!base) return none("Pendulum's mirror names no commit of it");
+    if (base.skipped) return none(base.skipped);
+    const read = await commandsDetail({ failures: v.failures, base, branch: baseRuns.branch, same: triage?.off ? null : (triage?.same ?? null) });
+    for (const j of read.jobs) if (j.there) log(`${label} pass ${passes}: ${j.name} ${j.there}`);
+    return read;
+  };
   // A red's part of a fix pass's ask: each failing command or job, its exit, its whole output's file, the evidence and
   // its tail (one 6000-character window shared by the failures; each full log is on disk), and the diff since the PR's
   // last green head.
@@ -2376,19 +2416,24 @@ async function validationPasses({ kept, usageDir = null, checkout, commands, har
     const failed = v.failed;
     kept.paths = (v.failures || []).map((f) => f.kept).filter(Boolean);
     const { detail, failures, lead, tail } = await redOf(v);
+    // The red as the default branch has it: the required checks' own reading (`detail`), or the commands' against the
+    // default branch's head (commandsBase, #1103). The fix pass is handed `detail` alone.
+    const based = detail ?? (await commandsBase(v));
+    // The row the red's end goes on (progress-card.mjs): the commands' own when no required check is read.
+    const redStep = byChecks ? "ci" : "commands";
     // Every failing job fails the same way on the default branch: not this change's, so no fix pass; the stage ends
     // waiting for those jobs to pass there (`baseWait`, #727), not Blocked.
-    if (allOnBase(detail)) {
-      const reason = baseFailureReason(detail);
-      const wait = baseWaitOf(detail);
+    if (allOnBase(based)) {
+      const reason = baseFailureReason(based);
+      const wait = baseWaitOf(based);
       log(`${label} pass ${passes} red: ${reason}`);
-      if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no fix run: ${baseWaitText(wait)}`, { step: "ci", red: "base", ...baseWaitStep(wait) });
+      if (onPhase) await onPhase(`${label} pass ${passes} red: ${reason}; no fix run: ${baseWaitText(wait)}`, { step: redStep, red: "base", ...baseWaitStep(wait) });
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, baseFailure: reason, baseWait: wait };
     }
-    const unjudged = unjudgedBase(detail);
+    const unjudged = unjudgedBase(based);
     if (unjudged) {
       log(`${label} pass ${passes} red: ${unjudged.why}`);
-      if (onPhase) await onPhase(`${label} pass ${passes} red: ${unjudged.why}; no fix run`, { step: "ci", red: "unjudged" });
+      if (onPhase) await onPhase(`${label} pass ${passes} red: ${unjudged.why}; no fix run`, { step: redStep, red: "unjudged" });
       return { green: false, passes, lastOutput: failed.output.slice(-6000), command: failed.command, usage, stalled: unjudged.why, stalledCause: unjudged.cause };
     }
     lastLead = lead;
@@ -4497,10 +4542,13 @@ export const queueJobs = (jobs) =>
 /** A failure class of the queue's red: the failing job's failure signature (triage.mjs failureSignature), else its name. */
 export const queueRedClass = (job) => (job?.sig?.id ? `sig:${job.sig.id}` : `job:${job?.name}`);
 
-/** A base failure's wait (reds.mjs baseWaitOf) as a progress line says it (#727). */
-export const baseWaitText = (wait) => (wait ? `the stage waits, holding no slot, for ${wait.jobs.join(", ")} to pass on ${wait.branch}'s head (failing on ${wait.branch}@${String(wait.sha).slice(0, 7)}), then goes on by itself` : "handed back");
+/**
+ * A base failure's wait (reds.mjs baseWaitOf) as a progress line says it (#727; base-wait.mjs baseWaitFor: a local
+ * command's, #1103, waits for the default branch's head to move).
+ */
+export const baseWaitText = (wait) => (wait ? `the stage waits, holding no slot, for ${baseWaitFor(wait)}${wait.commands ? "" : ` (failing on ${wait.branch}@${String(wait.sha).slice(0, 7)})`}, then goes on by itself` : "handed back");
 /** The same wait's fields on its progress step (progress-card.mjs: the waiting line). */
-export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.branch, baseSha: wait.sha } : {});
+export const baseWaitStep = (wait) => (wait ? { waitJobs: wait.jobs, base: wait.branch, baseSha: wait.sha, ...(wait.commands ? { waitCommands: true } : {}) } : {});
 
 /**
  * The same-failure judge of redDetail's steady rule on a red on `sha` (reds.mjs baseMatch): triage.mjs openTriage

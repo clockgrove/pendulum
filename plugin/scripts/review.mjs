@@ -130,7 +130,8 @@ import { eventPayload, stageSealKey, usageSeal } from "./lib/seal.mjs";
 import { claimExit, commitExit, confirmRunning, holdIfStopped, draftActivationHold, labelTrust, objectiveReader, parked, reopenExit, stopCause, stopText, watchObjective } from "./lib/stop.mjs";
 import { timelineOf } from "./lib/relaunch.mjs";
 import { CODE_SCANNING, answeredReviewers, clearWait, exitUnaddressed, thirdPartyStep, waitEnd } from "./lib/third-party-review.mjs";
-import { baseWaitEnd } from "./lib/base-wait.mjs";
+import { baseWaitEnd, baseWaitFor } from "./lib/base-wait.mjs";
+import { openBaseRuns } from "./lib/base-runs.mjs";
 import { stageSpendLine, usdText } from "./lib/logic.mjs";
 import { plannedFiles } from "./lib/overlap.mjs";
 import { useObjectiveZone, whenText } from "./lib/clock.mjs";
@@ -1990,6 +1991,9 @@ async function main() {
   // The stage's one progress check (fix-progress.mjs), passed to its pre-review loop and its answer pass's loop: the reds
   // it has seen are the stage's, so one seen again after a committed fix pass is no progress across them too.
   const stageProgress = openProgressCheck({ inputs, stage: decisionStage });
+  // The stage's reading of the default branch's head for a red of the commands (#1103, lib/base-runs.mjs), for each of
+  // its validation loops: a command is run there once a stage.
+  const baseRuns = openBaseRuns({ checkout, branch: defaultBranch, head: () => outbox.base, install, tools: installTools(installTree, inputs.install), file: process.env.PENDULUM_LOCAL_BASE_RUNS || null });
   // The failures this stage's fix passes were given (their failure lines and output's end): what the answer gate asks
   // whether the passes' commits only answer, with the review's findings (answerGate).
   const fixTexts = [];
@@ -2052,7 +2056,7 @@ async function main() {
       Object.assign(d, { exit: "blocked", reason: `${d.reason}; ${end.why}` });
       return false;
     }
-    const reason = `${d.reason}; waiting for ${d.baseWait.jobs.join(", ")} to pass on ${d.baseWait.branch}'s head`;
+    const reason = `${d.reason}; waiting for ${baseWaitFor(d.baseWait)}`;
     log(`${reason}; this stage ends, and the review goes on when the dispatcher puts the review label back`);
     await finish("waiting", reason, null, null, { event: "base", on: `${d.baseWait.jobs.join(", ")} on ${d.baseWait.branch}` });
     return true;
@@ -2089,7 +2093,7 @@ async function main() {
   if (!marks.validated) {
     await installed();
     log(`head ${pr.head.sha.slice(0, 7)} has no validation marker${marks.handedOff ? " (handed off with its required checks running)" : ""}; running Pendulum's validation ${inputs.ciChecks.length && (!alreadyReviewed || answerBeside) ? `beside the ${answerBeside ? "answer pass" : "review"}` : "before the review"}`);
-    const preArgs = { usageDir, regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff };
+    const preArgs = { usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: 0, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "pre-review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress: Object.assign((l, step) => (preOverlap ? preOverlap.phase(l, step) : progress(l, step)), progress), stage: decisionStage }), drift, progressCheck: stageProgress, checksOnlyFirst: marks.handedOff };
     let pre;
     if (preArgs.checks && (!alreadyReviewed || answerBeside)) {
       overlap = preOverlap = reviewOverlap({ run: (more) => validationLoop({ ...preArgs, ...more }), progress, head: () => outbox.expected() || pr.head.sha, conflicted: async () => (await getPr(repo, pr.number, token)).mergeable_state === "dirty" });
@@ -2883,7 +2887,7 @@ async function main() {
     if (!validating) passes += besideHeldPasses;
     if (validating) await installed();
     const validation = validating
-      ? await validationLoop({ usageDir, regeneration, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress })
+      ? await validationLoop({ usageDir, regeneration, baseRuns, onPhase: progress, progress, checks: inputs.ciChecks.length ? { repo, issue, prNumber: pr.number, names: inputs.ciChecks, token: token.token, actionsToken: inputs.githubToken || token.token, stall: inputs.stall } : null, outbox, checkout, commands: inputs.validationRun, harness: inputs.harness, model: inputs.model, effort: inputs.effort, maxUsd: passCap(), spentUsd: sumSpend(records).usd, session, taskCard, env: passEnv, deadlineAt, eventsFile, label: "review-validation", io, triage: openTriage({ inputs, repo, issue, prNumber: pr.number, token: token.token, actionsToken: inputs.githubToken || token.token, progress, stage: decisionStage }), drift, progressCheck: stageProgress })
       : { green: true, passes: 0, usage: [] };
     records.push(...validation.usage);
     passes += validation.passes;

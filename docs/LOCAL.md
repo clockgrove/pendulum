@@ -3,7 +3,7 @@
 Local mode runs Pendulum's worker and reviewer on your machine instead of a GitHub runner.
 The task card, skills, exits and GitHub state are the same; only the sandbox differs.
 Use it when your tests need your machine (a database, a GPU, a big toolchain), to bill your own harness login, or to try Pendulum without the App.
-[USAGE.md, Glossary](USAGE.md#glossary) defines Objective, stage, harness, route, tick, dispatcher, decider, Block and the other terms.
+[USAGE.md, Glossary](USAGE.md#glossary) defines the terms.
 
 ## Platforms
 
@@ -149,16 +149,14 @@ Other machines and the Action leave a paused Objective alone until the dispatche
 
 ### Stopping one Objective
 
-Apply `pendulum:draft` or close the issue to stop one Objective.
+Apply `pendulum:draft` or close the issue.
 Its stage notices within a minute, ends its harness, records its spend and exits with `exit: stopped`.
 The loop drops its lease and starts no review of its PR, which stays a draft.
 Once the stage has stopped, remove `pendulum:draft` to queue it again ([An Objective's lifecycle](USAGE.md#an-objectives-lifecycle)).
 
 ### Drafts
 
-A draft carries both `pendulum:objective` and `pendulum:draft`.
-`serve` skips it, and `pendulum run`, `issue` and `deliver` refuse it.
-Removing `pendulum:draft` lets the next tick consider it.
+`serve` skips a draft (`pendulum:draft`), and `pendulum run`, `issue` and `deliver` refuse it, until the label is removed.
 
 ### Restarting one Objective
 
@@ -443,6 +441,7 @@ Any other `PENDULUM_*` name is dropped from every stage and logged, and doctor w
 - Commands run together, each in its own sandbox. Prefix a command with `serial:` to run it alone, in its place in the order.
   Quote the whole value in YAML (`PENDULUM_VALIDATION: 'pnpm build, serial: pnpm test'`): an unquoted `: ` breaks the workflow.
 - A failed command's whole output goes to the usage directory's `validation-<command>.log`, named in stage.log and the Block; its failure lines are logged and lead each tail.
+- A red command is run once on the default branch's head (`.pendulum/base-runs.json`); one failing the same way there waits, with no fix pass, until that head moves.
 
 ## Accounts
 
@@ -670,7 +669,6 @@ A broken rule Blocks the stage (`sandbox`).
 - Local mode runs only while `serve` runs: a sleeping or stopped machine pauses its Objectives, which Block after `claim_pause_hours`.
   A paused Objective keeps its place in `max_concurrent`.
 - Without the optional Projects permission, the token cannot move Project cards, so labels carry the state.
-- `PENDULUM_LOCAL_DB` is Linux and WSL2 only.
 - Renaming the repository needs two manual steps:
   - Move the token file to `~/.config/pendulum/tokens/OWNER/NEW-NAME`.
   - A workflow with `PENDULUM_PROJECT` still finds the board by node id.

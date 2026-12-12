@@ -11,7 +11,7 @@ import { parseDecision } from "../scripts/lib/adapters/decider-vercel-ai-gateway
 import { MIN_CONFIDENCE, TRIAGE_MODEL, TRIAGE_QUESTION, changedNames, failureSignature, jobsToTriage, mergeTriage, changeMentions, changedSpot, failureSpots, notStartedSteps, openTriage, redCancelSteps, refusedRerunText, rerunWanted, runWaitSteps, sameFailure, triageInput, triageKey, triageMarker, triageOf, triageSteps } from "../scripts/lib/triage.mjs";
 import { checkWaitSteps, superseded } from "../scripts/lib/github.mjs";
 import { decideExit, freshPassDenied, latestRuns, setSelf } from "../scripts/lib/logic.mjs";
-import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
+import { BASE_PROBE_MS, allOnBase, baseFailureReason, baseMatch, baseWaitOf, commandRun, commandsDetail, keepProbe, probeJobs, probeTarget, sameKeptOut, undecidedOnBase } from "../scripts/lib/reds.mjs";
 import { baseJudge, cappedFreshEnd, freshPassUsd, probeDeferral, redJudged, unchangedBlock, unchangedSteps } from "../scripts/lib/session.mjs";
 import { inOrder, noAnswer, refusal, stepsOf } from "./fixtures/steps.mjs";
 
@@ -967,7 +967,7 @@ test("#413: a red that may be the default branch's, whose same-failure judgement
   const limited = undecidedOnBase({ ...detail, jobs: [{ ...detail.jobs[0], baseUndecided: { cause: "outage", said: "x", limited: { kind: "usage" } } }] });
   assert.deepEqual([limited.cause, limited.limited], ["pendulum", { kind: "usage" }]);
   // validationLoop: the base's red and the unjudged one end the pass before its fix pass, on the red and on the rerun's.
-  assert.match(SESSION, /if \(allOnBase\(detail\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(detail\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};[\s\S]*?const ended = await fixPass\(lastFix\);/);
+  assert.match(SESSION, /if \(allOnBase\(based\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(based\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};[\s\S]*?const ended = await fixPass\(lastFix\);/);
   assert.match(SESSION, /if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,800}?const unjudged = unjudgedBase\(now\.detail\);\s*if \(unjudged\) \{[\s\S]{0,400}?stalled: unjudged\.why, stalledCause: unjudged\.cause \};/);
 });
 
@@ -1003,8 +1003,9 @@ test("#727: red the same way on the base's probe, the stage ends waiting for the
   const wait = baseWaitOf(detail);
   assert.deepEqual(wait, { branch: "main", sha: "c".repeat(40), jobs: ["quality"] });
   assert.deepEqual(exitOf({ baseFailure: reason, baseWait: wait }, false), { exit: "waiting", reason, baseWait: wait, cause: "work" });
-  // validationLoop: the base's red ends the pass with its wait, before any fix pass.
-  assert.match(SESSION, /if \(allOnBase\(detail\)\) \{\s*const reason = baseFailureReason\(detail\);\s*const wait = baseWaitOf\(detail\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
+  // validationLoop: the base's red ends the pass with its wait, before any fix pass; a red of the commands is read
+  // against the default branch's head for that same decision (#1103).
+  assert.match(SESSION, /const based = detail \?\? \(await commandsBase\(v\)\);[\s\S]{0,400}?if \(allOnBase\(based\)\) \{\s*const reason = baseFailureReason\(based\);\s*const wait = baseWaitOf\(based\);[\s\S]{0,400}?return \{ green: false, passes, lastOutput: failed\.output\.slice\(-6000\), command: failed\.command, usage, baseFailure: reason, baseWait: wait \};/);
 });
 
 test("#862: a red the default branch fails the same way ends waiting for it whatever triage reads, with no failure annotation (#964); triage only puts the probe after one fix pass, and a green probe is a fix pass", async () => {
@@ -1068,6 +1069,51 @@ test("#862: a red the default branch fails the same way ends waiting for it what
   // rerun, triage read it as the change's) reads the red as it stands with the probe, before the fresh pass or the Block.
   assert.match(SESSION, /const probeOf = \(v\) => \(\{ defer: \(r\) => probeDeferral\(\{ run: r, seen: \[handed, \.\.\.seen\], ask: [^\n]*?probed: probes,/);
   assert.match(SESSION, /if \(v\.unchanged\) \{[\s\S]{0,1200}?const standing = v\.unchanged\.fresh \? null : \(rerun \?\? \(last\?\.fromChecks && last\.failedRuns\?\.length \? last : null\)\);\s*const now = standing \? await redOf\(standing\) : null;[\s\S]{0,400}?if \(allOnBase\(now\.detail\)\) \{[\s\S]{0,600}?baseFailure: reason, baseWait: wait \};[\s\S]*?freshPassDenied\(/);
+});
+
+// #1103: a red of the local validation commands, read against the same command's run on the default branch's head
+// (reds.mjs commandsDetail), each run a plain value as checkout.mjs runValidation gives it.
+const commandFailed = (text, code = 1) => ({ command: "npm test", ok: false, code, timedOut: false, output: text, full: text, lines: [] });
+const onMain = (run, sha = "c".repeat(40)) => ({ sha, runs: new Map([["npm test", commandRun(run)]]) });
+const viaTriage = (t) => async (a, b) => (await on(t.same(a, b), github())).value;
+
+test("#1103: a local command's red that the default branch's head fails the same way ends the stage waiting for that branch, with no fix pass and no Block", async () => {
+  // The red of 2026-12-12 as its stage recorded it: on the local route, beside a required check, one validation command
+  // exited 1 on the branch, not timed out, on a PR whose change did not touch the failing test; the same command exited
+  // 1 on the default branch's head. That stage spent a fix pass, which committed nothing, and Blocked as the work's.
+  const C = "c".repeat(40);
+  const output = fixture("node-test-assert.txt");
+  const decider = byQuestion({ same_failure: { verdict: "same_failure", confidence: 0.9 } });
+  const detail = await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(output), C), branch: "main", same: viaTriage(triage({ decider })) });
+  assert.equal(allOnBase(detail), true);
+  assert.equal(decider.asked.length, 1, "the same exit on both: the same-failure check judges, once");
+  const wait = baseWaitOf(detail);
+  assert.deepEqual(wait, { branch: "main", sha: C, jobs: ["npm test"], commands: true });
+  const exit = exitOf({ baseFailure: baseFailureReason(detail), baseWait: wait }, false);
+  assert.deepEqual([exit.exit, exit.baseWait], ["waiting", wait]);
+});
+
+test("#1103: a local command's red the default branch's head does not share is the change's, and goes to its fix pass", async () => {
+  const output = fixture("node-test-assert.txt");
+  const fixPass = (detail) => !allOnBase(detail) && undecidedOnBase(detail) === null;
+  const decider = byQuestion({ same_failure: { verdict: "different_failure", confidence: 0.9 } });
+  const same = viaTriage(triage({ decider }));
+  // The command passes on the default branch, or exits there with another code: structure tells, and no model is asked.
+  assert.equal(fixPass(await commandsDetail({ failures: [commandFailed(output)], base: onMain({ command: "npm test", ok: true, code: 0, timedOut: false, output: "" }), branch: "main", same })), true);
+  assert.equal(fixPass(await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(output, 2)), branch: "main", same })), true);
+  assert.equal(decider.asked.length, 0);
+  // Red there with the same exit, for another reason.
+  assert.equal(fixPass(await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(fixture("node-test-typeerror.txt"))), branch: "main", same })), true);
+  assert.equal(decider.asked.length, 1);
+});
+
+test("#1103: with no decision model, a local command red on the default branch's head with the same exit is unjudged: no fix pass, and never the work's Block", async () => {
+  const output = fixture("node-test-assert.txt");
+  const detail = await commandsDetail({ failures: [commandFailed(output)], base: onMain(commandFailed(output)), branch: "main" });
+  assert.equal(allOnBase(detail), false);
+  const u = undecidedOnBase(detail);
+  assert.equal(u.cause, "pendulum");
+  assert.equal(exitOf({ stalled: u.why, stalledCause: u.cause }).cause, "pendulum");
 });
 
 test("#862 keepProbe: a stage probes the default branch once per job and base head, across its red heads; a moved base head is probed again", () => {

@@ -5,10 +5,13 @@
 // else by a decision call (triage.mjs openTriage `same`); with no decision call, it is left unjudged, never "another".
 // A time-varying check (a vulnerability scan, an outside service) fails the world, not a commit: where the default
 // branch's newest run of a job predates the red, that job is rerun there once and its fresh run read (the probe, #727).
+// A red the local validation commands found gets the same decision (#1103): each failing command is run on the default
+// branch's head (base-runs.mjs), and its red there, the same failure, is the base's (commandsDetail).
+import { withFailureLines } from "./failure-lines.mjs";
 import { checkRuns, getRepo, jobLog, listComments, logWindow, rest } from "./github.mjs";
 import { log as logLine } from "./inputs.mjs";
 import { filesDiff, trustedAuthor } from "./logic.mjs";
-import { MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
+import { FAILURE_WINDOW, MAX_JOBS, cachedAnnotations, cachedJob, checkCancel, failedStep, failureSignature, failureSpots, failureWindow, isAggregate, otherFailure, rerunJob, workflowJobs } from "./triage.mjs";
 
 /** The largest log or diff handed to the harness as one file; past it the head is cut and the tail kept. */
 export const RED_FILE_CAP = 8 * 1024 * 1024;
@@ -385,6 +388,59 @@ const undecidedOf = (match) => {
   return u ? { cause: u.cause || "pendulum", said: u.said, ...(u.limited ? { limited: u.limited } : {}) } : null;
 };
 
+/**
+ * What is kept of one validation command's run (checkout.mjs runValidation's result for it) to say whether another run
+ * of the command fails the same way: how it ended (`ok`, `code`, `timedOut`) and, for a failure, what the same-failure
+ * check shows of it: its failure lines and then its output's end, in triage.mjs FAILURE_WINDOW characters as a job log's window is (`window`), and its
+ * failure lines (`lines`, failureSignature's). Input for that check, never a verdict of its own.
+ */
+export function commandRun(r) {
+  if (r.ok) return { ok: true, code: r.code ?? 0, timedOut: false };
+  return { ok: false, code: r.code ?? null, timedOut: !!r.timedOut, window: withFailureLines(r.lines || [], String(r.output || ""), FAILURE_WINDOW), lines: failureSignature(r.command, r.full || r.output || "").lines };
+}
+
+/** A command's failed run (commandRun) as the same-failure check takes a side: the command as the job; a command has no failed step and no annotation. */
+const commandSide = (command, run, label) => ({ name: command, step: "", spots: null, window: run.window ?? "", sig: { lines: run.lines ?? [] }, label });
+
+/**
+ * A red the local validation commands found (#1103), read against the same commands run on the default branch's head:
+ * the detail the base-failure decision takes, as a required-check red's (allOnBase, baseFailureReason, baseWaitOf,
+ * undecidedOnBase), each failing command a job. `failures`: the head's failing commands (checkout.mjs runValidation);
+ * `base`: {sha, runs}, the default branch's commit and each command's run on it (a Map by command of commandRun's
+ * values, `recorded` on one read from the machine's record: base-runs.mjs); `branch`: the default branch's name.
+ * A command is the base's when its run there failed the same way. Structure says only that it did not: no run there, a
+ * run that passed or timed out, or another exit code. What structure leaves open, `same` judges (triage.mjs openTriage
+ * `same`, the check a required check's base failure gets; with none, sameByStructure: unjudged, never "another"): the
+ * base's run is one independent red beside the head's (baseMatch, need 1). `there` on a command that is not the base's
+ * says why. The commands after the first that is the change's are not judged: the red goes to its fix pass.
+ */
+export async function commandsDetail({ failures, base, branch, same = null }) {
+  const at = `${branch}@${String(base.sha).slice(0, 7)}`;
+  const jobs = [];
+  let ours = false;
+  for (const f of failures) {
+    const job = { name: f.command, id: null, aggregate: false, base: null, baseUndecided: null, there: null };
+    jobs.push(job);
+    if (ours) continue;
+    const head = commandRun(f);
+    const there = base.runs.get(f.command) ?? null;
+    if (!there) job.there = `not run on ${at}`;
+    else if (there.ok) job.there = `passes on ${at}`;
+    else if (head.timedOut || there.timedOut) job.there = `timed out ${there.timedOut ? `on ${at}` : "on the branch"}`;
+    else if (there.code !== head.code) job.there = `exits ${there.code} on ${at}, ${head.code} on the branch`;
+    else {
+      const match = await baseMatch(commandSide(f.command, head, "on the branch's head"), [{ run: { conclusion: "failure" }, side: commandSide(f.command, there, `on ${at}`) }], same ?? sameByStructure, 1);
+      if (match.base) job.base = { sha: base.sha, said: match.said, exact: match.exact, fresh: there.recorded ? "recorded" : "run" };
+      else {
+        job.baseUndecided = undecidedOf(match);
+        job.there = `fails on ${at} too: ${match.said}`;
+      }
+    }
+    ours = !job.base && !job.baseUndecided;
+  }
+  return { branch, commands: true, truncated: false, jobs };
+}
+
 /** The workflow file a check suite's run came from, at that run's head: "" when GitHub names none (not an Actions suite). */
 async function workflowAt(repo, suite, opts, actions) {
   const run = (await rest(`repos/${repo.full}/actions/runs?check_suite_id=${suite}&per_page=1`, actions))?.workflow_runs?.[0];
@@ -501,18 +557,21 @@ export const allOnBase = (detail) => !!detail?.jobs?.length && !detail.truncated
 export const baseFailureReason = (detail) => {
   const based = detail.jobs.filter((j) => j.base);
   const gathered = detail.jobs.filter((j) => !j.base && j.aggregate);
-  const fresh = (j) => (j.base.fresh === "probe" ? ", on its rerun there now" : j.base.fresh === "newer" ? ", on a run there newer than this red" : "");
+  // A local command's (commandsDetail): run on that commit by this stage, or read from the machine's record of it.
+  const fresh = (j) => ({ probe: ", on its rerun there now", newer: ", on a run there newer than this red", run: ", run there by this stage", recorded: ", as recorded on this machine for that commit" })[j.base.fresh] ?? "";
   const how = (j) => `${j.name}: ${j.base.said}${fresh(j)}`;
   return `base failure: ${based.map((j) => j.name).join(", ")} ${based.length > 1 ? "fail" : "fails"} the same way on ${detail.branch}@${String(based[0].base.sha).slice(0, 7)} (${based.map(how).join(", ")})${gathered.length ? `, and ${gathered.map((j) => j.name).join(", ")} only ${gathered.length > 1 ? "gather" : "gathers"} ${based.length > 1 ? "them" : "it"}` : ""}; not this change`;
 };
 
 /**
  * What a red that is all base failures (allOnBase) waits for (#727): the default branch, its sha the base failure was
- * read on, and the jobs that fail there (an aggregate that only gathers them goes with them, so it is not named).
+ * read on, and the jobs that fail there (an aggregate that only gathers them goes with them, so it is not named). For a
+ * red of the local validation commands (commandsDetail, #1103) `jobs` are those commands and `commands` is true: no
+ * check on GitHub says when they pass there, so the wait is for the default branch's head to move from `sha`.
  */
 export const baseWaitOf = (detail) => {
   const based = (detail?.jobs || []).filter((j) => j.base && !j.aggregate);
-  return based.length ? { branch: detail.branch, sha: based[0].base.sha, jobs: [...new Set(based.map((j) => j.name))] } : null;
+  return based.length ? { branch: detail.branch, sha: based[0].base.sha, jobs: [...new Set(based.map((j) => j.name))], ...(detail.commands ? { commands: true } : {}) } : null;
 };
 
 /**
