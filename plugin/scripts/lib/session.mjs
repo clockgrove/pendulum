@@ -3911,9 +3911,10 @@ const COVERED_RE = /^<!-- pendulum:(\d+):covered:([0-9a-f]{40,64})(:answer)?(?: 
  */
 const DOUBT_MAX = 60_000;
 
-/** The gate's doubt (review.mjs coverAfter: `{to, paths}`) as JSON with no `>` in it, so no path can end the comment's marker; "" over DOUBT_MAX. */
+/** The gate's doubt (review.mjs coverAfter: `{to, paths}`) as JSON on one line with no `>`, so no path can end the comment's marker; "" over DOUBT_MAX. */
 const doubtJson = (doubted) => {
-  const json = JSON.stringify({ to: doubted.to, paths: doubted.paths }).replaceAll(">", "\\u003e");
+  // JSON leaves U+2028 and U+2029 bare, which the record's pattern reads as line ends: escaped like `>`.
+  const json = JSON.stringify({ to: doubted.to, paths: doubted.paths }).replaceAll(">", "\\u003e").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
   return json.length <= DOUBT_MAX ? json : "";
 };
 

@@ -648,7 +648,7 @@ export const questionStands = ({ decision = null, answers = [] }) => !!decision?
  * (`wholeDiff`), which the review's comments are fitted to; `reviewDiff`: what the reviewer reads, the changes since the
  * covered head (`since`) when that is all that is new, else the whole diff. When the covered record names the files the
  * answer gate doubted and the head is the one it judged or a rebase of it (session.mjs reviewScope `doubted`, #1120), the
- * changes since are those files' alone (`doubted`: the ones among them the diff holds); null otherwise.
+ * changes since are those files' alone (`doubted`); null otherwise, or when the diff lacks any of them (all new is read).
  */
 export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const now = scope.head === head ? scope : await rescope(head);
@@ -656,8 +656,8 @@ export async function reviewRead({ scope, head, rescope, wholeDiff }) {
   const diff = await wholeDiff(head);
   const named = since && now.doubted ? new Set(now.doubted) : null;
   const kept = named ? diffFiles(now.diff).filter((f) => named.has(f.path)) : [];
-  // None of the doubted files changed since (their change undone): what is new is read whole.
-  if (!kept.length) return { head, scope: now, since, diff, reviewDiff: since ? now.diff : diff, doubted: null };
+  // A doubted file the changes since do not hold (its change undone, or a path the record did not keep): all new is read.
+  if (!kept.length || kept.length !== named.size) return { head, scope: now, since, diff, reviewDiff: since ? now.diff : diff, doubted: null };
   return { head, scope: now, since, diff, reviewDiff: `${kept.map((f) => f.text).join("\n")}\n`, doubted: kept.map((f) => f.path) };
 }
 
@@ -931,7 +931,7 @@ export const PART_OUTCOMES = Object.freeze(["covered", "undecided", "more", "unj
  * `doubted` the files those parts hold, which alone get the review pass (coverAfter, session.mjs reviewScope); the parts
  * covered get none. `doubted` is null, the whole of what was written doubted, when it cannot be told apart by file: no
  * decision model, a diff git prints as binary (its content unseen), a diff that cannot be told (`diff` null, `why` says
- * why), or a doubted part with text before any file's section.
+ * why), or a doubted part with text before any file's section or with no file (only regenerated output changed).
  * `generated(paths)`: the Set of those paths the default branch declares generated (outbox.mjs generated); each is named
  * as regenerated output, never shown, and its hunks count toward no part (answerGenerated, #709). None read, or a failed
  * read, leaves every file shown.
@@ -1006,7 +1006,7 @@ export async function answerGate({ diff: written, why = "", comments = [], check
   ];
   const paths = doubtedAt.flatMap((i) => parts[i].paths);
   const notJudged = [...over, ...unasked];
-  return { review: true, why: reasons.join("; "), verdict: first?.verdict ?? null, confidence: first?.confidence ?? null, error: first?.error ?? null, doubted: paths.includes(null) ? null : [...new Set(paths)], ...counted, ...(notJudged.length ? { notJudged } : {}) };
+  return { review: true, why: reasons.join("; "), verdict: first?.verdict ?? null, confidence: first?.confidence ?? null, error: first?.error ?? null, doubted: paths.includes(null) || !paths.length ? null : [...new Set(paths)], ...counted, ...(notJudged.length ? { notJudged } : {}) };
 }
 
 /**
@@ -3064,8 +3064,9 @@ async function main() {
     // up, a step that fails here is logged: the stage still ends on the Question it applied, with its end written.
     let cover = null;
     try {
-      cover = await settleCover({ answerQuestion, answerFrom, answerTo, comments: toAnswer });
+      // After a Question the finding check runs first here too, so its verdicts reach the answer gate (#1120).
       if (asking) await checkFindings();
+      cover = await settleCover({ answerQuestion, answerFrom, answerTo, comments: toAnswer });
     } catch (e) {
       if (!asked) throw e;
       log(`after the Question: ${String(e?.message || e).slice(0, 160)}`);
